@@ -7,6 +7,8 @@
 - **The command is `devboard`.** Help, hints, errors and the page now name it `devboard` instead of `devboard.py`;
   `python3 .../devboard.py` keeps working for older instructions.
 - **The timeline is cut in SQLite.** `history` and the page's history read only the events they show.
+- **Tools in Rust.** The agent icons come from `cargo run --example make_agent_icons`, and the launcher and plugin hook
+  tests run inside `cargo test`.
 
 ## 1.5.0
 - **Subtasks.** `add`/`set --parent <card>` makes a card a subtask of another (one level). The parent shows its
