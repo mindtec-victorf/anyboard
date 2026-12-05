@@ -1,0 +1,30 @@
+[package]
+name = "page"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "The AnyBoard page, compiled to WebAssembly and served by devboard"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3.107"
+serde_json = { version = "1", features = ["preserve_order"] }
+web-sys = { version = "0.3.107", features = [
+  "Window", "Document", "Element", "HtmlElement", "Node", "NodeList", "Text", "Event", "EventTarget",
+  "KeyboardEvent", "MouseEvent", "PointerEvent", "DragEvent", "DataTransfer", "ClipboardEvent", "InputEvent",
+  "HtmlInputElement", "HtmlTextAreaElement", "HtmlSelectElement", "HtmlButtonElement", "HtmlImageElement",
+  "HtmlCollection", "DomTokenList", "DomStringMap", "CssStyleDeclaration", "DomRect", "Location", "Storage",
+  "MediaQueryList", "Navigator", "EventSource", "MessageEvent", "Request", "RequestInit", "Response", "Headers",
+  "File", "FileList", "RequestCache", "Blob", "ScrollIntoViewOptions", "ScrollLogicalPosition", "SvgElement", "HtmlOptionElement",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

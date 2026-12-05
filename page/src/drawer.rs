@@ -1,0 +1,879 @@
+use crate::actions::move_card;
+use crate::api::{get, ops, send_to_agent, upload, ApiErr};
+use crate::board::{col_name, current_lanes};
+use crate::card::avatar;
+use crate::dom::{by_id, el, enc, focus, key, listen, next_frame, parse_date, prop, q, session_get, session_set, set_timeout, spawn, target_value, El, Kid};
+use crate::i18n::{t, tf};
+use crate::md::{checklist, render_md};
+use crate::ui::{ago, confirm_dialog, for_label, prio_label, toast};
+use crate::val::{arr, get as field, has, n, num_text, s, text};
+use serde_json::{json, Map, Value};
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+use wasm_bindgen::JsCast;
+use web_sys::{Blob, DragEvent, Element, File, HtmlInputElement, HtmlTextAreaElement};
+
+const SHOWN: usize = 40;
+const CHIPS: [&str; 6] = ["priority", "due", "estimate", "spent", "blocked", "waiting"];
+const MORE: [&str; 7] = ["title", "next", "situation", "estimate", "spent", "blocked", "waiting"];
+
+pub struct DrawerOpts {
+    pub on_close: Rc<dyn Fn()>,
+    pub on_changed: Rc<dyn Fn()>,
+    pub readonly: bool,
+    pub tab: Option<String>,
+    pub compose: bool,
+}
+
+#[derive(Clone)]
+struct St {
+    board: String,
+    card: String,
+    d: Rc<Value>,
+    o: Rc<DrawerOpts>,
+    tab: String,
+    all: bool,
+    full: bool,
+    edit: Option<String>,
+    quote: Option<(String, String)>,
+    threads: HashSet<String>,
+    replying: Option<String>,
+    seen: Option<usize>,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<St>> = const { RefCell::new(None) };
+}
+
+/// Returns a copy of the open card's drawer state; panics when no card is open.
+fn st() -> St {
+    STATE.with(|s| s.borrow().clone()).expect("drawer state")
+}
+
+/// Changes the open card's drawer state, when a card is open.
+fn upd(f: impl FnOnce(&mut St)) {
+    STATE.with(|s| {
+        if let Some(x) = s.borrow_mut().as_mut() {
+            f(x)
+        }
+    });
+}
+
+/// Returns where writes about the open card go as (board, card): its source board and id for For you and linked cards, else the board and card shown.
+fn target(board: &str, d: &Value) -> (String, String) {
+    if has(d, "source_board") { (s(d, "source_board"), s(d, "source_id")) } else { (board.to_string(), s(d, "id")) }
+}
+
+/// Opens (or refreshes) the drawer for a card of a board (`user` for For you) on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the quote, the open threads, the reply box and the count of items already seen.
+pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), ApiErr> {
+    let prev = STATE.with(|s| s.borrow().clone()).filter(|p| p.board == board && p.card == card);
+    let d = get(&format!("/api/b/{}/cards/{}?events=0", enc(board), enc(card))).await?;
+    let compose = o.compose;
+    let tab = o.tab.clone().or_else(|| prev.as_ref().map(|p| p.tab.clone())).unwrap_or_else(|| "conversation".into());
+    let next = St {
+        board: board.into(),
+        card: card.into(),
+        d: Rc::new(d),
+        o: Rc::new(o),
+        tab,
+        all: prev.as_ref().is_some_and(|p| p.all),
+        full: prev.as_ref().is_some_and(|p| p.full),
+        edit: prev.as_ref().and_then(|p| p.edit.clone()),
+        quote: prev.as_ref().and_then(|p| p.quote.clone()),
+        threads: prev.as_ref().map(|p| p.threads.clone()).unwrap_or_default(),
+        replying: prev.as_ref().and_then(|p| p.replying.clone()),
+        seen: prev.as_ref().and_then(|p| p.seen),
+    };
+    STATE.with(|s| *s.borrow_mut() = Some(next));
+    let Some(drawer) = by_id("drawer") else { return Ok(()) };
+    let top = if prev.is_some() { q(&drawer, ".db").map(|db| db.scroll_top()).unwrap_or(0) } else { 0 };
+    render();
+    let _ = drawer.class_list().add_1("on");
+    if let Some(db) = q(&drawer, ".db") {
+        db.set_scroll_top(top);
+    }
+    if compose {
+        if let Some(c) = q(&drawer, "#compose") {
+            focus(&c);
+        }
+    }
+    Ok(())
+}
+
+/// Closes the drawer without changing the route.
+pub fn close_drawer() {
+    STATE.with(|s| *s.borrow_mut() = None);
+    if let Some(d) = by_id("drawer") {
+        let _ = d.class_list().remove_2("on", "wide");
+    }
+}
+
+/// Returns whether the drawer shows a card.
+pub fn drawer_open() -> bool {
+    STATE.with(|s| s.borrow().is_some())
+}
+
+/// Sends ops about the open card to its write target (each op without a `card` gets the open card's); a conflict reloads the card with a notice, other failures show the server's message. Returns whether the write went through.
+async fn write(list: Vec<Value>) -> bool {
+    let x = st();
+    let (b, c) = target(&x.board, &x.d);
+    let list = list.into_iter().map(|mut op| {
+        if op.get("card").is_none() {
+            op["card"] = json!(c);
+        }
+        op
+    });
+    match ops(&b, list.collect()).await {
+        Ok(_) => {
+            (x.o.on_changed)();
+            true
+        }
+        Err(e) if e.status == 409 => {
+            toast(&t("drawer.stale"));
+            (x.o.on_changed)();
+            false
+        }
+        Err(e) => {
+            toast(&tf("toast.fail", &[("err", &e.msg())]));
+            false
+        }
+    }
+}
+
+/// Runs `write` in the background.
+fn write_later(list: Vec<Value>) {
+    spawn(async move {
+        write(list).await;
+    });
+}
+
+/// Moves the open card to a column of its source board, asking before delivering a card an agent holds.
+async fn move_to(status: String) {
+    let x = st();
+    let (b, c) = target(&x.board, &x.d);
+    if let Err(e) = move_card(&b, &c, &status, None).await {
+        toast(&if e.status == 409 { t("drawer.stale") } else { tf("toast.fail", &[("err", &e.msg())]) });
+    }
+    (x.o.on_changed)();
+}
+
+/// Opens a terminal with the agent on the open card (its source board and id) and says where, or why it could not.
+async fn to_agent() {
+    let x = st();
+    let (b, c) = target(&x.board, &x.d);
+    match send_to_agent(&b, &c).await {
+        Ok(r) => toast(&tf("agent.opened", &[("dir", &s(&r, "dir"))])),
+        Err(e) => toast(&if e.status == 409 { t("agent.no_folder") } else { tf("toast.fail", &[("err", &e.msg())]) }),
+    }
+}
+
+/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent, full width, close), the field chips, the next step, the Conversation and Files tabs, and the open tab.
+fn render() {
+    let x = st();
+    let d = x.d.clone();
+    let Some(drawer) = by_id("drawer") else { return };
+    let count = |k: &str| arr(&d, k).len();
+    let tabs = [("conversation", t("tab.conversation"), count("messages")), ("files", t("tab.files"), count("files"))];
+    let on_close = x.o.on_close.clone();
+    let d2 = drawer.clone();
+    let bar = el("div.dbar")
+        .c(el("h1.ttl").a("title", s(&d, "title")).c(s(&d, "title")))
+        .c((!x.o.readonly).then(|| el("button.ib#to-agent").a("aria-label", t("agent.send")).a("title", t("agent.send")).on("click", |_| spawn(to_agent())).c(crate::dom::icon("bot"))))
+        .c(el("button.ib").a("aria-label", t("drawer.expand")).a("title", t("drawer.expand")).on("click", move |_| {
+            let _ = d2.class_list().toggle("wide");
+        }).c(crate::dom::icon("exp")))
+        .c(el("button.ib#drawer-close").a("aria-label", t("drawer.close")).a("title", t("drawer.close")).on("click", move |_| on_close()).c(crate::dom::icon("x")));
+    let next = (has(&d, "next") || has(&d, "situation")).then(|| {
+        el("div.next").c(crate::dom::icon("play")).c(el("div")
+            .c(el("b").c(t("f.next")).c(": "))
+            .c(if has(&d, "next") { s(&d, "next") } else { "—".into() })
+            .c(has(&d, "situation").then(|| el("div.now").c(tf("drawer.now", &[("text", &s(&d, "situation"))])))))
+    });
+    let tab_buttons: Vec<El> = tabs
+        .into_iter()
+        .map(|(k, label, n)| {
+            let on = k == x.tab;
+            el("button").a("role", "tab").a("aria-selected", if on { "true" } else { "false" }).cls(if on { "on" } else { "" }).data("tab", k)
+                .on("click", move |_| {
+                    upd(|s| s.tab = k.into());
+                    render();
+                })
+                .c(label)
+                .c((n > 0).then(|| el("span.k").c(n)))
+        })
+        .collect();
+    let head = el("div.dh").c(bar).c(chips()).c(next).c(el("div.tabs").a("role", "tablist").c(tab_buttons));
+    let body: Kid = if x.tab == "files" { el("div.db").a("role", "tabpanel").c(files()).into() } else { conversation().into() };
+    drawer.replace_children_with_node_0();
+    crate::dom::add(&drawer, Kid::List(vec![head.into(), body]));
+}
+
+/// Returns the chip row under the title: the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card, one chip per filled field (click to edit), `+ Priority` and `+ Due` when empty, and a More menu for the other fields; the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
+fn chips() -> El {
+    let x = st();
+    let d = x.d.clone();
+    let ro = x.o.readonly;
+    let mut out = el("div.chips");
+    if has(&d, "source_board") && x.board != s(&d, "source_board") {
+        let label = if has(&d, "source_title") { s(&d, "source_title") } else { s(&d, "source_board") };
+        out = out.c(el("a.chip.src").a("href", format!("#/b/{}/c/{}", enc(&s(&d, "source_board")), enc(&s(&d, "source_id")))).a("title", t("drawer.open_board")).c(crate::dom::icon("board")).c(label));
+    }
+    let dot = if d.get("state").is_some() { s(&d, "state") } else { s(&d, "column") };
+    let col = s(&d, "column");
+    let opts: Vec<El> = current_lanes().into_iter().map(|c| el("option").a("value", &c.key).flag("selected", c.key == col).c(col_name(&c.key))).collect();
+    out = out.c(el("label.chip.colm").c(el("span.dot").cls(dot)).c(el("select").a("aria-label", t("drawer.column")).flag("disabled", ro).on("change", |e| spawn(move_to(target_value(&e)))).c(opts)));
+    if has(&d, "parent") {
+        let (b, _) = target(&x.board, &d);
+        out = out.c(el("a.chip.par").a("href", format!("#/b/{}/c/{}", enc(&b), enc(&s(&d, "parent")))).c("↳ ").c(tf("drawer.subtask_of", &[("id", &s(&d, "parent"))])));
+    }
+    let to = s(&d, "assignee");
+    let mut choices: Vec<El> = [("", t("assign.none")), ("user", t("assign.user")), ("agent", t("assign.agent"))].into_iter().map(|(v, l)| el("option").a("value", v).flag("selected", to == v).c(l)).collect();
+    if !to.is_empty() && to != "user" && to != "agent" {
+        choices.push(el("option").a("value", &to).flag("selected", true).c(for_label(&to)));
+    }
+    let you = to == "user" || to.starts_with("user:");
+    out = out.c(el("label.chip.for").cls(if you { "you" } else { "" }).c(crate::dom::icon("user")).c(el("select").a("aria-label", t("f.for")).flag("disabled", ro).on("change", |e| {
+        let v = target_value(&e);
+        save("assignee", if v.is_empty() { Value::Null } else { Value::String(v) });
+    }).c(choices)));
+    let reqs = n(&d, "requests_open").unwrap_or(0.0);
+    if reqs > 0.0 {
+        out = out.c(el("span.chip.ask").c(if reqs == 1.0 { t("drawer.request_one") } else { tf("drawer.requests", &[("n", &num_text(reqs))]) }));
+    }
+    if has(&d, "claimed_by") {
+        let cb = field(&d, "claimed_by");
+        let agent = s(cb, "agent");
+        let until = s(cb, "until");
+        let tail = if until.is_empty() { String::new() } else { format!(" · {}", tf("drawer.until", &[("time", &until.chars().skip(11).take(5).collect::<String>())])) };
+        out = out.c(el("span.chip").c(avatar(Some(&agent), None)).c(&agent).c(tail));
+    }
+    for k in CHIPS {
+        if x.edit.as_deref() == Some(k) {
+            out = out.c(editor(k));
+        } else if has(&d, k) {
+            let v = if k == "priority" { prio_label(n(&d, k).unwrap_or(0.0)) } else { s(&d, k) };
+            out = out.c(el("button.chip").flag("disabled", ro).a("title", t(&format!("f.{k}"))).on("click", move |_| edit_field(k)).c(format!("{}: {v}", t(&format!("f.{k}")))));
+        } else if !ro && (k == "priority" || k == "due") {
+            out = out.c(el("button.chip.ghost").on("click", move |_| edit_field(k)).c(format!("+ {}", t(&format!("f.{k}")))));
+        }
+    }
+    if let Some(k) = x.edit.as_deref().filter(|k| !CHIPS.contains(k)) {
+        out = out.c(editor(k));
+    }
+    if !ro {
+        let opts: Vec<El> = MORE.iter().map(|k| el("option").a("value", *k).c(t(&format!("f.{k}")))).collect();
+        out = out.c(el("label.chip.ghost").c(format!("+ {}", t("drawer.more"))).c(el("select").a("aria-label", t("drawer.more")).on("change", |e| {
+            let v = target_value(&e);
+            if let Some(k) = MORE.iter().find(|k| **k == v) {
+                edit_field(k);
+            }
+        }).c(el("option").a("value", "").flag("selected", true).flag("hidden", true)).c(opts)));
+    }
+    out
+}
+
+/// Starts editing field `k` of the open card in the chip row and focuses its input.
+fn edit_field(k: &'static str) {
+    upd(|s| s.edit = Some(k.into()));
+    render();
+    if let Some(i) = crate::dom::qs(&format!("#drawer .chips [name=\"{k}\"]")) {
+        focus(&i);
+    }
+}
+
+/// Returns the input chip for field `k`: a number for priority, a date for due, text otherwise, filled with the current value; Enter (or a picked date) saves a changed value, Escape or leaving it cancels.
+fn editor(k: &str) -> El {
+    let x = st();
+    let cur = field(&x.d, k).clone();
+    let key_s = k.to_string();
+    let done: Rc<dyn Fn(String)> = {
+        let (cur, k) = (cur.clone(), key_s.clone());
+        Rc::new(move |v: String| {
+            upd(|s| s.edit = None);
+            let val = if v.is_empty() {
+                Value::Null
+            } else if k == "priority" {
+                v.parse::<f64>().map(crate::val::num).unwrap_or(Value::Null)
+            } else {
+                Value::String(v)
+            };
+            let same = match (&cur, &val) {
+                (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+                (a, b) => a == b,
+            };
+            if same { render() } else { save(&k, val) }
+        })
+    };
+    let ty = match k { "priority" => "number", "due" => "date", _ => "text" };
+    let d1 = done.clone();
+    let mut input = el("input").a("name", k).a("value", text(&cur)).a("aria-label", t(&format!("f.{k}"))).a("type", ty)
+        .on("keydown", move |e| match key(&e).as_str() {
+            "Enter" => d1(target_value(&e).trim().to_string()),
+            "Escape" => {
+                e.stop_propagation();
+                upd(|s| s.edit = None);
+                render();
+            }
+            _ => {}
+        });
+    if k == "priority" {
+        input = input.a("min", "1");
+    }
+    if k == "due" {
+        let d2 = done.clone();
+        input = input.on("change", move |e| d2(target_value(&e)));
+    }
+    let k2 = key_s.clone();
+    input = input.on("blur", move |_| {
+        let k3 = k2.clone();
+        set_timeout(150, move || {
+            let editing = STATE.with(|s| s.borrow().as_ref().is_some_and(|x| x.edit.as_deref() == Some(k3.as_str())));
+            if editing {
+                upd(|s| s.edit = None);
+                render();
+            }
+        });
+    });
+    el("span.chip.edit").c(el("span").c(t(&format!("f.{k}")))).c(input)
+}
+
+/// Writes field `k` of the open card with the card's etag.
+fn save(k: &str, v: Value) {
+    let mut changes = Map::new();
+    changes.insert(k.into(), v);
+    write_later(vec![json!({"op": "set", "changes": changes, "etag": s(&st().d, "etag")})]);
+}
+
+/// Returns whether `by` is the person (`human`, `user` or `user:…`) rather than an agent.
+fn is_person(by: &str) -> bool {
+    by == "human" || by == "user" || by.starts_with("user:")
+}
+
+/// Returns the avatar of whoever wrote something: the person's own for the person, else the agent's.
+fn face(by: &str) -> El {
+    if is_person(by) { avatar(None, None) } else { avatar(Some(by), None) }
+}
+
+/// Returns the display name of a writer: "You" for the person, else the agent's name without `agent:`.
+fn who(by: &str) -> String {
+    if is_person(by) { t("drawer.you") } else { by.strip_prefix("agent:").unwrap_or(by).to_string() }
+}
+
+/// Returns the conversation items of the open card in time order, each with its time in milliseconds: one per message (with its answers) and one per history event other than the card's creation and the messages and answers themselves; the flag says whether it is a message.
+fn timeline(d: &Value) -> Vec<(f64, bool, Value)> {
+    let at = |v: &Value| {
+        let t = parse_date(&s(v, "ts"));
+        if t.is_nan() { 0.0 } else { t }
+    };
+    let mut out: Vec<(f64, bool, Value)> = arr(d, "messages").iter().map(|m| (at(m), true, m.clone())).collect();
+    for e in arr(d, "events") {
+        if !["create", "message", "reply"].contains(&s(e, "kind").as_str()) {
+            out.push((at(e), false, e.clone()));
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+/// Returns the day of a time in the page language, as "5 December".
+fn day_of(ms: f64) -> String {
+    let lang = crate::dom::doc().document_element().and_then(|e| e.get_attribute("lang")).unwrap_or_default();
+    let locales = js_sys::Array::of1(&lang.into());
+    let opts = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&opts, &"day".into(), &"numeric".into());
+    let _ = js_sys::Reflect::set(&opts, &"month".into(), &"long".into());
+    let f = js_sys::Intl::DateTimeFormat::new(&locales, &opts).format();
+    f.call1(&wasm_bindgen::JsValue::NULL, &js_sys::Date::new(&ms.into())).ok().and_then(|v| v.as_string()).unwrap_or_default()
+}
+
+/// Renders the Conversation tab, which opens at the top: the description as the first post, then messages and history in time order with a line per day (the newest 40 items, "Show N earlier" for the rest), a "Jump to the end" pill with the count of items new since the card was opened while the end is out of view, and the message box with the quoted text, if any.
+fn conversation() -> Element {
+    let x = st();
+    let items = timeline(&x.d);
+    let total = items.len();
+    if x.seen.is_none() {
+        upd(|s| s.seen = Some(total));
+    }
+    let seen = x.seen.unwrap_or(total);
+    let shown: &[(f64, bool, Value)] = if x.all { &items } else { &items[total.saturating_sub(SHOWN)..] };
+    let req = if x.o.readonly { None } else { open_request(&x) };
+    let mut list: Vec<El> = Vec::new();
+    let mut day = String::new();
+    for (at, is_msg, v) in shown {
+        let dd = day_of(*at);
+        if dd != day {
+            day = dd.clone();
+            list.push(el("div.day").c(dd));
+        }
+        list.push(if *is_msg { bubble(v, req.as_ref(), &x) } else { line(v) });
+    }
+    let fresh = total as i64 - seen as i64;
+    let db = el("div.db.conv").a("role", "tabpanel").e();
+    let db2 = db.clone();
+    let jump = el("button.jump").on("click", move |_| db2.set_scroll_top(db2.scroll_height())).c("↓ ").c(t("drawer.jump")).c((fresh > 0).then(|| el("span").c(format!(" · {}", tf("drawer.new", &[("n", &fresh)]))))).e();
+    let (db3, j2) = (db.clone(), jump.clone());
+    listen(&db, "scroll", false, move |_| {
+        let end = db3.scroll_height() - db3.scroll_top() - db3.client_height() < 60;
+        let _ = j2.class_list().toggle_with_force("on", !end);
+        if end {
+            upd(|s| s.seen = Some(total));
+        }
+    });
+    let more = (total > shown.len()).then(|| el("button.more").on("click", |_| {
+        upd(|s| s.all = true);
+        render();
+    }).c(tf("drawer.older", &[("n", &(total - shown.len()))])));
+    let parts: Vec<Kid> = vec![opening(&x).into(), more.into(), list.into(), jump.into(), (!x.o.readonly).then(composer).into()];
+    crate::dom::add(&db, Kid::List(parts));
+    let db4 = db.clone();
+    next_frame(move || {
+        if let Ok(e) = web_sys::Event::new("scroll") {
+            let _ = db4.dispatch_event(&e);
+        }
+    });
+    db
+}
+
+/// Returns the first post of the conversation: who created the card and when, the Description mark, the card text (cut to a few lines with "See all" when longer), its checklist with progress and its subtasks with their column and progress; a card with none of the first two says it has no description.
+fn opening(x: &St) -> El {
+    let d = x.d.clone();
+    let created = arr(&d, "events").iter().find(|e| s(e, "kind") == "create").cloned();
+    let md = s(&d, "md");
+    let items = checklist(&md);
+    let txt = render_md(&md, true);
+    let has_text = txt.child_element_count() > 0;
+    let body = el("div.optext").cls(if x.full { "full" } else { "" }).c(txt).e();
+    let more = el("button.see").on("click", |_| {
+        upd(|s| s.full = !s.full);
+        render();
+    }).c(if x.full { t("drawer.see_less") } else { t("drawer.see_all") }).e();
+    if !x.full {
+        let (b, m) = (body.clone(), more.clone());
+        next_frame(move || {
+            if b.scroll_height() <= b.client_height() + 2 {
+                m.remove();
+            }
+        });
+    }
+    let done = items.iter().filter(|i| i.0).count();
+    let etag = s(&d, "etag");
+    let ro = x.o.readonly;
+    let checks: Vec<El> = items
+        .iter()
+        .enumerate()
+        .map(|(i, (ok, label))| {
+            let (ok, et) = (*ok, etag.clone());
+            el("li").cls(if ok { "d" } else { "" }).c(el("button").a("role", "checkbox").a("aria-checked", if ok { "true" } else { "false" }).flag("disabled", ro)
+                .on("click", move |_| write_later(vec![json!({"op": "check", "item": i + 1, "done": !ok, "etag": et})]))
+                .c(el("span.bx").cls(if ok { "on" } else { "" })).c(el("span").c(label)))
+        })
+        .collect();
+    let subs = arr(&d, "subtasks");
+    let base = format!("#/b/{}/c/", enc(&target(&x.board, &d).0));
+    let sub_items: Vec<El> = subs
+        .iter()
+        .map(|st| {
+            let pct = n(st, "progress").map(|p| format!(" · {}%", num_text(p))).unwrap_or_default();
+            el("li").cls(if s(st, "column") == "done" { "d" } else { "" }).c(el("a").a("href", format!("{base}{}", enc(&s(st, "id"))))
+                .c(el("span.num").c(format!("#{}", s(st, "id")))).c(" ").c(s(st, "title")).c(el("span.muted").c(format!(" · {}{pct}", col_name(&s(st, "column"))))))
+        })
+        .collect();
+    let children_done = arr(&d, "children").get(1).map(text).filter(|x| !x.is_empty() && x != "0").unwrap_or_else(|| "0".into());
+    let meta = match &created {
+        Some(c) => el("div.m").c(face(&s(c, "by"))).c(el("b").c(who(&s(c, "by")))).c(tf("drawer.created", &[("when", &ago(&s(c, "ts")))])),
+        None => el("div.m"),
+    }
+    .c(el("span.pin").c(t("drawer.description")));
+    let text_part: Kid = if has_text {
+        Kid::List(vec![body.into(), more.into()])
+    } else if items.is_empty() {
+        el("p.muted").c(t("drawer.no_description")).into()
+    } else {
+        Kid::Skip
+    };
+    el("div.op").c(meta).c(text_part)
+        .c((!items.is_empty()).then(|| el("div.opcl").c(el("div.sh").c(t("f.checklist")).c(el("span").c(tf("drawer.of", &[("done", &done), ("total", &items.len())])))).c(el("ul.cl").c(checks))))
+        .c((!subs.is_empty()).then(|| el("div.opcl.subs").c(el("div.sh").c(t("f.subtasks")).c(el("span").c(tf("drawer.of", &[("done", &children_done), ("total", &subs.len())])))).c(el("ul.cl").c(sub_items))))
+}
+
+/// Returns the open request to the person, if any and not set aside with "Not now" in this browser session.
+fn open_request(x: &St) -> Option<Value> {
+    let (b, c) = target(&x.board, &x.d);
+    arr(&x.d, "messages").iter().find(|m| s(m, "to") == "user" && !has(m, "reply") && session_get(&format!("notnow:{b}:{c}:{}", s(m, "n"))).is_none()).cloned()
+}
+
+/// Returns a message as a bubble with its writer's avatar, the time, a mark when it asks the person something, its text as markdown, Reply and Quote buttons, and its thread under it (see `thread`); the message that is `req` carries the answer box, and the message being replied to carries a reply box.
+fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
+    let asks = s(m, "to") == "user" && !has(m, "reply");
+    let mn = s(m, "n");
+    let is_req = req.is_some_and(|r| s(r, "n") == mn);
+    let can_reply = !x.o.readonly && !is_req;
+    let by = s(m, "by");
+    let reply_btn = can_reply.then(|| {
+        let n = mn.clone();
+        el("button.rq").on("click", move |_| {
+            upd(|s| s.replying = Some(n.clone()));
+            render();
+            if let Some(b) = by_id("reply-box") {
+                let _ = b.focus();
+            }
+        }).c(t("drawer.reply"))
+    });
+    let quote_btn = (!x.o.readonly).then(|| {
+        let m = m.clone();
+        el("button.q").a("title", t("drawer.quote")).on("click", move |_| quote(&m)).c(t("drawer.quote"))
+    });
+    let classes = format!("{} {}", if is_person(&by) { "me" } else { "" }, if asks { "ask" } else { "" });
+    let extra: Kid = if is_req {
+        answer_box(req.cloned().unwrap_or_default()).into()
+    } else if x.replying.as_deref() == Some(mn.as_str()) && can_reply {
+        reply_box(m).into()
+    } else {
+        Kid::Skip
+    };
+    el("div.msg").cls(classes).data("n", &mn).c(face(&by))
+        .c(el("div.bub")
+            .c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(m, "ts")))).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(reply_btn).c(quote_btn))
+            .c(render_md(&s(m, "text"), false))
+            .c(thread(m, x))
+            .c(extra))
+}
+
+/// Returns the thread of message `m`: every answer in order with its writer's avatar, time and markdown text; a thread of more than two answers starts folded as one line with the avatars of who answered, "N replies" and the time of the last one, and opens on click (it stays open while the card is open).
+fn thread(m: &Value, x: &St) -> Option<El> {
+    let list: Vec<Value> = if has(m, "replies") { arr(m, "replies").to_vec() } else if has(m, "reply") { vec![field(m, "reply").clone()] } else { Vec::new() };
+    if list.is_empty() {
+        return None;
+    }
+    let mn = s(m, "n");
+    if list.len() > 2 && !x.threads.contains(&mn) {
+        let mut people: Vec<String> = Vec::new();
+        for r in &list {
+            let b = s(r, "by");
+            if !people.contains(&b) {
+                people.push(b);
+            }
+        }
+        people.truncate(3);
+        let last = list.last().map(|r| s(r, "ts")).unwrap_or_default();
+        return Some(el("button.tlink").on("click", move |_| {
+            upd(|s| {
+                s.threads.insert(mn.clone());
+            });
+            render();
+        })
+        .c(el("span.avs").c(people.iter().map(|p| face(p)).collect::<Vec<_>>()))
+        .c(tf("drawer.replies", &[("n", &list.len())]))
+        .c(el("span").c(format!(" · {}", tf("drawer.last", &[("when", &ago(&last))])))));
+    }
+    Some(el("div.thr").c(list.iter().map(|r| {
+        let by = s(r, "by");
+        el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(r, "ts"))))).c(render_md(&s(r, "text"), false)))
+    }).collect::<Vec<_>>()))
+}
+
+/// Returns the reply box of message `m`: a text area, Cancel and Reply; Reply adds the text to the message's thread (an empty text only shows a notice).
+fn reply_box(m: &Value) -> El {
+    let area: HtmlTextAreaElement = el("textarea#reply-box").a("aria-label", t("drawer.reply")).a("placeholder", tf("drawer.reply_hint", &[("who", &who(&s(m, "by")))])).e().unchecked_into();
+    let (a2, n) = (area.clone(), s(m, "n"));
+    let send = move |_| {
+        let txt = a2.value().trim().to_string();
+        if txt.is_empty() {
+            return toast(&t("req.empty"));
+        }
+        let n = n.clone();
+        upd(|s| {
+            s.replying = None;
+            s.threads.insert(n.clone());
+        });
+        spawn(async move {
+            let num: Value = serde_json::from_str(&n).unwrap_or(Value::String(n.clone()));
+            if !write(vec![json!({"op": "reply", "n": num, "text": txt})]).await {
+                upd(|s| s.replying = Some(n));
+            }
+        });
+    };
+    el("div.qa").c(Element::from(area)).c(el("div.acts")
+        .c(el("button.btn.g").on("click", |_| {
+            upd(|s| s.replying = None);
+            render();
+        }).c(t("drawer.cancel")))
+        .c(el("button.btn#send-reply").on("click", send).c(t("drawer.reply"))))
+}
+
+/// Returns a history event as one short line: the writer's avatar, what changed, and the time.
+fn line(e: &Value) -> El {
+    let by = s(e, "by");
+    el("div.ev").c(face(&by)).c(el("span").c(el("b").c(who(&by))).c(" ").c(describe(e))).c(el("time").a("datetime", s(e, "ts")).a("title", s(e, "ts")).c(ago(&s(e, "ts"))))
+}
+
+/// Sets the quote of the message box to the first 200 characters of message `m` (whitespace runs as one space) and focuses the box.
+fn quote(m: &Value) {
+    let mut flat = String::new();
+    for ch in s(m, "text").chars() {
+        if ch.is_whitespace() {
+            if !flat.ends_with(' ') {
+                flat.push(' ');
+            }
+        } else {
+            flat.push(ch);
+        }
+    }
+    let cut: String = flat.chars().take(200).collect();
+    upd(|x| x.quote = Some((who(&s(m, "by")), cut)));
+    render();
+    if let Some(c) = by_id("compose") {
+        let _ = c.focus();
+    }
+}
+
+/// Returns the message box to the agents: the quote being answered (removable), a text area and Send; the message starts with the quote as a markdown quote (an empty text only shows a notice).
+fn composer() -> El {
+    let x = st();
+    let area: HtmlTextAreaElement = el("textarea#compose").a("aria-label", t("ask.title")).a("placeholder", t("ask.placeholder")).e().unchecked_into();
+    let a2 = area.clone();
+    let send = move |_| {
+        let txt = a2.value().trim().to_string();
+        if txt.is_empty() {
+            return toast(&t("ask.empty"));
+        }
+        let q = st().quote;
+        spawn(async move {
+            let body = match &q {
+                Some((by, qt)) => format!("> **{by}**: {qt}\n\n{txt}"),
+                None => txt,
+            };
+            if write(vec![json!({"op": "message", "text": body})]).await {
+                upd(|s| s.quote = None);
+                toast(&t("toast.sent"));
+            }
+        });
+    };
+    let quote_el = x.quote.as_ref().map(|(by, qt)| {
+        el("div.quote").c(el("blockquote").c(el("b").c(by)).c(format!(": {qt}")))
+            .c(el("button.ib").a("aria-label", t("drawer.unquote")).a("title", t("drawer.unquote")).on("click", |_| {
+                upd(|s| s.quote = None);
+                render();
+            }).c(crate::dom::icon("x")))
+    });
+    el("div.compose").c(quote_el).c(Element::from(area)).c(el("div.acts").c(el("button.btn").on("click", send).c(t("ask.send"))))
+}
+
+/// Returns the files of a `FileList`-like value (an input's `files` or a transfer's `files`).
+fn files_of(list: &wasm_bindgen::JsValue) -> Vec<File> {
+    js_sys::Array::from(list).iter().filter_map(|f| f.dyn_into::<File>().ok()).collect()
+}
+
+/// Returns the answer box of a request: a text area that also takes pasted or dropped files, a file picker, "Not now" and "Send answer"; files upload first and the answer lists their names (an answer with neither text nor files only shows a notice).
+fn answer_box(req: Value) -> El {
+    let files: Rc<RefCell<Vec<File>>> = Rc::default();
+    let names = el("span.files-in").e();
+    let add_files: Rc<dyn Fn(Vec<File>)> = {
+        let (files, names) = (files.clone(), names.clone());
+        Rc::new(move |fl: Vec<File>| {
+            files.borrow_mut().extend(fl);
+            let list: Vec<String> = files.borrow().iter().map(|f| if f.name().is_empty() { t("reply.pasted") } else { f.name() }).collect();
+            names.set_text_content(Some(&if list.is_empty() { String::new() } else { tf("reply.attached", &[("names", &list.join(", "))]) }));
+        })
+    };
+    let af = add_files.clone();
+    let area: HtmlTextAreaElement = el("textarea#answer").a("aria-label", t("req.placeholder")).a("placeholder", tf("drawer.answer_hint", &[("agent", &who(&s(&req, "by")))]))
+        .on("paste", move |e| {
+            let fl = files_of(&prop(&prop(&e, "clipboardData"), "files"));
+            if !fl.is_empty() {
+                e.prevent_default();
+                af(fl);
+            }
+        })
+        .e()
+        .unchecked_into();
+    let af2 = add_files.clone();
+    let pick: HtmlInputElement = el("input").a("type", "file").flag("multiple", true).flag("hidden", true)
+        .on("change", move |e| af2(files_of(&prop(&e.target().map(wasm_bindgen::JsValue::from).unwrap_or_default(), "files"))))
+        .e()
+        .unchecked_into();
+    let (a2, f2, rq) = (area.clone(), files.clone(), req.clone());
+    let send = move |_| {
+        let (txt, fl, rq) = (a2.value().trim().to_string(), f2.borrow().clone(), rq.clone());
+        if txt.is_empty() && fl.is_empty() {
+            return toast(&t("req.empty"));
+        }
+        spawn(async move {
+            let x = st();
+            let (b, c) = target(&x.board, &x.d);
+            let mut up = Vec::new();
+            for f in &fl {
+                match upload(&b, &c, f.unchecked_ref::<Blob>()).await {
+                    Ok(r) => up.push(s(&r, "name")),
+                    Err(e) => return toast(&tf("toast.fail", &[("err", &e.msg())])),
+                }
+            }
+            let mut body = txt;
+            if !up.is_empty() {
+                let sep = if body.is_empty() { "" } else { "\n\n" };
+                body = format!("{body}{sep}{}", tf("reply.files", &[("names", &up.join(", "))]));
+            }
+            if write(vec![json!({"op": "reply", "n": field(&rq, "n"), "text": body})]).await {
+                toast(&t("toast.answered"));
+            }
+        });
+    };
+    let p2 = pick.clone();
+    let rn = s(&req, "n");
+    let boxed = el("div.qa").e();
+    let (b1, b2, b3, af3) = (boxed.clone(), boxed.clone(), boxed.clone(), add_files);
+    listen(&boxed, "dragover", false, move |e| {
+        e.prevent_default();
+        let _ = b1.class_list().add_1("drop");
+    });
+    listen(&boxed, "dragleave", false, move |_| {
+        let _ = b2.class_list().remove_1("drop");
+    });
+    listen(&boxed, "drop", false, move |e| {
+        e.prevent_default();
+        let _ = b3.class_list().remove_1("drop");
+        if let Some(dt) = e.dyn_ref::<DragEvent>().and_then(|d| d.data_transfer()) {
+            af3(files_of(&dt.files().map(wasm_bindgen::JsValue::from).unwrap_or_default()));
+        }
+    });
+    let acts = el("div.acts").c(names).c(Element::from(pick))
+        .c(el("button.btn.g").on("click", move |_| p2.click()).c(crate::dom::icon("clip")).c(t("files.pick_short")))
+        .c(el("button.btn.g").on("click", move |_| {
+            let x = st();
+            let (b, c) = target(&x.board, &x.d);
+            session_set(&format!("notnow:{b}:{c}:{rn}"), "1");
+            render();
+        }).c(t("req.not_now")))
+        .c(el("button.btn#send-answer").on("click", send).c(t("req.send")));
+    crate::dom::add(&boxed, Kid::List(vec![Element::from(area).into(), acts.into()]));
+    El(boxed)
+}
+
+/// Renders the Files tab: previews of every attachment (images as pictures, others by extension) with a remove button that asks first, plus a drop zone and picker that upload to the card.
+fn files() -> Vec<El> {
+    let x = st();
+    let d = x.d.clone();
+    let (b, c) = target(&x.board, &d);
+    let url = {
+        let (b, c) = (b.clone(), c.clone());
+        move |name: &str| format!("/api/b/{}/cards/{}/files/{}", enc(&b), enc(&c), enc(name))
+    };
+    let up: Rc<dyn Fn(Vec<File>)> = {
+        let (b, c, changed) = (b.clone(), c.clone(), x.o.on_changed.clone());
+        Rc::new(move |fl: Vec<File>| {
+            let (b, c, changed) = (b.clone(), c.clone(), changed.clone());
+            spawn(async move {
+                for f in &fl {
+                    if let Err(e) = upload(&b, &c, f.unchecked_ref::<Blob>()).await {
+                        return toast(&tf("toast.fail", &[("err", &e.msg())]));
+                    }
+                }
+                changed();
+            });
+        })
+    };
+    let ro = x.o.readonly;
+    let grid: Vec<El> = arr(&d, "files")
+        .iter()
+        .map(|f| {
+            let name = s(f, "name");
+            let ext = name.rsplit('.').next().filter(|_| name.contains('.')).unwrap_or("").to_lowercase();
+            let image = ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif"].contains(&ext.as_str());
+            let pv = if image {
+                el("div.pv").style(format!("background-image:url(\"{}\")", url(&name)))
+            } else {
+                el("div.pv").c(name.rsplit('.').next().unwrap_or("").to_uppercase().chars().take(4).collect::<String>())
+            };
+            let size_txt = size(n(f, "size").unwrap_or(0.0));
+            let src = if s(f, "mode") == "link" { t("file.link") } else { s(f, "by") };
+            let rm = (!ro).then(|| {
+                let nm = name.clone();
+                el("button.rm").a("aria-label", tf("file.remove_aria", &[("name", &name)])).on("click", move |_| {
+                    let nm = nm.clone();
+                    spawn(async move {
+                        if confirm_dialog(&t("file.remove"), &tf("confirm.remove", &[("name", &nm)]), &t("file.remove")).await {
+                            write(vec![json!({"op": "detach", "name": nm})]).await;
+                        }
+                    });
+                }).c(crate::dom::icon("x"))
+            });
+            el("div.file").c(el("a").a("href", url(&name)).a("target", "_blank").a("rel", "noopener").style("color:inherit;text-decoration:none")
+                .c(pv).c(el("div.nm").c(&name).c(el("small").c(format!("{size_txt} · {src}"))))).c(rm)
+        })
+        .collect();
+    let section = el("div.sec").c(if grid.is_empty() { Kid::from(el("p.muted").c(t("drawer.no_files"))) } else { el("div.files").c(grid).into() });
+    if ro {
+        return vec![section];
+    }
+    let u1 = up.clone();
+    let pick: HtmlInputElement = el("input").a("type", "file").flag("multiple", true).flag("hidden", true)
+        .on("change", move |e| u1(files_of(&prop(&e.target().map(wasm_bindgen::JsValue::from).unwrap_or_default(), "files"))))
+        .e()
+        .unchecked_into();
+    let zone = el("div.qa").style("text-align:center;background:none").e();
+    let (z1, z2, z3, u2) = (zone.clone(), zone.clone(), zone.clone(), up);
+    listen(&zone, "dragover", false, move |e| {
+        e.prevent_default();
+        let _ = z1.class_list().add_1("drop");
+    });
+    listen(&zone, "dragleave", false, move |_| {
+        let _ = z2.class_list().remove_1("drop");
+    });
+    listen(&zone, "drop", false, move |e| {
+        e.prevent_default();
+        let _ = z3.class_list().remove_1("drop");
+        if let Some(dt) = e.dyn_ref::<DragEvent>().and_then(|d| d.data_transfer()) {
+            u2(files_of(&dt.files().map(wasm_bindgen::JsValue::from).unwrap_or_default()));
+        }
+    });
+    let p2 = pick.clone();
+    crate::dom::add(&zone, Kid::List(vec![
+        t("files.drop").into(),
+        " ".into(),
+        el("button.a").style("color:var(--focus);font-weight:500").on("click", move |_| p2.click()).c(t("files.pick")).into(),
+        Element::from(pick).into(),
+    ]));
+    vec![section, El(zone)]
+}
+
+/// Describes one history event in words: claims and releases (forced or not), attachments, notes, moves to a column, and the names of the fields an update changed, with its note.
+fn describe(e: &Value) -> String {
+    let ch = field(e, "changes");
+    let hhmm = |k: &str| s(e, k).chars().skip(11).take(5).collect::<String>();
+    match s(e, "kind").as_str() {
+        "claim" if has(e, "forced_from") => tf("ev.claim_forced", &[("agent", &s(e, "agent")), ("from", &s(e, "forced_from")), ("until", &hhmm("until"))]),
+        "claim" => tf("ev.claim", &[("agent", &s(e, "agent")), ("until", &hhmm("until"))]),
+        "release" if has(e, "forced_from") => tf("ev.release_forced", &[("agent", &s(e, "agent"))]),
+        "release" => tf("ev.release", &[("agent", &s(e, "agent"))]),
+        "attach" => tf("ev.attach", &[("name", &s(e, "name"))]),
+        "detach" => tf("ev.detach", &[("name", &s(e, "name"))]),
+        "note" => s(e, "note"),
+        _ => {
+            if let Some(st) = ch.get("status") {
+                return tf("ev.moved", &[("col", &col_name(&st.get(1).map(text).unwrap_or_default()))]);
+            }
+            let keys: Vec<String> = ch.as_object().map(|o| o.keys().map(|k| t(&format!("f.{k}"))).collect()).unwrap_or_default();
+            let mut parts = Vec::new();
+            if !keys.is_empty() {
+                parts.push(tf("ev.updated", &[("fields", &keys.join(", "))]));
+            }
+            let note = s(e, "note");
+            if !note.is_empty() {
+                parts.push(note);
+            }
+            parts.join(" · ")
+        }
+    }
+}
+
+/// Returns a byte count in B, KB or MB.
+fn size(n: f64) -> String {
+    if n < 1024.0 {
+        format!("{} B", num_text(n))
+    } else if n < 1_048_576.0 {
+        format!("{} KB", (n / 1024.0).round())
+    } else {
+        format!("{:.1} MB", n / 1_048_576.0)
+    }
+}

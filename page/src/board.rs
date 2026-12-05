@@ -1,0 +1,340 @@
+use crate::card::{render_card, CardOpts};
+use crate::dom::{el, focus, icon, key, listen, prop, q, qsa, set_timeout, target_value, window, El};
+use crate::i18n::{t, tf};
+use crate::val::{arr, get, has, n, s};
+use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use wasm_bindgen::JsCast;
+use web_sys::{DragEvent, Element, HtmlInputElement, MouseEvent};
+
+pub const COLUMNS: [&str; 5] = ["todo", "blocked", "doing", "final", "done"];
+pub const BIG: usize = 150;
+
+#[derive(Clone)]
+pub struct Lane {
+    pub key: String,
+    pub status: Option<String>,
+    pub title: Option<String>,
+}
+
+thread_local! {
+    static SHOWN: RefCell<Vec<Lane>> = RefCell::new(base());
+}
+
+/// Returns the five base columns, each standing for its own status.
+fn base() -> Vec<Lane> {
+    COLUMNS.iter().map(|k| Lane { key: k.to_string(), status: Some(k.to_string()), title: None }).collect()
+}
+
+/// Returns the icon of a column from the status it stands for.
+fn icon_of(status: Option<&str>) -> &'static str {
+    match status {
+        Some("todo") => "lock",
+        Some("blocked") => "flag",
+        Some("doing") => "play",
+        Some("final") | Some("done") => "check",
+        _ => "flag",
+    }
+}
+
+/// Returns the columns of a board payload in order: the board's `lanes` when it has them (status None for a column that stands for no status), else the five base columns; also remembers them for `current_lanes` and `col_name`.
+pub fn lanes_of(data: &Value) -> Vec<Lane> {
+    let ls = get(get(data, "board"), "lanes").as_array().filter(|_| s(data, "kind") == "board");
+    let shown = match ls {
+        Some(ls) => ls
+            .iter()
+            .map(|l| {
+                let k = s(l, "key");
+                let status = if COLUMNS.contains(&k.as_str()) { Some(k.clone()) } else { Some(s(l, "status")).filter(|x| !x.is_empty()) };
+                Lane { key: k, status, title: Some(s(l, "title")).filter(|x| !x.is_empty()) }
+            })
+            .collect(),
+        None => base(),
+    };
+    SHOWN.with(|x| *x.borrow_mut() = shown.clone());
+    shown
+}
+
+/// Returns the columns of the board shown last (see `lanes_of`).
+pub fn current_lanes() -> Vec<Lane> {
+    SHOWN.with(|x| x.borrow().clone())
+}
+
+/// Returns the name of a column: its title on the board shown last, else the standard name of a base column, else its key.
+pub fn col_name(key: &str) -> String {
+    if let Some(title) = SHOWN.with(|x| x.borrow().iter().find(|l| l.key == key).and_then(|l| l.title.clone())) {
+        return title;
+    }
+    if COLUMNS.contains(&key) { t(&format!("col.{key}")) } else { key.to_string() }
+}
+
+/// Returns where a card sorts in its column: its rank when someone placed it, else after the placed ones in the board's order.
+pub fn eff_rank(c: &Value, all: &[Value]) -> f64 {
+    if let Some(r) = n(c, "rank").filter(|r| r.is_finite()) {
+        return r;
+    }
+    let id = s(c, "id");
+    1e6 + all.iter().position(|x| s(x, "id") == id).map(|i| i as f64).unwrap_or(-1.0)
+}
+
+/// Returns the cards of one column: For you keeps the server order (the person's own order); other boards sort by `eff_rank`. `only` holds the card ids the filter keeps, or None for all.
+pub fn column_cards(data: &Value, col: &str, only: Option<&HashSet<String>>) -> Vec<Value> {
+    let all = arr(data, "cards");
+    let mut cs: Vec<Value> = all.iter().filter(|c| s(c, "column") == col && only.is_none_or(|o| o.contains(&s(c, "id")))).cloned().collect();
+    if s(data, "kind") != "user" {
+        cs.sort_by(|a, b| eff_rank(a, all).total_cmp(&eff_rank(b, all)));
+    }
+    cs
+}
+
+pub struct BoardAct {
+    pub open: Rc<dyn Fn(String)>,
+    pub move_to: Rc<dyn Fn(String, String, Option<f64>)>,
+    pub order: Rc<dyn Fn(Vec<String>)>,
+    pub add: Rc<dyn Fn(String, String)>,
+    pub move_all: Rc<dyn Fn(String, String)>,
+    pub filter: Rc<dyn Fn(String)>,
+}
+
+pub struct BoardOpts {
+    pub requests: HashMap<String, (String, String)>,
+    pub selected: Option<String>,
+    pub only: Option<HashSet<String>>,
+    pub filter: String,
+    pub filter_error: String,
+    pub act: Rc<BoardAct>,
+}
+
+/// Renders the board view: the filter field, then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns; "+ Add a card" and the column menu ("Move all to…") write through `act`. Read-only boards show no drag, add or menu. A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
+pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
+    let user = s(&data, "kind") == "user";
+    let ro = has(&data, "readonly") && !user;
+    let cols: Vec<El> = lanes_of(&data)
+        .into_iter()
+        .map(|lane| {
+            let key = lane.key.clone();
+            let cs = if user && key == "done" { Vec::new() } else { column_cards(&data, &key, o.only.as_ref()) };
+            let name = col_name(&key);
+            let menu_btn = (!ro && !user).then(|| {
+                let (k, act) = (key.clone(), o.act.clone());
+                el("button.dots").a("aria-label", tf("col.menu", &[("col", &name)])).a("aria-haspopup", "menu").on("click", move |e| menu(&e, &k, &act)).c("···")
+            });
+            let head = el("div.ch").c(icon(icon_of(lane.status.as_deref()))).c(&name).c(el("span.n").c(cs.len())).c(menu_btn);
+            let add = (!ro && !user).then(|| {
+                let (k, act) = (key.clone(), o.act.clone());
+                el("button.add").on("click", move |e| {
+                    if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
+                        add_form(&b, &k, &act);
+                    }
+                }).c(t("col.add"))
+            });
+            let cards: Vec<Element> = cs
+                .iter()
+                .map(|c| {
+                    let id = s(c, "id");
+                    render_card(c, &CardOpts { request: o.requests.get(&id).cloned(), draggable: !ro, selected: o.selected.as_deref() == Some(id.as_str()) })
+                })
+                .collect();
+            let empty = cs.is_empty().then(|| el("div.empty").c(if user && key == "done" { t("col.deliver") } else { t("col.empty") }));
+            el("section.col").data("col", &key).a("aria-label", &name).c(head).c(add).c(el("div.cards").c(cards).c(empty))
+        })
+        .collect();
+    let big = arr(&data, "cards").len() > BIG;
+    let classes = [if user { "foryou" } else { "" }, if big { "big" } else { "" }].join(" ");
+    let board = el("section.board#board").cls(classes.trim()).c(cols).e();
+    for c in qsa(&board, ".c") {
+        let (act, id) = (o.act.clone(), c.get_attribute("data-id").unwrap_or_default());
+        listen(&c, "click", false, move |_| (act.open)(id.clone()));
+    }
+    if !ro {
+        wire_drag(&board, data.clone(), o.act.clone());
+    }
+    let act = o.act.clone();
+    let input = el("input#filter").a("type", "search").a("value", &o.filter).a("placeholder", t("filter.placeholder")).a("aria-label", t("filter.label")).a("spellcheck", "false")
+        .on("input", move |e| (act.filter)(target_value(&e)));
+    let err = (!o.filter_error.is_empty()).then(|| el("span.err").a("role", "alert").c(&o.filter_error));
+    el("div").style("height:100%").c(el("div.filter").c(icon("filter")).c(input).c(err)).c(board).e()
+}
+
+/// Opens the column menu with "Move all to…" one entry per other column; it closes on a choice, Esc or a click elsewhere.
+fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>) {
+    e.stop_propagation();
+    let Some(btn) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+    let Some(head) = btn.parent_element() else { return };
+    if let Some(old) = q(&head, ".menu") {
+        old.remove();
+    }
+    let m: Rc<RefCell<Option<Element>>> = Rc::default();
+    let close_fn: Rc<RefCell<wasm_bindgen::JsValue>> = Rc::default();
+    let close: Rc<dyn Fn()> = {
+        let (m, close_fn) = (m.clone(), close_fn.clone());
+        Rc::new(move || {
+            if let Some(x) = m.borrow().as_ref() {
+                x.remove();
+            }
+            let f = close_fn.borrow().clone();
+            let _ = window().remove_event_listener_with_callback("click", f.unchecked_ref());
+        })
+    };
+    let items: Vec<El> = current_lanes()
+        .into_iter()
+        .filter(|c| c.key != key)
+        .map(|c| {
+            let (close, act, from, to) = (close.clone(), act.clone(), key.to_string(), c.key.clone());
+            el("button").a("role", "menuitem").on("click", move |_| {
+                close();
+                (act.move_all)(from.clone(), to.clone());
+            }).c(col_name(&c.key))
+        })
+        .collect();
+    let (c2, b2) = (close.clone(), btn.clone());
+    let menu = el("div.menu").a("role", "menu").on("keydown", move |ev| {
+        if key_of(&ev) == "Escape" {
+            c2();
+            focus(&b2);
+        }
+    }).c(el("div.mh").c(t("col.move_all"))).c(items).e();
+    *m.borrow_mut() = Some(menu.clone());
+    let _ = head.append_child(&menu);
+    if let Some(first) = q(&menu, "button") {
+        focus(&first);
+    }
+    set_timeout(0, move || {
+        let c3 = close.clone();
+        *close_fn.borrow_mut() = listen(&window(), "click", false, move |_| c3());
+    });
+}
+
+/// Returns the key of a keyboard event.
+fn key_of(e: &web_sys::Event) -> String {
+    key(e)
+}
+
+/// Replaces "+ Add a card" with a title field: Enter adds the card to the column, Esc or leaving it empty cancels.
+fn add_form(btn: &Element, col: &str, act: &Rc<BoardAct>) {
+    let input: HtmlInputElement = el("input").a("aria-label", t("col.add_title")).a("placeholder", t("col.add_title")).e().unchecked_into();
+    let form = el("div.addf").c(Element::from(input.clone())).e();
+    let back: Rc<dyn Fn()> = {
+        let (form, btn) = (form.clone(), btn.clone());
+        Rc::new(move || {
+            let _ = form.replace_with_with_node_1(&btn);
+        })
+    };
+    let (b1, i1, act, k) = (back.clone(), input.clone(), act.clone(), col.to_string());
+    listen(&input, "keydown", false, move |e| {
+        let kk = key(&e);
+        if kk == "Escape" {
+            e.stop_propagation();
+            b1();
+        }
+        let v = i1.value();
+        if kk == "Enter" && !v.trim().is_empty() {
+            (act.add)(k.clone(), v.trim().to_string());
+        }
+    });
+    let i2 = input.clone();
+    listen(&input, "blur", false, move |_| {
+        if i2.value().trim().is_empty() {
+            back();
+        }
+    });
+    let _ = btn.replace_with_with_node_1(&form);
+    let _ = input.focus();
+}
+
+/// Returns where a drop lands in a column: the index before the first card (other than the dragged one) whose middle is below the pointer.
+fn drop_index(col: &Element, y: f64, drag_id: &str) -> usize {
+    let els: Vec<Element> = qsa(col, ".c").into_iter().filter(|e| e.get_attribute("data-id").as_deref() != Some(drag_id)).collect();
+    els.iter()
+        .position(|e| {
+            let r = e.get_bounding_client_rect();
+            y < r.top() + r.height() / 2.0
+        })
+        .unwrap_or(els.len())
+}
+
+/// Wires drag and drop: a drop in another column moves the card there with a rank between its new neighbours; a drop in the same column only changes the rank. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column.
+fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
+    let drag: Rc<RefCell<Option<String>>> = Rc::default();
+    for card in qsa(board, ".c[draggable=true]") {
+        let (d1, c1) = (drag.clone(), card.clone());
+        listen(&card, "dragstart", false, move |e| {
+            let id = c1.get_attribute("data-id").unwrap_or_default();
+            *d1.borrow_mut() = Some(id.clone());
+            let _ = c1.class_list().add_1("dragging");
+            if let Some(dt) = e.dyn_ref::<DragEvent>().and_then(|d| d.data_transfer()) {
+                let _ = dt.set_data("text/plain", &id);
+                dt.set_effect_allowed("move");
+            }
+        });
+        let (d2, c2) = (drag.clone(), card.clone());
+        listen(&card, "dragend", false, move |_| {
+            let _ = c2.class_list().remove_1("dragging");
+            *d2.borrow_mut() = None;
+        });
+    }
+    for col in qsa(board, ".col") {
+        let (d1, c1) = (drag.clone(), col.clone());
+        listen(&col, "dragover", false, move |e| {
+            if d1.borrow().is_none() {
+                return;
+            }
+            e.prevent_default();
+            let _ = c1.class_list().add_1("drop");
+        });
+        let c2 = col.clone();
+        listen(&col, "dragleave", false, move |e| {
+            let related = prop(&e, "relatedTarget").dyn_into::<web_sys::Node>().ok();
+            if !c2.contains(related.as_ref()) {
+                let _ = c2.class_list().remove_1("drop");
+            }
+        });
+        let (d3, c3, data, act) = (drag.clone(), col.clone(), data.clone(), act.clone());
+        listen(&col, "drop", false, move |e| {
+            e.prevent_default();
+            let _ = c3.class_list().remove_1("drop");
+            let Some(id) = d3.borrow_mut().take() else { return };
+            let cards = arr(&data, "cards");
+            let Some(c) = cards.iter().find(|x| s(x, "id") == id) else { return };
+            let key = c3.get_attribute("data-col").unwrap_or_default();
+            let y = e.dyn_ref::<MouseEvent>().map(|m| m.client_y() as f64).unwrap_or(0.0);
+            let i = drop_index(&c3, y, &id);
+            let others: Vec<Value> = column_cards(&data, &key, None).into_iter().filter(|x| s(x, "id") != id).collect();
+            if s(&data, "kind") == "user" {
+                if key != s(c, "column") {
+                    return (act.move_to)(id, key, None);
+                }
+                let mut ids: Vec<String> = cards.iter().map(|x| s(x, "id")).filter(|x| *x != id).collect();
+                let pos = |x: &str| ids.iter().position(|y| y == x);
+                let at = match others.get(i) {
+                    Some(o) => pos(&s(o, "id")).unwrap_or(0),
+                    None => others.last().and_then(|o| pos(&s(o, "id"))).map(|p| p + 1).unwrap_or(0),
+                };
+                ids.insert(at.min(ids.len()), id);
+                return (act.order)(ids);
+            }
+            let same = s(c, "column") == key;
+            if same && column_cards(&data, &key, None).iter().position(|x| s(x, "id") == id) == Some(i) {
+                return;
+            }
+            let prev = i.checked_sub(1).and_then(|p| others.get(p));
+            let next = others.get(i);
+            let rank = if has(c, "source_board") {
+                None
+            } else {
+                Some(match (prev, next) {
+                    (Some(p), Some(nx)) => (eff_rank(p, cards) + eff_rank(nx, cards)) / 2.0,
+                    (Some(p), None) => eff_rank(p, cards) + 1.0,
+                    (None, Some(nx)) => eff_rank(nx, cards) - 1.0,
+                    (None, None) => 0.0,
+                })
+            };
+            if same && rank.is_none() {
+                return;
+            }
+            (act.move_to)(id, key, rank);
+        });
+    }
+}
