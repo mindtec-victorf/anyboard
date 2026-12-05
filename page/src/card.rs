@@ -1,0 +1,295 @@
+use crate::dom::{el, icon, now, parse_date, svg, El};
+use crate::i18n::{t, tf};
+use crate::ui::{agent_brand, prio_label, status_of};
+use crate::val::{arr, get, has, n, s, text};
+use serde_json::Value;
+use web_sys::Element;
+
+const DAY: f64 = 86_400_000.0;
+
+#[derive(Default)]
+pub struct CardOpts {
+    pub request: Option<(String, String)>,
+    pub draggable: bool,
+    pub selected: bool,
+}
+
+/// Renders a board card in two parts. The task part on top: `#id` with the message/file/checklist/subtask counters and three signal dots on its right (priority, due date, state; see `dots`), the title (clamped at three lines, whole in the tooltip), the source board's title in small muted text under it when the card comes from another board, the parent card of a subtask, and one row with the status pill followed by the tag chips. The responsibility part below a thin rule: the avatars of who is on the card on the left (see `people`) followed by who has it (see `holder`), the time to the due date on the right (see `due_in`), the agent's question as a chat bubble when there is one, and at the bottom the time bar of a card with an estimate (see `time_bar`) or, without an estimate and checklist, a thin progress bar between 1 and 99 %. A card waiting for the person or held by an agent has no pill (its state dot says it; a card waiting for the person is also tinted violet with a violet border), so its row holds only the tags, and there is no row without tags.
+pub fn render_card(c: &Value, o: &CardOpts) -> Element {
+    let (cls, st_text) = status_of(c);
+    let tags: Vec<El> = arr(c, "tags").iter().map(|tag| el("span.fv").c(text(tag))).collect();
+    let mut counters: Vec<El> = Vec::new();
+    let msgs = n(c, "messages_open").unwrap_or(0.0) + n(c, "requests_open").unwrap_or(0.0);
+    if msgs != 0.0 {
+        counters.push(el("span").a("title", t("chip.messages")).c(icon("msg")).c(crate::val::num_text(msgs)));
+    }
+    if has(c, "files_count") {
+        counters.push(el("span").a("title", t("chip.files")).c(icon("clip")).c(s(c, "files_count")));
+    }
+    let pair = |k: &str| {
+        let a = arr(c, k);
+        let at = |i: usize| a.get(i).map(text).unwrap_or_else(|| "undefined".into());
+        (at(1), at(0))
+    };
+    if has(c, "checklist") {
+        let (done, total) = pair("checklist");
+        counters.push(el("span").a("title", t("f.checklist")).c(icon("list")).c(format!("{done}/{total}")));
+    }
+    if has(c, "children") {
+        let (done, total) = pair("children");
+        counters.push(el("span.subs").a("title", t("f.subtasks")).c("↳").c(format!("{done}/{total}")));
+    }
+    let ask = o.request.as_ref().map(|(by, txt)| {
+        el("div.ask").c(avatar(Some(by), None))
+            .c(el("div.bub").c(el("div.ah").c(el("b").c(by)).c(" ").c(t("card.asks_short"))).c(el("div.bt").c(txt)))
+    });
+    let progress = n(c, "progress").unwrap_or(0.0);
+    let bar = if has(c, "estimate") {
+        Some(time_bar(c))
+    } else if !has(c, "checklist") && progress > 0.0 && progress < 100.0 {
+        Some(el("div.bar").c(el("b").style(format!("width:{}%", crate::val::num_text(progress)))))
+    } else {
+        None
+    };
+    let pill = cls != "you" && cls != "work";
+    let row = if !pill && tags.is_empty() {
+        None
+    } else {
+        Some(el("div.row").c(pill.then(|| el("span.st").cls(cls).c(&st_text))).c(tags))
+    };
+    let id = s(c, "id");
+    let shown_id = if has(c, "source_id") { s(c, "source_id") } else { id.clone() };
+    let mut classes = Vec::new();
+    if o.selected {
+        classes.push("sel");
+    }
+    if cls == "you" {
+        classes.push("you");
+    }
+    let mut b = el("button.c").data("id", &id);
+    if !classes.is_empty() {
+        b = b.cls(classes.join(" "));
+    }
+    if o.draggable {
+        b = b.a("draggable", "true");
+    }
+    let asker = o.request.as_ref().map(|(by, _)| by.as_str());
+    b.a("title", s(c, "title")).a("aria-label", format!("#{id} {} · {st_text}", s(c, "title")))
+        .c(el("div.chd").c(el("span.num").c(format!("#{shown_id}"))).c((!counters.is_empty()).then(|| el("span.sq").c(counters))).c(dots(c, cls, &st_text)))
+        .c(el("div.tt").c(s(c, "title")))
+        .c(has(c, "source_title").then(|| el("div.src").c(s(c, "source_title"))))
+        .c(has(c, "parent").then(|| el("div.src.par").c(format!("↳ {}", tf("drawer.subtask_of", &[("id", &s(c, "parent"))])))))
+        .c(row)
+        .c(el("div.resp").c(el("div.rrow").c(people(c, asker)).c(holder(c)).c(due_in(c))).c(ask).c(bar))
+        .e()
+}
+
+/// Returns who has a card, in one muted line that ellipsizes: the agent holding it ("claude-main · working"), what it is blocked by or waits on, the agent or "any agent" it is for, or "With you".
+fn holder(c: &Value) -> El {
+    let a = s(c, "assignee");
+    let txt = if has(c, "claimed_by") {
+        tf("resp.working", &[("agent", &s(get(c, "claimed_by"), "agent"))])
+    } else if has(c, "blocked") {
+        tf("card.blocked_by", &[("text", &s(c, "blocked"))])
+    } else if has(c, "waiting") {
+        tf("card.waiting_on", &[("text", &s(c, "waiting"))])
+    } else if let Some(x) = a.strip_prefix("agent:") {
+        x.to_string()
+    } else if a == "agent" {
+        t("for.agent")
+    } else {
+        t("resp.you")
+    };
+    el("span.rwho").a("title", &txt).c(txt)
+}
+
+/// Returns the start of today (local midnight) in milliseconds.
+fn today() -> f64 {
+    let d = js_sys::Date::new_0();
+    d.set_hours(0);
+    d.set_minutes(0);
+    d.set_seconds(0);
+    d.set_milliseconds(0);
+    d.get_time()
+}
+
+/// Returns the time left to a card's due date as short text on the right of its responsibility row ("in 3 days", "due today", "3 days late", red when late, amber within three days), with the date as tooltip, or None when the card has no due date.
+fn due_in(c: &Value) -> Option<El> {
+    if !has(c, "due") {
+        return None;
+    }
+    let due = s(c, "due");
+    let days = ((parse_date(&format!("{due}T00:00:00")) - today()) / DAY).round() as i64;
+    let txt = if days < 0 {
+        tf("due.late", &[("n", &-days)])
+    } else if days == 0 {
+        t("due.today")
+    } else {
+        tf("due.in", &[("n", &days)])
+    };
+    let lvl = if days < 0 { "r" } else if days < 3 { "y" } else { "" };
+    let tip = tf("dot.due_g", &[("d", &due)]).split(" · ").next().unwrap_or("").to_string();
+    Some(el("span.rdue").cls(lvl).a("title", tip).c(icon("cal")).c(txt))
+}
+
+/// Returns a round avatar: a known agent is its logo in white on its brand colour, an unknown agent a bot in white on a hue taken from its name, and None the board's owner as a person in white on a warm gradient ("You"); the tooltip and accessible name are `tip`, by default the agent's name or "You".
+pub fn avatar(agent: Option<&str>, tip: Option<&str>) -> El {
+    let label = tip.map(String::from).or_else(|| agent.map(String::from)).unwrap_or_else(|| t("for.you"));
+    let known = agent.and_then(agent_brand);
+    let mut glyph = icon(if agent.is_some() { "bot" } else { "user" });
+    let mut bg = String::new();
+    if let Some((_, hex, path)) = &known {
+        glyph = svg("svg");
+        let _ = glyph.set_attribute("viewBox", "0 0 24 24");
+        let _ = glyph.set_attribute("aria-hidden", "true");
+        let p = svg("path");
+        let _ = p.set_attribute("d", path);
+        let _ = glyph.append_child(&p);
+        bg = format!("background:#{hex}");
+    } else if let Some(a) = agent {
+        let hue = a.encode_utf16().fold(7u32, |n, ch| (n * 31 + ch as u32) % 360);
+        bg = format!("background:linear-gradient(135deg,hsl({hue} 70% 58%),hsl({} 70% 46%))", (hue + 40) % 360);
+    }
+    let kind = if known.is_some() { "brand" } else if agent.is_some() { "bot" } else { "me" };
+    el("span.av").cls(kind).style(bg).a("title", &label).a("aria-label", &label).a("role", "img").c(glyph)
+}
+
+/// Returns the overlapping avatars of everyone on a card, each agent once, in this order and each drawn over the next: the agent holding it (green dot and a turning ring, "working" in its tooltip), the agent it is for, the agent asking the person a question, a bot for "any agent", and the person when the card is for them, an agent is asking them, or no agent is on it.
+fn people(c: &Value, asker: Option<&str>) -> El {
+    let mut list: Vec<El> = Vec::new();
+    let held = s(get(c, "claimed_by"), "agent");
+    if !held.is_empty() {
+        list.push(el("span.held").c(avatar(Some(&held), Some(&format!("{held} · {}", t("st.working"))))));
+    }
+    let a = s(c, "assignee");
+    let named = a.strip_prefix("agent:").unwrap_or("").to_string();
+    if !named.is_empty() && named != held {
+        list.push(avatar(Some(&named), None));
+    }
+    if let Some(q) = asker.filter(|q| !q.is_empty() && *q != held && *q != named) {
+        list.push(avatar(Some(q), None));
+    }
+    if a == "agent" {
+        list.push(avatar(Some("agent"), Some(&t("for.agent"))));
+    }
+    if list.is_empty() || asker.is_some_and(|q| !q.is_empty()) || a == "user" || a.starts_with("user:") {
+        list.push(avatar(None, None));
+    }
+    let total = list.len();
+    for (i, e) in list.iter().enumerate() {
+        let st = crate::dom::prop(&e.0, "style");
+        let _ = js_sys::Reflect::set(&st, &"zIndex".into(), &(total - i).to_string().into());
+    }
+    el("span.avs").c(list)
+}
+
+/// Reads a duration such as `~40h`, `12h37`, `12h 37min`, `2d` (8 h a day), `90min` or a bare number of hours, adding up every part; a number without a unit right after an `h` part counts as minutes, any other number without a unit as hours. Returns hours, or None when there is no number.
+pub fn hours(txt: &str) -> Option<f64> {
+    let s: Vec<char> = txt.to_lowercase().chars().collect();
+    let mut total = 0.0;
+    let mut found = false;
+    let mut i = 0;
+    while i < s.len() {
+        if !s[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < s.len() && s[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i + 1 < s.len() && (s[i] == '.' || s[i] == ',') && s[i + 1].is_ascii_digit() {
+            i += 1;
+            while i < s.len() && s[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        let num: f64 = s[start..i].iter().collect::<String>().replace(',', ".").parse().unwrap_or(0.0);
+        while i < s.len() && s[i].is_whitespace() {
+            i += 1;
+        }
+        let rest: String = s[i..].iter().collect();
+        let unit = if rest.starts_with('d') {
+            i += 1;
+            "d"
+        } else if rest.starts_with('h') {
+            i += 1;
+            "h"
+        } else if rest.starts_with("min") {
+            i += 3;
+            "min"
+        } else if rest.starts_with('m') {
+            i += 1;
+            "min"
+        } else {
+            let before: String = s[..start].iter().collect();
+            if found && before.trim_end().ends_with('h') { "min" } else { "h" }
+        };
+        total += match unit {
+            "d" => num * 8.0,
+            "h" => num,
+            _ => num / 60.0,
+        };
+        found = true;
+    }
+    found.then_some(total)
+}
+
+/// Returns the time bar of a card with an estimate: it fills with the time spent (`spent`) against the estimate, turns amber from 80 % and red past 100 % (then full), and its tooltip gives both durations and the percentage, or the estimate alone when nothing was spent.
+fn time_bar(c: &Value) -> El {
+    let est = hours(&s(c, "estimate"));
+    let spent = hours(&s(c, "spent"));
+    let pct = match (est, spent) {
+        (Some(e), Some(sp)) if e != 0.0 && sp != 0.0 => (sp / e * 100.0).round() as i64,
+        _ => 0,
+    };
+    let tip = if has(c, "spent") {
+        tf("time.bar", &[("spent", &s(c, "spent")), ("est", &s(c, "estimate")), ("pct", &pct)])
+    } else {
+        tf("time.bar_none", &[("est", &s(c, "estimate"))])
+    };
+    let lvl = if pct > 100 { "over" } else if pct >= 80 { "near" } else { "" };
+    el("div.tbar").cls(lvl).a("title", &tip).a("aria-label", &tip).a("role", "img").c(el("b").style(format!("width:{}%", pct.min(100))))
+}
+
+/// Returns the three signal dots of a card, each with its meaning as tooltip and accessible name: priority (high red, medium amber, low green), due date (overdue red, due within three days amber, later green) and state (blocked red, also when the card waits for the person; waiting on someone amber, held by an agent green, breathing while the agent works); a dot without a value is a hollow grey ring.
+fn dots(c: &Value, cls: &str, st_text: &str) -> El {
+    let dot = |lvl: &str, tip: String| el("i").cls(lvl).a("title", &tip).a("aria-label", &tip).a("role", "img");
+    let prio = n(c, "priority").filter(|p| *p != 0.0);
+    let p = match prio {
+        Some(1.0) => "r",
+        Some(2.0) => "y",
+        Some(_) => "g",
+        None => "",
+    };
+    let mut d = "";
+    if has(c, "due") {
+        let left = (parse_date(&s(c, "due")) - now()) / DAY;
+        d = if left < -1.0 { "r" } else if left < 3.0 { "y" } else { "g" };
+    }
+    let blocked = has(c, "blocked");
+    let st = if blocked || cls == "block" { "r" } else if cls == "wait" || cls == "you" { "y" } else if cls == "work" { "g" } else { "" };
+    el("span.dots")
+        .c(dot(p, match prio { Some(x) => tf("dot.priority", &[("v", &prio_label(x))]), None => t("dot.no_priority") }))
+        .c(dot(d, if has(c, "due") { tf(&format!("dot.due_{d}"), &[("d", &s(c, "due"))]) } else { t("dot.no_due") }))
+        .c(dot(
+            if cls == "work" && !blocked { "g live" } else { st },
+            if st.is_empty() {
+                t("dot.no_state")
+            } else {
+                tf("dot.state", &[("v", &if blocked && cls != "block" { t("st.blocked") } else { st_text.to_string() })])
+            },
+        ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hours;
+
+    #[test]
+    fn durations_add_up_their_parts() {
+        let got: Vec<f64> = ["12h37", "~40h", "2d", "90min", "1,5", "12h 37min", "5m"].iter().map(|s| hours(s).unwrap()).collect();
+        assert_eq!(got, [12.0 + 37.0 / 60.0, 40.0, 16.0, 1.5, 1.5, 12.0 + 37.0 / 60.0, 5.0 / 60.0]);
+        assert_eq!(hours("soon"), None);
+    }
+}

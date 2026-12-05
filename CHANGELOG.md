@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- **The page is written in Rust.** The board page now runs as WebAssembly built from `page/`, with the same
+  screens, keys and behaviour as before; the JavaScript files are gone. The whole of AnyBoard (CLI, server, MCP,
+  desktop app and page) is now one language.
+
 ## 1.5.0
 - **Subtasks.** `add`/`set --parent <card>` makes a card a subtask of another (one level). The parent shows its
   subtasks and counts them, its progress is the mean of its checklist items and subtasks, and it counts as

@@ -11,7 +11,7 @@ const CLEARED: [&str; 9] = [
     "BOARD_ACTOR", "DEVBOARD_SHARED", "DEVBOARD_BINARY", "CLAUDE_PLUGIN_DATA",
 ];
 
-/// Returns `text` with the same placeholders as tests/golden/record.py: the temp dir as <TMP>, ISO timestamps as <TS>, `YYYY-MM-DD HH:MM` as <TSM>, standalone `HH:MM` as <HM> (a claim's `until` time is always <HM>, also when it falls on another day and prints with its date), etags as <ETAG>, sha1 prefixes as <SHA>, apply sources as <SRC> and the CLI invocation as <CLI>.
+/// Returns `text` with run-dependent parts as placeholders: the temp dir as <TMP>, ISO timestamps as <TS>, `YYYY-MM-DD HH:MM` as <TSM>, standalone `HH:MM` as <HM> (a claim's `until` time is always <HM>, also when it falls on another day and prints with its date), etags as <ETAG>, sha1 prefixes as <SHA>, apply sources as <SRC> and the CLI invocation as <CLI>.
 fn normalize(text: &str, tmp: &Path) -> String {
     let t = tmp.to_string_lossy();
     let escaped = serde_json::to_string(&t).unwrap();
@@ -114,11 +114,23 @@ fn run_case(case: &Value) -> (String, String, i32) {
     (normalize(&out, &tmp), normalize(&err, &tmp), code)
 }
 
-/// Runs one case against its expected file and returns a failure report, or None when it matches; cases with "match": "contains" compare the exit code and the listed stdout substrings only.
-fn check_case(root: &Path, path: &Path) -> Option<String> {
+/// Runs one case against its expected file and returns a failure report, or None when it matches; cases with "match": "contains" compare the exit code and the listed stdout substrings only. With `bless`, writes the binary's output as the expected file instead (cases with "manual": true or "match": "contains" keep theirs) and returns None.
+fn check_case(root: &Path, path: &Path, bless: bool) -> Option<String> {
     let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-    let exp_text = std::fs::read_to_string(root.join("expected").join(format!("{name}.json"))).ok()?;
     let case: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let expected = root.join("expected").join(format!("{name}.json"));
+    if bless && !case.get("manual").and_then(Value::as_bool).unwrap_or(false) && case.get("match").is_none() {
+        let (out, err, code) = run_case(&case);
+        let q = |t: &str| serde_json::to_string(t).unwrap();
+        std::fs::write(&expected, format!("{{
+  \"stdout\": {},
+  \"stderr\": {},
+  \"code\": {code}
+}}
+", q(&out), q(&err))).unwrap();
+        return None;
+    }
+    let exp_text = std::fs::read_to_string(&expected).ok()?;
     let exp: Value = serde_json::from_str(&exp_text).unwrap();
     let (out, err, code) = run_case(&case);
     let want_code = exp["code"].as_i64().unwrap() as i32;
@@ -136,21 +148,22 @@ fn check_case(root: &Path, path: &Path) -> Option<String> {
     })
 }
 
-/// Replays every case in tests/golden/cases that has a recorded or hand-written expected file and asserts that the Rust binary matches it; cases with "match": "contains" compare the exit code and the listed stdout substrings only.
+/// Replays every case in tests/golden/cases that has a recorded or hand-written expected file and asserts that the Rust binary matches it; cases with "match": "contains" compare the exit code and the listed stdout substrings only. `GOLDEN=<part>` keeps the cases whose name holds it; `GOLDEN_BLESS=1` records the binary's output as the expected files of those cases, new ones included.
 #[test]
 fn golden_cases_match_v07() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     let mut names: Vec<_> = std::fs::read_dir(root.join("cases")).unwrap().map(|e| e.unwrap().path()).collect();
     names.sort();
     let only = std::env::var("GOLDEN").ok();
+    let bless = std::env::var("GOLDEN_BLESS").is_ok_and(|v| v == "1");
     names.retain(|p| {
         let name = p.file_stem().unwrap().to_string_lossy().into_owned();
-        only.as_deref().is_none_or(|o| name.contains(o)) && root.join("expected").join(format!("{name}.json")).exists()
+        only.as_deref().is_none_or(|o| name.contains(o)) && (bless || root.join("expected").join(format!("{name}.json")).exists())
     });
     let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
     let chunks: Vec<Vec<std::path::PathBuf>> = (0..workers).map(|w| names.iter().skip(w).step_by(workers).cloned().collect()).collect();
     let mut failures: Vec<String> = std::thread::scope(|sc| {
-        let handles: Vec<_> = chunks.iter().map(|chunk| sc.spawn(|| chunk.iter().filter_map(|path| check_case(&root, path)).collect::<Vec<_>>())).collect();
+        let handles: Vec<_> = chunks.iter().map(|chunk| sc.spawn(|| chunk.iter().filter_map(|path| check_case(&root, path, bless)).collect::<Vec<_>>())).collect();
         handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
     failures.sort();

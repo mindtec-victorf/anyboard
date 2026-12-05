@@ -93,13 +93,12 @@ struct App {
     port: u16,
 }
 
-/// Returns the embedded page file name and content type for a static path: `/` and `/index.html` give `index.html`; `/favicon.svg`, `/agent-icons.js` and any file under `/js/`, `/css/`, `/fonts/` or `/backgrounds/` give that file, typed by its extension (text types in UTF-8); anything else is None.
+/// Returns the embedded page file name and content type for a static path: `/` and `/index.html` give `index.html`; `/favicon.svg` and any file under `/pkg/` (the page compiled to WebAssembly), `/css/`, `/fonts/` or `/backgrounds/` give that file, typed by its extension (text types in UTF-8); anything else is None.
 fn static_file(path: &str) -> Option<(String, String)> {
     let name = match path {
         "/" | "/index.html" => "index.html",
         "/favicon.svg" => "favicon.svg",
-        "/agent-icons.js" => "agent-icons.js",
-        p if ["/js/", "/css/", "/fonts/", "/backgrounds/"].iter().any(|d| p.starts_with(d)) && !p.contains("..") => &p[1..],
+        p if ["/pkg/", "/css/", "/fonts/", "/backgrounds/"].iter().any(|d| p.starts_with(d)) && !p.contains("..") => &p[1..],
         _ => return None,
     };
     let mime = mime_guess::from_path(name).first_or_octet_stream();
