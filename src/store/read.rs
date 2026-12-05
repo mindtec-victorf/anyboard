@@ -330,24 +330,27 @@ impl Board {
         Ok(v)
     }
 
-    /// Returns the board timeline: every event with `card` and `seq` (its index in the card's history) added, sorted newest first by (time, card id as text, seq), limited like a Python slice `[:limit]` (0 means all).
+    /// Returns the board timeline: every event with `card` and `seq` (its index in the card's history) added, sorted newest first by (time, card id as text, seq), limited like a Python slice `[:limit]` (0 means all). SQLite sorts and cuts, so only the returned events are parsed.
     pub fn history(&self, conn: &Connection, limit: i64) -> Result<Vec<Map<String, Value>>> {
-        let mut st = conn.prepare_cached("SELECT card, line FROM events WHERE board = ?1 AND card <> '' ORDER BY seq").map_err(sql_err)?;
-        let rows: Vec<(String, String)> =
-            st.query_map([&self.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
-        let mut seqs: HashMap<String, i64> = HashMap::new();
-        let mut evs: Vec<(f64, String, i64, Map<String, Value>)> = Vec::with_capacity(rows.len());
-        for (card, line) in rows {
-            let Some(mut ev) = serde_json::from_str::<Value>(&line).ok().and_then(|v| v.as_object().cloned()) else { continue };
-            let seq = seqs.entry(card.clone()).or_insert(0);
-            let t = ev.get("ts").and_then(Value::as_str).and_then(parse_ts).unwrap_or(0.0);
-            ev.insert("card".into(), json!(card));
-            ev.insert("seq".into(), json!(*seq));
-            evs.push((t, card, *seq, ev));
-            *seq += 1;
-        }
-        evs.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| b.2.cmp(&a.2)));
-        let all: Vec<Map<String, Value>> = evs.into_iter().map(|e| e.3).collect();
+        let mut st = conn
+            .prepare_cached(
+                "SELECT card, line, n FROM (SELECT card, line, ts, seq, ROW_NUMBER() OVER (PARTITION BY card ORDER BY seq) - 1 AS n                  FROM events WHERE board = ?1 AND card <> '') ORDER BY COALESCE(julianday(ts), 0) DESC, card DESC, n DESC LIMIT ?2",
+            )
+            .map_err(sql_err)?;
+        let rows: Vec<(String, String, i64)> = st
+            .query_map(params![self.id, if limit > 0 { limit } else { -1 }], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(sql_err)?
+            .filter_map(|r| r.ok())
+            .collect();
+        let all: Vec<Map<String, Value>> = rows
+            .into_iter()
+            .filter_map(|(card, line, n)| {
+                let mut ev = serde_json::from_str::<Value>(&line).ok()?.as_object()?.clone();
+                ev.insert("card".into(), json!(card));
+                ev.insert("seq".into(), json!(n));
+                Some(ev)
+            })
+            .collect();
         Ok(py_head(all, limit))
     }
 

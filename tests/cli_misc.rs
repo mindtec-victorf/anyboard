@@ -136,3 +136,25 @@ fn spent_is_a_card_field() {
     let (json, _, _) = dev(&home, &repo, &["show", "1", "--json"], &[]);
     assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap()["spent"], "12h37", "{json}");
 }
+
+/// Checks the board timeline order: newest first by time (not by write order), then card id as text, then the event's index in its card; and that `--limit` keeps the newest.
+#[test]
+fn history_orders_by_time_then_card_then_seq() {
+    let t = tempfile::tempdir().unwrap();
+    let (home, repo) = (t.path().join("home"), t.path().join("repo"));
+    std::fs::create_dir_all(&repo).unwrap();
+    let at = |ts: &str, args: &[&str]| assert_eq!(dev(&home, &repo, args, &[("DEVBOARD_NOW", ts)]).2, 0, "{args:?}");
+    at("2026-01-01T00:00:00Z", &["init", "h", "--title", "H", "--repo", repo.to_str().unwrap()]);
+    for c in ["1", "2", "10"] {
+        at("2026-01-01T00:00:00Z", &["add", c, "--title", "Card", "--board", "h"]);
+    }
+    at("2026-01-03T00:00:00Z", &["note", "1", "late", "--board", "h"]);
+    at("2026-01-02T00:00:00Z", &["note", "2", "early", "--board", "h"]);
+    at("2026-01-03T00:00:00Z", &["note", "10", "late too", "--board", "h"]);
+    at("2026-01-03T00:00:00Z", &["note", "10", "late again", "--board", "h"]);
+    let (out, _, code) = dev(&home, &repo, &["history", "--json", "--limit", "4", "--board", "h"], &[]);
+    assert_eq!(code, 0);
+    let evs: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    let got: Vec<(String, i64)> = evs.iter().map(|e| (e["card"].as_str().unwrap().to_string(), e["seq"].as_i64().unwrap())).collect();
+    assert_eq!(got, vec![("10".into(), 2), ("10".into(), 1), ("1".into(), 1), ("2".into(), 1)]);
+}
