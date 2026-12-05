@@ -228,6 +228,7 @@ Every write subcommand prints `line(card)` (format §1.6) unless noted. "warn" =
 `progress` (int|null, derived), `progress_source` (`"checklist"|"manual"`), `checklist` (`[total, done]` or null), `column`, `etag` (12 hex), `messages_open`, `requests_open`, `files_count`, `claimed_by` (null or `{agent, since, until, note}`).
 - Key order: when the file already has `progress`, Python's `dict(card, progress=...)` keeps it in its original position.
 - `detail` adds `md`, `events`, `messages`, `files` (store:415-422).
+- Since 1.5: the canonical order has `parent` after `title`; a card with subtasks adds `children` (`[total, done]`) and `progress_source` `"subtasks"`; a card in a column that is not one of the five adds `state` (the status it stands for, or null); `detail` adds `subtasks` (`[{id, title, column, progress}]`) and `advance` (`{to, when}`) when they apply. A board with its own columns keeps them as `lanes` (`[{key, title?, status?, default?, next?, when?}]`) in its metadata.
 - Message object: `{n, ts, by, text, to: "agent"|"user", open, reply: null|{ts,by,text}}`, plus `prev_assignee` when present (store:255-268).
 - Variants: linked card (§7.3), user-board card (§7.1), rollout card (§7.2), missing-link placeholder (§7.3).
 
