@@ -17,7 +17,7 @@ function typing(e) {
 }
 
 /**
- * Installs the keyboard map. Ctrl K / ⌘K always opens the palette and Esc always closes; the other keys work only outside text fields and dialogs: `/` filter, j/k/↑/↓ cards, h/l/←/→ columns, Enter open, 1–5 move to a column, a assign, m message, g h home, g u For you, ? help.
+ * Installs the keyboard map. Ctrl K / ⌘K always opens the palette and Esc always closes; the other keys work only outside text fields and dialogs: `/` filter, j/k/↑/↓ cards, h/l/←/→ columns, Enter open, 1–9 move to the board's first nine columns, a assign, m message, g h home, g u For you, ? help.
  * @param {{palette: () => void, close: () => void, filter: () => void, nav: (dx: number, dy: number) => void, open: () => void, move: (col: number) => void, assign: () => void, message: () => void, home: () => void, foryou: () => void, help: () => void}} on
  * @returns {void}
  */
@@ -42,7 +42,7 @@ export function installKeys(on) {
       h: () => on.nav(-1, 0), ArrowLeft: () => on.nav(-1, 0), l: () => on.nav(1, 0), ArrowRight: () => on.nav(1, 0),
       Enter: on.open, a: on.assign, m: on.message,
     };
-    if (/^[1-5]$/.test(k)) {
+    if (/^[1-9]$/.test(k)) {
       e.preventDefault();
       return on.move(Number(k) - 1);
     }

@@ -143,7 +143,7 @@ export async function confirmDialog(title, body, yes) {
 }
 
 /**
- * Returns the status pill of a card, the most urgent first: held by an agent → Working; an open request or for the person → Waiting for you; waiting → Waiting; blocked → Blocked; final touches → its %; started → Started; done → Done; else To do.
+ * Returns the status pill of a card, the most urgent first: held by an agent → Working; an open request or for the person → Waiting for you; waiting → Waiting; blocked → Blocked; final touches → its %; started → Started; done → Done; else To do. The state is the status the card's column stands for (`state` when the view has one, else its column).
  * @param {object} c card view
  * @returns {{cls: string, text: string}}
  */
@@ -152,9 +152,10 @@ export function statusOf(c) {
   if (c.requests_open > 0 || c.assignee === "user" || String(c.assignee || "").startsWith("user:")) return { cls: "you", text: t("st.for_you") };
   if (c.waiting) return { cls: "wait", text: t("st.waiting") };
   if (c.blocked) return { cls: "block", text: t("st.blocked") };
-  if (c.column === "final") return { cls: "final", text: `${c.progress ?? 90}%` };
-  if (c.column === "done") return { cls: "done", text: t("st.done") };
-  if (c.started || c.column === "doing") return { cls: "todo", text: t("st.started") };
+  const col = "state" in c ? c.state : c.column;
+  if (col === "final") return { cls: "final", text: `${c.progress ?? 90}%` };
+  if (col === "done") return { cls: "done", text: t("st.done") };
+  if (c.started || col === "doing") return { cls: "todo", text: t("st.started") };
   return { cls: "todo", text: t("st.todo") };
 }
 

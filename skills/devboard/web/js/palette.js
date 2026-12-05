@@ -1,4 +1,5 @@
 import { search } from "./api.js";
+import { colName } from "./board.js";
 import { t } from "./i18n.js";
 import { h, modal } from "./ui.js";
 
@@ -46,7 +47,7 @@ export async function openPalette(o) {
       let err = null;
       if (q) {
         try {
-          cards = (await search(q)).slice(0, 12).map((r) => ({ label: `#${r.card.id} ${r.card.title}`, hint: `${o.boards.find((b) => b.id === r.board)?.title || r.board} · ${t(`col.${r.card.column}`)}`, run: wrap(() => o.openCard(r.board, r.card.id)) }));
+          cards = (await search(q)).slice(0, 12).map((r) => ({ label: `#${r.card.id} ${r.card.title}`, hint: `${o.boards.find((b) => b.id === r.board)?.title || r.board} · ${colName(r.card.column)}`, run: wrap(() => o.openCard(r.board, r.card.id)) }));
         } catch (e) {
           err = e.body?.error || String(e.status);
         }

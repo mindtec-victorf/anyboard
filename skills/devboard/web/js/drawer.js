@@ -1,6 +1,6 @@
 import { moveCard } from "./actions.js";
 import { get, ops, sendToAgent, upload } from "./api.js";
-import { COLUMNS } from "./board.js";
+import { colName, currentLanes } from "./board.js";
 import { avatar } from "./card.js";
 import { t } from "./i18n.js";
 import { ago, confirmDialog, forLabel, h, icon, prioLabel, toast } from "./ui.js";
@@ -148,9 +148,10 @@ function chips() {
   if (d.source_board && state.board !== d.source_board) {
     out.append(h("a.chip.src", { href: `#/b/${encodeURIComponent(d.source_board)}/c/${encodeURIComponent(d.source_id)}`, title: t("drawer.open_board") }, icon("board"), d.source_title || d.source_board));
   }
-  out.append(h("label.chip.colm", {}, h("span.dot", { class: d.column }),
+  out.append(h("label.chip.colm", {}, h("span.dot", { class: "state" in d ? d.state || "" : d.column }),
     h("select", { "aria-label": t("drawer.column"), disabled: ro || null, onchange: (e) => moveTo(e.target.value) },
-      COLUMNS.map((c) => h("option", { value: c, selected: c === d.column || null }, t(`col.${c}`))))));
+      currentLanes().map((c) => h("option", { value: c.key, selected: c.key === d.column || null }, colName(c.key))))));
+  if (d.parent) out.append(h("a.chip.par", { href: `#/b/${encodeURIComponent(target(state.board, d).board)}/c/${encodeURIComponent(d.parent)}` }, "↳ ", t("drawer.subtask_of", { id: d.parent })));
   const to = d.assignee || "";
   out.append(h("label.chip.for", { class: to === "user" || to.startsWith("user:") ? "you" : "" }, icon("user"),
     h("select", { "aria-label": t("f.for"), disabled: ro || null, onchange: (e) => save("assignee", e.target.value || null) },
@@ -304,12 +305,17 @@ function opening() {
   const more = h("button.see", { onclick: () => { state.full = !state.full; render(); } }, state.full ? t("drawer.see_less") : t("drawer.see_all"));
   if (!state.full) requestAnimationFrame(() => { if (body.scrollHeight <= body.clientHeight + 2) more.remove(); });
   const done = items.filter((x) => x.done).length;
+  const subs = d.subtasks || [];
+  const base = `#/b/${encodeURIComponent(target(state.board, d).board)}/c/`;
   return h("div.op", {},
     h("div.m", {}, created ? face(created.by) : null, created ? h("b", {}, who(created.by)) : null, created ? t("drawer.created", { when: ago(created.ts) }) : null, h("span.pin", {}, t("drawer.description"))),
     text.childElementCount ? [body, more] : items.length ? null : h("p.muted", {}, t("drawer.no_description")),
     items.length ? h("div.opcl", {}, h("div.sh", {}, t("f.checklist"), h("span", {}, t("drawer.of", { done, total: items.length }))),
       h("ul.cl", {}, items.map((x, i) => h("li", { class: x.done ? "d" : "" },
-        h("button", { role: "checkbox", "aria-checked": String(x.done), disabled: state.ro || null, onclick: () => write([{ op: "check", item: i + 1, done: !x.done, etag: d.etag }]) }, h("span.bx", { class: x.done ? "on" : "" }), h("span", {}, x.text)))))) : null);
+        h("button", { role: "checkbox", "aria-checked": String(x.done), disabled: state.ro || null, onclick: () => write([{ op: "check", item: i + 1, done: !x.done, etag: d.etag }]) }, h("span.bx", { class: x.done ? "on" : "" }), h("span", {}, x.text)))))) : null,
+    subs.length ? h("div.opcl.subs", {}, h("div.sh", {}, t("f.subtasks"), h("span", {}, t("drawer.of", { done: d.children?.[1] || 0, total: subs.length }))),
+      h("ul.cl", {}, subs.map((s) => h("li", { class: s.column === "done" ? "d" : "" },
+        h("a", { href: base + encodeURIComponent(s.id) }, h("span.num", {}, `#${s.id}`), " ", s.title, h("span.muted", {}, ` · ${colName(s.column)}${s.progress != null ? ` · ${s.progress}%` : ""}`)))))) : null);
 }
 
 /**
@@ -507,7 +513,7 @@ function describe(e) {
     case "detach": return t("ev.detach", { name: e.name });
     case "note": return e.note || "";
     default: {
-      if ("status" in ch) return t("ev.moved", { col: t(`col.${ch.status[1]}`) });
+      if ("status" in ch) return t("ev.moved", { col: colName(ch.status[1]) });
       const keys = Object.keys(ch);
       return [keys.length ? t("ev.updated", { fields: keys.map((k) => t(`f.${k}`)).join(", ") }) : "", e.note || ""].filter(Boolean).join(" · ");
     }
