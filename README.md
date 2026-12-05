@@ -345,7 +345,13 @@ cargo test                                # unit, golden (output identical to 0.
 bash tests/launcher.sh                    # the plugin launcher and the Python entry point
 python3 tests/golden/record.py <case>     # record a golden case against devboard 0.7.0 (git tag v0.7.0)
 cargo run --manifest-path app/Cargo.toml  # the desktop app (Tauri 2; on Linux it needs libwebkit2gtk-4.1-dev)
+cargo test --manifest-path page/Cargo.toml  # unit tests of the page
+bash scripts/build-page.sh                # rebuild the page after changing page/src (needs the wasm32-unknown-unknown target and wasm-bindgen-cli 0.2.130)
+python3 -m pytest tests/web               # the page in Chromium (Playwright)
 ```
+
+The page is Rust too: `page/` compiles to WebAssembly in `skills/devboard/web/pkg/`, which is committed, so
+`cargo build` needs no WebAssembly tools. CI checks that `pkg/source.sha` matches `page/`.
 
 Tests run on Linux and Windows on every push.
 
