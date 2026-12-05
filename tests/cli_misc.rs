@@ -74,7 +74,7 @@ fn audit_detects_drift() {
     conn.execute("UPDATE cards SET json = ?1 WHERE id = '1'", [json.replace("\"x\"", "\"edited\"")]).unwrap();
     drop(conn);
     let (out, _, code) = dev(&home, &repo, &["audit"], &[]);
-    assert_eq!((out.as_str(), code), ("1: next\n1 card(s) edited outside devboard.py\n", 1));
+    assert_eq!((out.as_str(), code), ("1: next\n1 card(s) edited outside devboard\n", 1));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 {
-  "stdout": "board p archived (devboard.py unarchive p brings it back)\n",
+  "stdout": "board p archived (devboard unarchive p brings it back)\n",
   "stderr": "",
   "code": 0
 }

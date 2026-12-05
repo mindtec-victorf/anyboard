@@ -9,7 +9,7 @@ CRATE=$(grep -m1 '^version = ' "$ROOT/Cargo.toml" | cut -d'"' -f2)
 PINNED=$(grep -m1 "^VERSION=" "$ROOT/scripts/devboard" | cut -d= -f2)
 
 out=$(DEVBOARD_BINARY="$BIN" bash "$ROOT/scripts/devboard" --help) || fail "launcher --help exit code"
-echo "$out" | grep -q "devboard.py" || fail "launcher --help text"
+echo "$out" | grep -q "devboard — local project board" || fail "launcher --help text"
 
 DEVBOARD_HOME="$WORK/h1" DEVBOARD_BINARY="$BIN" python3 "$ROOT/skills/devboard/scripts/devboard.py" summary --board x 2>"$WORK/err" && fail "shim should fail on a missing board"
 grep -q "board 'x' not found" "$WORK/err" || fail "shim error text: $(cat "$WORK/err")"

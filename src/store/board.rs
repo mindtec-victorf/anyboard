@@ -38,7 +38,7 @@ fn is_nothing(v: Option<&Value>) -> bool {
 }
 
 impl Board {
-    /// Opens a regular board stored in the database; fails with `invalid board id ...` for a bad id and `board <repr> not found (devboard.py boards lists them)` when it does not exist.
+    /// Opens a regular board stored in the database; fails with `invalid board id ...` for a bad id and `board <repr> not found (devboard boards lists them)` when it does not exist.
     pub fn open(conn: &Connection, home: &Path, id: &str) -> Result<Board> {
         check_id("board", id)?;
         let meta: Option<String> = conn
@@ -46,7 +46,7 @@ impl Board {
             .optional()
             .map_err(sql_err)?;
         let Some(meta) = meta else {
-            return Err(BoardError::NotFound(format!("board {} not found (devboard.py boards lists them)", py_repr(id))));
+            return Err(BoardError::NotFound(format!("board {} not found (devboard boards lists them)", py_repr(id))));
         };
         let meta: Value = serde_json::from_str(&meta).map_err(|e| BoardError::Io(format!("ValueError: {e}")))?;
         Ok(Board { id: id.to_string(), meta: meta.as_object().cloned().unwrap_or_default(), dir: home.join(id) })

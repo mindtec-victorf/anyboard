@@ -242,7 +242,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 .unwrap_or_default();
             let ch = changes_from(title.as_deref(), &f, &tags);
             if ch.is_empty() && note.as_deref().unwrap_or("").is_empty() {
-                return Err(BoardError::Usage("nothing to change (see devboard.py set --help)".into()));
+                return Err(BoardError::Usage("nothing to change (see devboard set --help)".into()));
             }
             let (tb, tc, linked) = b.target(&db, &card)?;
             let (view, _) = tb.set(&mut db, &tc, ch, note.as_deref(), &by_of(&c), None, None)?;
@@ -412,7 +412,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 if msgs.is_empty() {
                     s.push_str("nothing waiting for the agent\n");
                 } else {
-                    s.push_str(&format!("{} message(s) waiting; answer with devboard.py reply <card> <n> \"...\"\n", msgs.len()));
+                    s.push_str(&format!("{} message(s) waiting; answer with devboard reply <card> <n> \"...\"\n", msgs.len()));
                 }
                 Ok(s)
             };
@@ -423,7 +423,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
             let m = tb.ask(&mut db, &tc, &text, &by_of(&c), None)?;
-            out(&format!("{card}#{} asked the user; the card is assigned to user until they answer (devboard.py requests shows what is open)\n", py_str(&m["n"])));
+            out(&format!("{card}#{} asked the user; the card is assigned to user until they answer (devboard requests shows what is open)\n", py_str(&m["n"])));
         }
         Cmd::Requests { c, all } => {
             let db = ctx.ro()?;
@@ -506,14 +506,14 @@ pub fn run(cli: Cli) -> Result<()> {
                 }
             }
             if rows.is_empty() {
-                s.push_str("no boards yet (devboard.py init <id> --title ... --repo <folder>)\n");
+                s.push_str("no boards yet (devboard init <id> --title ... --repo <folder>)\n");
             }
             out(&s);
         }
         Cmd::Archive { c, id } => {
             let mut db = ctx.rw()?;
             crate::store::admin::set_archived(&mut db, &id, true, &by_of(&c))?;
-            out(&format!("board {id} archived (devboard.py unarchive {id} brings it back)\n"));
+            out(&format!("board {id} archived (devboard unarchive {id} brings it back)\n"));
         }
         Cmd::Unarchive { c, id } => {
             let mut db = ctx.rw()?;
@@ -536,7 +536,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let b = board_of(&ctx, db.as_ref(), &c)?;
             let drift = b.audit(db.as_ref().expect("db"))?;
             let mut s: String = drift.iter().map(|(k, v)| format!("{k}: {}\n", v.join(", "))).collect();
-            s.push_str(&if drift.is_empty() { "ok: every card matches its history\n".to_string() } else { format!("{} card(s) edited outside devboard.py\n", drift.len()) });
+            s.push_str(&if drift.is_empty() { "ok: every card matches its history\n".to_string() } else { format!("{} card(s) edited outside devboard\n", drift.len()) });
             out(&s);
             if !drift.is_empty() {
                 return Err(BoardError::Findings);
@@ -676,7 +676,7 @@ pub fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-/// Returns the summary text: the header `<id> — <title> · <N> cards · avg <A> · <column> <n> ...` (plus ` · inbox <M> (devboard.py inbox)` when messages wait) and one line per card.
+/// Returns the summary text: the header `<id> — <title> · <N> cards · avg <A> · <column> <n> ...` (plus ` · inbox <M> (devboard inbox)` when messages wait) and one line per card.
 pub fn summary_text(b: &AnyBoard, cs: &[Map<String, Value>]) -> String {
     let meta = b.meta();
     let known: Vec<i64> = cs.iter().filter_map(|c| c.get("progress").and_then(Value::as_i64)).collect();
@@ -693,7 +693,7 @@ pub fn summary_text(b: &AnyBoard, cs: &[Map<String, Value>]) -> String {
     let title = meta.get("title").map(py_str).unwrap_or_default();
     let mut s = format!("{} — {title} · {} cards · avg {avg} · {}", b.id(), cs.len(), counts.join(" · "));
     if waiting > 0 {
-        s.push_str(&format!(" · inbox {waiting} (devboard.py inbox)"));
+        s.push_str(&format!(" · inbox {waiting} (devboard inbox)"));
     }
     s.push('\n');
     for c in cs {
