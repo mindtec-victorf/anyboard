@@ -49,13 +49,13 @@ pub fn hint_line(bid: &str, cs: &[Map<String, Value>], cwd: &Path) -> String {
     let for_user = cs.iter().filter(|c| col(c) != "done" && c.get("assignee").and_then(Value::as_str) == Some("user")).count();
     let mut s = format!("Board {bid}: {} cards ({doing} in progress, {blocked} blocked)", cs.len());
     if waiting > 0 {
-        s.push_str(&format!(" · {waiting} messages for the agent (devboard.py inbox; answer them before moving on)"));
+        s.push_str(&format!(" · {waiting} messages for the agent (devboard inbox; answer them before moving on)"));
     }
     if mine > 0 {
         s.push_str(&format!(" · {mine} assigned to agents here"));
     }
     if for_user > 0 {
-        s.push_str(&format!(" · {for_user} waiting for the user (devboard.py requests)"));
+        s.push_str(&format!(" · {for_user} waiting for the user (devboard requests)"));
     }
     if claimed > 0 {
         s.push_str(&format!(" · {claimed} claimed by agents (devboard who)"));

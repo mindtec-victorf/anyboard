@@ -66,7 +66,7 @@ pub fn resolve(db: Option<&Db>, cwd: &Path) -> Result<Option<String>> {
     Ok(best)
 }
 
-/// Opens the board named by `board`, else the board resolved from `cwd`; fails with `no board for <cwd>; pass --board (boards: <ids>)` (or `none yet (devboard.py init)`) when nothing resolves, and like `special::open` for unknown ids.
+/// Opens the board named by `board`, else the board resolved from `cwd`; fails with `no board for <cwd>; pass --board (boards: <ids>)` (or `none yet (devboard init)`) when nothing resolves, and like `special::open` for unknown ids.
 pub fn pick(db: Option<&Db>, board: Option<&str>, cwd: &Path) -> Result<AnyBoard> {
     let bid = match board.filter(|b| !b.is_empty()) {
         Some(b) => b.to_string(),
@@ -74,7 +74,7 @@ pub fn pick(db: Option<&Db>, board: Option<&str>, cwd: &Path) -> Result<AnyBoard
             Some(b) => b,
             None => {
                 let ids: Vec<String> = list_boards(db)?.into_iter().map(|(b, _)| b).collect();
-                let names = if ids.is_empty() { "none yet (devboard.py init)".to_string() } else { ids.join(", ") };
+                let names = if ids.is_empty() { "none yet (devboard init)".to_string() } else { ids.join(", ") };
                 return Err(BoardError::Usage(format!("no board for {}; pass --board (boards: {names})", cwd.display())));
             }
         },
@@ -86,7 +86,7 @@ pub fn pick(db: Option<&Db>, board: Option<&str>, cwd: &Path) -> Result<AnyBoard
                 return Err(BoardError::NotFound("no boards yet".into()));
             }
             crate::model::ids::check_id("board", &bid)?;
-            Err(BoardError::NotFound(format!("board {} not found (devboard.py boards lists them)", py_repr(&bid))))
+            Err(BoardError::NotFound(format!("board {} not found (devboard boards lists them)", py_repr(&bid))))
         }
     }
 }

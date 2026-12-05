@@ -1,1 +1,1 @@
-{"run": ["--help"], "match": "contains", "contains": ["devboard.py"]}
+{"run": ["--help"], "match": "contains", "contains": ["devboard"]}

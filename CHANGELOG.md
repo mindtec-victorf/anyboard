@@ -4,6 +4,9 @@
 - **The page is written in Rust.** The board page now runs as WebAssembly built from `page/`, with the same
   screens, keys and behaviour as before; the JavaScript files are gone. The whole of AnyBoard (CLI, server, MCP,
   desktop app and page) is now one language.
+- **The command is `devboard`.** Help, hints, errors and the page now name it `devboard` instead of `devboard.py`;
+  `python3 .../devboard.py` keeps working for older instructions.
+- **The timeline is cut in SQLite.** `history` and the page's history read only the events they show.
 
 ## 1.5.0
 - **Subtasks.** `add`/`set --parent <card>` makes a card a subtask of another (one level). The parent shows its
