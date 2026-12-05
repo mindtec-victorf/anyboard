@@ -104,3 +104,31 @@ fn an_agent_sets_up_columns_and_advances_a_card() {
     assert_eq!(a[5]["result"]["isError"], false);
     assert!(!text(&a[5]).contains("later"));
 }
+
+/// Checks that every op the `update` tool describes, each in its documented shape, applies through `update` without an error.
+#[test]
+fn every_op_the_update_tool_describes_applies() {
+    let list = session(&[], &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
+    let tools = list[0]["result"]["tools"].as_array().unwrap();
+    let desc = tools.iter().find(|t| t["name"] == "update").unwrap()["description"].as_str().unwrap().to_string();
+    let shapes = [
+        ("add", json!({"op": "add", "card": "2", "title": "Two", "fields": {"priority": 2}})),
+        ("set", json!({"op": "set", "card": "1", "changes": {"status": "doing"}, "note": "moved"})),
+        ("note", json!({"op": "note", "card": "1", "text": "hello"})),
+        ("check", json!({"op": "check", "card": "1", "item": 1})),
+        ("ask", json!({"op": "ask", "card": "1", "text": "Ship it?"})),
+    ];
+    let named: Vec<&str> = desc.match_indices("{op:").map(|(i, _)| desc[i + 4..].split(',').next().unwrap()).collect();
+    assert_eq!(named, shapes.iter().map(|(k, _)| *k).collect::<Vec<_>>(), "{desc}");
+    let t = tempfile::tempdir().unwrap();
+    let md = t.path().join("one.md");
+    std::fs::write(&md, "# One
+
+- [ ] first step
+").unwrap();
+    let a = session(
+        &[&["init", "u", "--title", "U"], &["add", "1", "--title", "One", "--md-file", md.to_str().unwrap(), "--board", "u"]],
+        &shapes.iter().enumerate().map(|(i, (_, op))| call(i as i64 + 1, "update", json!({"board": "u", "ops": [op]}))).collect::<Vec<_>>(),
+    );
+    assert!(a[..shapes.len()].iter().all(|r| r["result"]["isError"] == false), "{a:?}");
+}
