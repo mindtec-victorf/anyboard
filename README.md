@@ -346,7 +346,9 @@ GOLDEN=<case> GOLDEN_BLESS=1 cargo test --test golden  # record a golden case fr
 cargo run --manifest-path app/Cargo.toml  # the desktop app (Tauri 2; on Linux it needs libwebkit2gtk-4.1-dev)
 cargo test --manifest-path page/Cargo.toml  # unit tests of the page
 bash scripts/build-page.sh                # rebuild the page after changing page/src (needs the wasm32-unknown-unknown target and wasm-bindgen-cli 0.2.130)
-python3 -m pytest tests/web               # the page in Chromium (Playwright)
+npm ci && npx playwright install chromium  # once, for the browser tests
+npx anye2e run --all                      # the page in Chromium (AnyE2E specs in e2e/specs)
+node docs/make-screenshots.mjs            # rebuild docs/screenshots from the demo boards
 ```
 
 The page is Rust too: `page/` compiles to WebAssembly in `skills/devboard/web/pkg/`, which is committed, so
