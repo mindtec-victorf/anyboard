@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0
 - **Subtasks.** `add`/`set --parent <card>` makes a card a subtask of another (one level). The parent shows its
   subtasks and counts them, its progress is the mean of its checklist items and subtasks, and it counts as
   started once a subtask moves. `search parent:<card>` lists them. On the page, a subtask links to its parent and
