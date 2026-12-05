@@ -42,8 +42,9 @@ test('a screenshot pasted into the answer becomes an attachment, and the answer 
   await page.waitForFunction("() => document.querySelector('.files-in').textContent.includes('shot.png')");
   await page.click('#send-answer');
   await page.waitForFunction("() => !document.getElementById('answer')");
-  await expect.poll(async () => (await card(base, '4')).files.map((f) => f.name)).toEqual(['shot.png']);
+  await expect.poll(async () => (await card(base, '4')).messages[0].reply?.text ?? '').toContain('shot.png');
   const c = await card(base, '4');
+  expect(c.files.map((f) => f.name)).toEqual(['shot.png']);
   const reply = c.messages[0].reply.text;
   expect(reply).toContain('Use login.acme.dev');
   expect(reply).toContain('shot.png');
