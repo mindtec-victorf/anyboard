@@ -12,7 +12,7 @@ function columns(withBoard) {
   const cols = [
     { key: "id", label: "#", value: (c) => [Number.parseInt(c.source_id || c.id, 10) || 1e9, c.source_id || c.id], show: (c) => c.source_id || c.id },
     { key: "title", label: t("f.title"), value: (c) => c.title.toLowerCase(), show: (c) => c.title },
-    { key: "status", label: t("f.status"), value: (c) => ORDER[c.column] ?? 9, show: (c) => { const s = statusOf(c); return h("span.st", { class: s.cls }, s.text); } },
+    { key: "status", label: t("f.status"), value: (c) => ORDER["state" in c ? c.state : c.column] ?? 9, show: (c) => { const s = statusOf(c); return h("span.st", { class: s.cls }, s.text); } },
     { key: "for", label: t("f.for"), value: (c) => forLabel(c.assignee), show: (c) => (String(c.assignee || "").startsWith("agent:") ? h("span.agent", {}, agentIcon(c.assignee.slice(6)), forLabel(c.assignee)) : forLabel(c.assignee) || "—") },
     { key: "priority", label: t("f.priority"), value: (c) => c.priority || 99, show: (c) => (c.priority ? prioLabel(c.priority) : "—") },
     { key: "due", label: t("f.due"), value: (c) => c.due || "9999", show: (c) => c.due || "—" },

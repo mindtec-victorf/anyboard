@@ -153,6 +153,8 @@ button.chip:hover,label.chip:hover,a.chip:hover{background:var(--hover)}
 [data-theme=dark] .chip.you,[data-theme=dark] .chip.ask{background:#3a2f12;border-color:#7a6224;color:#f5d98a}
 .chip.ghost{background:none;border-style:dashed;color:var(--muted)}
 .chip.src{color:var(--focus);font-weight:550}
+.chip.par{color:var(--focus);text-decoration:none}
+.subs .cl a{color:inherit;text-decoration:none}.subs .cl a:hover{text-decoration:underline}.subs .num{color:var(--muted)}
 .chip.edit{padding-right:4px;border-color:var(--focus);color:var(--muted)}
 .chip.edit input{border:0;background:var(--card);color:var(--text);border-radius:9px;height:22px;padding:0 8px;font:inherit;width:150px}
 .next{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:10px;background:var(--chip);font-size:13px;margin-bottom:12px;overflow-wrap:anywhere}

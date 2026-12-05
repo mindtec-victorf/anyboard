@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::model::derive;
 use crate::model::ids::is_agent_name;
+use crate::model::lanes::{self, Lane};
 use crate::model::time::{now_ts, parse_ts};
 use crate::store::board::{etag_of, Board};
 use crate::store::db::sql_err;
@@ -135,6 +136,16 @@ pub struct Projections {
     pub requests_open: HashMap<String, i64>,
     pub files_count: HashMap<String, i64>,
     pub claims: HashMap<String, Map<String, Value>>,
+    pub lanes: Vec<Lane>,
+    pub children: HashMap<String, Vec<(Map<String, Value>, Option<String>)>>,
+}
+
+/// Returns the base status of a card view: its `state` when the view has one (null for a column that stands for no status), else its column.
+pub fn state_of(c: &Map<String, Value>) -> Option<&str> {
+    match c.get("state") {
+        Some(v) => v.as_str(),
+        None => c.get("column").and_then(Value::as_str),
+    }
 }
 
 impl Board {
@@ -153,14 +164,32 @@ impl Board {
         Ok(lines.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v.as_object().cloned()).collect())
     }
 
-    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, and active (unexpired) claims.
+    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims, the board's columns, and per parent card its subtasks in display order as ({id, title, column, progress}, the status their column stands for).
     pub fn projections(&self, conn: &Connection) -> Result<Projections> {
         let mut p = Projections {
             messages_open: HashMap::new(),
             requests_open: HashMap::new(),
             files_count: HashMap::new(),
             claims: HashMap::new(),
+            lanes: self.lanes(),
+            children: HashMap::new(),
         };
+        let mut st = conn
+            .prepare_cached("SELECT id, json FROM cards WHERE board = ?1 AND json_extract(json, '$.parent') IS NOT NULL")
+            .map_err(sql_err)?;
+        let mut kids: HashMap<String, String> = st.query_map([&self.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
+        let mut ids: Vec<String> = kids.keys().cloned().collect();
+        sort_ids(&mut ids);
+        for id in ids {
+            let json = kids.remove(&id).unwrap_or_default();
+            let Ok(Value::Object(card)) = serde_json::from_str::<Value>(&json) else { continue };
+            let Some(parent) = card.get("parent").and_then(Value::as_str).map(str::to_string) else { continue };
+            let md = String::from_utf8_lossy(&self.read_md(conn, &id)).into_owned();
+            let prog = derive::progress(&card, &md);
+            let (col, state) = lanes::place(&p.lanes, &card, prog);
+            let row = json!({"id": id, "title": card.get("title"), "column": col, "progress": prog});
+            p.children.entry(parent).or_default().push((row.as_object().cloned().unwrap_or_default(), state));
+        }
         let mut st = conn
             .prepare_cached("SELECT card, to_, count(*) FROM messages WHERE board = ?1 AND open = 1 GROUP BY card, to_")
             .map_err(sql_err)?;
@@ -190,21 +219,40 @@ impl Board {
         Ok(p)
     }
 
-    /// Builds a card view: the stored fields followed by progress (derived), progress_source, checklist ([total, done] or null), column, etag, messages_open, requests_open, files_count and claimed_by.
+    /// Builds a card view: the stored fields followed by progress, progress_source, checklist ([total, done] or null), children ([total, done], only for a card with subtasks), column, state (only when the column is not a base one: the status it stands for, or null), etag, messages_open, requests_open, files_count and claimed_by. Progress is the card's own when it has no checklist and no subtasks; otherwise the mean over its checklist items (0 or 100 each) and its subtasks (100 when done, else their progress or 0), rounded half to even; a card with a subtask in a column standing for doing, final or done counts as started; progress_source is `subtasks`, `checklist` or `manual`.
     pub fn build_view(&self, card: Map<String, Value>, md: &str, etag: String, p: &Projections) -> Map<String, Value> {
         let cid = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         let items = derive::checklist(md);
         let done = items.iter().filter(|i| i.1).count();
-        let prog = if items.is_empty() {
-            card.get("progress").and_then(Value::as_i64)
-        } else {
-            Some(derive::round_half_even(done as f64 * 100.0 / items.len() as f64))
+        let kids = p.children.get(&cid).filter(|k| !k.is_empty());
+        let prog = match kids {
+            None if items.is_empty() => card.get("progress").and_then(Value::as_i64),
+            _ => {
+                let ks = kids.map(Vec::as_slice).unwrap_or_default();
+                let sum: i64 = done as i64 * 100
+                    + ks.iter().map(|(k, st)| if st.as_deref() == Some("done") { 100 } else { k.get("progress").and_then(Value::as_i64).unwrap_or(0) }).sum::<i64>();
+                Some(derive::round_half_even(sum as f64 / (items.len() + ks.len()) as f64))
+            }
         };
-        let column = derive::column(&card, prog);
+        let moving = kids.is_some_and(|ks| ks.iter().any(|(_, st)| matches!(st.as_deref(), Some("doing" | "final" | "done"))));
+        let (column, state) = if moving && !card.contains_key("started") {
+            let mut c = card.clone();
+            c.insert("started".into(), json!(true));
+            lanes::place(&p.lanes, &c, prog)
+        } else {
+            lanes::place(&p.lanes, &card, prog)
+        };
         let mut v = card;
         v.insert("progress".into(), json!(prog));
-        v.insert("progress_source".into(), json!(if items.is_empty() { "manual" } else { "checklist" }));
+        let source = if kids.is_some() { "subtasks" } else if items.is_empty() { "manual" } else { "checklist" };
+        v.insert("progress_source".into(), json!(source));
         v.insert("checklist".into(), if items.is_empty() { Value::Null } else { json!([items.len(), done]) });
+        if let Some(ks) = kids {
+            v.insert("children".into(), json!([ks.len(), ks.iter().filter(|k| k.1.as_deref() == Some("done")).count()]));
+        }
+        if !derive::COLUMNS.contains(&column.as_str()) {
+            v.insert("state".into(), json!(state));
+        }
         v.insert("column".into(), json!(column));
         v.insert("etag".into(), json!(etag));
         v.insert("messages_open".into(), json!(p.messages_open.get(&cid).copied().unwrap_or(0)));
@@ -260,11 +308,19 @@ impl Board {
         Ok(out)
     }
 
-    /// Returns a card view plus `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n| like a Python slice), `messages` and `files`.
+    /// Returns a card view plus `subtasks` (only when it has some, as {id, title, column, progress}), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n| like a Python slice), `messages` and `files`.
     pub fn detail(&self, conn: &Connection, cid: &str, events: i64) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
         let p = self.projections(conn)?;
+        let subtasks: Vec<Value> = p.children.get(cid).into_iter().flatten().map(|(k, _)| Value::Object(k.clone())).collect();
         let mut v = self.build_view(card, &md, etag, &p);
+        if !subtasks.is_empty() {
+            v.insert("subtasks".into(), Value::Array(subtasks));
+        }
+        let col = v.get("column").and_then(Value::as_str).unwrap_or("");
+        if let Some(l) = p.lanes.iter().find(|l| l.key == col && l.next.is_some()) {
+            v.insert("advance".into(), json!({"to": l.next, "when": l.when}));
+        }
         let evs = self.events(conn, cid)?;
         let shown: Vec<Value> = py_tail(&evs, events).iter().cloned().map(Value::Object).collect();
         v.insert("md".into(), json!(md));
@@ -295,7 +351,7 @@ impl Board {
         Ok(py_head(all, limit))
     }
 
-    /// Returns the cards that are blocked or waiting, or sit in the blocked column.
+    /// Returns the cards that are blocked or waiting, or sit in a column that stands for blocked.
     pub fn pending(&self, conn: &Connection) -> Result<Vec<Map<String, Value>>> {
         Ok(self
             .cards(conn)?
@@ -303,7 +359,7 @@ impl Board {
             .filter(|c| {
                 crate::model::py::truthy(c.get("blocked"))
                     || crate::model::py::truthy(c.get("waiting"))
-                    || c.get("column").and_then(Value::as_str) == Some("blocked")
+                    || state_of(c) == Some("blocked")
             })
             .collect())
     }

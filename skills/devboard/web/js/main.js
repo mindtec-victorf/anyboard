@@ -1,6 +1,6 @@
 import { moveCard } from "./actions.js";
 import { get, ops, search } from "./api.js";
-import { COLUMNS, columnCards, renderBoard } from "./board.js";
+import { colName, columnCards, currentLanes, renderBoard } from "./board.js";
 import { closeDrawer, drawerOpen, openDrawer } from "./drawer.js";
 import { loadHome, renderHome } from "./home.js";
 import { load, t } from "./i18n.js";
@@ -193,7 +193,7 @@ function boardActions() {
     filter: onFilter,
     move: async (id, col, rank) => {
       try {
-        if (await moveCard(board(), id, col, rank)) toast(t("toast.moved", { col: t(`col.${col}`) }));
+        if (await moveCard(board(), id, col, rank)) toast(t("toast.moved", { col: colName(col) }));
       } catch (e) {
         toast(e.status === 409 ? t("toast.move_conflict") : t("toast.move_fail", { err: e.body?.error || e.status }));
       }
@@ -206,7 +206,7 @@ function boardActions() {
     },
     moveAll: (from, to) => {
       const list = columnCards(S.data, from, null).filter((c) => !c.source_board).map((c) => ({ op: "move", card: c.id, status: to }));
-      if (list.length) write(board(), list, t("toast.moved_all", { n: list.length, col: t(`col.${to}`) }));
+      if (list.length) write(board(), list, t("toast.moved_all", { n: list.length, col: colName(to) }));
     },
   };
 }
@@ -379,7 +379,7 @@ function palette() {
   const c = S.data?.cards.find((x) => x.id === S.sel);
   const actions = [];
   if (c && !S.data.readonly) {
-    COLUMNS.forEach((col, i) => col !== c.column && actions.push({ label: t("pal.move_to", { id: c.source_id || c.id, col: t(`col.${col}`) }), hint: String(i + 1), run: () => boardActions().move(c.id, col) }));
+    currentLanes().forEach(({ key: col }, i) => col !== c.column && actions.push({ label: t("pal.move_to", { id: c.source_id || c.id, col: colName(col) }), hint: i < 9 ? String(i + 1) : "", run: () => boardActions().move(c.id, col) }));
     actions.push({ label: t("pal.assign_me", { id: c.source_id || c.id }), hint: "A", run: () => assignTo("user") });
     actions.push({ label: t("pal.message", { id: c.source_id || c.id }), hint: "M", run: message });
   }
@@ -453,7 +453,7 @@ async function start() {
     filter: () => document.getElementById("filter")?.focus(),
     nav,
     open: () => S.sel && S.route.name !== "home" && openCard(S.sel),
-    move: (i) => S.sel && S.route.name !== "home" && boardActions().move(S.sel, COLUMNS[i]),
+    move: (i) => S.sel && S.route.name !== "home" && currentLanes()[i] && boardActions().move(S.sel, currentLanes()[i].key),
     assign,
     message,
     home: () => go("#/"),

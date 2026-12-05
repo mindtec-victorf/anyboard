@@ -114,7 +114,7 @@ pub fn overview(db: Option<&Db>) -> Result<Vec<Map<String, Value>>> {
         };
         let meta = b.meta();
         let meta = &meta;
-        let cols: Vec<String> = meta.get("columns").and_then(Value::as_object).map(|c| c.keys().cloned().collect()).unwrap_or_default();
+        let cols: Vec<String> = crate::model::lanes::keys(meta);
         let repos: Vec<String> = meta.get("repos").and_then(Value::as_array).map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default();
         let col_of = |c: &Map<String, Value>| c.get("column").and_then(Value::as_str).unwrap_or("").to_string();
         let known: Vec<i64> = cs.iter().filter_map(|c| c.get("progress").and_then(Value::as_i64)).collect();
@@ -131,7 +131,7 @@ pub fn overview(db: Option<&Db>) -> Result<Vec<Map<String, Value>>> {
         let sum = |k: &str| -> i64 { cs.iter().filter_map(|c| c.get(k).and_then(Value::as_i64)).sum() };
         row.insert("title".into(), meta.get("title").cloned().unwrap_or(json!(bid)));
         row.insert("cards".into(), json!(cs.len()));
-        row.insert("done".into(), json!(cols.last().map(|l| cs.iter().filter(|c| col_of(c) == *l).count()).unwrap_or(0)));
+        row.insert("done".into(), json!(if meta.contains_key("lanes") { cs.iter().filter(|c| crate::store::read::state_of(c) == Some("done")).count() } else { cols.last().map(|l| cs.iter().filter(|c| col_of(c) == *l).count()).unwrap_or(0) }));
         row.insert("group".into(), repos.first().map(|r| json!(r)).unwrap_or(Value::Null));
         row.insert(
             "group_name".into(),

@@ -82,7 +82,7 @@ fn checklist_splits_on_newline_only() {
 
 #[test]
 fn validation_messages() {
-    let allowed = "assignee, blocked, due, estimate, next, priority, progress, rank, situation, spent, started, status, tags, title, waiting";
+    let allowed = "assignee, blocked, due, estimate, next, parent, priority, progress, rank, situation, spent, started, status, tags, title, waiting";
     let cases = [
         (json!({"progress": 101}), "error: progress must be an integer 0-100 or null".to_string()),
         (json!({"progress": "50"}), "error: progress must be an integer 0-100 or null".into()),
@@ -97,10 +97,12 @@ fn validation_messages() {
         (json!({"tags": [""]}), "error: tags must be a list of non-empty texts".into()),
         (json!({"started": "sim"}), "error: started must be true/false".into()),
         (json!({"next": 3}), "error: next must be text".into()),
-        (json!({"status": "auto"}), "error: status must be one of todo, blocked, doing, final, done (or null for automatic)".into()),
+        (json!({"status": "Pós MVP"}), "error: status must be one of todo, blocked, doing, final, done (or null for automatic)".into()),
         (json!({"rank": true}), "error: rank must be a number (the card's place in its column; lower goes first) or null".into()),
         (json!({"rank": "1"}), "error: rank must be a number (the card's place in its column; lower goes first) or null".into()),
         (json!({"rank": 1e16}), "error: rank must be a number (the card's place in its column; lower goes first) or null".into()),
+        (json!({"parent": true}), "error: parent must be a card id or null".into()),
+        (json!({"parent": "M 1"}), "error: invalid card id 'M 1': lowercase letters, digits and '-', max 41 chars".into()),
         (json!({"assignee": "igor"}), "error: assignee must be user, agent, agent:<name>, agent@<repo> or agent:<name>@<repo>".into()),
     ];
     for (changes, msg) in cases {

@@ -6,6 +6,37 @@ export const COLUMNS = ["todo", "blocked", "doing", "final", "done"];
 /** @type {number} cards above which a board lets the browser skip laying out and painting off-screen cards */
 export const BIG = 150;
 const ICONS = { todo: "lock", blocked: "flag", doing: "play", final: "check", done: "check" };
+let shown = COLUMNS.map((key) => ({ key, status: key, title: null }));
+
+/**
+ * Returns the columns of a board payload in order, as {key, status, title}: the board's `lanes` when it has them (status null for a column that stands for no status), else the five base columns; also remembers them for `currentLanes` and `colName`.
+ * @param {object} data board payload from `/api/b/<id>`
+ * @returns {{key: string, status: string|null, title: string|null}[]}
+ */
+export function lanesOf(data) {
+  const ls = data.kind === "board" && Array.isArray(data.board?.lanes) ? data.board.lanes : null;
+  shown = ls ? ls.map((l) => ({ key: l.key, status: COLUMNS.includes(l.key) ? l.key : l.status || null, title: l.title || null })) : COLUMNS.map((key) => ({ key, status: key, title: null }));
+  return shown;
+}
+
+/**
+ * Returns the columns of the board shown last (see `lanesOf`).
+ * @returns {{key: string, status: string|null, title: string|null}[]}
+ */
+export function currentLanes() {
+  return shown;
+}
+
+/**
+ * Returns the name of a column: its title on the board shown last, else the standard name of a base column, else its key.
+ * @param {string} key column key
+ * @returns {string}
+ */
+export function colName(key) {
+  const l = shown.find((x) => x.key === key);
+  if (l?.title) return l.title;
+  return COLUMNS.includes(key) ? t(`col.${key}`) : key;
+}
 
 /**
  * Returns where a card sorts in its column: its rank when someone placed it, else after the placed ones in the board's order.
@@ -31,7 +62,7 @@ export function columnCards(data, col, only) {
 }
 
 /**
- * Renders the board view: the filter field, then five 365 px glass columns (For you adds Done as an empty drop target). Cards can be dragged within and between columns; "+ Add a card" and the column menu ("Move all to…") write through `act`. Read-only boards show no drag, add or menu. A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
+ * Renders the board view: the filter field, then one 365 px glass column per column of the board (`lanesOf`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns; "+ Add a card" and the column menu ("Move all to…") write through `act`. Read-only boards show no drag, add or menu. A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
  * @param {object} data board payload from `/api/b/<id>`
  * @param {{requests: Map<string, {by: string, text: string}>, selected?: string, only: Set<string>|null, filter: string, filterError?: string, act: object}} o
  *   `act` has `open(card)`, `move(card, col, rank|undefined)`, `order(ids)`, `add(col, title)`, `moveAll(from, to)` and `filter(text)`
@@ -40,10 +71,10 @@ export function columnCards(data, col, only) {
 export function renderBoard(data, o) {
   const user = data.kind === "user";
   const ro = data.readonly && !user;
-  const cols = COLUMNS.map((key) => {
+  const cols = lanesOf(data).map(({ key, status }) => {
     const cs = user && key === "done" ? [] : columnCards(data, key, o.only);
-    const name = t(`col.${key}`);
-    const head = h("div.ch", {}, icon(ICONS[key]), name, h("span.n", {}, cs.length),
+    const name = colName(key);
+    const head = h("div.ch", {}, icon(ICONS[status] || "flag"), name, h("span.n", {}, cs.length),
       ro || user ? null : h("button.dots", { "aria-label": t("col.menu", { col: name }), "aria-haspopup": "menu", onclick: (e) => menu(e, key, o.act) }, "···"));
     const add = ro || user ? null : h("button.add", { onclick: (e) => addForm(e.currentTarget, key, o.act) }, t("col.add"));
     const list = h("div.cards", {}, cs.map((c) => renderCard(c, { request: o.requests.get(c.id), draggable: !ro, selected: c.id === o.selected })),
@@ -76,7 +107,7 @@ function menu(e, key, act) {
   };
   const m = h("div.menu", { role: "menu", onkeydown: (ev) => ev.key === "Escape" && (close(), e.target.focus()) },
     h("div.mh", {}, t("col.move_all")),
-    COLUMNS.filter((c) => c !== key).map((c) => h("button", { role: "menuitem", onclick: () => { close(); act.moveAll(key, c); } }, t(`col.${c}`))));
+    currentLanes().filter((c) => c.key !== key).map((c) => h("button", { role: "menuitem", onclick: () => { close(); act.moveAll(key, c.key); } }, colName(c.key))));
   head.append(m);
   m.querySelector("button").focus();
   setTimeout(() => addEventListener("click", close), 0);

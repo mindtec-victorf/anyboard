@@ -2,6 +2,7 @@ use crate::error::{BoardError, Result};
 use crate::model::card::{canonical, validate_changes};
 use crate::model::derive::{self, COLUMNS};
 use crate::model::ids::{check_by, check_id};
+use crate::model::lanes::{self, Lane};
 use crate::model::paths::resolve_path;
 use crate::model::py::py_repr;
 use crate::model::pyjson::dumps;
@@ -99,6 +100,53 @@ impl Board {
     /// Returns the board metadata (id, title, repos, columns, template, created, and links when present).
     pub fn meta(&self) -> &Map<String, Value> {
         &self.meta
+    }
+
+    /// Returns the board's columns in order (see `lanes::lanes`).
+    pub fn lanes(&self) -> Vec<Lane> {
+        lanes::lanes(&self.meta)
+    }
+
+    /// Fails with `status must be one of <column keys> (or null for automatic)` when `status` is text that is neither a base status nor a column of the board.
+    fn check_status(&self, status: Option<&Value>) -> Result<()> {
+        let Some(s) = status.and_then(Value::as_str) else { return Ok(()) };
+        let ls = self.lanes();
+        if COLUMNS.contains(&s) || ls.iter().any(|l| l.key == s) {
+            return Ok(());
+        }
+        let keys: Vec<&str> = ls.iter().map(|l| l.key.as_str()).collect();
+        Err(BoardError::Usage(format!("status must be one of {} (or null for automatic)", keys.join(", "))))
+    }
+
+    /// Creates, changes or removes column `key` (see `lanes::apply`, which counts the cards sitting in it), stores the columns as `lanes` in the board metadata and logs a `columns` board event with the key and the new columns, in one transaction. Returns the new columns.
+    pub fn set_lane(&mut self, db: &mut Db, key: &str, change: lanes::Change, by: &str) -> Result<Vec<Lane>> {
+        let by = check_by(by)?;
+        let cards_in = self.cards(&db.conn)?.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(key)).count();
+        let ls = lanes::apply(self.lanes(), key, change, cards_in)?;
+        let mut meta = self.meta.clone();
+        meta.insert("lanes".into(), lanes::to_meta(&ls));
+        let text = dumps(&Value::Object(meta.clone()), Some(2), false) + "\n";
+        db.write(|ctx| {
+            ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", params![text, self.id]).map_err(sql_err)?;
+            let mut payload = Map::new();
+            payload.insert("key".into(), json!(key));
+            payload.insert("lanes".into(), lanes::to_meta(&ls));
+            append_board_event(ctx, &self.id, "columns", payload, &by)?;
+            Ok(())
+        })?;
+        self.meta = meta;
+        Ok(ls)
+    }
+
+    /// Moves a card to the next column of the column it sits in and returns (new view, the condition written on the column it left); fails with `column <key> has no next column (devboard column <key> --next <column>)` when that column has none.
+    pub fn advance(&self, db: &mut Db, cid: &str, by: &str, src: Option<&str>) -> Result<(Map<String, Value>, Option<String>)> {
+        let col = self.view(&db.conn, cid)?.get("column").and_then(Value::as_str).unwrap_or("").to_string();
+        let ls = self.lanes();
+        let lane = lanes::find(&ls, &col)?;
+        let Some(next) = lane.next.clone() else {
+            return Err(BoardError::Usage(format!("column {col} has no next column (devboard column {col} --next <column>)")));
+        };
+        Ok((self.move_(db, cid, &next, by, None, src, None)?, lane.when.clone()))
     }
 
     /// Writes a card's text file atomically inside the transaction (restored if it fails) and records it in the text cache.
@@ -213,7 +261,34 @@ impl Board {
         Ok(())
     }
 
-    /// Creates a card from `fields` plus `title` (validated like `set`; `title` wins over a title in fields), with `md` as its text or the board template; refuses a progress when the text has a checklist (`progress comes from the checklist; use check`) and an existing id (`card <repr> already exists`); logs a `create` event whose changes are [null, value] for every non-empty field.
+    /// Returns the ids of the cards whose parent is `cid`, in display order.
+    pub fn children_ids(&self, conn: &Connection, cid: &str) -> Result<Vec<String>> {
+        let mut st = conn
+            .prepare_cached("SELECT id FROM cards WHERE board = ?1 AND json_extract(json, '$.parent') = ?2")
+            .map_err(sql_err)?;
+        let mut ids: Vec<String> = st.query_map(params![self.id, cid], |r| r.get(0)).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
+        crate::store::read::sort_ids(&mut ids);
+        Ok(ids)
+    }
+
+    /// Checks that card `cid` may become a subtask of `parent` (subtasks have one level): fails with `a card cannot be its own parent`, `parent card <repr> not found in board <repr>`, `card <parent> is a subtask of <grandparent>; subtasks have one level` and `card <cid> has subtasks, so it cannot be a subtask`.
+    fn check_parent(&self, conn: &Connection, cid: &str, parent: &str) -> Result<()> {
+        if parent == cid {
+            return Err(BoardError::Usage("a card cannot be its own parent".into()));
+        }
+        let (p, _, _) = self
+            .read_card(conn, parent)
+            .map_err(|_| BoardError::Usage(format!("parent card {} not found in board {}", py_repr(parent), py_repr(&self.id))))?;
+        if let Some(gp) = p.get("parent").and_then(Value::as_str) {
+            return Err(BoardError::Usage(format!("card {} is a subtask of {}; subtasks have one level", py_repr(parent), py_repr(gp))));
+        }
+        if !self.children_ids(conn, cid)?.is_empty() {
+            return Err(BoardError::Usage(format!("card {} has subtasks, so it cannot be a subtask", py_repr(cid))));
+        }
+        Ok(())
+    }
+
+    /// Creates a card from `fields` plus `title` (validated like `set`; `title` wins over a title in fields), with `md` as its text or the board template; refuses a progress when the text has a checklist (`progress comes from the checklist; use check`), a parent `check_parent` refuses, a status that is not a column of the board, and an existing id (`card <repr> already exists`); logs a `create` event whose changes are [null, value] for every non-empty field.
     #[allow(clippy::too_many_arguments)]
     pub fn add(
         &self,
@@ -244,6 +319,10 @@ impl Board {
             if exists {
                 return Err(BoardError::Usage(format!("card {} already exists", py_repr(cid))));
             }
+            if let Some(p) = data.get("parent").and_then(Value::as_str) {
+                self.check_parent(&ctx.tx, cid, p)?;
+            }
+            self.check_status(data.get("status"))?;
             self.write_card_md(ctx, cid, &text)?;
             let mut card = Map::new();
             card.insert("id".into(), json!(cid));
@@ -267,7 +346,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Changes card fields: validates them, refuses a progress when the text has a checklist, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (Python equality; null and [] count as equal), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, or nothing at all; with `etag`, a stale etag fails with `Conflict`.
+    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses and a status that is not a column of the board, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (Python equality; null and [] count as equal), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, or nothing at all; with `etag`, a stale etag fails with `Conflict`.
     #[allow(clippy::too_many_arguments)]
     pub fn set(
         &self,
@@ -288,6 +367,13 @@ impl Board {
             if !is_nothing(changes.get("progress")) && !derive::checklist(&md).is_empty() {
                 return Err(BoardError::Usage("progress comes from the checklist; use check".into()));
             }
+            if !is_nothing(changes.get("progress")) && !self.children_ids(&ctx.tx, cid)?.is_empty() {
+                return Err(BoardError::Usage("progress comes from the subtasks".into()));
+            }
+            if let Some(p) = changes.get("parent").and_then(Value::as_str) {
+                self.check_parent(&ctx.tx, cid, p)?;
+            }
+            self.check_status(changes.get("status"))?;
             let new_block = crate::model::py::truthy(changes.get("blocked")) || crate::model::py::truthy(changes.get("waiting"));
             let status = card.get("status").and_then(Value::as_str);
             if new_block && !changes.contains_key("status") && status.is_some_and(|s| s != "blocked") {
@@ -368,13 +454,20 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Pins a card to a column (a drag): with `rank` and the card's current column, only the rank changes so an automatic column stays automatic; leaving the blocked column also clears blocked and waiting in the same event; fails with `status must be one of todo, blocked, doing, final, done` for any other column.
+    /// Pins a card to a column (a drag): with `rank` and the card's current column, only the rank changes so an automatic column stays automatic; leaving a column that stands for blocked for one that does not also clears blocked and waiting in the same event; fails with `status must be one of <column keys>` for a column the board does not have (a base status is always accepted).
     #[allow(clippy::too_many_arguments)]
     pub fn move_(&self, db: &mut Db, cid: &str, status: &str, by: &str, etag: Option<&str>, src: Option<&str>, rank: Option<Value>) -> Result<Map<String, Value>> {
-        if !COLUMNS.contains(&status) {
-            return Err(BoardError::Usage(format!("status must be one of {}", COLUMNS.join(", "))));
-        }
-        let column = self.view(&db.conn, cid)?.get("column").and_then(Value::as_str).unwrap_or("").to_string();
+        let ls = self.lanes();
+        let target = match ls.iter().find(|l| l.key == status) {
+            Some(l) => l.status.clone(),
+            None if COLUMNS.contains(&status) => Some(status.to_string()),
+            None => {
+                let keys: Vec<&str> = ls.iter().map(|l| l.key.as_str()).collect();
+                return Err(BoardError::Usage(format!("status must be one of {}", keys.join(", "))));
+            }
+        };
+        let view = self.view(&db.conn, cid)?;
+        let column = view.get("column").and_then(Value::as_str).unwrap_or("").to_string();
         let mut changes = Map::new();
         if !(rank.is_some() && status == column) {
             changes.insert("status".into(), json!(status));
@@ -382,7 +475,7 @@ impl Board {
         if let Some(r) = rank {
             changes.insert("rank".into(), r);
         }
-        if status != "blocked" && column == "blocked" {
+        if target.as_deref() != Some("blocked") && crate::store::read::state_of(&view) == Some("blocked") {
             changes.insert("blocked".into(), Value::Null);
             changes.insert("waiting".into(), Value::Null);
         }

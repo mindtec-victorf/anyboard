@@ -61,8 +61,12 @@ pub struct Fields {
     pub situation: Option<String>,
     #[arg(long, help = "the next action (what makes the card delegable)")]
     pub next: Option<String>,
-    #[arg(long, value_parser = ["todo", "blocked", "doing", "final", "done", "auto"], help = "pin the column (auto = derived again)")]
+    #[arg(long, help = "pin the column: todo, blocked, doing, final, done or a column of the board (auto = derived again)")]
     pub status: Option<String>,
+    #[arg(long, value_name = "CARD", conflicts_with = "no_parent", help = "make the card a subtask of CARD (one level; the parent's progress sums its subtasks)")]
+    pub parent: Option<String>,
+    #[arg(long, help = "the card is no longer a subtask")]
+    pub no_parent: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -146,8 +150,28 @@ pub enum Cmd {
     Move {
         #[command(flatten)] c: Common,
         card: String,
-        #[arg(value_parser = ["todo", "blocked", "doing", "final", "done"])] status: String,
+        #[arg(help = "todo, blocked, doing, final, done or a column of the board")] status: String,
         #[arg(long, allow_negative_numbers = true, help = "place in the column (lower goes first); in the same column only the place changes")] rank: Option<f64>,
+    },
+    #[command(about = "move a card to the next column of its column (devboard columns shows the flow and its conditions)")]
+    Advance { #[command(flatten)] c: Common, card: String },
+    #[command(about = "the board's columns in order: status each stands for, default, next column and condition")]
+    Columns { #[command(flatten)] c: Common },
+    #[command(about = "create, change or remove a column of the board")]
+    Column {
+        #[command(flatten)] c: Common,
+        key: String,
+        #[arg(long, help = "name shown on the page (empty = the standard name)")] title: Option<String>,
+        #[arg(long, value_parser = ["todo", "blocked", "doing", "final", "done"], conflicts_with = "free", help = "the status the column stands for")] status: Option<String>,
+        #[arg(long, help = "the column stands for no status (cards only enter it when moved)")] free: bool,
+        #[arg(long, conflicts_with = "no_default", help = "cards of its status land here on their own instead of the base column")] default: bool,
+        #[arg(long)] no_default: bool,
+        #[arg(long, value_name = "COLUMN", conflicts_with = "first", help = "place it after COLUMN")] after: Option<String>,
+        #[arg(long, help = "place it first")] first: bool,
+        #[arg(long, value_name = "COLUMN", conflicts_with = "no_next", help = "where advance takes a card from this column")] next: Option<String>,
+        #[arg(long)] no_next: bool,
+        #[arg(long, value_name = "TEXT", help = "condition to advance a card from this column (empty clears)")] when: Option<String>,
+        #[arg(long, help = "remove the column (it must be empty; a base column only when another column is default for its status)")] remove: bool,
     },
     #[command(about = "messages the humans left for the agent (read at the start of a round)")]
     Inbox { #[command(flatten)] c: Common, #[arg(long)] watch: bool },

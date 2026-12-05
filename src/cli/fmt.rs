@@ -73,7 +73,7 @@ fn ljust(s: &str, width: usize) -> String {
     if n >= width { s.to_string() } else { format!("{s}{}", " ".repeat(width - n)) }
 }
 
-/// Returns the one-line form of a card: `{id:>4} {column:<7} {pct:>4} {prio:<3} {title}`, then ` | for: …`, ` | blocked: …`, ` | waiting: …`, ` | next: …`, ` | inbox: N`, ` | asked the user: N`, ` | files: N` and ` | claimed: <agent> (until <short time>)` for each one that is set.
+/// Returns the one-line form of a card: `{id:>4} {column:<7} {pct:>4} {prio:<3} {title}`, then ` | subtask of: <parent>`, ` | subtasks: <done>/<total> done`, ` | for: …`, ` | blocked: …`, ` | waiting: …`, ` | next: …`, ` | inbox: N`, ` | asked the user: N`, ` | files: N` and ` | claimed: <agent> (until <short time>)` for each one that is set.
 pub fn line(c: &Map<String, Value>) -> String {
     let get = |k: &str| c.get(k).unwrap_or(&Value::Null);
     let pct = match get("progress") {
@@ -89,6 +89,12 @@ pub fn line(c: &Map<String, Value>) -> String {
         ljust(&prio, 3),
         py_str(get("title"))
     );
+    if truthy(c.get("parent")) {
+        s.push_str(&format!(" | subtask of: {}", py_str(get("parent"))));
+    }
+    if let Some([t, d]) = c.get("children").and_then(Value::as_array).map(Vec::as_slice) {
+        s.push_str(&format!(" | subtasks: {}/{} done", py_str(d), py_str(t)));
+    }
     for key in ["assignee", "blocked", "waiting", "next"] {
         if truthy(c.get(key)) {
             let label = if key == "assignee" { "for" } else { key };
