@@ -30,6 +30,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: stable
+      - name: The committed page is built from page/src
+        run: bash scripts/page-stamp.sh | diff - skills/devboard/web/pkg/source.sha
+      - name: Page unit tests
+        run: cargo test --manifest-path page/Cargo.toml
       - run: cargo build
       - name: Browser tests (Playwright, Chromium)
         run: |

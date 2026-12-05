@@ -4,4 +4,5 @@ __pycache__/
 .superpowers/
 /target
 /app/target
+/page/target
 /app/gen
