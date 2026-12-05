@@ -60,7 +60,7 @@ fn query_quotes_accents_unknown_key() {
     assert_eq!(hits("tag:\"Fase 0\"", &f), ["1"]);
     assert_eq!(hits("acao", &f), ["1"]);
     assert_eq!(hits("AÇÃO login", &f), ["1"]);
-    assert_eq!(parse("foo:bar").err().unwrap().message(), "unknown filter 'foo' (for, is, col, tag, p, due, claimed, board, has)");
+    assert_eq!(parse("foo:bar").err().unwrap().message(), "unknown filter 'foo' (for, is, col, tag, p, due, claimed, parent, board, has)");
     assert!(parse("is:sleeping").is_err());
 }
 

@@ -33,6 +33,9 @@ pub fn sources(db: &Db) -> Result<Vec<Board>> {
 
 /// Returns a source card view as shown on the automatic board: id `<board>:<card>`, source_board, source_title, source_id and an empty etag.
 pub fn wrap(b: &Board, mut c: Map<String, Value>) -> Map<String, Value> {
+    if let Some(st) = c.remove("state") {
+        c.insert("column".into(), json!(st.as_str().unwrap_or("todo")));
+    }
     let id = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
     c.insert("id".into(), json!(format!("{}:{id}", b.id)));
     c.insert("source_board".into(), json!(b.id));
@@ -55,7 +58,7 @@ pub fn cards(db: &Db) -> Result<Vec<Map<String, Value>>> {
     let mut out = Vec::new();
     for b in sources(db)? {
         for c in b.cards(&db.conn)? {
-            let done = c.get("column").and_then(Value::as_str) == Some("done");
+            let done = crate::store::read::state_of(&c) == Some("done");
             if !done && (c.get("assignee").and_then(Value::as_str) == Some("user") || truthy(c.get("requests_open"))) {
                 out.push(wrap(&b, c));
             }

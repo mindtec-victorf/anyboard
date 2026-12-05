@@ -85,12 +85,12 @@ fn guard_page(db: &Db, tb: &Board, tc: &str, o: &Map<String, Value>) -> Result<(
     Ok(())
 }
 
-/// Validates one page-only op on an existing card: move (status one of the columns, optional numeric rank, optional force), message (text), reply (integer n, text) or detach (name).
+/// Validates one page-only op on an existing card: move (status a base status or a column id, which the board checks; optional numeric rank, optional force), message (text), reply (integer n, text) or detach (name).
 fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op> {
     Ok(match kind {
         "move" => {
             let status = o.get("status").and_then(Value::as_str).unwrap_or("").to_string();
-            if !derive::COLUMNS.contains(&status.as_str()) {
+            if !derive::COLUMNS.contains(&status.as_str()) && check_id("column", &status).is_err() {
                 return Err(BoardError::Usage(format!("status must be one of {}", derive::COLUMNS.join(", "))));
             }
             let rank = o.get("rank").filter(|r| !r.is_null()).cloned();

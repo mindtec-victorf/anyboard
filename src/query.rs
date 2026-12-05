@@ -1,7 +1,7 @@
 use crate::error::{BoardError, Result};
 use serde_json::{Map, Value};
 
-const KEYS: &str = "for, is, col, tag, p, due, claimed, board, has";
+const KEYS: &str = "for, is, col, tag, p, due, claimed, parent, board, has";
 
 #[derive(Debug, Clone, PartialEq)]
 enum Cmp {
@@ -21,6 +21,7 @@ enum Term {
     Prio(Cmp, i64),
     Due(Cmp, String),
     Claimed(String),
+    Parent(String),
     Board(String),
     Has(String),
     Text(String),
@@ -110,6 +111,7 @@ fn term(key: &str, v: &str) -> Result<Term> {
             Term::Due(c, d.to_string())
         }
         "claimed" => Term::Claimed(v.into()),
+        "parent" => Term::Parent(v.into()),
         "board" => Term::Board(v.into()),
         "has" => match v {
             "files" | "messages" => Term::Has(v.into()),
@@ -119,7 +121,7 @@ fn term(key: &str, v: &str) -> Result<Term> {
     })
 }
 
-/// Parses a query: words are ANDed, `-word` negates, `key:value` filters on for, is, col, tag, p, due, claimed, board and has (values may be `"quoted"`), and other words are free text. Aliases: `for:me` = `for:user`; `p:high` = `p:1`, `p:medium` = `p:2`, `p:low` = `p:>=3`. Fails with `unknown filter '<key>' (...)` for an unknown key and `unknown value '<v>' for <key>: (...)` for a value a key does not take.
+/// Parses a query: words are ANDed, `-word` negates, `key:value` filters on for, is, col (the column or the status it stands for), tag, p, due, claimed, parent (subtasks of a card), board and has (values may be `"quoted"`), and other words are free text. Aliases: `for:me` = `for:user`; `p:high` = `p:1`, `p:medium` = `p:2`, `p:low` = `p:>=3`. Fails with `unknown filter '<key>' (...)` for an unknown key and `unknown value '<v>' for <key>: (...)` for a value a key does not take.
 pub fn parse(q: &str) -> Result<Query> {
     let mut terms = Vec::new();
     for w in words(q) {
@@ -179,11 +181,12 @@ fn holds(t: &Term, board: &str, c: &Map<String, Value>, md: &str) -> bool {
         Term::Is(s) => match s.as_str() {
             "blocked" => !text(c, "blocked").is_empty(),
             "waiting" => !text(c, "waiting").is_empty(),
-            "open" => text(c, "column") != "done",
+            "open" => crate::store::read::state_of(c) != Some("done"),
             "claimed" => c.get("claimed_by").is_some_and(|v| !v.is_null()),
-            _ => text(c, "column") == "done",
+            _ => crate::store::read::state_of(c) == Some("done"),
         },
-        Term::Col(col) => text(c, "column") == col,
+        Term::Col(col) => text(c, "column") == col || crate::store::read::state_of(c) == Some(col.as_str()),
+        Term::Parent(p) => text(c, "parent") == p,
         Term::Tag(tag) => c.get("tags").and_then(Value::as_array).is_some_and(|ts| ts.iter().any(|x| x.as_str().is_some_and(|x| fold(x) == *tag))),
         Term::Prio(cm, n) => c.get("priority").and_then(Value::as_i64).is_some_and(|p| compare(cm, p, *n)),
         Term::Due(cm, d) => c.get("due").and_then(Value::as_str).is_some_and(|due| compare(cm, due, d.as_str())),
@@ -197,7 +200,7 @@ fn holds(t: &Term, board: &str, c: &Map<String, Value>, md: &str) -> bool {
 
 /// Returns whether a card view of board `board`, whose text is `md`, matches every term (negated terms must not hold); cards in done match only when the query names done (`is:done` or `col:done`). `has:messages` counts open messages and requests.
 pub fn matches(q: &Query, board: &str, c: &Map<String, Value>, md: &str) -> bool {
-    if text(c, "column") == "done" && !q.wants_done() {
+    if crate::store::read::state_of(c) == Some("done") && !q.wants_done() {
         return false;
     }
     q.terms.iter().all(|(neg, t)| holds(t, board, c, md) != *neg)

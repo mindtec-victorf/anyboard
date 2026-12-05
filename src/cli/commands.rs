@@ -103,6 +103,12 @@ fn changes_from(title: Option<&str>, f: &Fields, current_tags: &[String]) -> Map
         tags.retain(|t| !f.untag.contains(t));
         ch.insert("tags".into(), json!(tags));
     }
+    if let Some(p) = &f.parent {
+        ch.insert("parent".into(), json!(p));
+    }
+    if f.no_parent {
+        ch.insert("parent".into(), Value::Null);
+    }
     for (k, v) in [("estimate", &f.estimate), ("spent", &f.spent), ("due", &f.due), ("situation", &f.situation), ("next", &f.next)] {
         if let Some(v) = v {
             ch.insert(k.into(), json!(v));
@@ -136,7 +142,7 @@ fn warn_claim(b: &AnyBoard, db: &Db, cid: &str, by: &str) {
 fn auto_claim(tb: &Board, db: &mut Db, cid: &str, by: &str) {
     let Some(session) = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty()) else { return };
     let Ok(view) = tb.view(&db.conn, cid) else { return };
-    if view.get("column").and_then(Value::as_str) == Some("done") {
+    if crate::store::read::state_of(&view) == Some("done") {
         let held = view.get("claimed_by").and_then(|c| c.get("agent")).and_then(Value::as_str) == Some(by);
         if held {
             let _ = tb.release(db, cid, by, None, None);
@@ -271,12 +277,50 @@ pub fn run(cli: Cli) -> Result<()> {
             auto_claim(&tb, &mut db, &tc, &by_of(&c));
             out(&format!("{}\n", line(&view)));
         }
+        Cmd::Advance { c, card } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            warn_claim(&b, &db, &card, &by_of(&c));
+            let (tb, tc, linked) = b.target(&db, &card)?;
+            let (view, when) = tb.advance(&mut db, &tc, &by_of(&c), None)?;
+            auto_claim(&tb, &mut db, &tc, &by_of(&c));
+            let mut s = format!("{}\n", line(&shown(&tb, linked, view)));
+            if let Some(w) = when {
+                s.push_str(&format!("  condition to advance: {w}\n"));
+            }
+            out(&s);
+        }
+        Cmd::Columns { c } => {
+            let db = ctx.ro()?;
+            let b = board_of(&ctx, db.as_ref(), &c)?;
+            let tb = b.writable()?;
+            let cs = tb.cards(&db.as_ref().expect("db").conn)?;
+            out(&columns_text(&tb.lanes(), &cs, c.json));
+        }
+        Cmd::Column { c, key, title, status, free, default, no_default, after, first, next, no_next, when, remove } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let mut tb = b.writable()?.clone();
+            let opt = |v: Option<String>| v.map(|s| Some(s.trim().to_string()).filter(|s| !s.is_empty()));
+            let change = crate::model::lanes::Change {
+                title: opt(title),
+                status: if free { Some(None) } else { status.map(Some) },
+                default: if default { Some(true) } else if no_default { Some(false) } else { None },
+                next: if no_next { Some(None) } else { next.map(Some) },
+                when: opt(when),
+                after: if first { Some(None) } else { after.map(Some) },
+                remove,
+            };
+            let ls = tb.set_lane(&mut db, &key, change, &by_of(&c))?;
+            let cs = tb.cards(&db.conn)?;
+            out(&columns_text(&ls, &cs, c.json));
+        }
         Cmd::Summary { c, column, watch } => {
             let render = |db: &Db| -> Result<String> {
                 let b = board_of(&ctx, Some(db), &c)?;
                 let mut cs = b.cards_with(db, c.json)?;
                 if let Some(col) = column.as_deref().filter(|c| !c.is_empty()) {
-                    cs.retain(|c| c.get("column").and_then(Value::as_str) == Some(col));
+                    cs.retain(|c| c.get("column").and_then(Value::as_str) == Some(col) || crate::store::read::state_of(c) == Some(col));
                 }
                 Ok(if c.json { json_out(&json!({"board": b.meta(), "cards": cs})) } else { summary_text(&b, &cs) })
             };
@@ -641,15 +685,10 @@ pub fn summary_text(b: &AnyBoard, cs: &[Map<String, Value>]) -> String {
     } else {
         format!("{}%", round_half_even(known.iter().sum::<i64>() as f64 / known.len() as f64))
     };
-    let counts: Vec<String> = meta
-        .get("columns")
-        .and_then(Value::as_object)
-        .map(|cols| {
-            cols.keys()
-                .map(|k| format!("{k} {}", cs.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(k.as_str())).count()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let counts: Vec<String> = crate::model::lanes::keys(&meta)
+        .iter()
+        .map(|k| format!("{k} {}", cs.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(k.as_str())).count()))
+        .collect();
     let waiting: i64 = cs.iter().filter_map(|c| c.get("messages_open").and_then(Value::as_i64)).sum();
     let title = meta.get("title").map(py_str).unwrap_or_default();
     let mut s = format!("{} — {title} · {} cards · avg {avg} · {}", b.id(), cs.len(), counts.join(" · "));
@@ -664,7 +703,45 @@ pub fn summary_text(b: &AnyBoard, cs: &[Map<String, Value>]) -> String {
     s
 }
 
-/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/updated/etag, the card text after `---`, attachments, messages with their state, and the events after `--- events`.
+/// Returns the columns text, one line per column: key, name when set, the status it stands for (`free` for none, `default` when cards of that status land there), `→ <next>` and `when: <condition>` when set, and its card count; with `json`, the columns as JSON objects with `cards` added.
+pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>], json: bool) -> String {
+    let count = |k: &str| cs.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(k)).count();
+    if json {
+        let mut list = crate::model::lanes::to_meta(ls);
+        for (o, l) in list.as_array_mut().into_iter().flatten().zip(ls) {
+            if let Some(o) = o.as_object_mut() {
+                o.insert("status".into(), json!(l.status));
+                o.insert("cards".into(), json!(count(&l.key)));
+            }
+        }
+        return json_out(&list);
+    }
+    let mut s = String::new();
+    for l in ls {
+        let mut row = l.key.clone();
+        if let Some(t) = &l.title {
+            row.push_str(&format!(" \"{t}\""));
+        }
+        let st = match (&l.status, l.default) {
+            (None, _) => "free".to_string(),
+            (Some(x), true) => format!("{x}, default"),
+            (Some(x), false) if *x == l.key => x.clone(),
+            (Some(x), false) => format!("{x}, manual"),
+        };
+        row.push_str(&format!(" [{st}]"));
+        if let Some(n) = &l.next {
+            row.push_str(&format!(" → {n}"));
+        }
+        if let Some(w) = &l.when {
+            row.push_str(&format!(" when: {w}"));
+        }
+        row.push_str(&format!(" · {} card(s)\n", count(&l.key)));
+        s.push_str(&row);
+    }
+    s
+}
+
+/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/updated/etag, `advance: → <next> when: <condition>` and one line per subtask when present, the card text after `---`, attachments, messages with their state, and the events after `--- events`.
 pub fn show_text(d: &Map<String, Value>) -> String {
     let mut s = line(d) + "\n";
     if crate::model::py::truthy(d.get("source_board")) {
@@ -679,6 +756,14 @@ pub fn show_text(d: &Map<String, Value>) -> String {
         if crate::model::py::truthy(d.get(key)) {
             s.push_str(&format!("  {key}: {}\n", fmt_value(&d[key])));
         }
+    }
+    if let Some(a) = d.get("advance") {
+        let when = a.get("when").and_then(Value::as_str).map(|w| format!(" when: {w}")).unwrap_or_default();
+        s.push_str(&format!("  advance: → {}{when}\n", py_str(&a["to"])));
+    }
+    for k in d.get("subtasks").and_then(Value::as_array).cloned().unwrap_or_default() {
+        let pct = k.get("progress").and_then(Value::as_i64).map(|p| format!(" {p}%")).unwrap_or_default();
+        s.push_str(&format!("  subtask {} [{}{pct}]: {}\n", py_str(&k["id"]), py_str(&k["column"]), py_str(&k["title"])));
     }
     let md = d.get("md").and_then(Value::as_str).unwrap_or("");
     if !md.trim().is_empty() {

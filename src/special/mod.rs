@@ -294,7 +294,7 @@ impl AnyBoard {
                 .filter(|c| {
                     crate::model::py::truthy(c.get("blocked"))
                         || crate::model::py::truthy(c.get("waiting"))
-                        || c.get("column").and_then(Value::as_str) == Some("blocked")
+                        || crate::store::read::state_of(c) == Some("blocked")
                 })
                 .collect()),
         }
