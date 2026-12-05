@@ -14,11 +14,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: stable
-      - name: Unit, golden, migration, hook and server tests
+      - name: Unit, golden, migration, hook, launcher and server tests
         run: cargo test --all-targets
-      - name: Launcher and Python shim
-        if: runner.os != 'Windows'
-        run: cargo build && bash tests/launcher.sh
       - name: Performance targets (reported; shared runners are too noisy to gate on)
         if: runner.os == 'Linux'
         continue-on-error: true
