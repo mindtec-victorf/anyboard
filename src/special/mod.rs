@@ -11,7 +11,7 @@ use crate::store::read::py_head;
 use rollout::RolloutBoard;
 use serde_json::{json, Map, Value};
 
-pub const MISSING: &str = "source card not found (devboard.py unlink-card removes the link)";
+pub const MISSING: &str = "source card not found (devboard unlink-card removes the link)";
 
 pub enum AnyBoard {
     Board(Board),

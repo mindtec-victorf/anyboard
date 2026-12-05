@@ -696,7 +696,7 @@ async fn upload(home: PathBuf, bid: String, cid: String, n: u64, req: Request) -
         return err(400, "X-Filename header required");
     }
     if n > MAX_UPLOAD {
-        return err(413, "file too large for upload; use devboard.py attach --link");
+        return err(413, "file too large for upload; use devboard attach --link");
     }
     use futures_util::TryStreamExt;
     let stream = req.into_body().into_data_stream().map_err(std::io::Error::other);

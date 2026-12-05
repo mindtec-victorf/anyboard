@@ -116,10 +116,10 @@ fn py_io(e: &std::io::Error, p: &Path) -> String {
 }
 
 impl RolloutBoard {
-    /// Opens a rollout board by id; fails with `rollout board <repr> not found (devboard.py boards lists them)` or with a read error for a malformed ledger.
+    /// Opens a rollout board by id; fails with `rollout board <repr> not found (devboard boards lists them)` or with a read error for a malformed ledger.
     pub fn open(home: &Path, bid: &str) -> Result<RolloutBoard> {
         let Some((_, path)) = sources(home).into_iter().find(|(b, _)| b == bid) else {
-            return Err(BoardError::NotFound(format!("rollout board {} not found (devboard.py boards lists them)", py_repr(bid))));
+            return Err(BoardError::NotFound(format!("rollout board {} not found (devboard boards lists them)", py_repr(bid))));
         };
         let text = std::fs::read_to_string(&path)?;
         let data: Value = serde_json::from_str(&text).map_err(|e| BoardError::Io(format!("JSONDecodeError: {e}")))?;

@@ -1,14 +1,14 @@
 use clap::{Args, Parser, Subcommand};
 
-pub const ABOUT: &str = "devboard.py — local project board (cards + checklist + history) for agents and humans.
+pub const ABOUT: &str = "devboard — local project board (cards + checklist + history) for agents and humans.
 
 Data: $DEVBOARD_HOME/<board>/ (default ~/.devboard). Never inside a repo.
 The board is found from --board, or from the current folder (board.json \"repos\").
 Exit codes: 0 ok · 1 findings (validate/audit) · 2 usage error · 3 conflict.
-Run `devboard.py <command> --help` for the flags of each command.";
+Run `devboard <command> --help` for the flags of each command.";
 
 #[derive(Parser, Debug)]
-#[command(name = "devboard.py", about = ABOUT, disable_version_flag = true)]
+#[command(name = "devboard", about = ABOUT, disable_version_flag = true)]
 pub struct Cli {
     #[command(subcommand)]
     pub cmd: Cmd,
