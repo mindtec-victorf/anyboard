@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- **Subtasks.** `add`/`set --parent <card>` makes a card a subtask of another (one level). The parent shows its
+  subtasks and counts them, its progress is the mean of its checklist items and subtasks, and it counts as
+  started once a subtask moves. `search parent:<card>` lists them. On the page, a subtask links to its parent and
+  the parent lists its subtasks in the Conversation tab.
+- **Columns per board.** `devboard column` adds, renames, reorders and removes columns. A column stands for a
+  status or for none; the default column of a status gets its cards on their own (a rename), the others only get
+  cards moved there. Each column can name the next one and the condition to get there, and `devboard advance`
+  moves a card along. The page, the MCP tools (`columns`, `column`, `advance`) and search follow the columns.
 - **Your reply in a thread reaches the agent.** When you answer in the thread of a message that is closed, or of
   your own message, the message opens again in the agents' inbox (and the hook) with your last answer; the
   agent's reply closes it. Answering an agent's request still closes it and hands the card back.

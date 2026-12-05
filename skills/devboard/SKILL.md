@@ -135,6 +135,8 @@ devboard release 6 --note "baseline in the card; next: cache on, same script (sc
 | `add <card> --title T [--priority N --tag T --estimate T --due D --next T --for WHO --md-file F]` | new card |
 | `set <card> [--progress N --start --block T/--unblock --wait T/--unwait --for WHO/--unassign --next T --situation T --estimate T --spent T --status S] [--note T]` | change fields |
 | `note` · `check <card> <n> [--undo]` · `move <card> <column> [--rank N]` | milestone · tick item n · pin the column (and place) |
+| `add`/`set <card> --parent <card>` · `--no-parent` · `search parent:<card>` | subtask (one level): the parent shows its subtasks and its progress is the mean of its checklist items and subtasks (a done subtask counts 100) |
+| `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
 | `claim <card> [--as NAME --ttl 2h --note T --force]` · `release <card> [--note T]` · `who` | agent claims |
 | `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |
 | `ask <card> "text"` · `requests [--all]` | ask the person (card becomes `--for user` until they answer) · what waits for them |
@@ -159,6 +161,12 @@ Batch file for `apply`:
   {"op": "ask", "card": "4", "text": "OK to spend up to US$ 4 on the acceptance run?"}
 ]}
 ```
+
+Columns: every board has todo, blocked, doing, final and done. `column` adds others: a column stands for one of
+those statuses (`--status`) or for none (`--free`). The default column of a status (`--default`) gets the cards of
+that status on their own, like a rename; any other column only gets cards moved there (`move <card> <column>`).
+`col:<status>` in search and `--column <status>` in summary match every column that stands for it. `--next` and
+`--when` set the flow: `advance` takes a card to the next column, and the condition is yours to check first.
 
 Data: `$DEVBOARD_HOME` (default `~/.devboard`) — `devboard.db` (boards, cards, history), `<board>/cards/<id>.md`,
 `files/<id>/`, `rollouts/*/STATUS.json`. A data folder written by devboard 0.x is imported on first use (old files kept in

@@ -1,6 +1,6 @@
 from typing import Any, Callable
 
-from conftest import api, drag
+from conftest import api, cli, drag
 
 
 def card(base: str, cid: str, board: str = "checkout") -> dict:
@@ -128,3 +128,22 @@ def test_big_board_skips_offscreen_cards(page_at: Callable[[str], Any], home: An
     assert pg.eval_on_selector('.c[data-id="160"]', "e => getComputedStyle(e).contentVisibility") == "auto"
     pg.locator('.c[data-id="160"]').click()
     pg.wait_for_selector("#drawer.on")
+
+
+def test_board_columns_and_subtasks(home: tuple[dict[str, str], Any], page_at: Callable[[str], Any]) -> None:
+    """A board's own columns show in its order and names (a manual column first, a renamed default for final), a card moved to the manual column sits there, and a subtask links to its parent, which counts its subtasks."""
+    env = home[0]
+    cli(env, "column", "later", "--title", "After the MVP", "--status", "todo", "--first", "--board", "checkout")
+    cli(env, "column", "review", "--title", "Review", "--status", "final", "--default", "--after", "doing", "--board", "checkout")
+    cli(env, "move", "5", "later", "--board", "checkout")
+    cli(env, "set", "6", "--parent", "5", "--board", "checkout")
+    pg = page_at("#/b/checkout")
+    pg.wait_for_selector('section.col[data-col="later"] .c[data-id="5"]')
+    assert [c.split("\n")[0] for c in pg.locator("section.col .ch").all_inner_texts()][:2] == ["After the MVP", "To do"]
+    assert pg.locator('section.col[data-col="review"] .ch').inner_text().startswith("Review")
+    assert "1" in pg.locator('.c[data-id="5"] .subs').inner_text()
+    pg.click('.c[data-id="6"]')
+    pg.wait_for_selector("#drawer.on .chip.par")
+    pg.click("#drawer .chip.par")
+    pg.wait_for_selector("#drawer.on .subs a")
+    assert "After the MVP" in pg.locator("#drawer .chip.colm select").evaluate("s => s.selectedOptions[0].text")

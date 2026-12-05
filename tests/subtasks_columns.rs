@@ -1,0 +1,107 @@
+use serde_json::Value;
+use std::path::Path;
+use std::process::Command;
+
+/// Runs the devboard binary with DEVBOARD_HOME = `home` and board `p`, notices off; returns (stdout, stderr, exit code).
+fn dev(home: &Path, args: &[&str]) -> (String, String, i32) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+    c.args(args).args(["--board", "p"]).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0");
+    for k in ["DEVBOARD_ROLLOUTS", "DEVBOARD_LANG", "DEVBOARD_TEMPLATE", "BOARD_ACTOR", "DEVBOARD_AGENT", "DEVBOARD_NOW", "DEVBOARD_SESSION"] {
+        c.env_remove(k);
+    }
+    let o = c.output().unwrap();
+    (String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into(), o.status.code().unwrap_or(-1))
+}
+
+/// Returns the JSON view of card `id` (with detail) on board `p`.
+fn card(home: &Path, id: &str) -> Value {
+    serde_json::from_str(&dev(home, &["show", id, "--json"]).0).unwrap()
+}
+
+/// Returns a home with board `p` (no --board on init) holding card 1.
+fn board() -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+    c.args(["init", "p", "--title", "P"]).env("DEVBOARD_HOME", t.path()).env("DEVBOARD_NOTIFY", "0").env_remove("DEVBOARD_TEMPLATE").env_remove("DEVBOARD_LANG");
+    assert!(c.output().unwrap().status.success());
+    assert_eq!(dev(t.path(), &["add", "1", "--title", "Module"]).2, 0);
+    t
+}
+
+#[test]
+fn subtasks_sum_into_the_parent() {
+    let t = board();
+    let h = t.path();
+    dev(h, &["add", "2", "--title", "A", "--parent", "1"]);
+    dev(h, &["add", "3", "--title", "B", "--parent", "1", "--progress", "50"]);
+    let p = card(h, "1");
+    assert_eq!((p["progress"].as_i64(), p["progress_source"].as_str()), (Some(25), Some("subtasks")));
+    assert_eq!(p["children"], serde_json::json!([2, 0]));
+    assert_eq!(p["subtasks"].as_array().unwrap().len(), 2);
+    dev(h, &["move", "2", "done"]);
+    let p = card(h, "1");
+    assert_eq!((p["progress"].as_i64(), p["children"].clone()), (Some(75), serde_json::json!([2, 1])));
+    assert_eq!(dev(h, &["search", "parent:1"]).0.lines().count(), 1);
+    assert_eq!(dev(h, &["search", "parent:1 is:done"]).0.lines().count(), 1);
+}
+
+#[test]
+fn subtasks_have_one_level() {
+    let t = board();
+    let h = t.path();
+    dev(h, &["add", "2", "--title", "A", "--parent", "1"]);
+    assert!(dev(h, &["add", "4", "--title", "X", "--parent", "2"]).1.contains("card '2' is a subtask of '1'; subtasks have one level"));
+    dev(h, &["add", "5", "--title", "Y"]);
+    assert!(dev(h, &["set", "1", "--parent", "5"]).1.contains("card '1' has subtasks, so it cannot be a subtask"));
+    assert!(dev(h, &["set", "1", "--parent", "1"]).1.contains("a card cannot be its own parent"));
+    assert!(dev(h, &["add", "6", "--title", "Z", "--parent", "9"]).1.contains("parent card '9' not found in board 'p'"));
+    assert!(dev(h, &["set", "1", "--progress", "10"]).1.contains("progress comes from the subtasks"));
+    assert_eq!(dev(h, &["set", "2", "--no-parent"]).2, 0);
+    assert!(card(h, "1").get("children").is_none());
+}
+
+#[test]
+fn columns_map_statuses_and_advance() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["column", "pos-mvp", "--title", "Depois do MVP", "--status", "todo", "--first"]).2, 0);
+    assert_eq!(dev(h, &["column", "review", "--status", "final", "--default", "--after", "doing", "--next", "done", "--when", "Victor approved"]).2, 0);
+    assert_eq!(dev(h, &["column", "doing", "--next", "review", "--when", "PR open"]).2, 0);
+    let (out, _, _) = dev(h, &["columns"]);
+    let keys: Vec<&str> = out.lines().map(|l| l.split(' ').next().unwrap()).collect();
+    assert_eq!(keys, ["pos-mvp", "todo", "blocked", "doing", "review", "final", "done"]);
+    assert_eq!(card(h, "1")["column"], "todo");
+    dev(h, &["move", "1", "pos-mvp"]);
+    let c = card(h, "1");
+    assert_eq!((c["column"].as_str(), c["state"].as_str()), (Some("pos-mvp"), Some("todo")));
+    assert_eq!(dev(h, &["search", "col:todo"]).0.lines().count(), 1);
+    dev(h, &["move", "1", "doing"]);
+    assert_eq!(card(h, "1")["advance"], serde_json::json!({"to": "review", "when": "PR open"}));
+    let (out, _, code) = dev(h, &["advance", "1"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("review") && out.contains("condition to advance: PR open"), "{out}");
+    dev(h, &["add", "2", "--title", "Auto", "--progress", "95"]);
+    assert_eq!(card(h, "2")["column"], "review");
+    dev(h, &["advance", "1"]);
+    assert_eq!(card(h, "1")["column"], "done");
+    assert!(dev(h, &["advance", "1"]).1.contains("column done has no next column"));
+    assert!(dev(h, &["move", "1", "nowhere"]).1.contains("status must be one of pos-mvp, todo, blocked, doing, review, final, done"));
+}
+
+#[test]
+fn free_columns_and_removal() {
+    let t = board();
+    let h = t.path();
+    assert!(dev(h, &["column", "ideas", "--default"]).1.contains("default needs a status"));
+    dev(h, &["column", "ideas", "--free"]);
+    dev(h, &["move", "1", "ideas"]);
+    let c = card(h, "1");
+    assert_eq!((c["column"].as_str(), c["state"].is_null()), (Some("ideas"), true));
+    assert!(dev(h, &["column", "ideas", "--remove"]).1.contains("column ideas has 1 card(s); move them first"));
+    assert!(dev(h, &["column", "todo", "--remove"]).1.contains("cannot remove a base column while no other column is default for todo"));
+    dev(h, &["column", "backlog", "--status", "todo", "--default"]);
+    assert_eq!(dev(h, &["column", "todo", "--remove"]).2, 0);
+    dev(h, &["move", "1", "todo"]);
+    assert_eq!(card(h, "1")["column"], "backlog");
+    assert!(dev(h, &["column", "backlog", "--status", "doing", "--next", "backlog"]).1.contains("a column cannot lead to itself"));
+}

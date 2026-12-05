@@ -17,6 +17,7 @@ export function renderCard(c, o = {}) {
   if (msgs) counters.push(h("span", { title: t("chip.messages") }, icon("msg"), msgs));
   if (c.files_count) counters.push(h("span", { title: t("chip.files") }, icon("clip"), c.files_count));
   if (c.checklist) counters.push(h("span", { title: t("f.checklist") }, icon("list"), `${c.checklist[1]}/${c.checklist[0]}`));
+  if (c.children) counters.push(h("span.subs", { title: t("f.subtasks") }, "↳", `${c.children[1]}/${c.children[0]}`));
   const you = st.cls === "you";
   const ask = o.request ? h("div.ask", {}, avatar(o.request.by), h("div.bub", {}, h("div.ah", {}, h("b", {}, o.request.by), " ", t("card.asks_short")), h("div.bt", {}, o.request.text))) : null;
   const bar = c.estimate ? timeBar(c) : !c.checklist && c.progress > 0 && c.progress < 100 ? h("div.bar", {}, h("b", { style: `width:${c.progress}%` })) : null;
@@ -26,6 +27,7 @@ export function renderCard(c, o = {}) {
     h("div.chd", {}, h("span.num", {}, `#${c.source_id || c.id}`), counters.length ? h("span.sq", {}, counters) : null, dots(c, st)),
     h("div.tt", {}, c.title),
     c.source_title ? h("div.src", {}, c.source_title) : null,
+    c.parent ? h("div.src.par", {}, `↳ ${t("drawer.subtask_of", { id: c.parent })}`) : null,
     top,
     h("div.resp", {}, h("div.rrow", {}, people(c, o.request?.by), holder(c), dueIn(c)), ask, bar));
 }

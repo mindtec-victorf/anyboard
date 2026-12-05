@@ -39,7 +39,7 @@ fn open_quiet(home: &Path) -> crate::error::Result<Option<Db>> {
 
 /// Returns the one-line board summary of the hint and of SessionStart: `Board <id>: <N> cards (<doing+final> in progress, <blocked> blocked)` plus, when non-zero, messages for the agent, cards assigned to agents here, cards waiting for the user and cards claimed by agents, then ` — <cli> summary`.
 pub fn hint_line(bid: &str, cs: &[Map<String, Value>], cwd: &Path) -> String {
-    let col = |c: &Map<String, Value>| c.get("column").and_then(Value::as_str).unwrap_or("").to_string();
+    let col = |c: &Map<String, Value>| crate::store::read::state_of(c).unwrap_or("").to_string();
     let doing = cs.iter().filter(|c| matches!(col(c).as_str(), "doing" | "final")).count();
     let blocked = cs.iter().filter(|c| col(c) == "blocked").count();
     let waiting: i64 = cs.iter().filter_map(|c| c.get("messages_open").and_then(Value::as_i64)).sum();
@@ -77,7 +77,7 @@ fn news(db: &Db, b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> crate::err
         let id = c.get("id").and_then(Value::as_str).unwrap_or("");
         let assignee = c.get("assignee").and_then(Value::as_str);
         let title = c.get("title").map(crate::cli::fmt::py_str).unwrap_or_default();
-        if c.get("column").and_then(Value::as_str) != Some("done") && assignee_for(assignee, cwd, agent.as_deref()) {
+        if crate::store::read::state_of(c) != Some("done") && assignee_for(assignee, cwd, agent.as_deref()) {
             let a = assignee.unwrap_or("");
             out.push((format!("a:{id}:{a}"), format!("card {id} is assigned to {a}: {title}")));
         }
