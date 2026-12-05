@@ -341,8 +341,7 @@ Put it in `~/.devboard/rollouts/<name>/STATUS.json`, or run `devboard link-rollo
 
 ```bash
 git clone https://github.com/mindtec-victorf/anyboard && cd devboard
-cargo test                                # unit, golden (output identical to 0.7), migration, hook and server tests
-bash tests/launcher.sh                    # the plugin launcher and the Python entry point
+cargo test                                # unit, golden, migration, hook, launcher (Unix) and server tests
 GOLDEN=<case> GOLDEN_BLESS=1 cargo test --test golden  # record a golden case from the current binary
 cargo run --manifest-path app/Cargo.toml  # the desktop app (Tauri 2; on Linux it needs libwebkit2gtk-4.1-dev)
 cargo test --manifest-path page/Cargo.toml  # unit tests of the page
