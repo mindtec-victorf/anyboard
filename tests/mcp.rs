@@ -84,3 +84,23 @@ fn errors_come_back_as_tool_errors_and_unknown_methods_as_rpc_errors() {
     assert!(a[5]["result"]["tools"].as_array().unwrap().len() >= 10);
     assert!(a[6]["result"]["contents"][0]["text"].as_str().unwrap().contains("devboard"));
 }
+
+#[test]
+fn an_agent_sets_up_columns_and_advances_a_card() {
+    let a = session(
+        &[&["init", "m", "--title", "M"], &["add", "1", "--title", "Module", "--board", "m"]],
+        &[
+            call(1, "column", json!({"board": "m", "key": "later", "title": "Depois do MVP", "status": "todo", "after": null})),
+            call(2, "column", json!({"board": "m", "key": "doing", "next": "final", "when": "PR open"})),
+            call(3, "update", json!({"board": "m", "ops": [{"op": "add", "card": "2", "title": "Item", "fields": {"parent": "1", "status": "doing"}}]})),
+            call(4, "advance", json!({"board": "m", "card": "2"})),
+            call(5, "columns", json!({"board": "m"})),
+            call(6, "column", json!({"board": "m", "key": "later", "remove": true})),
+        ],
+    );
+    assert!(text(&a[0]).starts_with("later \"Depois do MVP\" [todo, manual]"), "{}", text(&a[0]));
+    assert!(text(&a[3]).contains("final") && text(&a[3]).contains("condition to advance: PR open"), "{}", text(&a[3]));
+    assert!(text(&a[4]).contains("doing [doing] → final when: PR open"), "{}", text(&a[4]));
+    assert_eq!(a[5]["result"]["isError"], false);
+    assert!(!text(&a[5]).contains("later"));
+}
