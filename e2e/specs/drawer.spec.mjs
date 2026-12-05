@@ -1,0 +1,134 @@
+import { test, expect, api } from '../fixtures.mjs';
+
+/**
+ * Returns card `id` of the checkout board as the API gives it.
+ * @param {string} base
+ * @param {string} id
+ * @returns {Promise<any>}
+ */
+const card = async (base, id) => (await api(base, `/api/b/checkout/cards/${id}`))[1];
+
+test('card 3 opens on Conversation with the description post; Files shows the attachment; Esc goes back to the board', async ({ open, page }) => {
+  await open('#/b/checkout/c/3');
+  await page.waitForSelector('#drawer.on');
+  expect((await page.locator('#drawer .tabs button').allInnerTexts())[0].trim()).toMatch(/^Conversation/);
+  await expect(page.locator('#drawer .db .op')).toHaveCount(1);
+  expect(await page.locator('#drawer .ev').count()).toBeGreaterThanOrEqual(1);
+  await page.click('#drawer .tabs button[data-tab="files"]');
+  await page.waitForSelector('#drawer .file');
+  expect(await page.innerText('#drawer .files')).toContain('fraud-checks-prd.md');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction("() => location.hash === '#/b/checkout'");
+  await page.waitForSelector('#drawer:not(.on)', { state: 'attached' });
+});
+
+test('the open request of card 4 is a highlighted bubble that holds the answer box', async ({ open, page }) => {
+  await open('#/b/checkout/c/4');
+  await page.waitForSelector('#drawer.on .msg.ask #answer');
+  expect(await page.innerText('#drawer .msg.ask')).toContain('Which domain should the passkey use?');
+});
+
+test('a screenshot pasted into the answer becomes an attachment, and the answer names it and hands the card back', async ({ open, page, base }) => {
+  await open('#/b/checkout/c/4');
+  await page.waitForSelector('#answer');
+  await page.click('#answer');
+  await page.keyboard.type('Use login.acme.dev');
+  await page.evaluate(() => {
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+    const dt = new DataTransfer();
+    dt.items.add(new File([png], 'shot.png', { type: 'image/png' }));
+    document.getElementById('answer').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await page.waitForFunction("() => document.querySelector('.files-in').textContent.includes('shot.png')");
+  await page.click('#send-answer');
+  await page.waitForFunction("() => !document.getElementById('answer')");
+  await expect.poll(async () => (await card(base, '4')).files.map((f) => f.name)).toEqual(['shot.png']);
+  const c = await card(base, '4');
+  const reply = c.messages[0].reply.text;
+  expect(reply).toContain('Use login.acme.dev');
+  expect(reply).toContain('shot.png');
+  expect(c.assignee).not.toBe('user');
+});
+
+test('the conversation shows the newest 40 items and "Show N earlier" reveals the rest', async ({ open, page, base }) => {
+  await api(base, '/api/ops', { board: 'checkout', ops: Array.from({ length: 45 }, (_, i) => ({ op: 'note', card: '5', text: `step ${i}` })) });
+  await open('#/b/checkout/c/5');
+  await page.waitForSelector('#drawer.on .ev');
+  await expect(page.locator('#drawer .ev, #drawer .msg')).toHaveCount(40);
+  await page.click('#drawer .more');
+  expect(await page.locator('#drawer .ev, #drawer .msg').count()).toBeGreaterThanOrEqual(45);
+});
+
+test("editing a chip after an agent changed the card is refused: the page says so and shows the agent's version", async ({ open, page, base }) => {
+  await open('#/b/checkout/c/5');
+  await page.locator('#drawer .chips button', { hasText: 'Due' }).click();
+  await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '5', changes: { estimate: '50h' } }] });
+  await page.fill('#drawer input[name="due"]', '2027-01-31');
+  await page.waitForFunction("() => document.getElementById('toast').textContent.includes('changed')");
+  const c = await card(base, '5');
+  expect(c.estimate).toBe('50h');
+  expect(c.due).not.toBe('2027-01-31');
+});
+
+test('a field chip edits in place: Enter saves the new value', async ({ open, page, base }) => {
+  await open('#/b/checkout/c/5');
+  const want = ((await card(base, '5')).priority ?? 0) % 3 + 1;
+  await page.locator('#drawer .chips button', { hasText: 'Priority' }).click();
+  await page.fill('#drawer input[name="priority"]', String(want));
+  await page.press('#drawer input[name="priority"]', 'Enter');
+  await page.waitForFunction("() => [...document.querySelectorAll('#drawer .chip')].some(c => c.textContent.startsWith('Priority:'))");
+  await expect.poll(async () => (await card(base, '5')).priority).toBe(want);
+});
+
+test('messages render bold, links and lists as elements and never as HTML; Quote puts the message on top of the box', async ({ open, page, base }) => {
+  await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'message', card: '5', by: 'claude', text: '**ok** see [docs](https://e.com)\n\n- one\n- two\n\n<img src=x onerror=alert(1)>' }] });
+  await open('#/b/checkout/c/5');
+  const bub = page.locator('#drawer .msg').last();
+  await bub.waitFor();
+  expect(await bub.locator('.md b').innerText()).toBe('ok');
+  await expect(bub.locator('.md a[href="https://e.com"]')).toHaveCount(1);
+  await expect(bub.locator('.md ul li')).toHaveCount(2);
+  await expect(bub.locator('img')).toHaveCount(0);
+  await bub.locator('.q').click();
+  await page.waitForSelector('#drawer .compose .quote');
+  await page.fill('#compose', 'agreed');
+  await page.click('#drawer .compose .btn');
+  await page.waitForFunction("() => !document.querySelector('#drawer .compose .quote')");
+  await expect.poll(async () => (await card(base, '5')).messages.at(-1)?.text ?? '').toMatch(/^> \*\*[\s\S]*\*\*ok\*\* see[\s\S]*agreed$/);
+});
+
+test('Not now hides the request for this browser session without writing anything', async ({ open, page, base }) => {
+  await open('#/b/checkout/c/4');
+  await page.locator('#drawer .qa button', { hasText: 'Not now' }).click();
+  await expect(page.locator('#answer')).toHaveCount(0);
+  expect((await card(base, '4')).requests_open).toBe(1);
+});
+
+test('the robot button asks the server for a terminal with the agent on the open card and says where it opened', async ({ open, page }) => {
+  await open('#/b/checkout/c/3');
+  const seen = [];
+  await page.route('**/agent', (route) => {
+    seen.push(route.request().url());
+    route.fulfill({ status: 202, contentType: 'application/json', body: '{"dir": "/w/acme", "prompt": "x"}' });
+  });
+  await page.waitForSelector('#drawer.on #to-agent');
+  await page.click('#to-agent');
+  await page.waitForFunction("() => document.getElementById('toast').textContent.includes('/w/acme')");
+  expect(seen[0]).toMatch(/\/api\/b\/checkout\/cards\/3\/agent$/);
+});
+
+test('a message with more than two answers folds its thread as "3 replies" and opens on click; Reply adds an answer', async ({ open, page, base }) => {
+  const ops = [{ op: 'message', card: '5', text: 'plan?' }, ...[0, 1, 2].map((i) => ({ op: 'reply', card: '5', n: 1, text: `r${i}` }))];
+  await api(base, '/api/ops', { board: 'checkout', ops });
+  await open('#/b/checkout/c/5');
+  const bub = page.locator('#drawer .msg[data-n="1"]');
+  await bub.locator('.tlink').waitFor();
+  expect(await bub.locator('.tlink').innerText()).toContain('3 replies');
+  await bub.locator('.tlink').click();
+  await expect(page.locator('#drawer .msg[data-n="1"] .thr .rep')).toHaveCount(3);
+  await page.locator('#drawer .msg[data-n="1"] .rq').click();
+  await page.fill('#reply-box', 'r3');
+  await page.click('#send-reply');
+  await page.waitForFunction(`() => document.querySelectorAll('#drawer .msg[data-n="1"] .thr .rep').length === 4`);
+  await expect.poll(async () => (await card(base, '5')).messages[0].replies.map((r) => r.text)).toEqual(['r0', 'r1', 'r2', 'r3']);
+});
