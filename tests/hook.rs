@@ -125,6 +125,8 @@ fn session_start_names_the_session_in_the_env_file() {
     let text = std::fs::read_to_string(&env_file).unwrap();
     assert!(text.contains("export DEVBOARD_SESSION=0f3a9c1e-77b2-4d1a-9f00-aa11bb22cc33\n"), "{text}");
     assert!(text.contains("export DEVBOARD_AGENT=claude-0f3a9c1e\n"), "{text}");
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_devboard")).canonicalize().unwrap().to_string_lossy().replace('\\', "/");
+    assert!(text.contains(&format!("export DEVBOARD_BINARY='{}'\n", bin.trim_start_matches("//?/"))), "{text}");
     std::fs::remove_file(&env_file).unwrap();
     assert_eq!(run(&home, &repo, &["hook"], &[("CLAUDE_ENV_FILE", f), ("DEVBOARD_AGENT", "codex-1")], &start).2, 0);
     let text = std::fs::read_to_string(&env_file).unwrap();
