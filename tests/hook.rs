@@ -168,3 +168,24 @@ fn prompts_renew_and_session_end_releases_the_sessions_claims() {
     assert_eq!(run(&home, &repo, &["hook"], &[], &payload("SessionEnd", &repo)).2, 0);
     assert!(claim(&home, &repo, "1").is_null());
 }
+
+/// Checks the plugin's SessionStart command from hooks/hooks.json as Claude Code runs it (through a POSIX shell, with CLAUDE_PLUGIN_ROOT set): it reaches the binary through the launcher and prints the board summary as the session's context.
+#[test]
+fn plugin_session_start_command_prints_the_board() {
+    let (_t, home, repo) = board("Ship it", &[]);
+    let hooks: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("hooks/hooks.json")).unwrap()).unwrap();
+    let cmd = hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap();
+    let root = env!("CARGO_MANIFEST_DIR").replace('\\', "/");
+    let bin = env!("CARGO_BIN_EXE_devboard").replace('\\', "/");
+    let mut c = Command::new("sh");
+    c.args(["-c", cmd]).current_dir(&repo).env("CLAUDE_PLUGIN_ROOT", root).env("DEVBOARD_BINARY", bin).env("DEVBOARD_HOME", &home).env("DEVBOARD_NOTIFY", "0");
+    for k in ["DEVBOARD_AGENT", "DEVBOARD_SESSION", "CLAUDE_ENV_FILE", "DEVBOARD_LANG"] {
+        c.env_remove(k);
+    }
+    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(payload("SessionStart", &repo).as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert!(v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("Board p"), "{v}");
+}

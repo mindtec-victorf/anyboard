@@ -76,9 +76,3 @@ jobs:
           & $cli init demo --title "Demo" --repo .
           & $cli add 1 --board demo --title "Windows works"
           & $cli summary --board demo
-      - name: hook command under Git Bash
-        shell: bash
-        run: |
-          export CLAUDE_PLUGIN_ROOT="$PWD" DEVBOARD_HOME="$RUNNER_TEMP/db" DEVBOARD_BINARY="$PWD/target/release/devboard.exe"
-          cmd=$(python -c "import json;print(json.load(open('hooks/hooks.json'))['hooks']['SessionStart'][0]['hooks'][0]['command'])")
-          echo "{\"cwd\": \"$(pwd -W)\"}" | sh -c "$cmd" | python -c "import json,sys; d=json.load(sys.stdin); assert 'Board demo' in d['hookSpecificOutput']['additionalContext'], d; print('hook ok')"
