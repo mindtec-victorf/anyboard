@@ -119,7 +119,7 @@ fn seen_file(home: &Path, session: &str) -> Option<PathBuf> {
     (!name.is_empty()).then(|| home.join(".seen").join(format!("{name}.json")))
 }
 
-/// Appends `export DEVBOARD_SESSION=<session>` and, when DEVBOARD_AGENT is unset, `export DEVBOARD_AGENT=claude-<first 8 characters of the session>` to the file named by CLAUDE_ENV_FILE, so the session's commands sign as its agent and hold the cards they write; does nothing without that variable.
+/// Appends `export DEVBOARD_SESSION=<session>` and, when DEVBOARD_AGENT is unset, `export DEVBOARD_AGENT=claude-<first 8 characters of the session>` to the file named by CLAUDE_ENV_FILE, and, when DEVBOARD_BINARY is unset, `export DEVBOARD_BINARY='<this binary, with forward slashes>'` so the launcher runs it without looking it up, so the session's commands sign as its agent and hold the cards they write; does nothing without that variable.
 fn name_session(session: &str) {
     let Some(file) = std::env::var_os("CLAUDE_ENV_FILE").filter(|f| !f.is_empty()) else { return };
     let mut lines = format!("export DEVBOARD_SESSION={session}
@@ -127,6 +127,13 @@ fn name_session(session: &str) {
     if std::env::var("DEVBOARD_AGENT").map_or(true, |a| a.is_empty()) {
         lines.push_str(&format!("export DEVBOARD_AGENT=claude-{}
 ", session.chars().take(8).collect::<String>()));
+    }
+    if std::env::var("DEVBOARD_BINARY").map_or(true, |b| b.is_empty()) {
+        if let Some(exe) = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()) {
+            let exe = exe.to_string_lossy().replace('\\', "/");
+            lines.push_str(&format!("export DEVBOARD_BINARY='{}'
+", exe.trim_start_matches("//?/")));
+        }
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
         let _ = std::io::Write::write_all(&mut f, lines.as_bytes());
