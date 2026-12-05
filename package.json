@@ -1,0 +1,12 @@
+{
+  "name": "anyboard-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "e2e": "anye2e run --all"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.0",
+    "anye2e": "github:mindtec-victorf/anye2e#d6737b2"
+  }
+}

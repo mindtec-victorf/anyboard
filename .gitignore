@@ -6,3 +6,7 @@ __pycache__/
 /app/target
 /page/target
 /app/gen
+node_modules/
+.anye2e/
+test-results/
+playwright-report/
