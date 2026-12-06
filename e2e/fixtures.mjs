@@ -54,7 +54,7 @@ export function seedHome() {
 }
 
 /**
- * Starts `devboard serve --port 0` with `env` and resolves to its base URL and process once it prints its address.
+ * Starts `devboard serve --port 0` with `env` and resolves to its base URL and process once it prints its address; rejects when the process exits first, or kills it and rejects when no address comes within 10 s.
  * @param {Record<string, string>} env
  * @returns {Promise<{ url: string, proc: import('node:child_process').ChildProcess }>}
  */
@@ -68,6 +68,7 @@ export function startServer(env) {
       if (m) ok({ url: `http://127.0.0.1:${m[1]}`, proc });
     });
     proc.on('exit', (code) => fail(new Error(`devboard serve exited (${code})`)));
+    setTimeout(() => { proc.kill(); fail(new Error(`devboard serve printed no address in 10 s: ${out}`)); }, 10_000).unref();
   });
 }
 
