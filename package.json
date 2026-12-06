@@ -7,6 +7,6 @@
   },
   "devDependencies": {
     "@playwright/test": "1.61.0",
-    "anye2e": "github:mindtec-victorf/anye2e#d6737b2"
+    "anye2e": "github:mindtec-victorf/anye2e#semver:^1.2"
   }
 }
