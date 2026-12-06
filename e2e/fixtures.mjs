@@ -1,0 +1,141 @@
+import { test as base, expect } from '@playwright/test';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+export const ROOT = resolve(import.meta.dirname, '..');
+const BIN = process.env.DEVBOARD_BIN ?? join(ROOT, 'target', 'debug', process.platform === 'win32' ? 'devboard.exe' : 'devboard');
+const HANDLED = /Failed to load resource: the server responded with a status of 4\d\d/;
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+export const SETTLED = "() => document.getAnimations().every(a => a.playState !== 'running' || a.effect?.getComputedTiming().iterations === Infinity)";
+
+/**
+ * Runs the devboard binary with `env` and returns its stdout; throws on a non-zero exit.
+ * @param {Record<string, string>} env
+ * @param {...string} args
+ * @returns {string}
+ */
+export function cli(env, ...args) {
+  const r = spawnSync(BIN, args, { env, encoding: 'utf-8' });
+  if (r.status !== 0) throw new Error(`devboard ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout;
+}
+
+/**
+ * Creates a data folder seeded with the demo boards (checkout with a file on card 3, which claude-main holds, and a request on card 4; docs-site; the archived poc), with the built-in photos served from a local folder of 1×1 images, and returns its environment and temp folder.
+ * @returns {{ env: Record<string, string>, tmp: string }}
+ */
+export function seedHome() {
+  const tmp = mkdtempSync(join(tmpdir(), 'anyboard-e2e-'));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DEVBOARD_')));
+  const photos = join(tmp, 'photos');
+  mkdirSync(photos);
+  const credits = JSON.parse(readFileSync(join(ROOT, 'skills', 'devboard', 'web', 'backgrounds', 'credits.json'), 'utf-8'));
+  for (const c of credits) for (const w of ['1920', '600']) writeFileSync(join(photos, `${c.id.slice(1)}-${w}.jpg`), PNG);
+  Object.assign(env, {
+    DEVBOARD_HOME: join(tmp, 'home'),
+    DEVBOARD_LANG: 'en',
+    DEVBOARD_NOTIFY: '0',
+    DEVBOARD_ROLLOUTS: join(tmp, 'no-rollouts'),
+    DEVBOARD_BACKGROUNDS_URL: 'file:///' + photos.replaceAll('\\', '/').replace(/^\/+/, '') + '/{n}-{w}.jpg',
+  });
+  for (const [repo, board, title] of [['acme-checkout', 'checkout', 'Acme Checkout · v2 launch'], ['acme-docs', 'docs-site', 'Docs site refresh'], ['old-poc', 'poc', 'Old proof of concept']]) {
+    mkdirSync(join(tmp, repo));
+    cli(env, 'init', board, '--title', title, '--repo', join(tmp, repo));
+    const seed = join(ROOT, 'docs', 'demo', `${board}.json`);
+    if (existsSync(seed)) cli(env, 'apply', seed);
+  }
+  cli(env, 'archive', 'poc');
+  cli(env, 'ask', '4', 'Which domain should the passkey use?', '--board', 'checkout', '--by', 'claude-main');
+  cli(env, 'claim', '3', '--board', 'checkout', '--as', 'claude-main', '--note', 'tuning the threshold');
+  cli(env, 'attach', '3', join(ROOT, 'docs', 'demo', 'fraud-checks-prd.md'), '--board', 'checkout');
+  return { env, tmp };
+}
+
+/**
+ * Starts `devboard serve --port 0` with `env` and resolves to its base URL and process once it prints its address; rejects when the process exits first, or kills it and rejects when no address comes within 10 s.
+ * @param {Record<string, string>} env
+ * @returns {Promise<{ url: string, proc: import('node:child_process').ChildProcess }>}
+ */
+export function startServer(env) {
+  const proc = spawn(BIN, ['serve', '--port', '0'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  return new Promise((ok, fail) => {
+    let out = '';
+    proc.stdout.on('data', (d) => {
+      out += d;
+      const m = out.match(/127\.0\.0\.1:(\d+)/);
+      if (m) ok({ url: `http://127.0.0.1:${m[1]}`, proc });
+    });
+    proc.on('exit', (code) => fail(new Error(`devboard serve exited (${code})`)));
+    setTimeout(() => { proc.kill(); fail(new Error(`devboard serve printed no address in 10 s: ${out}`)); }, 10_000).unref();
+  });
+}
+
+/**
+ * Calls the server API (a POST with X-Board when `body` is given) and returns [status, parsed JSON].
+ * @param {string} base
+ * @param {string} path
+ * @param {unknown} [body]
+ * @returns {Promise<[number, any]>}
+ */
+export async function api(base, path, body) {
+  const init = body === undefined ? {} : { method: 'POST', headers: { 'X-Board': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const r = await fetch(base + path, init);
+  const text = await r.text();
+  return [r.status, text ? JSON.parse(text) : null];
+}
+
+/**
+ * Drags `src` onto `dst` with real mouse steps (down, ten moves, up) once animations have finished, scrolling `dst` into view first; `dy` is the drop point from the top of `dst`, its middle by default.
+ * @param {import('@playwright/test').Page} page
+ * @param {string} src
+ * @param {string} dst
+ * @param {number} [dy]
+ */
+export async function drag(page, src, dst, dy) {
+  await page.waitForFunction(SETTLED);
+  await page.locator(dst).scrollIntoViewIfNeeded();
+  const a = await page.locator(src).boundingBox();
+  const b = await page.locator(dst).boundingBox();
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 20, b.y + (dy ?? b.height / 2), { steps: 10 });
+  await page.mouse.up();
+}
+
+/**
+ * Returns the Playwright test with AnyBoard fixtures: `home` (a seeded data folder, see `seedHome`), `base` (a server on it, stopped after the test), and `open(path)`, which opens `<base>/<path>`, waits until the view has rendered and its entry animations have finished, and returns the page. Console errors (except the 4xx responses the page handles) and requests outside the server fail the test.
+ * @returns {import('@playwright/test').TestType<any, any>}
+ */
+function anyboardTest() {
+  return base.extend({
+    home: async ({}, use) => {
+      await use(seedHome());
+    },
+    base: async ({ home }, use) => {
+      const { url, proc } = await startServer(home.env);
+      await use(url);
+      proc.kill();
+    },
+    open: async ({ page, base }, use) => {
+      const errors = [];
+      const outside = [];
+      page.on('console', (m) => { if (m.type() === 'error' && !HANDLED.test(m.text())) errors.push(m.text()); });
+      page.on('pageerror', (e) => errors.push(String(e)));
+      page.on('request', (r) => { if (!r.url().startsWith(base) && !r.url().startsWith('data:')) outside.push(r.url()); });
+      await use(async (path) => {
+        await page.goto(`${base}/${path}`);
+        const hash = path.startsWith('#') ? path : '#/';
+        await page.waitForSelector(`#view[data-route="${hash}"]`);
+        await page.waitForFunction(SETTLED);
+        return page;
+      });
+      expect(errors).toEqual([]);
+      expect(outside).toEqual([]);
+    },
+  });
+}
+
+export const test = anyboardTest();
+export { expect };

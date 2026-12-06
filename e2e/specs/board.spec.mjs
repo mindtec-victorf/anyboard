@@ -1,0 +1,140 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, expect, api, cli, drag, SETTLED } from '../fixtures.mjs';
+
+/**
+ * Returns card `id` of `board` as the API gives it.
+ * @param {string} base
+ * @param {string} id
+ * @param {string} [board]
+ * @returns {Promise<any>}
+ */
+const card = async (base, id, board = 'checkout') => (await api(base, `/api/b/${board}/cards/${id}`))[1];
+
+/**
+ * Returns the number of times the view has drawn itself.
+ * @param {import('@playwright/test').Page} page
+ * @returns {Promise<number>}
+ */
+const draws = (page) => page.evaluate("Number(document.getElementById('view').dataset.draws)");
+
+test('columns are 365 px wide with 12 px gaps, cards are white with a 10 px radius, and the type is Inter', async ({ open, page }) => {
+  await open('#/b/checkout');
+  expect(await page.locator('#board .col').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().width))).toEqual(Array(5).fill(365));
+  expect(await page.locator('#board').evaluate((e) => getComputedStyle(e).columnGap)).toBe('12px');
+  expect(await page.locator('#board .c').first().evaluate((e) => getComputedStyle(e).borderRadius)).toBe('10px');
+  expect(await page.locator('body').evaluate((e) => getComputedStyle(e).fontFamily)).toContain('Inter');
+});
+
+test('dragging card 6 onto In progress moves it there; dragging another card above the first of that column puts it first with a rank', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  await drag(page, '.c[data-id="6"]', '.col[data-col="doing"] .cards');
+  await page.waitForSelector('.col[data-col="doing"] .c[data-id="6"]');
+  await expect.poll(async () => (await card(base, '6')).column).toBe('doing');
+  await page.waitForFunction(SETTLED);
+  const first = await page.locator('.col[data-col="doing"] .c').first().getAttribute('data-id');
+  const other = first !== '7' ? '7' : '3';
+  await drag(page, `.c[data-id="${other}"]`, `.col[data-col="doing"] .c[data-id="${first}"]`, 4);
+  await page.waitForFunction(`() => document.querySelector('.col[data-col="doing"] .c').dataset.id === '${other}'`);
+  await expect.poll(async () => (await card(base, other)).rank ?? null).not.toBeNull();
+  expect((await card(base, other)).column).toBe('doing');
+});
+
+test('the filter field (focused by /) keeps only matching cards; an unknown key shows the error and keeps the board', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.keyboard.press('/');
+  expect(await page.evaluate('document.activeElement.id')).toBe('filter');
+  await page.keyboard.type('p:high');
+  await expect(page.locator('#board .c')).toHaveCount(1);
+  expect(await page.locator('#board .c').getAttribute('data-id')).toBe('3');
+  await page.fill('#filter', 'foo:bar');
+  await page.waitForSelector('.filter .err');
+  expect(await page.innerText('.filter .err')).toContain("unknown filter 'foo'");
+  await page.fill('#filter', '');
+  await expect(page.locator('#board .c')).toHaveCount(7);
+});
+
+test('a claimed card has no pill and a live green dot; a card with a request is tinted with an amber dot; others show %, Done or To do', async ({ open, page }) => {
+  await open('#/b/checkout');
+  const pill = (id) => page.innerText(`.c[data-id="${id}"] .st`);
+  await expect(page.locator('.c[data-id="3"] .st')).toHaveCount(0);
+  await expect(page.locator('.c[data-id="3"] .dots i:nth-child(3).g.live')).toHaveCount(1);
+  await expect(page.locator('.c.you[data-id="4"]')).toHaveCount(1);
+  await expect(page.locator('.c[data-id="4"] .st')).toHaveCount(0);
+  expect(await page.getAttribute('.c[data-id="4"] .dots i:nth-child(3)', 'title')).toBe('State: Waiting for you');
+  expect(await pill('2')).toBe('95%');
+  expect(await pill('1')).toBe('Done');
+  expect(await pill('6')).toBe('To do');
+});
+
+test('+ Add a card in In progress opens a title field; Enter creates card 8 in that column', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  await page.click('.col[data-col="doing"] .add');
+  await page.keyboard.type('Refund flow');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.col[data-col="doing"] .c[data-id="8"]');
+  await expect.poll(async () => (await card(base, '8')).title).toBe('Refund flow');
+});
+
+test('the ··· menu of To do moves every card of the column to Final touches', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  await page.click('.col[data-col="todo"] .dots');
+  await page.locator('.col[data-col="todo"] .menu button', { hasText: 'Final touches' }).click();
+  await page.waitForFunction(`() => !document.querySelector('.col[data-col="todo"] .c')`);
+  await expect.poll(async () => [(await card(base, '5')).column, (await card(base, '6')).column]).toEqual(['final', 'final']);
+});
+
+test('a live update redraws the board without moving its sideways scroll', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  await page.evaluate("document.getElementById('board').scrollLeft = 300");
+  const left = await page.evaluate("document.getElementById('board').scrollLeft");
+  const n = await draws(page);
+  await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '5', changes: { next: 'redraw' } }] });
+  await page.waitForFunction(`() => Number(document.getElementById('view').dataset.draws) > ${n}`);
+  expect(await page.evaluate("document.getElementById('board').scrollLeft")).toBe(left);
+});
+
+test("the claimed card 3 shows claude-main's avatar with the Claude logo and the working ring, its overdue date in red and, at 33h of ~30h, a red time bar; card 4 stacks the asking agent and you", async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  expect(await page.getAttribute('.c[data-id="3"] .avs > :first-child .av', 'title')).toBe('claude-main · Working');
+  await expect(page.locator('.c[data-id="3"] .avs > :first-child .av.brand svg path')).toHaveCount(1);
+  await expect(page.locator('.c[data-id="3"] .avs > .held')).toHaveCount(1);
+  expect(await page.innerText('.c[data-id="3"] .rdue.r')).toContain('d late');
+  expect(await page.locator('.c[data-id="4"] .avs .av').evaluateAll((es) => es.map((e) => e.title))).toEqual(['claude-main', 'you']);
+  const n = await draws(page);
+  await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '3', changes: { spent: '33h' } }] });
+  await page.waitForFunction(`() => Number(document.getElementById('view').dataset.draws) > ${n}`);
+  expect(await page.getAttribute('.c[data-id="3"] .tbar.over', 'title')).toBe('Spent 33h of ~30h estimated · 110%');
+});
+
+test('a board with more than 150 cards gets the big class, its cards use content-visibility auto, and a card far down still opens; the demo board stays without it', async ({ open, page, base, home }) => {
+  await open('#/b/checkout');
+  await expect(page.locator('#board.big')).toHaveCount(0);
+  cli(home.env, 'init', 'huge', '--title', 'Huge');
+  const spec = join(home.tmp, 'huge.json');
+  writeFileSync(spec, JSON.stringify({ board: 'huge', ops: Array.from({ length: 160 }, (_, i) => ({ op: 'add', card: String(i + 1), title: `Card ${i + 1}` })) }));
+  cli(home.env, 'apply', spec, '--board', 'huge');
+  await page.goto(`${base}/#/b/huge`);
+  await page.waitForSelector('#view[data-route="#/b/huge"] #board.big');
+  await expect.poll(() => page.locator('.c[data-id="160"]').evaluate((e) => getComputedStyle(e).contentVisibility)).toBe('auto');
+  await page.locator('.c[data-id="160"]').click();
+  await page.waitForSelector('#drawer.on');
+});
+
+test("a board's own columns show in its order and names, a card moved to the manual column sits there, and a subtask links to its parent, which counts its subtasks", async ({ open, page, home }) => {
+  const env = home.env;
+  cli(env, 'column', 'later', '--title', 'After the MVP', '--status', 'todo', '--first', '--board', 'checkout');
+  cli(env, 'column', 'review', '--title', 'Review', '--status', 'final', '--default', '--after', 'doing', '--board', 'checkout');
+  cli(env, 'move', '5', 'later', '--board', 'checkout');
+  cli(env, 'set', '6', '--parent', '5', '--board', 'checkout');
+  await open('#/b/checkout');
+  await page.waitForSelector('section.col[data-col="later"] .c[data-id="5"]');
+  expect((await page.locator('section.col .ch').allInnerTexts()).map((c) => c.split('\n')[0]).slice(0, 2)).toEqual(['After the MVP', 'To do']);
+  expect(await page.locator('section.col[data-col="review"] .ch').innerText()).toMatch(/^Review/);
+  expect(await page.locator('.c[data-id="5"] .subs').innerText()).toContain('1');
+  await page.click('.c[data-id="6"]');
+  await page.waitForSelector('#drawer.on .chip.par');
+  await page.click('#drawer .chip.par');
+  await page.waitForSelector('#drawer.on .subs a');
+  expect(await page.locator('#drawer .chip.colm select').evaluate((s) => s.selectedOptions[0].text)).toContain('After the MVP');
+});

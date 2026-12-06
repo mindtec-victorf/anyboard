@@ -1,0 +1,90 @@
+import { test, expect, api, SETTLED } from '../fixtures.mjs';
+
+const CONTRAST = `(sel) => {
+  const lum = (c) => { const [r, g, b] = c.match(/[\\d.]+/g).slice(0, 3).map(Number).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const bg = (el) => { for (let e = el; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; const a = c.match(/[\\d.]+/g); if (a && (a.length < 4 || Number(a[3]) > 0.9)) return c; } return 'rgb(255,255,255)'; };
+  return [...document.querySelectorAll(sel)].filter(e => e.offsetParent && e.textContent.trim()).map(e => {
+    const a = lum(getComputedStyle(e).color), b = lum(bg(e));
+    return { text: e.textContent.trim().slice(0, 30), ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
+  });
+}`;
+
+test('j selects the first card, l the next column, Enter opens it, Esc closes it, and 4 moves it to Final touches', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  await page.keyboard.press('j');
+  const first = await page.evaluate('document.activeElement.dataset.id');
+  expect(first).toBeTruthy();
+  await expect(page.locator(`.c.sel[data-id="${first}"]`)).toHaveCount(1);
+  await page.keyboard.press('l');
+  const second = await page.evaluate('document.activeElement.dataset.id');
+  expect(second).not.toBe(first);
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#drawer.on');
+  expect(await page.evaluate('location.hash')).toBe(`#/b/checkout/c/${second}`);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction("() => location.hash === '#/b/checkout'");
+  await page.keyboard.press('4');
+  await page.waitForFunction(`() => document.querySelector('.col[data-col="final"] .c[data-id="${second}"]')`);
+  await expect.poll(async () => (await api(base, `/api/b/checkout/cards/${second}`))[1].column).toBe('final');
+});
+
+test('Ctrl K opens the palette; a query lists matching cards across boards and Enter opens the first', async ({ open, page }) => {
+  await open('#/');
+  await page.keyboard.press('Control+k');
+  await page.waitForSelector('.pal input');
+  await page.keyboard.type('fraud');
+  await page.locator('.pal .it', { hasText: 'Fraud checks' }).waitFor();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction("() => location.hash === '#/b/checkout/c/3'");
+  await page.waitForSelector('#drawer.on');
+});
+
+test('typing j, 4 or g h in the filter field types text and moves nothing', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  const before = (await api(base, '/api/b/checkout'))[1].cards;
+  await page.click('#filter');
+  await page.keyboard.type('j4gh');
+  expect(await page.inputValue('#filter')).toBe('j4gh');
+  expect(await page.evaluate('location.hash')).toBe('#/b/checkout');
+  expect((await api(base, '/api/b/checkout'))[1].cards).toEqual(before);
+});
+
+test('? lists the keys; g u goes to For you and g h home', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.keyboard.press('?');
+  await page.waitForSelector('.help');
+  expect(await page.innerText('.help')).toContain('Ctrl K');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('g');
+  await page.keyboard.press('u');
+  await page.waitForFunction("() => location.hash === '#/for-you'");
+  await page.keyboard.press('g');
+  await page.keyboard.press('h');
+  await page.waitForFunction("() => location.hash === '#/'");
+});
+
+test('with reduced motion, switching to the table and back starts no animation; without it, the columns rise in', async ({ open, page }) => {
+  await open('#/b/checkout');
+  const reduced = await page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches");
+  await page.click('#tb-table');
+  await page.click('#tb-board');
+  const running = await page.evaluate('document.getAnimations().length');
+  if (reduced) expect(running).toBe(0);
+  else expect(running).toBeGreaterThan(0);
+});
+
+test('card text, chips, pills and drawer text reach a 4.5:1 contrast in the theme of the run', async ({ open, page }) => {
+  await open('#/b/checkout/c/3');
+  await page.waitForSelector('#drawer.on');
+  await page.waitForFunction(SETTLED);
+  const all = await page.evaluate(`(${CONTRAST})(${JSON.stringify('.c .num, .c .tt, .fv, .st, .who, .ask, #drawer .chip, #drawer .ev, #drawer .tabs button, #drawer .md, .filter input')})`);
+  expect(all.filter((r) => r.ratio < 4.5)).toEqual([]);
+});
+
+test("the palette's veil draws no pseudo-element of its own, so a card's working ring and dot stay on the card", async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.keyboard.press('Control+k');
+  await page.waitForSelector('#veil.on');
+  const marks = await page.evaluate("['::before', '::after'].map(p => getComputedStyle(document.getElementById('veil'), p).content)");
+  expect(marks).toEqual(['none', 'none']);
+});

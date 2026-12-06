@@ -1,0 +1,146 @@
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, expect, api, cli, drag, SETTLED } from '../fixtures.mjs';
+
+/**
+ * Returns the data-id of every element matching `sel`, in page order.
+ * @param {import('@playwright/test').Page} page
+ * @param {string} sel
+ * @returns {Promise<string[]>}
+ */
+const ids = (page, sel) => page.locator(sel).evaluateAll((els) => els.map((e) => e.dataset.id));
+
+/**
+ * Returns the visible due dates of the table, without the empty ones.
+ * @param {import('@playwright/test').Page} page
+ * @returns {Promise<string[]>}
+ */
+const dues = async (page) => (await page.locator('#table tr.r td:nth-child(6)').allInnerTexts()).filter((d) => d !== '—');
+
+test('the table sorts by a header ascending, then descending, and the view survives a reload', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.click('#tb-table');
+  await page.waitForSelector('#table tr.r');
+  expect((await page.locator('#table th').allInnerTexts()).slice(0, 3)).toEqual(['#', 'Title', 'Status']);
+  await page.locator('#table th button', { hasText: 'Due' }).click();
+  let due = await dues(page);
+  expect(due).toEqual([...due].sort());
+  await page.locator('#table th button', { hasText: 'Due' }).click();
+  due = await dues(page);
+  expect(due).toEqual([...due].sort().reverse());
+  await page.reload();
+  await page.waitForSelector('#table tr.r');
+});
+
+test('home shows For you first, a group per repository folder, and the archived board only after Show archived', async ({ open, page }) => {
+  await open('#/');
+  const tiles = await page.locator('.tile').evaluateAll((els) => els.map((e) => e.dataset.board));
+  expect(tiles[0]).toBe('user');
+  expect(new Set(tiles.slice(1))).toEqual(new Set(['checkout', 'docs-site']));
+  const groups = await page.locator('.grp').allInnerTexts();
+  expect(groups.some((g) => g.endsWith('acme-checkout')) && groups.some((g) => g.endsWith('acme-docs'))).toBe(true);
+  await page.click('.showarch');
+  await page.waitForSelector('.tile[data-board="poc"]');
+  expect(await page.innerText('.tile[data-board="checkout"]')).toContain('agents working');
+});
+
+test('clicking a home tile opens that board', async ({ open, page }) => {
+  await open('#/');
+  await page.click('.tile[data-board="docs-site"]');
+  await page.waitForFunction("() => location.hash === '#/b/docs-site'");
+  await page.waitForSelector('#board .col');
+});
+
+test("on For you, reordering a column stores the person's order and leaves the source board's order alone", async ({ open, page, base, home }) => {
+  cli(home.env, 'set', '5', '--board', 'checkout', '--for', 'user', '--block', 'legal');
+  await open('#/for-you');
+  const col = '.col[data-col="blocked"]';
+  const before = await ids(page, `${col} .c`);
+  expect(before).toHaveLength(2);
+  const a = await page.locator(`${col} .c[data-id="${before[1]}"]`).boundingBox();
+  const b = await page.locator(`${col} .c[data-id="${before[0]}"]`).boundingBox();
+  await page.mouse.move(a.x + 30, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 30, b.y + 4, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForFunction(`() => document.querySelector('${col} .c').dataset.id === '${before[1]}'`);
+  await expect.poll(async () => {
+    const order = (await api(base, '/api/b/user'))[1].cards.map((c) => c.id);
+    return order.indexOf(before[1]) < order.indexOf(before[0]);
+  }).toBe(true);
+  const src = (await api(base, '/api/b/checkout'))[1].cards.map((c) => c.id);
+  expect(src).toEqual([...src].sort((x, y) => Number(x) - Number(y)));
+});
+
+test('dropping a card an agent holds on For you Done asks first; Cancel keeps it, Deliver moves it to done and ends the claim', async ({ open, page, base, home }) => {
+  cli(home.env, 'claim', '4', '--board', 'checkout', '--as', 'codex-tests');
+  await open('#/for-you');
+  const drop = async () => {
+    for (let i = 0; i < 3; i++) {
+      await page.waitForSelector('.c[data-id="checkout:4"]');
+      await page.waitForFunction(SETTLED);
+      await drag(page, '.c[data-id="checkout:4"]', '.col[data-col="done"] .cards').catch(() => {});
+      if (await page.waitForSelector('.dialog', { timeout: 5000 }).then(() => true, () => false)) return;
+    }
+  };
+  await drop();
+  await page.waitForSelector('.dialog');
+  expect(await page.innerText('.dialog')).toContain('codex-tests');
+  await page.locator('.dialog button', { hasText: 'Cancel' }).click();
+  expect((await api(base, '/api/b/checkout/cards/4'))[1].column).not.toBe('done');
+  await drop();
+  await page.waitForSelector('.dialog');
+  await page.locator('.dialog button', { hasText: 'Deliver' }).click();
+  await page.waitForFunction(`() => !document.querySelector('.c[data-id="checkout:4"]')`);
+  await expect.poll(async () => {
+    const c = (await api(base, '/api/b/checkout/cards/4'))[1];
+    return [c.column, c.claimed_by];
+  }).toEqual(['done', null]);
+});
+
+test("home groups are named by the folder's last name, and by the whole path when two groups share it", async ({ open, page, home }) => {
+  await open('#/');
+  expect((await page.locator('.grp').allInnerTexts()).sort()).toEqual(['acme-checkout', 'acme-docs']);
+  const other = join(home.tmp, 'other', 'acme-docs');
+  mkdirSync(other, { recursive: true });
+  cli(home.env, 'init', 'docs-2', '--title', 'Docs again', '--repo', other);
+  await page.reload();
+  await page.waitForSelector('.tile[data-board="docs-2"]');
+  const names = await page.locator('.grp').allInnerTexts();
+  expect(names).toContain('acme-checkout');
+  const docs = names.filter((n) => n.endsWith('acme-docs'));
+  expect(docs).toHaveLength(2);
+  expect(docs).not.toContain('acme-docs');
+});
+
+test("with no active board the home shows the welcome panel with this server's MCP address; creating Café Novo opens cafe-novo and the panel goes away", async ({ open, page, base }) => {
+  await open('#/');
+  await expect(page.locator('.welcome')).toHaveCount(0);
+  for (const b of ['checkout', 'docs-site']) expect((await api(base, `/api/boards/${b}/archive`, { archived: true }))[0]).toBe(200);
+  await page.reload();
+  await page.waitForSelector('.welcome');
+  expect(await page.innerText('.welcome')).toContain(`${base}/mcp`);
+  await page.fill('.wl-form input', 'Café Novo');
+  await page.click('.wl-form button');
+  await page.waitForSelector('#view[data-route="#/b/cafe-novo"]');
+  expect((await api(base, '/api/b/cafe-novo'))[1].board.title).toBe('Café Novo');
+  await page.goto(`${base}/#/`);
+  await page.waitForSelector('.tile[data-board="cafe-novo"]');
+  await expect(page.locator('.welcome')).toHaveCount(0);
+});
+
+test('a right click on a tile sets its group: Clientes moves it under that heading, Automatic puts it back under its folder', async ({ open, page, base }) => {
+  await open('#/');
+  await page.click('.tile[data-board="docs-site"]', { button: 'right' });
+  await page.waitForSelector('#veil.on .dialog.group');
+  await page.fill('#veil .dialog.group input', 'Clientes');
+  await page.locator('#veil .dialog.group .acts button').nth(2).click();
+  await page.waitForFunction("() => [...document.querySelectorAll('.grp')].some((g) => g.textContent === 'Clientes')");
+  await expect(page.locator('.grp', { hasText: /^Clientes$/ })).toHaveCount(1);
+  await expect.poll(async () => (await api(base, '/api/boards'))[1].find((r) => r.id === 'docs-site').group_label).toBe('Clientes');
+  await page.click('.tile[data-board="docs-site"]', { button: 'right' });
+  await page.waitForSelector('#veil.on .dialog.group');
+  await page.locator('#veil .dialog.group .acts button').nth(1).click();
+  await page.waitForFunction("() => [...document.querySelectorAll('.grp')].every((g) => g.textContent !== 'Clientes')");
+  await expect.poll(async () => (await page.locator('.grp').allInnerTexts()).sort()).toEqual(['acme-checkout', 'acme-docs']);
+});

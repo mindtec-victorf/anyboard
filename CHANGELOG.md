@@ -9,6 +9,8 @@
 - **The timeline is cut in SQLite.** `history` and the page's history read only the events they show.
 - **Tools in Rust.** The agent icons come from `cargo run --example make_agent_icons`, and the launcher and plugin hook
   tests run inside `cargo test`.
+- **Browser tests on AnyE2E.** The page tests are Playwright specs in `e2e/specs`, run with `npx anye2e run --all`;
+  Python is no longer needed to develop AnyBoard's page. `node docs/make-screenshots.mjs` rebuilds the screenshots.
 
 ## 1.5.0
 - **Subtasks.** `add`/`set --parent <card>` makes a card a subtask of another (one level). The parent shows its
