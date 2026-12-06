@@ -308,7 +308,7 @@ impl Board {
         Ok(out)
     }
 
-    /// Returns a card view plus `subtasks` (only when it has some, as {id, title, column, progress}), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n| like a Python slice), `messages` and `files`.
+    /// Returns a card view plus `subtasks` (only when it has some, as {id, title, column, progress}), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|), `messages` and `files`.
     pub fn detail(&self, conn: &Connection, cid: &str, events: i64) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
         let p = self.projections(conn)?;
@@ -322,7 +322,7 @@ impl Board {
             v.insert("advance".into(), json!({"to": l.next, "when": l.when}));
         }
         let evs = self.events(conn, cid)?;
-        let shown: Vec<Value> = py_tail(&evs, events).iter().cloned().map(Value::Object).collect();
+        let shown: Vec<Value> = tail_of(&evs, events).iter().cloned().map(Value::Object).collect();
         v.insert("md".into(), json!(md));
         v.insert("events".into(), Value::Array(shown));
         v.insert("messages".into(), Value::Array(messages_of(&evs).into_iter().map(Value::Object).collect()));
@@ -330,7 +330,7 @@ impl Board {
         Ok(v)
     }
 
-    /// Returns the board timeline: every event with `card` and `seq` (its index in the card's history) added, sorted newest first by (time, card id as text, seq), limited like a Python slice `[:limit]` (0 means all). SQLite sorts and cuts, so only the returned events are parsed.
+    /// Returns the board timeline: every event with `card` and `seq` (its index in the card's history) added, sorted newest first by (time, card id as text, seq), limited to the first `limit` (0 means all). SQLite sorts and cuts, so only the returned events are parsed.
     pub fn history(&self, conn: &Connection, limit: i64) -> Result<Vec<Map<String, Value>>> {
         let mut st = conn
             .prepare_cached(
@@ -351,7 +351,7 @@ impl Board {
                 Some(ev)
             })
             .collect();
-        Ok(py_head(all, limit))
+        Ok(head_of(all, limit))
     }
 
     /// Returns the cards that are blocked or waiting, or sit in a column that stands for blocked.
@@ -360,8 +360,8 @@ impl Board {
             .cards(conn)?
             .into_iter()
             .filter(|c| {
-                crate::model::py::truthy(c.get("blocked"))
-                    || crate::model::py::truthy(c.get("waiting"))
+                crate::model::text::truthy(c.get("blocked"))
+                    || crate::model::text::truthy(c.get("waiting"))
                     || state_of(c) == Some("blocked")
             })
             .collect())
@@ -388,15 +388,15 @@ impl Board {
     }
 }
 
-/// Returns the last `n` items like the Python slice `items[-n:]` (all items for n = 0; a negative n drops the first |n|).
-pub fn py_tail<T: Clone>(items: &[T], n: i64) -> Vec<T> {
+/// Returns the last `n` items (all items for n = 0; a negative n drops the first |n|).
+pub fn tail_of<T: Clone>(items: &[T], n: i64) -> Vec<T> {
     let len = items.len() as i64;
     let start = if n == 0 { 0 } else if n > 0 { (len - n).max(0) } else { (-n).min(len) };
     items[start as usize..].to_vec()
 }
 
-/// Returns the first `limit` items like the Python slice `items[:limit]` (all items for limit = 0; a negative limit drops the last |limit|).
-pub fn py_head<T>(mut items: Vec<T>, limit: i64) -> Vec<T> {
+/// Returns the first `limit` items (all items for limit = 0; a negative limit drops the last |limit|).
+pub fn head_of<T>(mut items: Vec<T>, limit: i64) -> Vec<T> {
     let len = items.len() as i64;
     let end = if limit == 0 { len } else if limit > 0 { limit.min(len) } else { (len + limit).max(0) };
     items.truncate(end as usize);

@@ -1,11 +1,11 @@
 use crate::error::{BoardError, Result};
 use crate::model::derive::round_half_even;
-use crate::model::py::{py_repr, truthy};
+use crate::model::text::{quoted, truthy};
 use crate::model::time::parse_ts;
 use crate::store::board::{Board, USER_BOARD};
 use crate::store::db::Db;
 use crate::store::home::{archived, list_boards};
-use crate::store::read::py_head;
+use crate::store::read::head_of;
 use serde_json::{json, Map, Value};
 
 pub const TITLE: &str = "For you";
@@ -48,7 +48,7 @@ pub fn wrap(b: &Board, mut c: Map<String, Value>) -> Map<String, Value> {
 /// Splits a `<board>:<card>` id into its source board and card id; fails with `card <repr> not found in 'user' (ids look like <board>:<card>)` for an id without `:`.
 pub fn split(db: &Db, cid: &str) -> Result<(Board, String)> {
     let Some((bid, card)) = cid.split_once(':') else {
-        return Err(BoardError::NotFound(format!("card {} not found in 'user' (ids look like <board>:<card>)", py_repr(cid))));
+        return Err(BoardError::NotFound(format!("card {} not found in 'user' (ids look like <board>:<card>)", quoted(cid))));
     };
     Ok((Board::open(&db.conn, &db.home, bid)?, card.to_string()))
 }
@@ -106,7 +106,7 @@ pub fn history(db: &Db, limit: i64) -> Result<Vec<Map<String, Value>>> {
         }
     }
     evs.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| b.2.cmp(&a.2)));
-    Ok(py_head(evs.into_iter().map(|e| e.3).collect(), limit))
+    Ok(head_of(evs.into_iter().map(|e| e.3).collect(), limit))
 }
 
 /// Returns the open requests to the person across all source boards, card ids written `<board>:<card>`, oldest first by (time, card, number).

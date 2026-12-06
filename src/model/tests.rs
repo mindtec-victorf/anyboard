@@ -2,7 +2,7 @@ use super::card::{canonical, validate_changes};
 use super::derive::{checklist, column, progress, progress_source, round_half_even, toggle};
 use super::ids::{assignee_for, check_agent, check_by, check_id, normalize_assignee, parse_ttl};
 use super::names::safe_name;
-use super::py::py_repr;
+use super::text::{io_text, json_text, plain, quoted};
 use super::time::{iso, parse_ts, short_time};
 use serde_json::{json, Map, Value};
 
@@ -92,7 +92,7 @@ fn validation_messages() {
         (json!({"due": "2026-13-01"}), "error: due must be a date YYYY-MM-DD".into()),
         (json!({"due": "20260924"}), "error: due must be a date YYYY-MM-DD".into()),
         (json!({"due": 3}), "error: due must be a date YYYY-MM-DD".into()),
-        (json!({"cor": "azul"}), format!("error: unknown field 'cor'; allowed: {allowed}")),
+        (json!({"cor": "azul"}), format!("error: unknown field \"cor\"; allowed: {allowed}")),
         (json!({"title": "  "}), "error: title cannot be empty".into()),
         (json!({"tags": [""]}), "error: tags must be a list of non-empty texts".into()),
         (json!({"started": "sim"}), "error: started must be true/false".into()),
@@ -102,7 +102,7 @@ fn validation_messages() {
         (json!({"rank": "1"}), "error: rank must be a number (the card's place in its column; lower goes first) or null".into()),
         (json!({"rank": 1e16}), "error: rank must be a number (the card's place in its column; lower goes first) or null".into()),
         (json!({"parent": true}), "error: parent must be a card id or null".into()),
-        (json!({"parent": "M 1"}), "error: invalid card id 'M 1': lowercase letters, digits and '-', max 41 chars".into()),
+        (json!({"parent": "M 1"}), "error: invalid card id \"M 1\": lowercase letters, digits and '-', max 41 chars".into()),
         (json!({"assignee": "igor"}), "error: assignee must be user, agent, agent:<name>, agent@<repo> or agent:<name>@<repo>".into()),
     ];
     for (changes, msg) in cases {
@@ -142,7 +142,7 @@ fn assignees() {
 #[test]
 fn ids_agents_by_and_ttl() {
     for bad in ["../x", "A1", "", &"a".repeat(42), "x/y"] {
-        assert_eq!(check_id("card", bad).unwrap_err().render(), format!("error: invalid card id {}: lowercase letters, digits and '-', max 41 chars", py_repr(bad)));
+        assert_eq!(check_id("card", bad).unwrap_err().render(), format!("error: invalid card id {}: lowercase letters, digits and '-', max 41 chars", quoted(bad)));
     }
     assert!(check_id("card", &"a".repeat(41)).is_ok());
     assert_eq!(check_agent("a b").unwrap_err().render(), "error: agent name must be 1-40 letters, digits, '.', '_' or '-' (e.g. codex-1, claude-review)");
@@ -157,11 +157,23 @@ fn ids_agents_by_and_ttl() {
 }
 
 #[test]
-fn python_repr_of_strings() {
-    assert_eq!(py_repr("A1"), "'A1'");
-    assert_eq!(py_repr("it's"), "\"it's\"");
-    assert_eq!(py_repr("a\nb"), "'a\\nb'");
-    assert_eq!(py_repr("ação"), "'ação'");
+fn quoted_strings() {
+    assert_eq!(quoted("A1"), "\"A1\"");
+    assert_eq!(quoted("it's"), "\"it's\"");
+    assert_eq!(quoted("a\nb"), r#""a\nb""#);
+    assert_eq!(quoted("ação"), "\"ação\"");
+}
+
+#[test]
+fn values_as_text() {
+    use serde_json::json;
+    assert_eq!(json_text(&json!({"a": [1, 2.5, true, null]})), r#"{"a":[1,2.5,true,null]}"#);
+    assert_eq!(plain(&json!("x")), "x");
+    assert_eq!(plain(&json!(false)), "false");
+    assert_eq!(plain(&json!(null)), "null");
+    let e = std::io::Error::from_raw_os_error(2);
+    assert!(io_text(&e, "a.json").starts_with("a.json: "));
+    assert!(!io_text(&e, "a.json").contains("os error"));
 }
 
 #[test]

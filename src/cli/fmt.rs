@@ -1,5 +1,5 @@
-use crate::model::pyjson::{dumps, py_float};
-use crate::model::py::truthy;
+use crate::model::text::pretty;
+use crate::model::text::truthy;
 use crate::model::time::short_time;
 use serde_json::{Map, Value};
 use std::io::Write;
@@ -39,25 +39,15 @@ pub fn out(text: &str) {
     let _ = o.flush();
 }
 
-/// Returns a value as Python's `str()` prints it: strings as is, `True`/`False`, integers as digits, floats like Python (`2.0`), null as `None`, and lists/objects in Python's repr form.
-pub fn py_str(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Bool(b) => if *b { "True".into() } else { "False".into() },
-        Value::Null => "None".into(),
-        Value::Number(n) if n.is_f64() => py_float(n.as_f64().unwrap_or(0.0)),
-        Value::Number(n) => n.to_string(),
-        other => crate::model::py::py_value_repr(other),
-    }
-}
+pub use crate::model::text::plain;
 
-/// Returns a value as devboard prints it in history and show: `—` for null or an empty list, a list joined with `, `, anything else through `py_str`.
+/// Returns a value as devboard prints it in history and show: `—` for null or an empty list, a list joined with `, `, anything else through `plain`.
 pub fn fmt_value(v: &Value) -> String {
     match v {
         Value::Null => "—".into(),
         Value::Array(a) if a.is_empty() => "—".into(),
-        Value::Array(a) => a.iter().map(py_str).collect::<Vec<_>>().join(", "),
-        other => py_str(other),
+        Value::Array(a) => a.iter().map(plain).collect::<Vec<_>>().join(", "),
+        other => plain(other),
     }
 }
 
@@ -78,41 +68,41 @@ pub fn line(c: &Map<String, Value>) -> String {
     let get = |k: &str| c.get(k).unwrap_or(&Value::Null);
     let pct = match get("progress") {
         Value::Null => "—".to_string(),
-        v => format!("{}%", py_str(v)),
+        v => format!("{}%", plain(v)),
     };
-    let prio = if truthy(c.get("priority")) { format!("P{}", py_str(get("priority"))) } else { "-".into() };
+    let prio = if truthy(c.get("priority")) { format!("P{}", plain(get("priority"))) } else { "-".into() };
     let mut s = format!(
         "{} {} {} {} {}",
-        rjust(&py_str(get("id")), 4),
-        ljust(&py_str(get("column")), 7),
+        rjust(&plain(get("id")), 4),
+        ljust(&plain(get("column")), 7),
         rjust(&pct, 4),
         ljust(&prio, 3),
-        py_str(get("title"))
+        plain(get("title"))
     );
     if truthy(c.get("parent")) {
-        s.push_str(&format!(" | subtask of: {}", py_str(get("parent"))));
+        s.push_str(&format!(" | subtask of: {}", plain(get("parent"))));
     }
     if let Some([t, d]) = c.get("children").and_then(Value::as_array).map(Vec::as_slice) {
-        s.push_str(&format!(" | subtasks: {}/{} done", py_str(d), py_str(t)));
+        s.push_str(&format!(" | subtasks: {}/{} done", plain(d), plain(t)));
     }
     for key in ["assignee", "blocked", "waiting", "next"] {
         if truthy(c.get(key)) {
             let label = if key == "assignee" { "for" } else { key };
-            s.push_str(&format!(" | {label}: {}", py_str(get(key))));
+            s.push_str(&format!(" | {label}: {}", plain(get(key))));
         }
     }
     if truthy(c.get("messages_open")) {
-        s.push_str(&format!(" | inbox: {}", py_str(get("messages_open"))));
+        s.push_str(&format!(" | inbox: {}", plain(get("messages_open"))));
     }
     if truthy(c.get("requests_open")) {
-        s.push_str(&format!(" | asked the user: {}", py_str(get("requests_open"))));
+        s.push_str(&format!(" | asked the user: {}", plain(get("requests_open"))));
     }
     if truthy(c.get("files_count")) {
-        s.push_str(&format!(" | files: {}", py_str(get("files_count"))));
+        s.push_str(&format!(" | files: {}", plain(get("files_count"))));
     }
     if let Some(Value::Object(cl)) = c.get("claimed_by") {
-        let until = cl.get("until").map(py_str).unwrap_or_default();
-        s.push_str(&format!(" | claimed: {} (until {})", cl.get("agent").map(py_str).unwrap_or_default(), short_time(&until)));
+        let until = cl.get("until").map(plain).unwrap_or_default();
+        s.push_str(&format!(" | claimed: {} (until {})", cl.get("agent").map(plain).unwrap_or_default(), short_time(&until)));
     }
     s
 }
@@ -135,20 +125,20 @@ pub fn ev_line(e: &Map<String, Value>) -> String {
     let ts: String = e.get("ts").and_then(Value::as_str).unwrap_or("").chars().take(16).collect::<String>().replace('T', " ");
     let mut head = vec![ts];
     if let Some(card) = e.get("card").filter(|c| !c.is_null()) {
-        head.push(format!("#{}", py_str(card)));
+        head.push(format!("#{}", plain(card)));
     }
-    head.push(e.get("by").map(py_str).unwrap_or_default());
-    head.push(e.get("kind").map(py_str).unwrap_or_default());
+    head.push(e.get("by").map(plain).unwrap_or_default());
+    head.push(e.get("kind").map(plain).unwrap_or_default());
     if !changes.is_empty() {
         head.push(changes);
     }
     if let Some(n) = e.get("note").filter(|n| truthy(Some(n))) {
-        head.push(py_str(n));
+        head.push(plain(n));
     }
     head.join(" ")
 }
 
-/// Returns JSON indented by 2 like Python's `json.dumps(..., ensure_ascii=False, indent=2)` followed by a newline.
+/// Returns JSON indented by 2 with non-ASCII kept, followed by a newline.
 pub fn json_out(v: &Value) -> String {
-    dumps(v, Some(2), false) + "\n"
+    pretty(v) + "\n"
 }

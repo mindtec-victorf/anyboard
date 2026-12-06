@@ -23,7 +23,7 @@ pub fn iso(ts: f64) -> String {
     }
 }
 
-/// Parses an ISO 8601 time like Python's `datetime.fromisoformat` (with or without offset, seconds or fraction; a date alone is midnight; a time without offset is local) and returns its epoch in seconds, or None when the text is not a time.
+/// Parses an ISO 8601 time (with or without offset, seconds or fraction; a date alone is midnight; a time without offset is local) and returns its epoch in seconds, or None when the text is not a time.
 pub fn parse_ts(text: &str) -> Option<f64> {
     let t = text.trim();
     if let Ok(d) = DateTime::parse_from_rfc3339(t) {

@@ -1,5 +1,5 @@
 use crate::model::ids::assignee_for;
-use crate::model::pyjson::dumps;
+use crate::model::text::json_text;
 use crate::store::board::Board;
 use crate::store::db::Db;
 use crate::store::home::resolve;
@@ -76,7 +76,7 @@ fn news(db: &Db, b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> crate::err
     for c in cs {
         let id = c.get("id").and_then(Value::as_str).unwrap_or("");
         let assignee = c.get("assignee").and_then(Value::as_str);
-        let title = c.get("title").map(crate::cli::fmt::py_str).unwrap_or_default();
+        let title = c.get("title").map(crate::cli::fmt::plain).unwrap_or_default();
         if crate::store::read::state_of(c) != Some("done") && assignee_for(assignee, cwd, agent.as_deref()) {
             let a = assignee.unwrap_or("");
             out.push((format!("a:{id}:{a}"), format!("card {id} is assigned to {a}: {title}")));
@@ -86,19 +86,19 @@ fn news(db: &Db, b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> crate::err
         }
         for m in messages_of(&b.events(&db.conn, id)?) {
             let n = m.get("n").and_then(Value::as_i64).unwrap_or(0);
-            let by = m.get("by").map(crate::cli::fmt::py_str).unwrap_or_default();
-            let text = m.get("text").map(crate::cli::fmt::py_str).unwrap_or_default();
+            let by = m.get("by").map(crate::cli::fmt::plain).unwrap_or_default();
+            let text = m.get("text").map(crate::cli::fmt::plain).unwrap_or_default();
             let open = m.get("open").and_then(Value::as_bool).unwrap_or(false);
             match m.get("to").and_then(Value::as_str) {
                 Some("agent") if open => match m.get("replies").and_then(Value::as_array).filter(|r| !r.is_empty()) {
                     Some(r) => {
-                        let last = r.last().and_then(|x| x.get("text")).map(crate::cli::fmt::py_str).unwrap_or_default();
+                        let last = r.last().and_then(|x| x.get("text")).map(crate::cli::fmt::plain).unwrap_or_default();
                         out.push((format!("m:{id}:{n}:{}", r.len()), format!("{id}#{n} the user replied on {by}'s message (\"{text}\"): {last}")));
                     }
                     None => out.push((format!("m:{id}:{n}"), format!("{id}#{n} {by} asks the agent: {text}"))),
                 },
                 Some("user") if !open => {
-                    let reply = m.get("reply").and_then(|r| r.get("text")).map(crate::cli::fmt::py_str).unwrap_or_default();
+                    let reply = m.get("reply").and_then(|r| r.get("text")).map(crate::cli::fmt::plain).unwrap_or_default();
                     out.push((format!("r:{id}:{n}"), format!("{id}#{n} the user answered {by}'s request (\"{text}\"): {reply}")));
                 }
                 _ => {}
@@ -226,7 +226,7 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
         seen.extend(news.iter().map(|(k, _)| k.clone()));
         seen.sort();
         seen.dedup();
-        crate::store::db::atomic_write(&path, dumps(&json!(seen), None, false).as_bytes())?;
+        crate::store::db::atomic_write(&path, json_text(&json!(seen)).as_bytes())?;
         if fresh.is_empty() {
             return Ok(None);
         }
@@ -236,10 +236,10 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
             let mut keys: Vec<String> = news.iter().map(|(k, _)| k.clone()).collect();
             keys.sort();
             keys.dedup();
-            crate::store::db::atomic_write(&path, dumps(&json!(keys), None, false).as_bytes())?;
+            crate::store::db::atomic_write(&path, json_text(&json!(keys)).as_bytes())?;
         }
         hint_line(&bid, &cs, &cwd)
     };
     let out = json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": format!("<devboard>\n{text}\n</devboard>")}});
-    Ok(Some(dumps(&out, None, true)))
+    Ok(Some(crate::model::text::ascii_json(&out)))
 }

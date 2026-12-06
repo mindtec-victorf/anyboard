@@ -1,8 +1,7 @@
 use crate::cli::args::{default_by, Cli, Cmd, Common, Fields};
-use crate::cli::fmt::{ev_line, fmt_value, json_out, line, out, py_str, warn};
+use crate::cli::fmt::{ev_line, fmt_value, json_out, line, out, plain, warn};
 use crate::error::{BoardError, Result};
 use crate::model::derive::round_half_even;
-use crate::model::py::py_repr;
 use crate::store::board::Board;
 use crate::store::db::{home, Db};
 use crate::special::{link_view, AnyBoard};
@@ -40,18 +39,9 @@ fn by_of(c: &Common) -> String {
     c.by.clone().unwrap_or_else(default_by)
 }
 
-/// Returns an OS error the way Python prints it: `[Errno <n>] <message>: '<path>'`.
-pub fn py_os_error(e: &std::io::Error, path: &str) -> BoardError {
-    let code = e.raw_os_error().unwrap_or(0);
-    let msg = match e.kind() {
-        std::io::ErrorKind::NotFound => "No such file or directory".to_string(),
-        std::io::ErrorKind::PermissionDenied => "Permission denied".to_string(),
-        _ => {
-            let s = e.to_string();
-            s.split(" (os error").next().unwrap_or(&s).to_string()
-        }
-    };
-    BoardError::Io(format!("[Errno {code}] {msg}: {}", py_repr(path)))
+/// Returns an I/O error on `path` as `BoardError::Io` with the text `<path>: <message>`.
+pub fn os_error(e: &std::io::Error, path: &str) -> BoardError {
+    BoardError::Io(crate::model::text::io_text(e, path))
 }
 
 /// Builds the field changes of `add`/`set` from the flags, in the same order as devboard 0.7: title (set only), status (`auto` = null), progress, started, blocked, waiting, assignee, priority, tags (current tags plus `--tag`, minus `--untag`, de-duplicated in order), estimate, due, situation and next.
@@ -158,11 +148,11 @@ fn message_line(m: &Map<String, Value>) -> String {
     let ts: String = last.get("ts").and_then(Value::as_str).unwrap_or("").chars().take(16).collect::<String>().replace('T', " ");
     format!(
         "{}#{} {ts} {}: {}  ({})",
-        py_str(&m["card"]),
-        py_str(&m["n"]),
-        last.get("by").map(py_str).unwrap_or_default(),
-        last.get("text").map(py_str).unwrap_or_default(),
-        m.get("title").map(py_str).unwrap_or_default()
+        plain(&m["card"]),
+        plain(&m["n"]),
+        last.get("by").map(plain).unwrap_or_default(),
+        last.get("text").map(plain).unwrap_or_default(),
+        m.get("title").map(plain).unwrap_or_default()
     )
 }
 
@@ -224,7 +214,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let md = match md_file {
-                Some(p) => Some(std::fs::read_to_string(&p).map_err(|e| py_os_error(&e, &p))?),
+                Some(p) => Some(std::fs::read_to_string(&p).map_err(|e| os_error(&e, &p))?),
                 None => None,
             };
             let view = b.writable()?.add(&mut db, &card, &title, changes_from(None, &f, &[]), md, &by_of(&c), None)?;
@@ -386,8 +376,8 @@ pub fn run(cli: Cli) -> Result<()> {
             for cl in &cs {
                 let until = crate::model::time::short_time(cl.get("until").and_then(Value::as_str).unwrap_or(""));
                 let why = cl.get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
-                let id = py_str(&cl["card"]);
-                s.push_str(&format!("{}{id} {} until {until}{why}  ({})\n", " ".repeat(4usize.saturating_sub(id.chars().count())), py_str(&cl["agent"]), py_str(&cl["title"])));
+                let id = plain(&cl["card"]);
+                s.push_str(&format!("{}{id} {} until {until}{why}  ({})\n", " ".repeat(4usize.saturating_sub(id.chars().count())), plain(&cl["agent"]), plain(&cl["title"])));
             }
             if cs.is_empty() {
                 s.push_str("nobody has claimed a card\n");
@@ -423,7 +413,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
             let m = tb.ask(&mut db, &tc, &text, &by_of(&c), None)?;
-            out(&format!("{card}#{} asked the user; the card is assigned to user until they answer (devboard requests shows what is open)\n", py_str(&m["n"])));
+            out(&format!("{card}#{} asked the user; the card is assigned to user until they answer (devboard requests shows what is open)\n", plain(&m["n"])));
         }
         Cmd::Requests { c, all } => {
             let db = ctx.ro()?;
@@ -446,7 +436,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
             let m = tb.reply(&mut db, &tc, n, &text, &by_of(&c), None)?;
-            out(&format!("{card}#{} answered\n", py_str(&m["n"])));
+            out(&format!("{card}#{} answered\n", plain(&m["n"])));
         }
         Cmd::Attach { c, card, path, link } => {
             let mut db = ctx.rw()?;
@@ -456,7 +446,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let f = tb.attach(&mut db, &tc, &path, link, &by_of(&c), None, &ctx.cwd)?;
             auto_claim(&tb, &mut db, &tc, &by_of(&c));
             let sha: String = f.get("sha1").and_then(Value::as_str).unwrap_or("").chars().take(12).collect();
-            out(&format!("{card}: attached {} ({}, {} B, sha1 {sha})\n", py_str(&f["name"]), py_str(&f["mode"]), py_str(&f["size"])));
+            out(&format!("{card}: attached {} ({}, {} B, sha1 {sha})\n", plain(&f["name"]), plain(&f["mode"]), plain(&f["size"])));
         }
         Cmd::Detach { c, card, name } => {
             let mut db = ctx.rw()?;
@@ -476,8 +466,8 @@ pub fn run(cli: Cli) -> Result<()> {
             }
             let mut s = String::new();
             for f in &fs {
-                let path = f.get("path").filter(|p| !p.is_null()).map(py_str).unwrap_or_default();
-                s.push_str(&format!("{}  {}  {} B  {path}\n", py_str(&f["name"]), py_str(&f["mode"]), py_str(&f["size"])));
+                let path = f.get("path").filter(|p| !p.is_null()).map(plain).unwrap_or_default();
+                s.push_str(&format!("{}  {}  {} B  {path}\n", plain(&f["name"]), plain(&f["mode"]), plain(&f["size"])));
             }
             if fs.is_empty() {
                 s.push_str("no attachments\n");
@@ -496,13 +486,13 @@ pub fn run(cli: Cli) -> Result<()> {
             }
             let mut s = String::new();
             for r in &rows {
-                let (id, kind, title) = (py_str(&r["id"]), py_str(&r["kind"]), py_str(&r["title"]));
+                let (id, kind, title) = (plain(&r["id"]), plain(&r["kind"]), plain(&r["title"]));
                 if r.get("archived").and_then(Value::as_bool).unwrap_or(false) {
                     s.push_str(&format!("{id}  {kind}  archived — {title}\n"));
-                } else if let Some(e) = r.get("error").filter(|e| crate::model::py::truthy(Some(e))) {
-                    s.push_str(&format!("{id}  {kind}  error: {}\n", py_str(e)));
+                } else if let Some(e) = r.get("error").filter(|e| crate::model::text::truthy(Some(e))) {
+                    s.push_str(&format!("{id}  {kind}  error: {}\n", plain(e)));
                 } else {
-                    s.push_str(&format!("{id}  {kind}  {} cards, {} done — {title}\n", py_str(&r["cards"]), py_str(&r["done"])));
+                    s.push_str(&format!("{id}  {kind}  {} cards, {} done — {title}\n", plain(&r["cards"]), plain(&r["done"])));
                 }
             }
             if rows.is_empty() {
@@ -690,7 +680,7 @@ pub fn summary_text(b: &AnyBoard, cs: &[Map<String, Value>]) -> String {
         .map(|k| format!("{k} {}", cs.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(k.as_str())).count()))
         .collect();
     let waiting: i64 = cs.iter().filter_map(|c| c.get("messages_open").and_then(Value::as_i64)).sum();
-    let title = meta.get("title").map(py_str).unwrap_or_default();
+    let title = meta.get("title").map(plain).unwrap_or_default();
     let mut s = format!("{} — {title} · {} cards · avg {avg} · {}", b.id(), cs.len(), counts.join(" · "));
     if waiting > 0 {
         s.push_str(&format!(" · inbox {waiting} (devboard inbox)"));
@@ -744,26 +734,26 @@ pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>],
 /// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/updated/etag, `advance: → <next> when: <condition>` and one line per subtask when present, the card text after `---`, attachments, messages with their state, and the events after `--- events`.
 pub fn show_text(d: &Map<String, Value>) -> String {
     let mut s = line(d) + "\n";
-    if crate::model::py::truthy(d.get("source_board")) {
+    if crate::model::text::truthy(d.get("source_board")) {
         s.push_str(&format!(
             "  source: {}/{} ({}); writes go there\n",
-            d.get("source_board").map(py_str).unwrap_or_default(),
-            d.get("source_id").map(py_str).unwrap_or_default(),
-            d.get("source_title").map(py_str).unwrap_or_default()
+            d.get("source_board").map(plain).unwrap_or_default(),
+            d.get("source_id").map(plain).unwrap_or_default(),
+            d.get("source_title").map(plain).unwrap_or_default()
         ));
     }
     for key in ["situation", "estimate", "spent", "due", "tags", "updated", "etag"] {
-        if crate::model::py::truthy(d.get(key)) {
+        if crate::model::text::truthy(d.get(key)) {
             s.push_str(&format!("  {key}: {}\n", fmt_value(&d[key])));
         }
     }
     if let Some(a) = d.get("advance") {
         let when = a.get("when").and_then(Value::as_str).map(|w| format!(" when: {w}")).unwrap_or_default();
-        s.push_str(&format!("  advance: → {}{when}\n", py_str(&a["to"])));
+        s.push_str(&format!("  advance: → {}{when}\n", plain(&a["to"])));
     }
     for k in d.get("subtasks").and_then(Value::as_array).cloned().unwrap_or_default() {
         let pct = k.get("progress").and_then(Value::as_i64).map(|p| format!(" {p}%")).unwrap_or_default();
-        s.push_str(&format!("  subtask {} [{}{pct}]: {}\n", py_str(&k["id"]), py_str(&k["column"]), py_str(&k["title"])));
+        s.push_str(&format!("  subtask {} [{}{pct}]: {}\n", plain(&k["id"]), plain(&k["column"]), plain(&k["title"])));
     }
     let md = d.get("md").and_then(Value::as_str).unwrap_or("");
     if !md.trim().is_empty() {
@@ -772,15 +762,15 @@ pub fn show_text(d: &Map<String, Value>) -> String {
         s.push('\n');
     }
     for f in d.get("files").and_then(Value::as_array).cloned().unwrap_or_default() {
-        s.push_str(&format!("  file: {} ({}, {} B)\n", py_str(&f["name"]), py_str(&f["mode"]), py_str(&f["size"])));
+        s.push_str(&format!("  file: {} ({}, {} B)\n", plain(&f["name"]), plain(&f["mode"]), plain(&f["size"])));
     }
     for m in d.get("messages").and_then(Value::as_array).cloned().unwrap_or_default() {
         let state = if m["open"].as_bool().unwrap_or(false) {
             "OPEN".to_string()
         } else {
-            format!("answered: {}", py_str(&m["reply"]["text"]))
+            format!("answered: {}", plain(&m["reply"]["text"]))
         };
-        s.push_str(&format!("  message #{} {}: {} [{state}]\n", py_str(&m["n"]), py_str(&m["by"]), py_str(&m["text"])));
+        s.push_str(&format!("  message #{} {}: {} [{state}]\n", plain(&m["n"]), plain(&m["by"]), plain(&m["text"])));
     }
     let evs = d.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
     if !evs.is_empty() {

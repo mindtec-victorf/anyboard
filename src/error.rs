@@ -42,15 +42,15 @@ impl BoardError {
         }
     }
 
-    /// Returns the error as devboard 0.7 printed an exception in error rows and HTTP 500 bodies: `<Python class name>: <message>` (BoardError, NotFound, ReadOnly, Claimed, Conflict); an I/O message that already starts with a class name such as `ValueError:` is returned unchanged.
-    pub fn python_message(&self) -> String {
+    /// Returns the error as error rows and HTTP 500 bodies show it: `<kind>: <message>` (BoardError, NotFound, ReadOnly, Claimed, Conflict, IoError); an I/O message that already starts with a kind such as `JSONDecodeError:` is returned unchanged.
+    pub fn row_message(&self) -> String {
         let class = match self {
             BoardError::NotFound(_) => "NotFound",
             BoardError::ReadOnly(_) => "ReadOnly",
             BoardError::Claimed(_) => "Claimed",
             BoardError::Conflict(..) => "Conflict",
             BoardError::Io(m) if m.split_once(": ").is_some_and(|(c, _)| c.ends_with("Error")) => return m.clone(),
-            BoardError::Io(_) => "OSError",
+            BoardError::Io(_) => "IoError",
             _ => "BoardError",
         };
         format!("{class}: {}", self.message())

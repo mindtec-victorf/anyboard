@@ -68,7 +68,7 @@ fn launcher_downloads_verifies_and_runs_the_binary() {
     let h1 = w.join("h1");
     let (_, err, code) = run("python3", &[shim, "summary", "--board", "x"], &[("DEVBOARD_HOME", h1.to_str().unwrap()), ("DEVBOARD_BINARY", BIN)], "");
     assert_ne!(code, 0);
-    assert!(err.contains("board 'x' not found"), "{err}");
+    assert!(err.contains("board \"x\" not found"), "{err}");
 
     assert_eq!(run("bash", &[launcher, "version"], &[("DEVBOARD_BINARY", BIN)], "").0, crate_version);
 
