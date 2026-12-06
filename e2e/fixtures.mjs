@@ -1,4 +1,5 @@
-import { test as base, expect } from '@playwright/test';
+import { test as base } from 'anye2e';
+import { expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -108,7 +109,7 @@ export async function drag(page, src, dst, dy) {
 }
 
 /**
- * Returns the Playwright test with AnyBoard fixtures: `home` (a seeded data folder, see `seedHome`), `base` (a server on it, stopped after the test), and `open(path)`, which opens `<base>/<path>`, waits until the view has rendered and its entry animations have finished, and returns the page. Console errors (except the 4xx responses the page handles) and requests outside the server fail the test.
+ * Returns the AnyE2E test (a screenshot of the page on failure, CPU throttling and network replay) with AnyBoard fixtures: `home` (a seeded data folder, see `seedHome`), `base` (a server on it, stopped after the test), and `open(path)`, which opens `<base>/<path>`, waits until the view has rendered and its entry animations have finished, and returns the page. Console errors (except the 4xx responses the page handles) and requests outside the server fail the test.
  * @returns {import('@playwright/test').TestType<any, any>}
  */
 function anyboardTest() {
