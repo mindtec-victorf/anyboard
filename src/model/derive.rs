@@ -65,7 +65,7 @@ pub fn checklist(md: &str) -> Vec<(usize, bool, String)> {
     items
 }
 
-/// Returns a value rounded to the nearest integer with ties to even, (12.5 → 12, 13.5 → 14).
+/// Returns a value rounded to the nearest integer with ties to even (12.5 → 12, 13.5 → 14).
 pub fn round_half_even(x: f64) -> i64 {
     x.round_ties_even() as i64
 }
