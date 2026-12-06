@@ -62,13 +62,16 @@ export function startServer(env) {
   const proc = spawn(BIN, ['serve', '--port', '0'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   return new Promise((ok, fail) => {
     let out = '';
+    const timer = setTimeout(() => { proc.kill(); fail(new Error(`devboard serve printed no address in 10 s: ${out}`)); }, 10_000);
     proc.stdout.on('data', (d) => {
       out += d;
       const m = out.match(/127\.0\.0\.1:(\d+)/);
-      if (m) ok({ url: `http://127.0.0.1:${m[1]}`, proc });
+      if (m) {
+        clearTimeout(timer);
+        ok({ url: `http://127.0.0.1:${m[1]}`, proc });
+      }
     });
-    proc.on('exit', (code) => fail(new Error(`devboard serve exited (${code})`)));
-    setTimeout(() => { proc.kill(); fail(new Error(`devboard serve printed no address in 10 s: ${out}`)); }, 10_000).unref();
+    proc.on('exit', (code) => { clearTimeout(timer); fail(new Error(`devboard serve exited (${code})`)); });
   });
 }
 
