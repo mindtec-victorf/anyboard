@@ -8,7 +8,7 @@
   `python3 .../devboard.py` keeps working for older instructions.
 - **The timeline is cut in SQLite.** `history` and the page's history read only the events they show.
 - **Tools in Rust.** The agent icons come from `cargo run --example make_agent_icons`, and the launcher and plugin hook
-  tests run inside `cargo test`.
+  tests run inside `cargo test`, which also checks that the committed page matches `page/`.
 - **Output no longer imitates Python.** Messages quote names with double quotes (`card "3" not found`), values
   print as JSON (`true`, `null`), file errors read `<path>: <message>`, and JSON the CLI and the server write is plain
   JSON (the server's compact form has no spaces after `,` and `:`). Boards, history and etags carry over unchanged:
