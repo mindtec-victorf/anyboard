@@ -1,6 +1,6 @@
 use crate::error::{BoardError, Result};
 use crate::model::paths::{is_within, resolve_path};
-use crate::model::py::py_repr;
+use crate::model::text::quoted;
 use crate::special::AnyBoard;
 use crate::store::board::Board;
 use crate::store::db::{sql_err, Db};
@@ -86,7 +86,7 @@ pub fn pick(db: Option<&Db>, board: Option<&str>, cwd: &Path) -> Result<AnyBoard
                 return Err(BoardError::NotFound("no boards yet".into()));
             }
             crate::model::ids::check_id("board", &bid)?;
-            Err(BoardError::NotFound(format!("board {} not found (devboard boards lists them)", py_repr(&bid))))
+            Err(BoardError::NotFound(format!("board {} not found (devboard boards lists them)", quoted(&bid))))
         }
     }
 }

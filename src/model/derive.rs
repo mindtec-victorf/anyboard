@@ -1,5 +1,5 @@
 use crate::error::{BoardError, Result};
-use crate::model::py::truthy;
+use crate::model::text::truthy;
 use serde_json::{Map, Value};
 
 pub const COLUMNS: [&str; 5] = ["todo", "blocked", "doing", "final", "done"];
@@ -65,7 +65,7 @@ pub fn checklist(md: &str) -> Vec<(usize, bool, String)> {
     items
 }
 
-/// Returns a value rounded to the nearest integer with ties to even, like Python's `round()` (12.5 → 12, 13.5 → 14).
+/// Returns a value rounded to the nearest integer with ties to even (12.5 → 12, 13.5 → 14).
 pub fn round_half_even(x: f64) -> i64 {
     x.round_ties_even() as i64
 }

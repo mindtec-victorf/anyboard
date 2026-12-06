@@ -2,7 +2,7 @@ use crate::error::{BoardError, Result};
 use crate::model::ids::check_by;
 use crate::model::names::safe_name;
 use crate::model::paths::{expand_user, resolve_path};
-use crate::model::py::py_repr;
+use crate::model::text::quoted;
 use crate::store::board::Board;
 use crate::store::db::Db;
 use crate::store::read::files_of;
@@ -34,7 +34,7 @@ impl Board {
             .files(conn, cid)?
             .into_iter()
             .find(|f| f.get("name").and_then(Value::as_str) == Some(name))
-            .ok_or_else(|| BoardError::NotFound(format!("no attachment {} on card {}", py_repr(name), py_repr(cid))))?;
+            .ok_or_else(|| BoardError::NotFound(format!("no attachment {} on card {}", quoted(name), quoted(cid))))?;
         Ok(match f.get("mode").and_then(Value::as_str) {
             Some("link") => PathBuf::from(f.get("path").and_then(Value::as_str).unwrap_or("")),
             _ => self.files_dir(cid).join(name),
@@ -141,8 +141,8 @@ impl Board {
             if files_of(&self.events(&ctx.tx, cid)?).iter().any(|f| f.get("name").and_then(Value::as_str) == Some(name.as_str())) {
                 return Err(BoardError::Usage(format!(
                     "card {} already has an attachment named {}; detach it first",
-                    py_repr(cid),
-                    py_repr(&name)
+                    quoted(cid),
+                    quoted(&name)
                 )));
             }
             self.append_event(
@@ -177,7 +177,7 @@ impl Board {
                 .files(&ctx.tx, cid)?
                 .into_iter()
                 .find(|f| f.get("name").and_then(Value::as_str) == Some(name))
-                .ok_or_else(|| BoardError::NotFound(format!("no attachment {} on card {}", py_repr(name), py_repr(cid))))?;
+                .ok_or_else(|| BoardError::NotFound(format!("no attachment {} on card {}", quoted(name), quoted(cid))))?;
             if f.get("mode").and_then(Value::as_str) == Some("copy") {
                 let _ = std::fs::remove_file(self.files_dir(cid).join(name));
             }

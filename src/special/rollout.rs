@@ -1,10 +1,10 @@
 use crate::error::{BoardError, Result};
 use crate::model::derive::round_half_even;
 use crate::model::paths::{expand_user, resolve_path};
-use crate::model::py::{py_repr, py_value_repr};
-use crate::model::pyjson::dumps;
+use crate::model::text::{quoted, json_text};
+use crate::model::text::pretty;
 use crate::model::time::parse_ts;
-use crate::store::read::py_head;
+use crate::store::read::head_of;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -93,7 +93,7 @@ pub fn sources(home: &Path) -> Vec<(String, PathBuf)> {
 pub fn link(home: &Path, path: &str, cwd: &Path) -> Result<String> {
     let p = resolve_path(path, cwd);
     let data: Value = std::fs::read_to_string(&p)
-        .map_err(|e| BoardError::Usage(format!("cannot read {}: {}", p.display(), py_io(&e, &p))))
+        .map_err(|e| BoardError::Usage(format!("cannot read {}: {}", p.display(), crate::model::text::io_text(&e, &p.to_string_lossy()))))
         .and_then(|t| serde_json::from_str(&t).map_err(|e| BoardError::Usage(format!("cannot read {}: {e}", p.display()))))?;
     let ok = data.as_object().is_some_and(|o| o.contains_key("units") || o.contains_key("unidades"));
     if !ok {
@@ -103,23 +103,17 @@ pub fn link(home: &Path, path: &str, cwd: &Path) -> Result<String> {
     let ps = p.to_string_lossy().into_owned();
     if !current.contains(&ps) {
         current.push(ps);
-        let text = dumps(&json!(current), Some(2), false) + "\n";
+        let text = pretty(&json!(current)) + "\n";
         crate::store::db::atomic_write(&home.join("_rollouts.json"), text.as_bytes())?;
     }
     sources(home).into_iter().find(|(_, sp)| *sp == p).map(|(b, _)| b).ok_or_else(|| BoardError::Io("rollout vanished".into()))
-}
-
-/// Returns an I/O error as Python prints it inside messages: `[Errno <n>] <message>: '<path>'`.
-fn py_io(e: &std::io::Error, p: &Path) -> String {
-    let msg = if e.kind() == std::io::ErrorKind::NotFound { "No such file or directory".to_string() } else { e.to_string() };
-    format!("[Errno {}] {msg}: {}", e.raw_os_error().unwrap_or(0), py_repr(&p.to_string_lossy()))
 }
 
 impl RolloutBoard {
     /// Opens a rollout board by id; fails with `rollout board <repr> not found (devboard boards lists them)` or with a read error for a malformed ledger.
     pub fn open(home: &Path, bid: &str) -> Result<RolloutBoard> {
         let Some((_, path)) = sources(home).into_iter().find(|(b, _)| b == bid) else {
-            return Err(BoardError::NotFound(format!("rollout board {} not found (devboard boards lists them)", py_repr(bid))));
+            return Err(BoardError::NotFound(format!("rollout board {} not found (devboard boards lists them)", quoted(bid))));
         };
         let text = std::fs::read_to_string(&path)?;
         let data: Value = serde_json::from_str(&text).map_err(|e| BoardError::Io(format!("JSONDecodeError: {e}")))?;
@@ -129,7 +123,7 @@ impl RolloutBoard {
         let units = get(obj, &["units", "unidades"]).and_then(Value::as_object).cloned().unwrap_or_default();
         for (k, u) in &units {
             if !u.is_object() {
-                return Err(BoardError::Io(format!("AttributeError: unit {} is not an object", py_repr(k))));
+                return Err(BoardError::Io(format!("AttributeError: unit {} is not an object", quoted(k))));
             }
         }
         let phases: Vec<String> = get(&meta_in, &["phases", "fases"])
@@ -155,7 +149,7 @@ impl RolloutBoard {
             cols.insert(f.clone(), json!(cap));
         }
         let folder = path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let title = get(&meta_in, &["project", "projeto"]).filter(|t| crate::model::py::truthy(Some(t))).cloned().unwrap_or(json!(folder));
+        let title = get(&meta_in, &["project", "projeto"]).filter(|t| crate::model::text::truthy(Some(t))).cloned().unwrap_or(json!(folder));
         let mut meta = Map::new();
         meta.insert("id".into(), json!(bid));
         meta.insert("title".into(), title);
@@ -176,7 +170,7 @@ impl RolloutBoard {
     /// Returns the card view of one unit: id = title = unit key, column = its phase (else the first phase), progress = phase index × 100 / (phases − 1) rounded half to even when the phase is known, status (default `pending`), started, tags from the status and the needs-human flag, blocked (blockers joined by `; `), situation (`k=v` pairs of the result, sorted), updated and an empty etag; fails with `unit <repr> not found in <repr>`.
     pub fn card(&self, cid: &str) -> Result<Map<String, Value>> {
         let Some(u) = self.units.get(cid).and_then(Value::as_object) else {
-            return Err(BoardError::NotFound(format!("unit {} not found in {}", py_repr(cid), py_repr(&self.id))));
+            return Err(BoardError::NotFound(format!("unit {} not found in {}", quoted(cid), quoted(&self.id))));
         };
         let phase = get(u, &["phase", "fase"])
             .and_then(Value::as_str)
@@ -194,16 +188,16 @@ impl RolloutBoard {
             "held" => vec!["held".into()],
             _ => vec![],
         };
-        if crate::model::py::truthy(get(u, &["needs_human", "revisar_humano"])) && !tags.iter().any(|t| t == "needs human") {
+        if crate::model::text::truthy(get(u, &["needs_human", "revisar_humano"])) && !tags.iter().any(|t| t == "needs human") {
             tags.push("needs human".into());
         }
         let blockers: Vec<String> = get(u, &["blockers", "bloqueios"])
             .and_then(Value::as_array)
-            .map(|a| a.iter().map(|b| b.as_str().map(str::to_string).unwrap_or_else(|| py_value_repr(b))).collect())
+            .map(|a| a.iter().map(|b| b.as_str().map(str::to_string).unwrap_or_else(|| json_text(b))).collect())
             .unwrap_or_default();
         let mut res: Vec<(String, String)> = get(u, &["result", "resultado"])
             .and_then(Value::as_object)
-            .map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| py_value_repr(v)))).collect())
+            .map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| json_text(v)))).collect())
             .unwrap_or_default();
         res.sort();
         let situation = res.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ");
@@ -228,7 +222,7 @@ impl RolloutBoard {
         self.card_ids().iter().map(|c| self.card(c)).collect()
     }
 
-    /// Returns one synthetic `state` event per unit ({ts or "", by: ledger, kind: state, card, seq: 0, note: `phase <phase> · <status>`}), newest first by (time, card), cut like a Python slice `[:limit]` (0 = all).
+    /// Returns one synthetic `state` event per unit ({ts or "", by: ledger, kind: state, card, seq: 0, note: `phase <phase> · <status>`}), newest first by (time, card), cut to the first `limit` (0 = all).
     pub fn history(&self, limit: i64) -> Vec<Map<String, Value>> {
         let mut evs: Vec<(f64, String, Map<String, Value>)> = self
             .units
@@ -236,7 +230,7 @@ impl RolloutBoard {
             .map(|(cid, u)| {
                 let u = u.as_object().cloned().unwrap_or_default();
                 let ts = u.get("ts").and_then(Value::as_str).unwrap_or("").to_string();
-                let phase = get(&u, &["phase", "fase"]).map(crate::cli::fmt::py_str).unwrap_or_else(|| "None".into());
+                let phase = get(&u, &["phase", "fase"]).map(crate::model::text::plain).unwrap_or_else(|| "—".into());
                 let status = u.get("status").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("pending");
                 let mut e = Map::new();
                 e.insert("ts".into(), json!(ts));
@@ -249,7 +243,7 @@ impl RolloutBoard {
             })
             .collect();
         evs.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-        py_head(evs.into_iter().map(|e| e.2).collect(), limit)
+        head_of(evs.into_iter().map(|e| e.2).collect(), limit)
     }
 
     /// Returns a unit card view plus an empty `md`, its events, and empty messages and files.
@@ -265,7 +259,7 @@ impl RolloutBoard {
 
     /// Returns the units that are blocked or carry a tag.
     pub fn pending(&self) -> Result<Vec<Map<String, Value>>> {
-        Ok(self.cards()?.into_iter().filter(|c| crate::model::py::truthy(c.get("blocked")) || crate::model::py::truthy(c.get("tags"))).collect())
+        Ok(self.cards()?.into_iter().filter(|c| crate::model::text::truthy(c.get("blocked")) || crate::model::text::truthy(c.get("tags"))).collect())
     }
 
     /// Returns the change token of the ledger file: `<mtime_ns hex>-<size hex>`.

@@ -3,10 +3,10 @@ use crate::model::card::validate_changes;
 use crate::model::derive::round_half_even;
 use crate::model::ids::{check_by, is_id};
 use crate::model::paths::home_dir;
-use crate::model::py::py_repr;
-use crate::model::pyjson::dumps;
+use crate::model::text::quoted;
+use crate::model::text::{json_text, pretty};
 use crate::model::time::{now, parse_ts};
-use crate::store::board::{py_eq, Board};
+use crate::store::board::{same_value, Board};
 use crate::store::db::{sql_err, Db};
 use crate::store::home::{archived, list_boards};
 use crate::store::read::files_of;
@@ -30,7 +30,7 @@ pub fn tilde(path: &str) -> String {
 pub fn set_archived(db: &mut Db, bid: &str, on: bool, by: &str) -> Result<Map<String, Value>> {
     let by = check_by(by)?;
     crate::store::home::open_any(db, bid)?;
-    let line = dumps(&json!({"ts": now(), "by": by, "board": bid, "archived": on}), None, false);
+    let line = json_text(&json!({"ts": now(), "by": by, "board": bid, "archived": on}));
     db.write(|ctx| {
         ctx.tx.execute("INSERT INTO archive_log (line) VALUES (?1)", [line]).map_err(sql_err)?;
         crate::store::board::append_board_event(ctx, bid, if on { "archive" } else { "unarchive" }, Map::new(), &by)?;
@@ -45,7 +45,7 @@ pub fn set_background(db: &mut Db, bid: &str, value: Value, by: &str) -> Result<
     let b = crate::store::board::Board::open(&db.conn, &db.home, bid)?;
     let mut meta = b.meta.clone();
     meta.insert("background".into(), value.clone());
-    let text = dumps(&Value::Object(meta.clone()), Some(2), false) + "\n";
+    let text = pretty(&Value::Object(meta.clone())) + "\n";
     db.write(|ctx| {
         ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", rusqlite::params![text, bid]).map_err(sql_err)?;
         let mut payload = Map::new();
@@ -66,7 +66,7 @@ pub fn set_home_group(db: &mut Db, bid: &str, group: Option<&str>, by: &str) -> 
         Some(g) => meta.insert("home_group".into(), json!(g)),
         None => meta.remove("home_group"),
     };
-    let text = dumps(&Value::Object(meta.clone()), Some(2), false) + "
+    let text = pretty(&Value::Object(meta.clone())) + "
 ";
     db.write(|ctx| {
         ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", rusqlite::params![text, bid]).map_err(sql_err)?;
@@ -107,7 +107,7 @@ pub fn overview(db: Option<&Db>) -> Result<Vec<Map<String, Value>>> {
                 ] {
                     row.insert(k.into(), v);
                 }
-                row.insert("error".into(), json!(e.python_message()));
+                row.insert("error".into(), json!(e.row_message()));
                 out.push(row);
                 continue;
             }
@@ -180,7 +180,7 @@ impl Board {
         for cid in &ids {
             let (card, _, _) = self.read_card(&db.conn, cid)?;
             if card.get("id").and_then(Value::as_str) != Some(cid.as_str()) {
-                let shown = card.get("id").and_then(Value::as_str).map(py_repr).unwrap_or_else(|| "None".into());
+                let shown = card.get("id").and_then(Value::as_str).map(quoted).unwrap_or_else(|| "null".into());
                 probs.push(format!("cards/{cid}.json: id {shown} differs from the file name"));
             }
             let fields: Map<String, Value> = card.into_iter().filter(|(k, _)| k != "id" && k != "updated").collect();
@@ -249,7 +249,7 @@ impl Board {
             let mut keys: Vec<String> = stored.keys().chain(replay.keys()).cloned().collect();
             keys.sort();
             keys.dedup();
-            let bad: Vec<String> = keys.into_iter().filter(|k| opaque.contains(k) || !py_eq(stored.get(k), replay.get(k))).collect();
+            let bad: Vec<String> = keys.into_iter().filter(|k| opaque.contains(k) || !same_value(stored.get(k), replay.get(k))).collect();
             if !bad.is_empty() {
                 drift.insert(cid, bad);
             }

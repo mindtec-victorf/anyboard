@@ -1,9 +1,9 @@
-use crate::cli::commands::py_os_error;
+use crate::cli::commands::os_error;
 use crate::error::{BoardError, Result};
 use crate::model::card::validate_changes;
 use crate::model::derive;
 use crate::model::ids::check_id;
-use crate::model::py::py_value_repr;
+use crate::model::text::json_text;
 use crate::special::AnyBoard;
 use crate::store::board::Board;
 use crate::store::db::Db;
@@ -61,7 +61,7 @@ fn locate(db: &Db, board: &AnyBoard, cid: &str) -> Result<(Board, String)> {
             (tb, tc)
         }
     };
-    tb.read_card(&db.conn, &tc).map_err(|_| BoardError::Usage(format!("card {} not found", crate::model::py::py_repr(cid))))?;
+    tb.read_card(&db.conn, &tc).map_err(|_| BoardError::Usage(format!("card {} not found", crate::model::text::quoted(cid))))?;
     Ok((tb, tc))
 }
 
@@ -78,7 +78,7 @@ fn guard_page(db: &Db, tb: &Board, tc: &str, o: &Map<String, Value>) -> Result<(
     if to_done && !force {
         if let Some(c) = crate::store::read::claim_of(&tb.events(&db.conn, tc)?) {
             let agent = c.get("agent").and_then(Value::as_str).unwrap_or("");
-            let msg = format!("card {} is claimed by {agent}; send force to deliver it anyway", crate::model::py::py_repr(tc));
+            let msg = format!("card {} is claimed by {agent}; send force to deliver it anyway", crate::model::text::quoted(tc));
             return Err(BoardError::Conflict(msg, Value::Object(tb.view(&db.conn, tc)?)));
         }
     }
@@ -146,7 +146,7 @@ fn plan_user(db: &Db, op: &Value) -> Result<Op> {
 /// Reads a batch file and returns (spec, src) where src is `apply:` + the first 8 hex digits of the sha1 of the file bytes; fails with the OS error, `<path>: invalid JSON (<reason>)` or `<path>: expected {"board": "<id>", "ops": [...]}`.
 pub fn load(path: &str) -> Result<(Map<String, Value>, String)> {
     use sha1::{Digest, Sha1};
-    let raw = std::fs::read(path).map_err(|e| py_os_error(&e, path))?;
+    let raw = std::fs::read(path).map_err(|e| os_error(&e, path))?;
     let spec: Value = serde_json::from_slice(&raw).map_err(|e| BoardError::Usage(format!("{path}: invalid JSON ({e})")))?;
     let ok = spec.as_object().is_some_and(|o| o.get("ops").is_some_and(Value::is_array));
     if !ok {
@@ -174,7 +174,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             s.clone()
         }
         other => {
-            let shown = other.map(py_value_repr).unwrap_or_else(|| "None".into());
+            let shown = other.map(json_text).unwrap_or_else(|| "null".into());
             return Err(BoardError::Usage(format!("invalid card id {shown}: lowercase letters, digits and '-', max 41 chars")));
         }
     };
@@ -194,7 +194,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
     }
     if let Some(k @ ("move" | "message" | "reply" | "detach")) = kind.as_str().filter(|_| set == OpSet::Page) {
         if !known.contains_key(&cid) {
-            return Err(BoardError::Usage(format!("card {} not found", crate::model::py::py_repr(&cid))));
+            return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
         }
         return plan_page_card(k, cid, o);
     }
@@ -202,7 +202,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
     match kind.as_str() {
         Some("add") => {
             if known.contains_key(&cid) {
-                return Err(BoardError::Usage(format!("card {} already exists", crate::model::py::py_repr(&cid))));
+                return Err(BoardError::Usage(format!("card {} already exists", crate::model::text::quoted(&cid))));
             }
             let mut all = o.get("fields").and_then(Value::as_object).cloned().unwrap_or_default();
             all.insert("title".into(), o.get("title").cloned().unwrap_or(Value::Null));
@@ -222,7 +222,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
         }
         Some("set") | Some("note") | Some("check") | Some("ask") => {
             let Some(md) = known.get(&cid).cloned() else {
-                return Err(BoardError::Usage(format!("card {} not found", crate::model::py::py_repr(&cid))));
+                return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
             };
             match kind.as_str() {
                 Some("set") => {
@@ -255,9 +255,9 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
         }
         _ if set == OpSet::Page => Err(BoardError::Usage(format!(
             "unknown op {} (add, set, note, check, ask, move, message, reply, detach, archive, unarchive, background)",
-            py_value_repr(&kind)
+            json_text(&kind)
         ))),
-        _ => Err(BoardError::Usage(format!("unknown op {} (add, set, note, check, ask)", py_value_repr(&kind)))),
+        _ => Err(BoardError::Usage(format!("unknown op {} (add, set, note, check, ask)", json_text(&kind)))),
     }
 }
 

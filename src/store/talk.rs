@@ -1,6 +1,6 @@
 use crate::error::{BoardError, Result};
 use crate::model::ids::{check_agent, check_by, parse_ttl};
-use crate::model::py::py_repr;
+use crate::model::text::quoted;
 use crate::model::time::{iso, now, now_ts, parse_ts, short_time};
 use crate::store::board::Board;
 use crate::store::db::{sql_err, Db};
@@ -53,7 +53,7 @@ impl Board {
                         let why = c.get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!(" ({n})")).unwrap_or_default();
                         return Err(BoardError::Claimed(format!(
                             "card {} is claimed by {holder} until {until}{why}; pick another card or use --force",
-                            py_repr(cid)
+                            quoted(cid)
                         )));
                     }
                     extra.push(("forced_from", json!(holder)));
@@ -78,11 +78,11 @@ impl Board {
         db.write(|ctx| {
             self.read_card(&ctx.tx, cid)?;
             let Some(cur) = claim_of(&self.events(&ctx.tx, cid)?) else {
-                return Err(BoardError::Usage(format!("card {} is not claimed", py_repr(cid))));
+                return Err(BoardError::Usage(format!("card {} is not claimed", quoted(cid))));
             };
             let holder = cur.get("agent").and_then(Value::as_str).unwrap_or("");
             if holder != agent {
-                return Err(BoardError::Claimed(format!("card {} is claimed by {holder}, not {agent}", py_repr(cid))));
+                return Err(BoardError::Claimed(format!("card {} is claimed by {holder}, not {agent}", quoted(cid))));
             }
             self.append_event(ctx, cid, &agent, "release", None, note, vec![("agent", json!(agent))], src)?;
             Ok(())
@@ -107,7 +107,7 @@ impl Board {
         messages_of(&self.events(&db.conn, cid)?)
             .into_iter()
             .find(|m| m.get("n").and_then(Value::as_i64) == Some(n))
-            .ok_or_else(|| BoardError::NotFound(format!("message {n} not found on card {}", py_repr(cid))))
+            .ok_or_else(|| BoardError::NotFound(format!("message {n} not found on card {}", quoted(cid))))
     }
 
     /// Leaves a message for the agents on a card (number = highest so far + 1); fails with `message is empty` for blank text.
@@ -163,7 +163,7 @@ impl Board {
             let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
             let msgs = messages_of(&self.events(&ctx.tx, cid)?);
             let Some(m) = msgs.iter().find(|m| m.get("n").and_then(Value::as_i64) == Some(n)).cloned() else {
-                return Err(BoardError::NotFound(format!("message {n} not found on card {}", py_repr(cid))));
+                return Err(BoardError::NotFound(format!("message {n} not found on card {}", quoted(cid))));
             };
             let open = m.get("open").and_then(Value::as_bool).unwrap_or(false);
             let request = m.get("to").and_then(Value::as_str) == Some("user");

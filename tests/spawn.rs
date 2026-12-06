@@ -21,6 +21,6 @@ fn spawn_serves_on_a_free_port_and_returns() {
     assert_ne!(port, 0);
     let boards = get(port, "/api/boards");
     assert!(boards.starts_with("HTTP/1.1 200"), "{boards}");
-    assert!(boards.contains("\"id\": \"p\""), "{boards}");
+    assert!(boards.contains("\"id\":\"p\""), "{boards}");
     assert!(get(port, "/").contains("<title>AnyBoard</title>"));
 }

@@ -29,7 +29,7 @@ pub fn canonical(card: &Map<String, Value>) -> String {
             }
         }
     }
-    let mut s = crate::model::pyjson::dumps(&Value::Object(out), Some(2), false);
+    let mut s = crate::model::text::pretty(&Value::Object(out));
     s.push('\n');
     s
 }
@@ -50,7 +50,7 @@ pub fn validate_changes(changes: Map<String, Value>) -> Result<Map<String, Value
     for (k, v) in changes {
         let fields = allowed_fields();
         if !fields.contains(&k.as_str()) {
-            return err(format!("unknown field {}; allowed: {}", crate::model::py::py_repr(&k), fields.join(", ")));
+            return err(format!("unknown field {}; allowed: {}", crate::model::text::quoted(&k), fields.join(", ")));
         }
         let value = if TEXT_FIELDS.contains(&k.as_str()) {
             let text = match &v {

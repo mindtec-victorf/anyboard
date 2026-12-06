@@ -169,7 +169,7 @@ fn apply_cli_unchanged() {
     std::fs::write(&f, json!({"board": "p", "ops": [{"op": "move", "card": "1", "status": "done"}]}).to_string()).unwrap();
     let (out, code) = dev(&s.home, &["apply", &f.to_string_lossy()]);
     assert_eq!(code, 2);
-    assert!(out.contains("op 1: unknown op 'move' (add, set, note, check, ask)"), "{out}");
+    assert!(out.contains("op 1: unknown op \"move\" (add, set, note, check, ask)"), "{out}");
 }
 
 #[test]

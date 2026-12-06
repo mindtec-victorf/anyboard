@@ -1,5 +1,5 @@
 use crate::error::{BoardError, Result};
-use crate::model::py::py_repr;
+use crate::model::text::quoted;
 use serde_json::{Map, Value};
 
 const BOARDS: [(&str, &str); 2] = [
@@ -24,7 +24,7 @@ pub fn default_template() -> String {
 pub fn board_template(name: &str) -> Result<(Map<String, Value>, String)> {
     let Some((_, text)) = BOARDS.iter().find(|(n, _)| *n == name) else {
         let names: Vec<&str> = BOARDS.iter().map(|(n, _)| *n).collect();
-        return Err(BoardError::Usage(format!("unknown template {}; available: {}", py_repr(name), names.join(", "))));
+        return Err(BoardError::Usage(format!("unknown template {}; available: {}", quoted(name), names.join(", "))));
     };
     let spec: Value = serde_json::from_str(text).expect("template json");
     let columns = spec["columns"].as_object().cloned().unwrap_or_default();
