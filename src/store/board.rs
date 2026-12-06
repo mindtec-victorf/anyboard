@@ -4,8 +4,8 @@ use crate::model::derive::{self, COLUMNS};
 use crate::model::ids::{check_by, check_id};
 use crate::model::lanes::{self, Lane};
 use crate::model::paths::resolve_path;
-use crate::model::py::py_repr;
-use crate::model::pyjson::dumps;
+use crate::model::text::quoted;
+use crate::model::text::{json_text, pretty};
 use crate::model::time::{now, parse_ts};
 use crate::store::db::{sql_err, Db, WriteCtx};
 use crate::store::templates::{board_template, default_template};
@@ -23,8 +23,8 @@ pub struct Board {
     pub dir: PathBuf,
 }
 
-/// Returns whether two JSON values are equal the way Python compares them: numbers by value (so 2 equals 2.0), everything else structurally.
-pub fn py_eq(a: Option<&Value>, b: Option<&Value>) -> bool {
+/// Returns whether two JSON values are equal: numbers by value (so 2 equals 2.0), everything else structurally.
+pub fn same_value(a: Option<&Value>, b: Option<&Value>) -> bool {
     match (a, b) {
         (Some(Value::Number(x)), Some(Value::Number(y))) => x.as_f64() == y.as_f64(),
         (None, Some(Value::Null)) | (Some(Value::Null), None) => true,
@@ -46,7 +46,7 @@ impl Board {
             .optional()
             .map_err(sql_err)?;
         let Some(meta) = meta else {
-            return Err(BoardError::NotFound(format!("board {} not found (devboard boards lists them)", py_repr(id))));
+            return Err(BoardError::NotFound(format!("board {} not found (devboard boards lists them)", quoted(id))));
         };
         let meta: Value = serde_json::from_str(&meta).map_err(|e| BoardError::Io(format!("ValueError: {e}")))?;
         Ok(Board { id: id.to_string(), meta: meta.as_object().cloned().unwrap_or_default(), dir: home.join(id) })
@@ -56,12 +56,12 @@ impl Board {
     pub fn init(db: &mut Db, id: &str, title: &str, repos: &[String], template: Option<&str>, cwd: &Path) -> Result<Board> {
         check_id("board", id)?;
         if id.starts_with(ROLLOUT_PREFIX) {
-            return Err(BoardError::Usage(format!("board ids starting with {} are reserved for rollouts", py_repr(ROLLOUT_PREFIX))));
+            return Err(BoardError::Usage(format!("board ids starting with {} are reserved for rollouts", quoted(ROLLOUT_PREFIX))));
         }
         if id == USER_BOARD {
             return Err(BoardError::Usage(format!(
                 "board id {} is reserved for the automatic board of what is assigned to you",
-                py_repr(USER_BOARD)
+                quoted(USER_BOARD)
             )));
         }
         let home = db.home.clone();
@@ -72,7 +72,7 @@ impl Board {
             .map_err(sql_err)?
             .unwrap_or(false);
         if exists {
-            return Err(BoardError::Usage(format!("board {} already exists", py_repr(id))));
+            return Err(BoardError::Usage(format!("board {} already exists", quoted(id))));
         }
         let template = template.filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(default_template);
         let (columns, card_md) = board_template(&template)?;
@@ -89,7 +89,7 @@ impl Board {
         let dir = home.join(id);
         crate::store::db::atomic_write(&dir.join("card.md.tmpl"), card_md.as_bytes())?;
         std::fs::create_dir_all(dir.join("cards"))?;
-        let text = dumps(&Value::Object(meta.clone()), Some(2), false) + "\n";
+        let text = pretty(&Value::Object(meta.clone())) + "\n";
         db.write(|ctx| {
             ctx.tx.execute("INSERT INTO boards (id, meta_json) VALUES (?1, ?2)", params![id, text]).map_err(sql_err)?;
             Ok(())
@@ -125,7 +125,7 @@ impl Board {
         let ls = lanes::apply(self.lanes(), key, change, cards_in)?;
         let mut meta = self.meta.clone();
         meta.insert("lanes".into(), lanes::to_meta(&ls));
-        let text = dumps(&Value::Object(meta.clone()), Some(2), false) + "\n";
+        let text = pretty(&Value::Object(meta.clone())) + "\n";
         db.write(|ctx| {
             ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", params![text, self.id]).map_err(sql_err)?;
             let mut payload = Map::new();
@@ -196,7 +196,7 @@ impl Board {
             .optional()
             .map_err(sql_err)?;
         let Some(json) = json else {
-            return Err(BoardError::NotFound(format!("card {} not found in board {}", py_repr(cid), py_repr(&self.id))));
+            return Err(BoardError::NotFound(format!("card {} not found in board {}", quoted(cid), quoted(&self.id))));
         };
         let md = self.read_md(conn, cid);
         let etag = etag_of(json.as_bytes(), &md);
@@ -278,12 +278,12 @@ impl Board {
         }
         let (p, _, _) = self
             .read_card(conn, parent)
-            .map_err(|_| BoardError::Usage(format!("parent card {} not found in board {}", py_repr(parent), py_repr(&self.id))))?;
+            .map_err(|_| BoardError::Usage(format!("parent card {} not found in board {}", quoted(parent), quoted(&self.id))))?;
         if let Some(gp) = p.get("parent").and_then(Value::as_str) {
-            return Err(BoardError::Usage(format!("card {} is a subtask of {}; subtasks have one level", py_repr(parent), py_repr(gp))));
+            return Err(BoardError::Usage(format!("card {} is a subtask of {}; subtasks have one level", quoted(parent), quoted(gp))));
         }
         if !self.children_ids(conn, cid)?.is_empty() {
-            return Err(BoardError::Usage(format!("card {} has subtasks, so it cannot be a subtask", py_repr(cid))));
+            return Err(BoardError::Usage(format!("card {} has subtasks, so it cannot be a subtask", quoted(cid))));
         }
         Ok(())
     }
@@ -317,7 +317,7 @@ impl Board {
                 .map_err(sql_err)?
                 .unwrap_or(false);
             if exists {
-                return Err(BoardError::Usage(format!("card {} already exists", py_repr(cid))));
+                return Err(BoardError::Usage(format!("card {} already exists", quoted(cid))));
             }
             if let Some(p) = data.get("parent").and_then(Value::as_str) {
                 self.check_parent(&ctx.tx, cid, p)?;
@@ -346,7 +346,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses and a status that is not a column of the board, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (Python equality; null and [] count as equal), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, or nothing at all; with `etag`, a stale etag fails with `Conflict`.
+    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses and a status that is not a column of the board, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (numbers by value; null and [] count as equal), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, or nothing at all; with `etag`, a stale etag fails with `Conflict`.
     #[allow(clippy::too_many_arguments)]
     pub fn set(
         &self,
@@ -374,7 +374,7 @@ impl Board {
                 self.check_parent(&ctx.tx, cid, p)?;
             }
             self.check_status(changes.get("status"))?;
-            let new_block = crate::model::py::truthy(changes.get("blocked")) || crate::model::py::truthy(changes.get("waiting"));
+            let new_block = crate::model::text::truthy(changes.get("blocked")) || crate::model::text::truthy(changes.get("waiting"));
             let status = card.get("status").and_then(Value::as_str);
             if new_block && !changes.contains_key("status") && status.is_some_and(|s| s != "blocked") {
                 changes.insert("status".into(), Value::Null);
@@ -382,7 +382,7 @@ impl Board {
             let mut diff = Map::new();
             for (k, v) in &changes {
                 let old = card.get(k);
-                if !py_eq(old, Some(v)) && !(is_nothing(Some(v)) && is_nothing(old)) {
+                if !same_value(old, Some(v)) && !(is_nothing(Some(v)) && is_nothing(old)) {
                     diff.insert(k.clone(), json!([old.cloned().unwrap_or(Value::Null), v]));
                 }
             }
@@ -505,11 +505,11 @@ pub fn append_board_event(ctx: &WriteCtx, board: &str, kind: &str, payload: Map<
     Ok(ctx.tx.last_insert_rowid())
 }
 
-/// Inserts one event (serialised like Python's `json.dumps`, or the given original `line`) into the history and updates the projections it affects: open messages and answers, the active claim, and the current attachments.
+/// Inserts one event (as compact JSON, or the given original `line`) into the history and updates the projections it affects: open messages and answers, the active claim, and the current attachments.
 pub fn insert_event(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value>, line: Option<&str>) -> Result<()> {
     let text = match line {
         Some(l) => l.to_string(),
-        None => dumps(&Value::Object(ev.clone()), None, false),
+        None => json_text(&Value::Object(ev.clone())),
     };
     let s = |k: &str| ev.get(k).and_then(Value::as_str).map(str::to_string);
     conn.execute(

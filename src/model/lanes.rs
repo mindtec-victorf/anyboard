@@ -1,7 +1,7 @@
 use crate::error::{BoardError, Result};
 use crate::model::derive::COLUMNS;
 use crate::model::ids::check_id;
-use crate::model::py::py_repr;
+use crate::model::text::quoted;
 use serde_json::{json, Map, Value};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,7 +104,7 @@ pub fn place(lanes: &[Lane], card: &Map<String, Value>, prog: Option<i64>) -> (S
 /// Returns the column `key`, or fails with `unknown column <repr>; columns: <keys>`.
 pub fn find<'a>(lanes: &'a [Lane], key: &str) -> Result<&'a Lane> {
     lanes.iter().find(|l| l.key == key).ok_or_else(|| {
-        BoardError::Usage(format!("unknown column {}; columns: {}", py_repr(key), lanes.iter().map(|l| l.key.as_str()).collect::<Vec<_>>().join(", ")))
+        BoardError::Usage(format!("unknown column {}; columns: {}", quoted(key), lanes.iter().map(|l| l.key.as_str()).collect::<Vec<_>>().join(", ")))
     })
 }
 
@@ -123,7 +123,7 @@ pub fn apply(mut lanes: Vec<Lane>, key: &str, c: Change, cards_in: usize) -> Res
     check_id("column", key)?;
     let is_base = COLUMNS.contains(&key);
     if c.remove {
-        let at = lanes.iter().position(|l| l.key == key).ok_or_else(|| BoardError::Usage(format!("unknown column {}", py_repr(key))))?;
+        let at = lanes.iter().position(|l| l.key == key).ok_or_else(|| BoardError::Usage(format!("unknown column {}", quoted(key))))?;
         if is_base && !lanes.iter().any(|l| l.default && l.status.as_deref() == Some(key)) {
             return Err(BoardError::Usage(format!("cannot remove a base column while no other column is default for {key}")));
         }

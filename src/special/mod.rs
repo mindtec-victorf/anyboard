@@ -3,11 +3,11 @@ pub mod userboard;
 
 use crate::error::{BoardError, Result};
 use crate::model::ids::check_id;
-use crate::model::py::py_repr;
-use crate::model::pyjson::dumps;
+use crate::model::text::quoted;
+use crate::model::text::pretty;
 use crate::store::board::{Board, ROLLOUT_PREFIX, USER_BOARD};
 use crate::store::db::{sql_err, Db};
-use crate::store::read::py_head;
+use crate::store::read::head_of;
 use rollout::RolloutBoard;
 use serde_json::{json, Map, Value};
 
@@ -69,7 +69,7 @@ pub fn route(db: &Db, b: &Board, cid: &str) -> Result<Option<(Board, String)>> {
     }
     let Some((bid, card)) = cid.split_once(':') else { return Ok(None) };
     if !refs.iter().any(|r| r == cid) {
-        return Err(BoardError::NotFound(format!("card {} is not linked on board {}", py_repr(cid), py_repr(&b.id))));
+        return Err(BoardError::NotFound(format!("card {} is not linked on board {}", quoted(cid), quoted(&b.id))));
     }
     Ok(Some((Board::open(&db.conn, &db.home, bid)?, card.to_string())))
 }
@@ -90,7 +90,7 @@ fn edit_links(db: &mut Db, bid: &str, f: impl FnOnce(Vec<String>) -> Result<Vec<
     } else {
         meta.insert("links".into(), json!(new));
     }
-    let text = dumps(&Value::Object(meta), Some(2), false) + "\n";
+    let text = pretty(&Value::Object(meta)) + "\n";
     db.write(|ctx| {
         ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", rusqlite::params![text, bid]).map_err(sql_err)?;
         Ok(())
@@ -102,7 +102,7 @@ fn edit_links(db: &mut Db, bid: &str, f: impl FnOnce(Vec<String>) -> Result<Vec<
 pub fn parse_ref(r: &str) -> Result<String> {
     let norm = r.replace('/', ":");
     let Some((bid, card)) = norm.split_once(':') else {
-        return Err(BoardError::Usage(format!("link {} must look like <board>/<card>", py_repr(r))));
+        return Err(BoardError::Usage(format!("link {} must look like <board>/<card>", quoted(r))));
     };
     check_id("board", bid)?;
     check_id("card", card)?;
@@ -114,7 +114,7 @@ pub fn link(db: &mut Db, bid: &str, r: &str) -> Result<usize> {
     let r = parse_ref(r)?;
     let (src, card) = r.split_once(':').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
     if src == bid || src == USER_BOARD || src.starts_with(ROLLOUT_PREFIX) {
-        return Err(BoardError::Usage(format!("cannot link {}: link a card of another regular board", py_repr(&r))));
+        return Err(BoardError::Usage(format!("cannot link {}: link a card of another regular board", quoted(&r))));
     }
     Board::open(&db.conn, &db.home, &src)?.read_card(&db.conn, &card)?;
     edit_links(db, bid, |mut refs| {
@@ -130,7 +130,7 @@ pub fn unlink(db: &mut Db, bid: &str, r: &str) -> Result<usize> {
     let r = parse_ref(r)?;
     edit_links(db, bid, |refs| {
         if !refs.contains(&r) {
-            return Err(BoardError::NotFound(format!("{} is not linked on board {}", py_repr(&r), py_repr(bid))));
+            return Err(BoardError::NotFound(format!("{} is not linked on board {}", quoted(&r), quoted(bid))));
         }
         Ok(refs.into_iter().filter(|x| *x != r).collect())
     })
@@ -277,7 +277,7 @@ impl AnyBoard {
                     }
                 }
                 evs.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| b.2.cmp(&a.2)));
-                Ok(py_head(evs.into_iter().map(|e| e.3).collect(), limit))
+                Ok(head_of(evs.into_iter().map(|e| e.3).collect(), limit))
             }
             AnyBoard::User => userboard::history(db, limit),
             AnyBoard::Rollout(r) => Ok(r.history(limit)),
@@ -292,8 +292,8 @@ impl AnyBoard {
                 .cards(db)?
                 .into_iter()
                 .filter(|c| {
-                    crate::model::py::truthy(c.get("blocked"))
-                        || crate::model::py::truthy(c.get("waiting"))
+                    crate::model::text::truthy(c.get("blocked"))
+                        || crate::model::text::truthy(c.get("waiting"))
                         || crate::store::read::state_of(c) == Some("blocked")
                 })
                 .collect()),

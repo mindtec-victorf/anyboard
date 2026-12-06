@@ -1,4 +1,4 @@
-use crate::model::py::is_format_char;
+use crate::model::text::is_format_char;
 
 const NAME_BYTES: usize = 200;
 

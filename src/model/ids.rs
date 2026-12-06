@@ -1,6 +1,6 @@
 use crate::error::{BoardError, Result};
 use crate::model::paths::{is_within, resolve_path};
-use crate::model::py::py_repr;
+use crate::model::text::quoted;
 use std::path::Path;
 
 /// Checks a board or card id against `^[a-z0-9][a-z0-9-]{0,40}$`; otherwise fails with `invalid <kind> id <repr>: lowercase letters, digits and '-', max 41 chars`.
@@ -10,7 +10,7 @@ pub fn check_id(kind: &str, v: &str) -> Result<()> {
     } else {
         Err(BoardError::Usage(format!(
             "invalid {kind} id {}: lowercase letters, digits and '-', max 41 chars",
-            py_repr(v)
+            quoted(v)
         )))
     }
 }

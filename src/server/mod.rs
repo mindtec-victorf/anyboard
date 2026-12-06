@@ -2,7 +2,7 @@ pub mod live;
 mod ops;
 
 use crate::error::{BoardError, Result};
-use crate::model::pyjson::dumps;
+use crate::model::text::json_text;
 use crate::special::link_view;
 use crate::store::db::Db;
 use axum::body::Body;
@@ -155,14 +155,14 @@ fn unquote(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Returns a JSON response with devboard's headers: compact Python-style JSON, `application/json; charset=utf-8`, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+/// Returns a JSON response with devboard's headers: compact JSON, `application/json; charset=utf-8`, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 fn json_resp(code: u16, v: &Value) -> Response {
     Response::builder()
         .status(code)
         .header("Content-Type", "application/json; charset=utf-8")
         .header("Cache-Control", "no-store")
         .header("X-Content-Type-Options", "nosniff")
-        .body(Body::from(dumps(v, None, false)))
+        .body(Body::from(json_text(v)))
         .expect("response")
 }
 
@@ -197,7 +197,7 @@ fn error_resp(e: BoardError, post: bool) -> Response {
         BoardError::Conflict(m, card) => json_resp(409, &json!({"error": m, "card": card})),
         BoardError::ReadOnly(m) if post => err(405, &m),
         BoardError::NotFound(m) => err(404, &m),
-        BoardError::Io(_) => err(500, &e.python_message()),
+        BoardError::Io(_) => err(500, &e.row_message()),
         other => err(400, &other.message()),
     }
 }
@@ -482,7 +482,7 @@ async fn download(home: PathBuf, bid: String, cid: String, name: String, headers
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let Ok(mut f) = tokio::fs::File::open(&path).await else { return err(404, &format!("attachment file is missing: {}", path.display())) };
     if f.seek(std::io::SeekFrom::Start(start)).await.is_err() {
-        return err(500, "OSError: seek failed");
+        return err(500, "IoError: seek failed");
     }
     let stream = tokio_util::io::ReaderStream::new(f.take(len));
     b.body(Body::from_stream(stream)).expect("response")
@@ -589,7 +589,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request) -> Response {
         .await
     };
     match board_check {
-        Ok(Ok(true)) => return err(405, &format!("board {} is read-only", crate::model::py::py_repr(&bid))),
+        Ok(Ok(true)) => return err(405, &format!("board {} is read-only", crate::model::text::quoted(&bid))),
         Ok(Ok(false)) => {}
         Ok(Err(e)) => return error_resp(e, true),
         Err(e) => return err(500, &e.to_string()),
@@ -637,7 +637,7 @@ fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, V
             let id = match body.get("id") {
                 Some(Value::String(s)) => s.clone(),
                 other => {
-                    let shown = other.map(crate::model::py::py_value_repr).unwrap_or_else(|| "None".into());
+                    let shown = other.map(crate::model::text::json_text).unwrap_or_else(|| "null".into());
                     return Err(BoardError::Usage(format!("invalid card id {shown}: lowercase letters, digits and '-', max 41 chars")));
                 }
             };

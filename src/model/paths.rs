@@ -18,7 +18,7 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Returns the absolute form of `p` like Python's non-strict `Path(p).expanduser().resolve()`: `~` is expanded, a relative path is joined to `cwd`, the longest existing prefix is canonicalised (symlinks resolved) and the remaining components are appended with `.` dropped and `..` removing the previous component.
+/// Returns the absolute form of `p` without requiring it to exist: `~` is expanded, a relative path is joined to `cwd`, the longest existing prefix is canonicalised (symlinks resolved) and the remaining components are appended with `.` dropped and `..` removing the previous component.
 pub fn resolve_path(p: &str, cwd: &Path) -> PathBuf {
     let expanded = expand_user(p);
     let abs = if expanded.is_absolute() { expanded } else { cwd.join(expanded) };

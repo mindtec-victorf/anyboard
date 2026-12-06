@@ -160,7 +160,7 @@ $ devboard who
    6 codex-tests until 17:55 — load test at 2x Black Friday  (Load testing)
 
 $ DEVBOARD_AGENT=claude-review devboard claim 3
-conflict: card '3' is claimed by claude-main until 18:30 (tuning the fraud threshold); pick another card or use --force
+conflict: card "3" is claimed by claude-main until 18:30 (tuning the fraud threshold); pick another card or use --force
 ```
 
 A claim lasts 2 hours unless the agent renews it, so an agent that crashes never blocks a card.

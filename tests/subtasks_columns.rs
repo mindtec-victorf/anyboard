@@ -50,11 +50,11 @@ fn subtasks_have_one_level() {
     let t = board();
     let h = t.path();
     dev(h, &["add", "2", "--title", "A", "--parent", "1"]);
-    assert!(dev(h, &["add", "4", "--title", "X", "--parent", "2"]).1.contains("card '2' is a subtask of '1'; subtasks have one level"));
+    assert!(dev(h, &["add", "4", "--title", "X", "--parent", "2"]).1.contains("card \"2\" is a subtask of \"1\"; subtasks have one level"));
     dev(h, &["add", "5", "--title", "Y"]);
-    assert!(dev(h, &["set", "1", "--parent", "5"]).1.contains("card '1' has subtasks, so it cannot be a subtask"));
+    assert!(dev(h, &["set", "1", "--parent", "5"]).1.contains("card \"1\" has subtasks, so it cannot be a subtask"));
     assert!(dev(h, &["set", "1", "--parent", "1"]).1.contains("a card cannot be its own parent"));
-    assert!(dev(h, &["add", "6", "--title", "Z", "--parent", "9"]).1.contains("parent card '9' not found in board 'p'"));
+    assert!(dev(h, &["add", "6", "--title", "Z", "--parent", "9"]).1.contains("parent card \"9\" not found in board \"p\""));
     assert!(dev(h, &["set", "1", "--progress", "10"]).1.contains("progress comes from the subtasks"));
     assert_eq!(dev(h, &["set", "2", "--no-parent"]).2, 0);
     assert!(card(h, "1").get("children").is_none());
