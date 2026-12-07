@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- **`serve --behind`.** The server can run behind a gateway such as AnyBoard Cloud: a shared token in
+  `DEVBOARD_BEHIND_TOKEN`, the person and their role (viewer, commenter, editor) in headers, only the listed boards
+  visible, writes signed with the person, and no agent terminal or MCP. See `docs/api.md`.
 - **The page is written in Rust.** The board page now runs as WebAssembly built from `page/`, with the same
   screens, keys and behaviour as before; the JavaScript files are gone. The whole of AnyBoard (CLI, server, MCP,
   desktop app and page) is now one language.

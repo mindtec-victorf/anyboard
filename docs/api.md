@@ -108,3 +108,20 @@ page; `{"group": ""}` returns it to the automatic group (its repository folder).
 repository folder running the agent (`DEVBOARD_AGENT_CMD`, default `claude`) with the card as its request.
 It answers 202 `{dir, prompt}`, 409 when the board has no repository folder on this machine and 404 for an
 unknown card.
+
+## Behind a gateway (`serve --behind`)
+
+`devboard serve --behind` serves the same page and HTTP API to people signed in on a gateway, such as AnyBoard Cloud.
+It starts only with `DEVBOARD_BEHIND_TOKEN` set to a secret of 24 characters or more, read from the environment so it
+stays out of the process list. Every request then needs these headers, set by the gateway:
+
+| Header | Value |
+|---|---|
+| `Authorization` | `Bearer <DEVBOARD_BEHIND_TOKEN>` (401 when missing or wrong) |
+| `X-AnyBoard-User` | Who is acting; writes are signed with it (400 when missing) |
+| `X-AnyBoard-Role` | `viewer`, `commenter` or `editor` on the board of the request (400 otherwise) |
+| `X-AnyBoard-Boards` | Comma list of the boards this person may open |
+
+A board outside the list answers 404, and `/api/boards`, search and `/api/events` leave it out. A viewer only reads.
+A commenter reads and leaves card messages and replies, also through `/api/ops`. An editor does everything. The
+agent terminal and `/mcp` answer 403, because they run on the server's machine.
