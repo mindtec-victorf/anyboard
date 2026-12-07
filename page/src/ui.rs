@@ -99,14 +99,14 @@ pub fn status_of(c: &Value) -> (&'static str, String) {
     ("todo", t("st.todo"))
 }
 
-/// Returns the label of a numeric priority: 1 High, 2 Medium, 3 and above Low (with the number).
+/// Returns the label of a numeric priority: 1 High, 2 Medium, 3 and above Low.
 pub fn prio_label(p: f64) -> String {
     if p == 1.0 {
         t("prio.high")
     } else if p == 2.0 {
         t("prio.medium")
     } else {
-        tf("prio.low", &[("n", &val::num_text(p))])
+        t("prio.low")
     }
 }
 
