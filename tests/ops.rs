@@ -267,3 +267,22 @@ fn builtin_backgrounds_download_once_and_cache() {
     assert_eq!((code, ctype.as_str()), (200, "application/json"));
     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap().as_array().unwrap().len(), 8);
 }
+
+#[test]
+fn ops_unsay_removes_a_message_and_keeps_its_number_taken() {
+    let s = start();
+    let (code, body) = ops(&s, "p", json!([{"op": "message", "card": "2", "text": "one"}, {"op": "message", "card": "2", "text": "two"}, {"op": "reply", "card": "2", "n": 2, "text": "ok"}]));
+    assert_eq!(code, 200, "{body}");
+    let (code, body) = ops(&s, "p", json!([{"op": "unsay", "card": "2", "n": 2}]));
+    assert_eq!(code, 200, "{body}");
+    let c = card(&s, "2");
+    let ns: Vec<i64> = c["messages"].as_array().unwrap().iter().map(|m| m["n"].as_i64().unwrap()).collect();
+    assert_eq!(ns, vec![1], "{c}");
+    assert_eq!(c["messages_open"], 1, "{c}");
+    assert!(c["events"].as_array().unwrap().iter().any(|e| e["kind"] == "unsay" && e["n"] == 2), "{c}");
+    ops(&s, "p", json!([{"op": "message", "card": "2", "text": "three"}]));
+    let ns: Vec<i64> = card(&s, "2")["messages"].as_array().unwrap().iter().map(|m| m["n"].as_i64().unwrap()).collect();
+    assert_eq!(ns, vec![1, 3]);
+    let (code, body) = ops(&s, "p", json!([{"op": "unsay", "card": "2", "n": 9}]));
+    assert_eq!(code, 404, "{body}");
+}
