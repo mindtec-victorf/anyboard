@@ -1,0 +1,228 @@
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+const TOKEN: &str = "s3cret-token-for-tests-0123456789";
+
+struct Srv {
+    child: Child,
+    port: u16,
+    _home: PathBuf,
+    _t: tempfile::TempDir,
+}
+
+impl Drop for Srv {
+    /// Stops the server process.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Runs the devboard CLI against a data root and asserts it succeeds.
+fn dev(home: &Path, args: &[&str]) {
+    let st = Command::new(env!("CARGO_BIN_EXE_devboard")).args(args).env_remove("DEVBOARD_ROLLOUTS").env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").status().unwrap();
+    assert!(st.success(), "{args:?}");
+}
+
+/// Starts `devboard serve --port 0 --behind` with `DEVBOARD_BEHIND_TOKEN` set to TOKEN on a fresh data root holding boards p and q, each with card 1; returns the server.
+fn start() -> Srv {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    for b in ["p", "q"] {
+        dev(&home, &["init", b, "--title", &b.to_uppercase()]);
+        dev(&home, &["add", "1", "--title", "A", "--board", b]);
+    }
+    let mut child = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(["serve", "--port", "0", "--behind"])
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env_remove("DEVBOARD_AGENT")
+        .env("DEVBOARD_HOME", &home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_BEHIND_TOKEN", TOKEN)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.split("127.0.0.1:").nth(1).unwrap().split('/').next().unwrap().parse().unwrap();
+    Srv { child, port, _home: home, _t: t }
+}
+
+/// Sends one HTTP/1.1 request with `Connection: close` and returns (status, body as JSON or Null).
+fn raw(port: u16, method: &str, path: &str, headers: &[(&str, String)], body: &[u8]) -> (u16, Value) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
+    for (k, v) in headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    s.write_all(head.as_bytes()).unwrap();
+    s.write_all(body).unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).unwrap();
+    let split = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let status: u16 = String::from_utf8_lossy(&buf[..split]).split(' ').nth(1).unwrap().parse().unwrap();
+    let chunked = String::from_utf8_lossy(&buf[..split]).to_lowercase().contains("transfer-encoding: chunked");
+    let mut b = buf[split + 4..].to_vec();
+    if chunked {
+        b = dechunk(&b);
+    }
+    (status, serde_json::from_slice(&b).unwrap_or(Value::Null))
+}
+
+/// Decodes a chunked HTTP body.
+fn dechunk(mut b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let Some(pos) = b.windows(2).position(|w| w == b"\r\n") else { return out };
+        let size = usize::from_str_radix(String::from_utf8_lossy(&b[..pos]).trim(), 16).unwrap_or(0);
+        if size == 0 {
+            return out;
+        }
+        out.extend_from_slice(&b[pos + 2..pos + 2 + size]);
+        b = &b[pos + 4 + size..];
+    }
+}
+
+/// Returns the headers the Cloud sends: the token, the user, the role on the board and the boards the user may open.
+fn who(user: &str, role: &str, boards: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("Authorization", format!("Bearer {TOKEN}")),
+        ("X-AnyBoard-User", user.into()),
+        ("X-AnyBoard-Role", role.into()),
+        ("X-AnyBoard-Boards", boards.into()),
+        ("X-Board", "1".into()),
+        ("Content-Type", "application/json".into()),
+    ]
+}
+
+/// Sends a request as `user` with `role` on boards `boards`, with an optional JSON body.
+fn call(s: &Srv, method: &str, path: &str, user: &str, role: &str, boards: &str, body: Option<Value>) -> (u16, Value) {
+    let data = body.map(|b| b.to_string().into_bytes()).unwrap_or_default();
+    raw(s.port, method, path, &who(user, role, boards), &data)
+}
+
+/// Returns the etag of card 1 of board `b`, read as an editor.
+fn etag(s: &Srv, b: &str) -> String {
+    call(s, "GET", &format!("/api/b/{b}/cards/1"), "ana", "editor", "p,q", None).1["etag"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn refuses_without_the_token() {
+    let s = start();
+    assert_eq!(raw(s.port, "GET", "/api/b/p", &[], b"").0, 401);
+    assert_eq!(raw(s.port, "GET", "/", &[], b"").0, 401);
+    let wrong = vec![("Authorization", "Bearer nope".to_string()), ("X-AnyBoard-User", "ana".into()), ("X-AnyBoard-Role", "editor".into()), ("X-AnyBoard-Boards", "p".into())];
+    assert_eq!(raw(s.port, "GET", "/api/b/p", &wrong, b"").0, 401);
+    assert_eq!(call(&s, "GET", "/api/b/p", "ana", "editor", "p", None).0, 200);
+    assert_eq!(call(&s, "GET", "/", "ana", "editor", "p", None).0, 200);
+}
+
+#[test]
+fn needs_a_user_and_a_known_role() {
+    let s = start();
+    let mut h = who("ana", "editor", "p");
+    h.retain(|(k, _)| *k != "X-AnyBoard-User");
+    assert_eq!(raw(s.port, "GET", "/api/b/p", &h, b"").0, 400);
+    assert_eq!(call(&s, "GET", "/api/b/p", "ana", "owner", "p", None).0, 400);
+}
+
+#[test]
+fn shows_only_the_listed_boards() {
+    let s = start();
+    let (code, boards) = call(&s, "GET", "/api/boards", "ana", "editor", "p", None);
+    let ids: Vec<&str> = boards.as_array().unwrap().iter().filter_map(|b| b["id"].as_str()).collect();
+    assert_eq!((code, ids), (200, vec!["p"]));
+    assert_eq!(call(&s, "GET", "/api/b/q", "ana", "editor", "p", None).0, 404);
+    assert_eq!(call(&s, "GET", "/api/b/q/cards/1", "ana", "editor", "p", None).0, 404);
+    assert_eq!(call(&s, "GET", "/api/rev?board=q", "ana", "editor", "p", None).0, 404);
+    assert_eq!(call(&s, "GET", "/api/b/user", "ana", "editor", "p", None).0, 404);
+    let (_, found) = call(&s, "GET", "/api/search?q=A", "ana", "editor", "p", None);
+    assert!(found.as_array().unwrap().iter().all(|f| f["board"] == "p"), "{found}");
+    assert_eq!(call(&s, "POST", "/api/b/q/cards/1/message", "ana", "editor", "p", Some(json!({"text": "oi"}))).0, 404);
+}
+
+#[test]
+fn viewer_reads_and_never_writes() {
+    let s = start();
+    assert_eq!(call(&s, "GET", "/api/b/p", "vera", "viewer", "p", None).0, 200);
+    let e = etag(&s, "p");
+    assert_eq!(call(&s, "POST", "/api/b/p/cards/1/move", "vera", "viewer", "p", Some(json!({"etag": e, "status": "doing"}))).0, 403);
+    assert_eq!(call(&s, "POST", "/api/b/p/cards/1/message", "vera", "viewer", "p", Some(json!({"text": "oi"}))).0, 403);
+    assert_eq!(call(&s, "POST", "/api/ops", "vera", "viewer", "p", Some(json!({"board": "p", "ops": [{"op": "message", "card": "1", "text": "oi"}]}))).0, 403);
+}
+
+#[test]
+fn commenter_only_leaves_messages_and_replies() {
+    let s = start();
+    let (code, m) = call(&s, "POST", "/api/b/p/cards/1/message", "carla", "commenter", "p", Some(json!({"text": "olha isso"})));
+    assert_eq!((code, m["by"].as_str()), (201, Some("carla")));
+    let (code, r) = call(&s, "POST", "/api/b/p/cards/1/reply", "carla", "commenter", "p", Some(json!({"n": 1, "text": "feito"})));
+    assert_eq!(code, 200, "{r}");
+    let e = etag(&s, "p");
+    assert_eq!(call(&s, "POST", "/api/b/p/cards/1/move", "carla", "commenter", "p", Some(json!({"etag": e, "status": "doing"}))).0, 403);
+    assert_eq!(call(&s, "POST", "/api/b/p/cards", "carla", "commenter", "p", Some(json!({"id": "2", "title": "B"}))).0, 403);
+}
+
+#[test]
+fn editor_writes_signed_with_the_user() {
+    let s = start();
+    let e = etag(&s, "p");
+    assert_eq!(call(&s, "POST", "/api/b/p/cards/1/move", "ana", "editor", "p", Some(json!({"etag": e, "status": "doing"}))).0, 200);
+    let (code, _) = call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(json!({"board": "p", "by": "someone-else", "ops": [{"op": "add", "card": "2", "title": "B"}]})));
+    assert_eq!(code, 200);
+    let (_, hist) = call(&s, "GET", "/api/b/p/history?limit=2", "ana", "editor", "p", None);
+    let by: Vec<&str> = hist.as_array().unwrap().iter().filter_map(|h| h["by"].as_str()).collect();
+    assert_eq!(by, vec!["ana", "ana"], "{hist}");
+}
+
+#[test]
+fn refuses_what_runs_on_the_server() {
+    let s = start();
+    assert_eq!(call(&s, "POST", "/api/b/p/cards/1/agent", "ana", "editor", "p", Some(json!({}))).0, 403);
+    assert_eq!(call(&s, "POST", "/mcp", "ana", "editor", "p", Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))).0, 403);
+}
+
+#[test]
+fn live_events_skip_other_boards() {
+    let s = start();
+    dev(&s._home, &["note", "1", "nota em q", "--board", "q"]);
+    dev(&s._home, &["note", "1", "nota em p", "--board", "p"]);
+    let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    let mut head = format!("GET /api/events?since=0 HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n", s.port);
+    for (k, v) in who("ana", "viewer", "p") {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    c.write_all(head.as_bytes()).unwrap();
+    c.set_read_timeout(Some(Duration::from_millis(1500))).unwrap();
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = c.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+    }
+    let text = String::from_utf8_lossy(&got);
+    assert!(text.contains("\"board\":\"p\""), "{text}");
+    assert!(!text.contains("\"board\":\"q\""), "{text}");
+}
+
+#[test]
+fn will_not_start_without_a_token() {
+    let t = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(["serve", "--port", "0", "--behind"])
+        .env("DEVBOARD_HOME", t.path().join("home"))
+        .env_remove("DEVBOARD_BEHIND_TOKEN")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("DEVBOARD_BEHIND_TOKEN"), "{}", String::from_utf8_lossy(&out.stderr));
+}
