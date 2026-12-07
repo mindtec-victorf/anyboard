@@ -9,6 +9,8 @@
     "security": { "csp": null }
   },
   "bundle": {
+    "publisher": "IF Soluções",
+    "copyright": "© IF Soluções",
     "active": true,
     "targets": "all",
     "category": "Productivity",
