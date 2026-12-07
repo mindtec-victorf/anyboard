@@ -220,7 +220,16 @@ pub enum Cmd {
     #[command(about = "print the devboard version")]
     Version { #[command(flatten)] c: Common },
     #[command(about = "serve the page on 127.0.0.1")]
-    Serve { #[command(flatten)] c: Common, #[arg(long, default_value_t = 8765)] port: u16, #[arg(long, help = "open the browser")] open: bool },
+    Serve {
+        #[command(flatten)]
+        c: Common,
+        #[arg(long, default_value_t = 8765)]
+        port: u16,
+        #[arg(long, help = "open the browser")]
+        open: bool,
+        #[arg(long, help = "serve only an AnyBoard Cloud in front: every request needs Authorization: Bearer $DEVBOARD_BEHIND_TOKEN and the X-AnyBoard-User, -Role and -Boards headers")]
+        behind: bool,
+    },
     #[command(about = "MCP server on stdin/stdout: the board commands as tools for agents and apps")]
     Mcp { #[command(flatten)] c: Common },
     #[command(about = "SessionStart hook entry point (reads the hook JSON on stdin)")]

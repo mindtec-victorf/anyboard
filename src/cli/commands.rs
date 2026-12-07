@@ -659,8 +659,17 @@ pub fn run(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Version { c: _ } => out(&format!("devboard {}\n", env!("CARGO_PKG_VERSION"))),
-        Cmd::Serve { c: _, port, open } => {
-            crate::server::serve(ctx.home.clone(), port, open)?;
+        Cmd::Serve { c: _, port, open, behind } => {
+            let token = if behind {
+                let t = std::env::var("DEVBOARD_BEHIND_TOKEN").unwrap_or_default();
+                if t.trim().chars().count() < 24 {
+                    return Err(BoardError::Usage("--behind needs DEVBOARD_BEHIND_TOKEN with at least 24 characters".into()));
+                }
+                Some(t.trim().to_string())
+            } else {
+                None
+            };
+            crate::server::serve(ctx.home.clone(), port, open, token)?;
         }
     }
     Ok(())
