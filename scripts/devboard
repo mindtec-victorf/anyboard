@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-VERSION=1.5.0
+VERSION=1.6.0
 SHA256_x86_64_unknown_linux_musl=fbf05f610dd0ad8265dc2d9c15fda1648e2e83b8660f557b292c14579629021d
 SHA256_aarch64_unknown_linux_musl=61c00beada957f577fd4a37b9927437a980e8aefc971b3fbe4be764665a2e9ae
 SHA256_x86_64_apple_darwin=2fde2489970fef9c95a9af3a78984af9ab9a2f057c4e50f6a0adc89a655a669a
