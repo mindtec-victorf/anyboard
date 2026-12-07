@@ -178,7 +178,7 @@ fn search_api() {
     dev(&s.home, &["set", "2", "--board", "p", "--block", "DBA"]);
     let (code, body) = req(&s, "GET", "/api/search?q=is%3Ablocked", None);
     assert_eq!(code, 200, "{body}");
-    assert_eq!(body, json!([{"board": "p", "card": card(&s, "2").as_object().map(|c| { let mut c = c.clone(); for k in ["md", "events", "messages", "files"] { c.remove(k); } c }).unwrap()}]));
+    assert_eq!(body, json!([{"board": "p", "card": card(&s, "2").as_object().map(|c| { let mut c = c.clone(); for k in ["md", "events", "messages", "files", "worked"] { c.remove(k); } c }).unwrap()}]));
     let (code, body) = req(&s, "GET", "/api/search?q=foo%3Abar", None);
     assert_eq!(code, 400);
     assert!(body["error"].as_str().unwrap().starts_with("unknown filter 'foo'"));

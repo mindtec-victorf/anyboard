@@ -38,6 +38,7 @@
  "desc.final": "已交付，有少量收尾(90% 至 99%)。",
  "desc.todo": "未开始;范围未定或已定。",
  "drawer.reply_thread": "在讨论串中回复",
+ "drawer.worked_tip": "手动记录 {typed} + 智能体会话 {agents}",
  "drawer.delete": "删除",
  "drawer.delete_confirm": "删除这条留言及其回复？历史中会保留删除记录。",
  "ev.answered": "你回复了：{text}",

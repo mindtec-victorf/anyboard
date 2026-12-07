@@ -38,6 +38,7 @@
  "desc.final": "Geliefert, kleine Reste offen (90 % bis 99 %).",
  "desc.todo": "Nicht begonnen; Umfang offen oder festgelegt.",
  "drawer.reply_thread": "In Thread antworten",
+ "drawer.worked_tip": "{typed} eingetragen + {agents} von Agenten in ihren Sitzungen",
  "drawer.delete": "Löschen",
  "drawer.delete_confirm": "Diese Nachricht und ihre Antworten löschen? Der Verlauf vermerkt, dass sie gelöscht wurde.",
  "ev.answered": "Du hast geantwortet: {text}",

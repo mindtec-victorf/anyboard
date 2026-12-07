@@ -38,6 +38,7 @@
  "desc.final": "納品済み、細かい残りあり（90%〜99%）。",
  "desc.todo": "未着手。スコープは確定済みまたは未確定。",
  "drawer.reply_thread": "スレッドで返信",
+ "drawer.worked_tip": "手入力 {typed} + エージェントのセッション {agents}",
  "drawer.delete": "削除",
  "drawer.delete_confirm": "このメッセージと返信を削除しますか？履歴には削除した記録が残ります。",
  "ev.answered": "あなたが回答: {text}",

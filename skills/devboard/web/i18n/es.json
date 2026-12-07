@@ -38,6 +38,7 @@
  "desc.final": "Entregado, con pequeños pendientes (90% a 99%).",
  "desc.todo": "Sin empezar; alcance abierto o cerrado.",
  "drawer.reply_thread": "Responder en el hilo",
+ "drawer.worked_tip": "{typed} anotado + {agents} de los agentes en sus sesiones",
  "drawer.delete": "Borrar",
  "drawer.delete_confirm": "¿Borrar este mensaje y sus respuestas? El historial guarda que se borró.",
  "ev.answered": "Respondiste: {text}",

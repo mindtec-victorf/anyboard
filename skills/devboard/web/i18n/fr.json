@@ -38,6 +38,7 @@
  "desc.final": "Livré, il reste de petits détails (90 % à 99 %).",
  "desc.todo": "Non commencé ; périmètre ouvert ou fermé.",
  "drawer.reply_thread": "Répondre dans le fil",
+ "drawer.worked_tip": "{typed} saisi + {agents} des agents dans leurs sessions",
  "drawer.delete": "Supprimer",
  "drawer.delete_confirm": "Supprimer ce message et ses réponses ? L'historique garde la trace de la suppression.",
  "ev.answered": "Vous avez répondu : {text}",

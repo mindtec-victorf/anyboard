@@ -209,7 +209,17 @@ fn render() {
     crate::dom::add(&drawer, Kid::List(vec![head.into(), body]));
 }
 
-/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card, one chip per filled field (click to edit), `+ Priority` and `+ Due` when empty, one chip per tag with × to take it off, and a More menu for the other fields (Tags adds one); the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
+/// Returns `secs` seconds as hours and minutes ("2h 05min", "1h", "40min").
+fn span_text(secs: f64) -> String {
+    let m = (secs / 60.0).round() as i64;
+    match (m / 60, m % 60) {
+        (0, m) => format!("{m}min"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m:02}min"),
+    }
+}
+
+/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card, one chip per filled field (click to edit), Spent as the typed time plus the time agents spent on the card in their sessions once that is a minute or more (the tooltip splits the two; a click edits the typed part), `+ Priority` and `+ Due` when empty, one chip per tag with × to take it off, and a More menu for the other fields (Tags adds one); the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
 fn chips() -> El {
     let x = st();
     let d = x.d.clone();
@@ -248,9 +258,20 @@ fn chips() -> El {
         let tail = if until.is_empty() { String::new() } else { format!(" · {}", tf("drawer.until", &[("time", &until.chars().skip(11).take(5).collect::<String>())])) };
         out = out.c(el("span.chip").c(avatar(Some(&agent), None)).c(&agent).c(tail));
     }
+    let worked = n(&d, "worked").unwrap_or(0.0);
+    let agents = worked >= 60.0;
     for k in CHIPS {
         if x.edit.as_deref() == Some(k) {
             out = out.c(editor(k));
+        } else if k == "spent" && agents {
+            let typed = s(&d, k);
+            let v = match crate::card::hours(&typed) {
+                Some(h) => span_text(h * 3600.0 + worked),
+                None if typed.is_empty() => span_text(worked),
+                None => format!("{typed} + {}", span_text(worked)),
+            };
+            let tip = tf("drawer.worked_tip", &[("typed", &if typed.is_empty() { "0".to_string() } else { typed }), ("agents", &span_text(worked))]);
+            out = out.c(el("button.chip").flag("disabled", ro).a("title", tip).on("click", move |_| edit_field(k)).c(el("span.cv").c(format!("{}: {v}", t("f.spent")))));
         } else if has(&d, k) {
             let v = if k == "priority" { prio_label(n(&d, k).unwrap_or(0.0)) } else { s(&d, k) };
             let full = format!("{}: {v}", t(&format!("f.{k}")));

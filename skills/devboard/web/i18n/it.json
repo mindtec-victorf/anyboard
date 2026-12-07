@@ -38,6 +38,7 @@
  "desc.final": "Consegnata, con piccoli residui (dal 90% al 99%).",
  "desc.todo": "Non iniziata; ambito aperto o definito.",
  "drawer.reply_thread": "Rispondi nel thread",
+ "drawer.worked_tip": "{typed} inserito + {agents} degli agenti nelle loro sessioni",
  "drawer.delete": "Elimina",
  "drawer.delete_confirm": "Eliminare questo messaggio e le risposte? La cronologia registra che è stato eliminato.",
  "ev.answered": "Hai risposto: {text}",

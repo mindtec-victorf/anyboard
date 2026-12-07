@@ -78,6 +78,7 @@
  "drawer.column": "Coluna",
  "drawer.created": "criou o card · {when}",
  "drawer.reply_thread": "Responder na thread",
+ "drawer.worked_tip": "{typed} registrado à mão + {agents} dos agentes nas sessões",
  "drawer.delete": "Apagar",
  "drawer.delete_confirm": "Apagar este recado e as respostas? O histórico guarda que ele foi apagado.",
  "drawer.description": "Descrição",
