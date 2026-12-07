@@ -1,11 +1,11 @@
 #!/bin/sh
 set -eu
 VERSION=1.6.0
-SHA256_x86_64_unknown_linux_musl=fbf05f610dd0ad8265dc2d9c15fda1648e2e83b8660f557b292c14579629021d
-SHA256_aarch64_unknown_linux_musl=61c00beada957f577fd4a37b9927437a980e8aefc971b3fbe4be764665a2e9ae
+SHA256_x86_64_unknown_linux_musl=96aec9f38b5a74f26dc185b52519c50ba93e69c516f3ee35811fe0b3102f5f2a
+SHA256_aarch64_unknown_linux_musl=a005077f36ff9aedb9ada09793a8c9a42c191bbee381bc94a0a29b43d8664344
 SHA256_x86_64_apple_darwin=2fde2489970fef9c95a9af3a78984af9ab9a2f057c4e50f6a0adc89a655a669a
 SHA256_aarch64_apple_darwin=
-SHA256_x86_64_pc_windows_msvc=72cef6124cd6000f668f00ebd1eaa95045bdd6f2fe5779a2d38bc61dca0e17d6
+SHA256_x86_64_pc_windows_msvc=a4867a30e9b28337745e7506f3df3df23c6bf656b3f306940e44c85152530d95
 RELEASES="${DEVBOARD_RELEASES:-https://github.com/mindtec-victorf/anyboard/releases/download}"
 
 self=$(readlink -f "$0" 2>/dev/null || echo "$0")
