@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 1.7.0
+- **The conversation is a chat with threads.** Reply, Quote and Delete show on hover and in a right-click menu on
+  each message. Reply opens the thread right under the message; on an open request the answer box sits in that thread.
+- **Messages can be deleted.** The `unsay` op removes a message and its thread from the card, the inbox and the
+  requests; the history keeps the event and the message number is not reused.
+- **Spent counts agent sessions.** A card's detail has `worked`, the seconds agents held it (claim to release, or to
+  their last action when a claim runs out). The Spent chip shows the typed time plus that, and its tooltip splits them.
+- **Card panel.** Chips stay on one line, cut with an ellipsis and shown whole on hover; priority is High, Medium or
+  Low; tags are added and removed on the card.
+
 ## 1.6.0
 - **`serve --behind`.** The server can run behind a gateway such as AnyBoard Cloud: a shared token in
   `DEVBOARD_BEHIND_TOKEN`, the person and their role (viewer, commenter, editor) in headers, only the listed boards
