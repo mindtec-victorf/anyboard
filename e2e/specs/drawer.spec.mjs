@@ -22,10 +22,24 @@ test('card 3 opens on Conversation with the description post; Files shows the at
   await page.waitForSelector('#drawer:not(.on)', { state: 'attached' });
 });
 
-test('the open request of card 4 is a highlighted bubble that holds the answer box', async ({ open, page }) => {
+test('the open request of card 4 is a highlighted bubble with the answer box in its thread, and Reply focuses that box', async ({ open, page }) => {
   await open('#/b/checkout/c/4');
-  await page.waitForSelector('#drawer.on .msg.ask #answer');
+  await page.waitForSelector('#drawer.on .mw:has(.msg.ask) > .thr #answer');
   expect(await page.innerText('#drawer .msg.ask')).toContain('Which domain should the passkey use?');
+  await page.locator('#drawer .msg.ask .rq').click();
+  await page.waitForFunction("() => document.activeElement?.id === 'answer'");
+});
+
+test('a right click on a message opens Reply in thread, Quote and Delete; Reply in thread opens a box under the message', async ({ open, page, base }) => {
+  await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'message', card: '5', by: 'claude', text: 'menu?' }] });
+  await open('#/b/checkout/c/5');
+  const msg = page.locator('#drawer .msg').last();
+  await msg.waitFor();
+  await msg.locator('.md').click({ button: 'right' });
+  await expect(page.locator('#ctx-menu button')).toHaveText(['Reply in thread', 'Quote', 'Delete']);
+  await page.locator('#ctx-menu button', { hasText: 'Reply in thread' }).click();
+  await expect(page.locator('#ctx-menu')).toHaveCount(0);
+  await page.locator('#drawer .mw').last().locator('.thr #reply-box').waitFor();
 });
 
 test('a screenshot pasted into the answer becomes an attachment, and the answer names it and hands the card back', async ({ open, page, base }) => {
@@ -71,12 +85,11 @@ test("editing a chip after an agent changed the card is refused: the page says s
   expect(c.due).not.toBe('2027-01-31');
 });
 
-test('a field chip edits in place: Enter saves the new value', async ({ open, page, base }) => {
+test('the priority chip edits in place as High, Medium or Low and saves on choice', async ({ open, page, base }) => {
   await open('#/b/checkout/c/5');
-  const want = ((await card(base, '5')).priority ?? 0) % 3 + 1;
+  const want = Math.min((await card(base, '5')).priority ?? 0, 3) % 3 + 1;
   await page.locator('#drawer .chips button', { hasText: 'Priority' }).click();
-  await page.fill('#drawer input[name="priority"]', String(want));
-  await page.press('#drawer input[name="priority"]', 'Enter');
+  await page.selectOption('#drawer select[name="priority"]', String(want));
   await page.waitForFunction("() => [...document.querySelectorAll('#drawer .chip')].some(c => c.textContent.startsWith('Priority:'))");
   await expect.poll(async () => (await card(base, '5')).priority).toBe(want);
 });
@@ -90,7 +103,7 @@ test('messages render bold, links and lists as elements and never as HTML; Quote
   await expect(bub.locator('.md a[href="https://e.com"]')).toHaveCount(1);
   await expect(bub.locator('.md ul li')).toHaveCount(2);
   await expect(bub.locator('img')).toHaveCount(0);
-  await bub.locator('.q').click();
+  await bub.locator('.q', { hasText: 'Quote' }).click();
   await page.waitForSelector('#drawer .compose .quote');
   await page.fill('#compose', 'agreed');
   await page.click('#drawer .compose .btn');
@@ -122,14 +135,14 @@ test('a message with more than two answers folds its thread as "3 replies" and o
   const ops = [{ op: 'message', card: '5', text: 'plan?' }, ...[0, 1, 2].map((i) => ({ op: 'reply', card: '5', n: 1, text: `r${i}` }))];
   await api(base, '/api/ops', { board: 'checkout', ops });
   await open('#/b/checkout/c/5');
-  const bub = page.locator('#drawer .msg[data-n="1"]');
-  await bub.locator('.tlink').waitFor();
-  expect(await bub.locator('.tlink').innerText()).toContain('3 replies');
-  await bub.locator('.tlink').click();
-  await expect(page.locator('#drawer .msg[data-n="1"] .thr .rep')).toHaveCount(3);
-  await page.locator('#drawer .msg[data-n="1"] .rq').click();
+  const mw = page.locator('#drawer .mw:has(.msg[data-n="1"])');
+  await mw.locator('.tlink').waitFor();
+  expect(await mw.locator('.tlink').innerText()).toContain('3 replies');
+  await mw.locator('.tlink').click();
+  await expect(mw.locator('.thr .rep')).toHaveCount(3);
+  await mw.locator('.msg .rq').click();
   await page.fill('#reply-box', 'r3');
   await page.click('#send-reply');
-  await page.waitForFunction(`() => document.querySelectorAll('#drawer .msg[data-n="1"] .thr .rep').length === 4`);
+  await page.waitForFunction(`() => document.querySelectorAll('#drawer .mw:has(.msg[data-n="1"]) .thr .rep').length === 4`);
   await expect.poll(async () => (await card(base, '5')).messages[0].replies.map((r) => r.text)).toEqual(['r0', 'r1', 'r2', 'r3']);
 });

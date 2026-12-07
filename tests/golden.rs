@@ -11,12 +11,12 @@ const CLEARED: [&str; 9] = [
     "BOARD_ACTOR", "DEVBOARD_SHARED", "DEVBOARD_BINARY", "CLAUDE_PLUGIN_DATA",
 ];
 
-/// Returns `text` with run-dependent parts as placeholders: the temp dir as <TMP>, ISO timestamps as <TS>, `YYYY-MM-DD HH:MM` as <TSM>, standalone `HH:MM` as <HM> (a claim's `until` time is always <HM>, also when it falls on another day and prints with its date), etags as <ETAG>, sha1 prefixes as <SHA>, apply sources as <SRC> and the CLI invocation as <CLI>.
+/// Returns `text` with run-dependent parts as placeholders: the temp dir as <TMP>, ISO timestamps as <TS>, `YYYY-MM-DD HH:MM` as <TSM>, standalone `HH:MM` as <HM> (a claim's `until` time is always <HM>, also when it falls on another day and prints with its date), etags as <ETAG>, sha1 prefixes as <SHA>, apply sources as <SRC>, the seconds agents worked as <SECS> and the CLI invocation as <CLI>.
 fn normalize(text: &str, tmp: &Path) -> String {
     let t = tmp.to_string_lossy();
     let escaped = serde_json::to_string(&t).unwrap();
     let mut s = text.replace(&*t, "<TMP>").replace(&escaped[1..escaped.len() - 1], "<TMP>");
-    let rules: [(&str, &str); 10] = [
+    let rules: [(&str, &str); 11] = [
         (r"until \d{4}-\d{2}-\d{2} (\d{2}:\d{2})", "until ${1}"),
         (r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:\d{2}|Z)", "<TS>"),
         (r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", "<TSM>"),
@@ -26,6 +26,7 @@ fn normalize(text: &str, tmp: &Path) -> String {
         (r"sha1 [0-9a-f]{12}", "sha1 <SHA>"),
         (r"apply:[0-9a-f]{8}", "apply:<SRC>"),
         (r#""until_ts": [0-9.e+]+"#, r#""until_ts": <UTS>"#),
+        (r#""worked": \d+"#, r#""worked": <SECS>"#),
         (r#"(?:python3 "?\S*?devboard\.py"?|bash "[^"]*scripts/devboard"|bash \S*scripts/devboard|devboard( summary))"#, "<CLI>${1}"),
     ];
     for (pat, rep) in rules {
