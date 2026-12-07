@@ -25,6 +25,7 @@ pub enum Op {
     Move { card: String, status: String, rank: Option<Value>, force: bool },
     Message { card: String, text: String },
     Reply { card: String, n: i64, text: String },
+    Unsay { card: String, n: i64 },
     Detach { card: String, name: String },
     Archive { on: bool },
     Background { value: Value },
@@ -36,7 +37,7 @@ impl Op {
     pub fn card(&self) -> Option<&str> {
         match self {
             Op::Add { card, .. } | Op::Set { card, .. } | Op::Note { card, .. } | Op::Ask { card, .. } | Op::Check { card, .. } => Some(card),
-            Op::Move { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Detach { card, .. } => Some(card),
+            Op::Move { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Detach { card, .. } => Some(card),
             Op::Archive { .. } | Op::Background { .. } | Op::UserOrder { .. } => None,
         }
     }
@@ -85,7 +86,7 @@ fn guard_page(db: &Db, tb: &Board, tc: &str, o: &Map<String, Value>) -> Result<(
     Ok(())
 }
 
-/// Validates one page-only op on an existing card: move (status a base status or a column id, which the board checks; optional numeric rank, optional force), message (text), reply (integer n, text) or detach (name).
+/// Validates one page-only op on an existing card: move (status a base status or a column id, which the board checks; optional numeric rank, optional force), message (text), reply (integer n, text), unsay (integer n) or detach (name).
 fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op> {
     Ok(match kind {
         "move" => {
@@ -105,6 +106,12 @@ fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op>
                 return Err(BoardError::Usage("n must be the message number".into()));
             };
             Op::Reply { card: cid, n, text: need_text(o, kind, "text")? }
+        }
+        "unsay" => {
+            let Some(n) = o.get("n").filter(|v| v.is_i64() || v.is_u64()).and_then(Value::as_i64) else {
+                return Err(BoardError::Usage("n must be the message number".into()));
+            };
+            Op::Unsay { card: cid, n }
         }
         _ => Op::Detach { card: cid, name: need_text(o, kind, "name")? },
     })
@@ -192,7 +199,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             Err(_) => {}
         }
     }
-    if let Some(k @ ("move" | "message" | "reply" | "detach")) = kind.as_str().filter(|_| set == OpSet::Page) {
+    if let Some(k @ ("move" | "message" | "reply" | "unsay" | "detach")) = kind.as_str().filter(|_| set == OpSet::Page) {
         if !known.contains_key(&cid) {
             return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
         }
@@ -254,7 +261,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             }
         }
         _ if set == OpSet::Page => Err(BoardError::Usage(format!(
-            "unknown op {} (add, set, note, check, ask, move, message, reply, detach, archive, unarchive, background)",
+            "unknown op {} (add, set, note, check, ask, move, message, reply, unsay, detach, archive, unarchive, background)",
             json_text(&kind)
         ))),
         _ => Err(BoardError::Usage(format!("unknown op {} (add, set, note, check, ask)", json_text(&kind)))),
@@ -321,6 +328,9 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             }
             (Op::Reply { n, text, .. }, Some((tb, tc))) => {
                 tb.reply(db, &tc, n, &text, by, src)?;
+            }
+            (Op::Unsay { n, .. }, Some((tb, tc))) => {
+                tb.unsay(db, &tc, n, by, src)?;
             }
             (Op::Detach { name, .. }, Some((tb, tc))) => {
                 tb.detach(db, &tc, &name, by, src)?;

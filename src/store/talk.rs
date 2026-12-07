@@ -119,7 +119,7 @@ impl Board {
         }
         let n = db.write(|ctx| {
             self.read_card(&ctx.tx, cid)?;
-            let n = next_n(&messages_of(&self.events(&ctx.tx, cid)?));
+            let n = next_n(&self.events(&ctx.tx, cid)?);
             self.append_event(ctx, cid, &by, "message", None, Some(text), vec![("n", json!(n))], src)?;
             Ok(n)
         })?;
@@ -135,7 +135,7 @@ impl Board {
         }
         let (n, title) = db.write(|ctx| {
             let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
-            let n = next_n(&messages_of(&self.events(&ctx.tx, cid)?));
+            let n = next_n(&self.events(&ctx.tx, cid)?);
             let prev = card.get("assignee").cloned().unwrap_or(Value::Null);
             self.append_event(ctx, cid, &by, "message", None, Some(text), vec![("n", json!(n)), ("to", json!("user")), ("prev_assignee", prev.clone())], src)?;
             if prev.as_str() != Some("user") {
@@ -195,6 +195,19 @@ impl Board {
         self.message_n(db, cid, n)
     }
 
+    /// Deletes message `n` of a card with its thread: an `unsay` event takes it out of the card's messages, the inbox and the requests, while the history keeps what was said; its number is not given to a later message. Fails with `message <n> not found on card <repr>`.
+    pub fn unsay(&self, db: &mut Db, cid: &str, n: i64, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        let by = check_by(by)?;
+        db.write(|ctx| {
+            self.read_card(&ctx.tx, cid)?;
+            if !messages_of(&self.events(&ctx.tx, cid)?).iter().any(|m| m.get("n").and_then(Value::as_i64) == Some(n)) {
+                return Err(BoardError::NotFound(format!("message {n} not found on card {}", quoted(cid))));
+            }
+            self.append_event(ctx, cid, &by, "unsay", None, None, vec![("n", json!(n))], src)
+        })?;
+        Ok(json!({"n": n, "deleted": true}).as_object().cloned().unwrap_or_default())
+    }
+
     /// Returns the open messages of the board addressed to `to` (`agent` for the inbox, `user` for requests), oldest first by (time, card, number), each with `card` and `title` added.
     pub fn inbox(&self, conn: &rusqlite::Connection, to: &str) -> Result<Vec<Map<String, Value>>> {
         let mut out: Vec<(f64, String, i64, Map<String, Value>)> = Vec::new();
@@ -237,7 +250,7 @@ impl Board {
     }
 }
 
-/// Returns the next message number of a card: the highest number so far plus one, or 1.
-fn next_n(msgs: &[Map<String, Value>]) -> i64 {
-    1 + msgs.iter().filter_map(|m| m.get("n").and_then(Value::as_i64)).max().unwrap_or(0)
+/// Returns the next message number of a card from its events: the highest number any `message` event used plus one (deleted messages count), or 1.
+fn next_n(evs: &[Map<String, Value>]) -> i64 {
+    1 + evs.iter().filter(|e| e.get("kind").and_then(Value::as_str) == Some("message")).filter_map(|e| e.get("n").and_then(Value::as_i64)).max().unwrap_or(0)
 }
