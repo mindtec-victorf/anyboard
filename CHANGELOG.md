@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 1.6.0
 - **`serve --behind`.** The server can run behind a gateway such as AnyBoard Cloud: a shared token in
   `DEVBOARD_BEHIND_TOKEN`, the person and their role (viewer, commenter, editor) in headers, only the listed boards
   visible, writes signed with the person, and no agent terminal or MCP. See `docs/api.md`.
