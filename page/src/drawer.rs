@@ -2,7 +2,7 @@ use crate::actions::move_card;
 use crate::api::{get, ops, send_to_agent, upload, ApiErr};
 use crate::board::{col_name, current_lanes};
 use crate::card::avatar;
-use crate::dom::{by_id, el, enc, focus, key, listen, next_frame, parse_date, prop, q, session_get, session_set, set_timeout, spawn, target_value, El, Kid};
+use crate::dom::{by_id, el, enc, focus, key, listen, next_frame, parse_date, prop, q, session_get, session_set, set_timeout, spawn, target_value, window, El, Kid};
 use crate::i18n::{t, tf};
 use crate::md::{checklist, render_md};
 use crate::ui::{ago, confirm_dialog, for_label, prio_label, toast};
@@ -16,7 +16,7 @@ use web_sys::{Blob, DragEvent, Element, File, HtmlInputElement, HtmlTextAreaElem
 
 const SHOWN: usize = 40;
 const CHIPS: [&str; 6] = ["priority", "due", "estimate", "spent", "blocked", "waiting"];
-const MORE: [&str; 7] = ["title", "next", "situation", "estimate", "spent", "blocked", "waiting"];
+const MORE: [&str; 8] = ["title", "next", "situation", "tags", "estimate", "spent", "blocked", "waiting"];
 
 pub struct DrawerOpts {
     pub on_close: Rc<dyn Fn()>,
@@ -209,7 +209,7 @@ fn render() {
     crate::dom::add(&drawer, Kid::List(vec![head.into(), body]));
 }
 
-/// Returns the chip row under the title: the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card, one chip per filled field (click to edit), `+ Priority` and `+ Due` when empty, and a More menu for the other fields; the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
+/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card, one chip per filled field (click to edit), `+ Priority` and `+ Due` when empty, one chip per tag with × to take it off, and a More menu for the other fields (Tags adds one); the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
 fn chips() -> El {
     let x = st();
     let d = x.d.clone();
@@ -217,7 +217,7 @@ fn chips() -> El {
     let mut out = el("div.chips");
     if has(&d, "source_board") && x.board != s(&d, "source_board") {
         let label = if has(&d, "source_title") { s(&d, "source_title") } else { s(&d, "source_board") };
-        out = out.c(el("a.chip.src").a("href", format!("#/b/{}/c/{}", enc(&s(&d, "source_board")), enc(&s(&d, "source_id")))).a("title", t("drawer.open_board")).c(crate::dom::icon("board")).c(label));
+        out = out.c(el("a.chip.src").a("href", format!("#/b/{}/c/{}", enc(&s(&d, "source_board")), enc(&s(&d, "source_id")))).a("title", &label).a("aria-label", format!("{} · {label}", t("drawer.open_board"))).c(crate::dom::icon("board")).c(el("span.cv").c(label)));
     }
     let dot = if d.get("state").is_some() { s(&d, "state") } else { s(&d, "column") };
     let col = s(&d, "column");
@@ -253,10 +253,17 @@ fn chips() -> El {
             out = out.c(editor(k));
         } else if has(&d, k) {
             let v = if k == "priority" { prio_label(n(&d, k).unwrap_or(0.0)) } else { s(&d, k) };
-            out = out.c(el("button.chip").flag("disabled", ro).a("title", t(&format!("f.{k}"))).on("click", move |_| edit_field(k)).c(format!("{}: {v}", t(&format!("f.{k}")))));
+            let full = format!("{}: {v}", t(&format!("f.{k}")));
+            out = out.c(el("button.chip").flag("disabled", ro).a("title", &full).on("click", move |_| edit_field(k)).c(el("span.cv").c(full)));
         } else if !ro && (k == "priority" || k == "due") {
             out = out.c(el("button.chip.ghost").on("click", move |_| edit_field(k)).c(format!("+ {}", t(&format!("f.{k}")))));
         }
+    }
+    for tag in arr(&d, "tags").iter().map(text) {
+        let rest: Vec<Value> = arr(&d, "tags").iter().filter(|t2| text(t2) != tag).cloned().collect();
+        out = out.c(el("span.chip.tg").a("title", &tag).c(el("span.cv").c(&tag)).c((!ro).then(|| {
+            el("button.x").a("aria-label", tf("tags.remove", &[("tag", &tag)])).on("click", move |_| save("tags", Value::Array(rest.clone()))).c("×")
+        })));
     }
     if let Some(k) = x.edit.as_deref().filter(|k| !CHIPS.contains(k)) {
         out = out.c(editor(k));
@@ -282,7 +289,7 @@ fn edit_field(k: &'static str) {
     }
 }
 
-/// Returns the input chip for field `k`: a number for priority, a date for due, text otherwise, filled with the current value; Enter (or a picked date) saves a changed value, Escape or leaving it cancels.
+/// Returns the input chip for field `k`: a select of the three priorities (high, medium, low; a priority of 3 or more shows as low) or none, a date for due, an empty text for tags whose Enter adds the tag to the card (an empty or repeated tag changes nothing), text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels.
 fn editor(k: &str) -> El {
     let x = st();
     let cur = field(&x.d, k).clone();
@@ -291,7 +298,14 @@ fn editor(k: &str) -> El {
         let (cur, k) = (cur.clone(), key_s.clone());
         Rc::new(move |v: String| {
             upd(|s| s.edit = None);
-            let val = if v.is_empty() {
+            let val = if k == "tags" {
+                let mut list: Vec<Value> = match &cur { Value::Array(a) => a.clone(), _ => Vec::new() };
+                if v.is_empty() || list.iter().any(|x| text(x) == v) {
+                    return render();
+                }
+                list.push(Value::String(v));
+                return save("tags", Value::Array(list));
+            } else if v.is_empty() {
                 Value::Null
             } else if k == "priority" {
                 v.parse::<f64>().map(crate::val::num).unwrap_or(Value::Null)
@@ -305,9 +319,19 @@ fn editor(k: &str) -> El {
             if same { render() } else { save(&k, val) }
         })
     };
-    let ty = match k { "priority" => "number", "due" => "date", _ => "text" };
+    if k == "priority" {
+        let now = n(&x.d, "priority").map(|p| if p >= 3.0 { 3.0 } else { p }).unwrap_or(0.0);
+        let opts: Vec<El> = [(0.0, t("prio.none")), (1.0, t("prio.high")), (2.0, t("prio.medium")), (3.0, t("prio.low"))]
+            .into_iter()
+            .map(|(v, l)| el("option").a("value", if v == 0.0 { String::new() } else { num_text(v) }).flag("selected", v == now).c(l))
+            .collect();
+        let d0 = done.clone();
+        return el("label.chip.edit").c(el("span").c(t("f.priority"))).c(el("select").a("name", "priority").a("aria-label", t("f.priority")).on("change", move |e| d0(target_value(&e))).c(opts));
+    }
+    let ty = match k { "due" => "date", _ => "text" };
     let d1 = done.clone();
-    let mut input = el("input").a("name", k).a("value", text(&cur)).a("aria-label", t(&format!("f.{k}"))).a("type", ty)
+    let shown = if k == "tags" { String::new() } else { text(&cur) };
+    let mut input = el("input").a("name", k).a("value", shown).a("aria-label", t(&format!("f.{k}"))).a("type", ty)
         .on("keydown", move |e| match key(&e).as_str() {
             "Enter" => d1(target_value(&e).trim().to_string()),
             "Escape" => {
@@ -317,9 +341,6 @@ fn editor(k: &str) -> El {
             }
             _ => {}
         });
-    if k == "priority" {
-        input = input.a("min", "1");
-    }
     if k == "due" {
         let d2 = done.clone();
         input = input.on("change", move |e| d2(target_value(&e)));
@@ -503,51 +524,137 @@ fn open_request(x: &St) -> Option<Value> {
     arr(&x.d, "messages").iter().find(|m| s(m, "to") == "user" && !has(m, "reply") && session_get(&format!("notnow:{b}:{c}:{}", s(m, "n"))).is_none()).cloned()
 }
 
-/// Returns a message as a bubble with its writer's avatar, the time, a mark when it asks the person something, its text as markdown, Reply and Quote buttons, and its thread under it (see `thread`); the message that is `req` carries the answer box, and the message being replied to carries a reply box.
+/// Returns a message: its writer's avatar and a bubble with the time, a mark when it asks the person something and its text as markdown, then its thread under the bubble (see `thread`). Reply, Quote and Delete show on hover and in the menu a right click opens on the message; Reply opens the thread with a box at its end (on the open request `req`, the answer box that answers it), Delete asks first, then removes the message with its thread.
 fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
     let asks = s(m, "to") == "user" && !has(m, "reply");
     let mn = s(m, "n");
     let is_req = req.is_some_and(|r| s(r, "n") == mn);
-    let can_reply = !x.o.readonly && !is_req;
+    let ro = x.o.readonly;
     let by = s(m, "by");
-    let reply_btn = can_reply.then(|| {
+    let reply: Rc<dyn Fn()> = {
         let n = mn.clone();
-        el("button.rq").on("click", move |_| {
-            upd(|s| s.replying = Some(n.clone()));
-            render();
-            if let Some(b) = by_id("reply-box") {
-                let _ = b.focus();
-            }
-        }).c(t("drawer.reply"))
-    });
-    let quote_btn = (!x.o.readonly).then(|| {
+        Rc::new(move || start_reply(&n, is_req))
+    };
+    let quote_it: Rc<dyn Fn()> = {
         let m = m.clone();
-        el("button.q").a("title", t("drawer.quote")).on("click", move |_| quote(&m)).c(t("drawer.quote"))
+        Rc::new(move || quote(&m))
+    };
+    let delete: Rc<dyn Fn()> = {
+        let n = mn.clone();
+        Rc::new(move || unsay(n.clone()))
+    };
+    let actions = vec![(t("drawer.reply_thread"), reply), (t("drawer.quote"), quote_it), (t("drawer.delete"), delete)];
+    let tools = (!ro).then(|| {
+        el("span.tools").c(actions.iter().zip(["button.rq", "button.q", "button.q.del"]).map(|((label, f), tag)| {
+            let f = f.clone();
+            el(tag).a("title", label.clone()).on("click", move |_| f()).c(label.clone())
+        }).collect::<Vec<_>>())
     });
     let classes = format!("{} {}", if is_person(&by) { "me" } else { "" }, if asks { "ask" } else { "" });
-    let extra: Kid = if is_req {
-        answer_box(req.cloned().unwrap_or_default()).into()
-    } else if x.replying.as_deref() == Some(mn.as_str()) && can_reply {
-        reply_box(m).into()
+    let open_box = if is_req {
+        Some(answer_box(req.cloned().unwrap_or_default()))
+    } else if !ro && x.replying.as_deref() == Some(mn.as_str()) {
+        Some(reply_box(m))
     } else {
-        Kid::Skip
+        None
     };
-    el("div.msg").cls(classes).data("n", &mn).c(face(&by))
+    let mut msg = el("div.msg").cls(classes).data("n", &mn).c(face(&by))
         .c(el("div.bub")
-            .c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(m, "ts")))).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(reply_btn).c(quote_btn))
-            .c(render_md(&s(m, "text"), false))
-            .c(thread(m, x))
-            .c(extra))
+            .c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(m, "ts")))).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(tools))
+            .c(render_md(&s(m, "text"), false)));
+    if !ro {
+        msg = msg.on("contextmenu", move |e| ctx_menu(&e, &actions));
+    }
+    el("div.mw").c(msg).c(thread(m, x, open_box))
 }
 
-/// Returns the thread of message `m`: every answer in order with its writer's avatar, time and markdown text; a thread of more than two answers starts folded as one line with the avatars of who answered, "N replies" and the time of the last one, and opens on click (it stays open while the card is open).
-fn thread(m: &Value, x: &St) -> Option<El> {
+/// Starts a reply to message `n`: on the open request it focuses the answer box under it; otherwise it opens the message's thread with a reply box at its end and focuses the box.
+fn start_reply(n: &str, is_req: bool) {
+    if !is_req {
+        let n = n.to_string();
+        upd(|s| {
+            s.replying = Some(n.clone());
+            s.threads.insert(n.clone());
+        });
+        render();
+    }
+    if let Some(b) = by_id(if is_req { "answer" } else { "reply-box" }) {
+        b.scroll_into_view_with_bool(false);
+        let _ = b.focus();
+    }
+}
+
+/// Asks whether to delete message `n` and, on yes, removes it with its thread.
+fn unsay(n: String) {
+    spawn(async move {
+        if confirm_dialog(&t("drawer.delete"), &t("drawer.delete_confirm"), &t("drawer.delete")).await {
+            let num: Value = serde_json::from_str(&n).unwrap_or(Value::String(n.clone()));
+            write(vec![json!({"op": "unsay", "n": num})]).await;
+        }
+    });
+}
+
+/// Opens a menu of `actions` at the pointer of the right click `e`; a choice runs its action, and a choice, Esc or a click elsewhere closes it.
+fn ctx_menu(e: &web_sys::Event, actions: &[(String, Rc<dyn Fn()>)]) {
+    e.prevent_default();
+    e.stop_propagation();
+    if let Some(old) = by_id("ctx-menu") {
+        old.remove();
+    }
+    let (px, py) = e.dyn_ref::<web_sys::MouseEvent>().map(|m| (m.client_x(), m.client_y())).unwrap_or_default();
+    let close_fn: Rc<RefCell<wasm_bindgen::JsValue>> = Rc::default();
+    let close: Rc<dyn Fn()> = {
+        let close_fn = close_fn.clone();
+        Rc::new(move || {
+            if let Some(x) = by_id("ctx-menu") {
+                x.remove();
+            }
+            let f = close_fn.borrow().clone();
+            let _ = window().remove_event_listener_with_callback("click", f.unchecked_ref());
+        })
+    };
+    let items: Vec<El> = actions.iter().map(|(label, f)| {
+        let (f, close) = (f.clone(), close.clone());
+        el("button").a("role", "menuitem").on("click", move |_| {
+            close();
+            f();
+        }).c(label.clone())
+    }).collect();
+    let c2 = close.clone();
+    let menu = el("div.menu#ctx-menu").a("role", "menu").style(format!("position:fixed;left:{px}px;top:{py}px;right:auto"))
+        .on("keydown", move |ev| {
+            if key(&ev) == "Escape" {
+                c2();
+            }
+        })
+        .c(items).e();
+    if let Some(body) = window().document().and_then(|d| d.body()) {
+        let _ = body.append_child(&menu);
+    }
+    let (w, h) = (window().inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(0.0), window().inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(0.0));
+    let r = menu.get_bounding_client_rect();
+    if r.right() > w {
+        let _ = menu.set_attribute("style", &format!("position:fixed;left:{}px;top:{}px;right:auto", (w - r.width() - 8.0).max(0.0), if r.bottom() > h { (h - r.height() - 8.0).max(0.0) } else { r.top() }));
+    } else if r.bottom() > h {
+        let _ = menu.set_attribute("style", &format!("position:fixed;left:{px}px;top:{}px;right:auto", (h - r.height() - 8.0).max(0.0)));
+    }
+    if let Some(first) = q(&menu, "button") {
+        focus(&first);
+    }
+    set_timeout(0, move || {
+        let c3 = close.clone();
+        *close_fn.borrow_mut() = listen(&window(), "click", false, move |_| c3());
+    });
+}
+
+/// Returns the thread under message `m`, with `open_box` (a reply or answer box) at its end: every answer in order with its writer's avatar, time and markdown text. A thread of more than two answers with no box open starts folded as one line with the avatars of who answered, "N replies" and the time of the last one, and opens on click (it stays open while the card is open). Returns nothing when there are no answers and no box.
+fn thread(m: &Value, x: &St, open_box: Option<El>) -> Option<El> {
     let list: Vec<Value> = if has(m, "replies") { arr(m, "replies").to_vec() } else if has(m, "reply") { vec![field(m, "reply").clone()] } else { Vec::new() };
-    if list.is_empty() {
+    if list.is_empty() && open_box.is_none() {
         return None;
     }
     let mn = s(m, "n");
-    if list.len() > 2 && !x.threads.contains(&mn) {
+    if list.len() > 2 && open_box.is_none() && !x.threads.contains(&mn) {
         let mut people: Vec<String> = Vec::new();
         for r in &list {
             let b = s(r, "by");
@@ -570,7 +677,7 @@ fn thread(m: &Value, x: &St) -> Option<El> {
     Some(el("div.thr").c(list.iter().map(|r| {
         let by = s(r, "by");
         el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(r, "ts"))))).c(render_md(&s(r, "text"), false)))
-    }).collect::<Vec<_>>()))
+    }).collect::<Vec<_>>()).c(open_box))
 }
 
 /// Returns the reply box of message `m`: a text area, Cancel and Reply; Reply adds the text to the message's thread (an empty text only shows a notice).
@@ -837,7 +944,7 @@ fn files() -> Vec<El> {
     vec![section, El(zone)]
 }
 
-/// Describes one history event in words: claims and releases (forced or not), attachments, notes, moves to a column, and the names of the fields an update changed, with its note.
+/// Describes one history event in words: claims and releases (forced or not), attachments, notes, deleted messages, moves to a column, and the names of the fields an update changed, with its note.
 fn describe(e: &Value) -> String {
     let ch = field(e, "changes");
     let hhmm = |k: &str| s(e, k).chars().skip(11).take(5).collect::<String>();
@@ -849,6 +956,7 @@ fn describe(e: &Value) -> String {
         "attach" => tf("ev.attach", &[("name", &s(e, "name"))]),
         "detach" => tf("ev.detach", &[("name", &s(e, "name"))]),
         "note" => s(e, "note"),
+        "unsay" => tf("ev.unsay", &[("n", &s(e, "n"))]),
         _ => {
             if let Some(st) = ch.get("status") {
                 return tf("ev.moved", &[("col", &col_name(&st.get(1).map(text).unwrap_or_default()))]);
