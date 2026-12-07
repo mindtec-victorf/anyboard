@@ -136,6 +136,46 @@ pub fn claim_of(evs: &[Map<String, Value>]) -> Option<Map<String, Value>> {
     cur.filter(|(_, u)| *u > now_ts()).map(|(c, _)| c)
 }
 
+/// Returns the seconds agents spent on a card, replayed from its events up to `now`: a claim opens a period, a renewal or any event by the holder moves its last activity, and the period closes at a release, at a claim by another agent, or, once the claim expires unreleased, at the holder's last activity; a claim still running counts up to `now`.
+pub fn worked_of(evs: &[Map<String, Value>], now: f64) -> f64 {
+    let mut total = 0.0;
+    let mut cur: Option<(String, f64, f64, f64)> = None;
+    for ev in evs {
+        let t = ev.get("ts").and_then(Value::as_str).and_then(parse_ts).unwrap_or(0.0);
+        if let Some((_, start, last, until)) = &cur {
+            if t > *until {
+                total += last - start;
+                cur = None;
+            }
+        }
+        let kind = ev.get("kind").and_then(Value::as_str).unwrap_or("");
+        let agent = ev.get(if kind == "claim" { "agent" } else { "by" }).and_then(Value::as_str).unwrap_or("").to_string();
+        match (kind, cur.as_mut()) {
+            ("claim", Some(c)) if c.0 == agent => {
+                c.2 = t;
+                c.3 = ev.get("until_ts").and_then(Value::as_f64).unwrap_or(t);
+            }
+            ("claim", _) => {
+                if let Some((_, start, _, _)) = cur.take() {
+                    total += t - start;
+                }
+                cur = Some((agent, t, t, ev.get("until_ts").and_then(Value::as_f64).unwrap_or(t)));
+            }
+            ("release", Some(_)) => {
+                if let Some((_, start, _, _)) = cur.take() {
+                    total += t - start;
+                }
+            }
+            (_, Some(c)) if c.0 == agent => c.2 = t,
+            _ => {}
+        }
+    }
+    if let Some((_, start, last, until)) = cur {
+        total += if now < until { now - start } else { last - start };
+    }
+    total.max(0.0)
+}
+
 pub struct Projections {
     pub messages_open: HashMap<String, i64>,
     pub requests_open: HashMap<String, i64>,
@@ -313,7 +353,7 @@ impl Board {
         Ok(out)
     }
 
-    /// Returns a card view plus `subtasks` (only when it has some, as {id, title, column, progress}), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|), `messages` and `files`.
+    /// Returns a card view plus `subtasks` (only when it has some, as {id, title, column, progress}), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|), `messages`, `files` and `worked` (the whole seconds agents spent on it, see `worked_of`).
     pub fn detail(&self, conn: &Connection, cid: &str, events: i64) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
         let p = self.projections(conn)?;
@@ -332,6 +372,7 @@ impl Board {
         v.insert("events".into(), Value::Array(shown));
         v.insert("messages".into(), Value::Array(messages_of(&evs).into_iter().map(Value::Object).collect()));
         v.insert("files".into(), Value::Array(files_of(&evs).into_iter().map(Value::Object).collect()));
+        v.insert("worked".into(), json!(worked_of(&evs, now_ts()).round() as i64));
         Ok(v)
     }
 
@@ -406,4 +447,35 @@ pub fn head_of<T>(mut items: Vec<T>, limit: i64) -> Vec<T> {
     let end = if limit == 0 { len } else if limit > 0 { limit.min(len) } else { (len + limit).max(0) };
     items.truncate(end as usize);
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::worked_of;
+    use crate::model::time::iso;
+    use serde_json::{json, Map, Value};
+
+    fn ev(kind: &str, who: &str, at: f64, until: f64) -> Map<String, Value> {
+        let key = if kind == "claim" { "agent" } else { "by" };
+        match json!({"kind": kind, key: who, "ts": iso(at), "until_ts": until}) {
+            Value::Object(o) => o,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn worked_time_sums_claim_periods() {
+        let h = 3600.0;
+        let evs = vec![
+            ev("claim", "claude", 0.0, 2.0 * h),
+            ev("set", "claude", 0.5 * h, 0.0),
+            ev("release", "claude", h, 0.0),
+            ev("claim", "codex", 10.0 * h, 12.0 * h),
+            ev("set", "codex", 10.25 * h, 0.0),
+            ev("set", "user", 20.0 * h, 0.0),
+            ev("claim", "claude", 30.0 * h, 32.0 * h),
+        ];
+        assert_eq!(worked_of(&evs, 30.5 * h), h + 0.25 * h + 0.5 * h);
+        assert_eq!(worked_of(&evs[..4], 10.0 * h + 60.0), h + 60.0);
+    }
 }

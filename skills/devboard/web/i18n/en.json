@@ -78,6 +78,7 @@
  "drawer.column": "Column",
  "drawer.created": "created the card · {when}",
  "drawer.reply_thread": "Reply in thread",
+ "drawer.worked_tip": "{typed} typed in + {agents} by agents in their sessions",
  "drawer.delete": "Delete",
  "drawer.delete_confirm": "Delete this message and its replies? The history keeps a note that it was deleted.",
  "drawer.description": "Description",
