@@ -20,6 +20,21 @@ jobs:
         if: runner.os == 'Linux'
         continue-on-error: true
         run: cargo test --release --test perf -- --ignored
+  launcher:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: The launcher pins the checksums its release published
+        run: |
+          v=$(sed -n 's/^VERSION=//p' scripts/devboard)
+          curl -fsSL "https://github.com/${{ github.repository }}/releases/download/v$v/SHA256SUMS" -o sums || { echo "::error::release v$v has no SHA256SUMS: the launcher must name a published version"; exit 1; }
+          bad=0
+          while read -r sum file; do
+            t="${file#devboard-$v-}"; t="${t%.exe}"; var="SHA256_$(echo "$t" | tr '-' '_')"
+            got=$(sed -n "s/^$var=//p" scripts/devboard)
+            if [ "$got" != "$sum" ]; then echo "::error::$var is '$got', release v$v has $sum"; bad=1; fi
+          done < sums
+          exit $bad
   page:
     runs-on: ubuntu-latest
     steps:
