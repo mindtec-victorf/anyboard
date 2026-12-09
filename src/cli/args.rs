@@ -51,6 +51,10 @@ pub struct Fields {
     pub tag: Vec<String>,
     #[arg(long)]
     pub untag: Vec<String>,
+    #[arg(long = "ref", value_name = "REF", help = "add a delivery reference the card must prove before Final or Done: check:<command> or anyfeedback:<canvas>/<artboard>@<url> (repeatable)")]
+    pub add_ref: Vec<String>,
+    #[arg(long = "unref", value_name = "REF", help = "remove a delivery reference (repeatable)")]
+    pub unref: Vec<String>,
     #[arg(long)]
     pub estimate: Option<String>,
     #[arg(long, help = "time spent so far, such as 12h37 or 3d")]
@@ -135,6 +139,8 @@ pub enum Cmd {
     History { #[command(flatten)] c: Common, #[arg(long, default_value_t = 30, allow_negative_numbers = true)] limit: i64 },
     #[command(about = "cards with a due date as Timeline bars: from when each started (or was created) to its due date")]
     Timeline { #[command(flatten)] c: Common },
+    #[command(about = "run the card's delivery references, attach each result and log it; exit 1 when one fails")]
+    Verify { #[command(flatten)] c: Common, card: String },
     #[command(about = "blocked and waiting cards")]
     Pending { #[command(flatten)] c: Common },
     #[command(about = "check files and schema (exit 1 on problems)")]

@@ -366,6 +366,7 @@ impl Board {
         let note = note.map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
         let diff = db.write(|ctx| {
             self.guard(&ctx.tx, cid, etag)?;
+            let before = self.state(&ctx.tx, cid)?;
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
             if !is_nothing(changes.get("progress")) && !derive::checklist(&md).is_empty() {
                 return Err(BoardError::Usage("progress comes from the checklist; use check".into()));
@@ -398,6 +399,7 @@ impl Board {
                 }
                 card.insert("updated".into(), json!(now()));
                 self.store_card(ctx, &card)?;
+                self.require_proof(&ctx.tx, cid, before.as_deref())?;
             }
             let kind = if diff.is_empty() { "note" } else { "set" };
             self.append_event(ctx, cid, &by, kind, Some(diff.clone()), note.as_deref(), vec![], src)?;
@@ -409,6 +411,59 @@ impl Board {
             crate::notify::tell_user(&self.notice_title(), &self.id, cid, &t, note.as_deref(), &by);
         }
         Ok((view, diff))
+    }
+
+    /// Returns the derived state of card `cid` (todo, blocked, doing, final or done) as read on `conn`.
+    fn state(&self, conn: &Connection, cid: &str) -> Result<Option<String>> {
+        Ok(crate::store::read::state_of(&self.view(conn, cid)?).map(str::to_string))
+    }
+
+    /// Returns the references of card `cid` (in card order) with no passing `verified` event logged after the card's last change, a change being its `create`, `set` or `check` event.
+    pub fn unproven(&self, conn: &Connection, cid: &str) -> Result<Vec<String>> {
+        let (card, _, _) = self.read_card(conn, cid)?;
+        let refs: Vec<String> = card.get("refs").and_then(Value::as_array).map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        if refs.is_empty() {
+            return Ok(refs);
+        }
+        let last: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM events WHERE board = ?1 AND card = ?2 AND kind IN ('create', 'set', 'check')",
+                params![self.id, cid],
+                |r| r.get(0),
+            )
+            .map_err(sql_err)?;
+        let mut st = conn.prepare("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND kind = 'verified' AND seq > ?3").map_err(sql_err)?;
+        let proven: Vec<String> = st
+            .query_map(params![self.id, cid, last], |r| r.get::<_, String>(0))
+            .map_err(sql_err)?
+            .filter_map(|l| l.ok().and_then(|l| serde_json::from_str::<Value>(&l).ok()))
+            .filter(|e| e.get("ok") == Some(&Value::Bool(true)))
+            .filter_map(|e| e.get("ref").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        Ok(refs.into_iter().filter(|r| !proven.contains(r)).collect())
+    }
+
+    /// Fails with `card <cid> needs proof before <state>: <refs> (run devboard verify <cid>)` when card `cid`, read on `conn` after a write, has entered Final or Done from state `before` while one of its references is unproven (see `unproven`); a card without references always passes.
+    fn require_proof(&self, conn: &Connection, cid: &str, before: Option<&str>) -> Result<()> {
+        let after = self.state(conn, cid)?;
+        let Some(after) = after.filter(|a| (a == "final" || a == "done") && before != Some(a.as_str())) else { return Ok(()) };
+        let missing = self.unproven(conn, cid)?;
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(BoardError::Usage(format!("card {cid} needs proof before {after}: {} (run devboard verify {cid})", missing.join(", "))))
+    }
+
+    /// Logs a `verified` event on card `cid` with the reference `r`, whether it passed (`ok`) and the `extra` keys of the result, without changing the card; fails like `note` for a missing card.
+    pub fn verified(&self, db: &mut Db, cid: &str, r: &str, ok: bool, by: &str, mut extra: Vec<(&str, Value)>) -> Result<()> {
+        let by = check_by(by)?;
+        extra.insert(0, ("ok", json!(ok)));
+        extra.insert(0, ("ref", json!(r)));
+        db.write(|ctx| {
+            self.read_card(&ctx.tx, cid)?;
+            self.append_event(ctx, cid, &by, "verified", None, None, extra, None)?;
+            Ok(())
+        })
     }
 
     /// Logs a milestone on a card; fails with `note is empty` for blank text.
@@ -437,8 +492,11 @@ impl Board {
                 return Ok(());
             }
             let before = derive::progress(&card, &md);
+            let was = self.state(&ctx.tx, cid)?;
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
+            self.write_card_md(ctx, cid, &new_md)?;
+            self.require_proof(&ctx.tx, cid, was.as_deref())?;
             let after = derive::progress(&card, &new_md);
             let mark = if done { 'x' } else { ' ' };
             self.append_event(
@@ -451,7 +509,6 @@ impl Board {
                 vec![("item", json!(n)), ("done", json!(done)), ("progress", json!([before, after]))],
                 src,
             )?;
-            self.write_card_md(ctx, cid, &new_md)?;
             Ok(())
         })?;
         self.view(&db.conn, cid)
