@@ -1,0 +1,161 @@
+use crate::error::{BoardError, Result};
+use crate::store::board::{insert_event, Board};
+use crate::store::db::{sql_err, Db};
+use rusqlite::{params, OptionalExtension};
+use serde_json::{json, Map, Value};
+use std::path::Path;
+
+const LIMIT: u64 = 64 << 20;
+
+/// Returns what changed on board `bid` after event `since`: {seq: the newest event number of the data root, board: the board metadata, board_events: the lines of its board-level events, cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. A board that does not exist gives {seq, cards: []}.
+pub fn changes(db: &Db, bid: &str, since: i64) -> Result<Value> {
+    let seq: i64 = db.conn.query_row("SELECT coalesce(max(seq), 0) FROM events", [], |r| r.get(0)).map_err(sql_err)?;
+    let meta: Option<String> = db.conn.query_row("SELECT meta_json FROM boards WHERE id = ?1", [bid], |r| r.get(0)).optional().map_err(sql_err)?;
+    let Some(meta) = meta else { return Ok(json!({"seq": seq, "cards": []})) };
+    let board = Board::open(&db.conn, &db.home, bid)?;
+    let mut st = db.conn.prepare("SELECT card, line FROM events WHERE board = ?1 AND seq > ?2 ORDER BY seq").map_err(sql_err)?;
+    let mut lines: Map<String, Value> = Map::new();
+    for row in st.query_map(params![bid, since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(sql_err)? {
+        let (card, line) = row.map_err(sql_err)?;
+        if let Value::Array(a) = lines.entry(card).or_insert_with(|| Value::Array(Vec::new())) {
+            a.push(Value::String(line));
+        }
+    }
+    let board_events = lines.remove("").unwrap_or_else(|| json!([]));
+    let mut cards = Vec::new();
+    for (id, events) in lines {
+        let mut c = json!({"id": id, "events": events});
+        if let Ok((fields, md, _)) = board.read_card(&db.conn, &id) {
+            c["card"] = Value::Object(fields);
+            c["md"] = Value::String(md);
+        }
+        cards.push(c);
+    }
+    let meta: Value = serde_json::from_str(&meta).map_err(|e| BoardError::Io(format!("ValueError: {e}")))?;
+    Ok(json!({"seq": seq, "board": meta, "board_events": board_events, "cards": cards}))
+}
+
+/// Inserts event `line` of card `cid` (`""` for the board) unless the same line is already in that history; returns whether it was new. Fails when the line is not a JSON object.
+fn insert_new(conn: &rusqlite::Connection, bid: &str, cid: &str, line: &str) -> Result<bool> {
+    let known: Option<i64> = conn.query_row("SELECT 1 FROM events WHERE board = ?1 AND card = ?2 AND line = ?3", params![bid, cid, line], |r| r.get(0)).optional().map_err(sql_err)?;
+    if known.is_some() {
+        return Ok(false);
+    }
+    let Ok(Value::Object(ev)) = serde_json::from_str::<Value>(line) else { return Err(BoardError::Usage(format!("event of card {cid:?} is not a JSON object"))) };
+    insert_event(conn, bid, cid, &ev, Some(line))?;
+    Ok(true)
+}
+
+/// Returns the time of a card's `updated` field in seconds, 0 when missing or unreadable.
+fn updated(card: &Map<String, Value>) -> f64 {
+    card.get("updated").and_then(Value::as_str).and_then(crate::model::time::parse_ts).unwrap_or(0.0)
+}
+
+/// Merges changes from another copy of board `bid` (in the shape `changes` returns) in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments), takes the board metadata when a new board event came with it, and takes a card's fields and text when they are newer (by `updated`) than its own or it has no such card. A payload without cards, events or metadata for a missing board changes nothing. Returns how many events were new.
+pub fn merge(db: &mut Db, bid: &str, p: &Value) -> Result<usize> {
+    crate::model::ids::check_id("board", bid)?;
+    let home = db.home.clone();
+    let exists: bool = db.conn.query_row("SELECT 1 FROM boards WHERE id = ?1", [bid], |_| Ok(true)).optional().map_err(sql_err)?.unwrap_or(false);
+    let meta = p.get("board").and_then(Value::as_object).map(|m| {
+        let mut m = m.clone();
+        m.insert("id".into(), json!(bid));
+        Value::Object(m).to_string()
+    });
+    if !exists && meta.is_none() {
+        return Ok(0);
+    }
+    let empty = Vec::new();
+    let list = |v: Option<&Value>| v.and_then(Value::as_array).unwrap_or(&empty).clone();
+    db.write(|ctx| {
+        if !exists {
+            ctx.tx.execute("INSERT INTO boards (id, meta_json) VALUES (?1, ?2)", params![bid, meta.as_deref().unwrap_or("{}")]).map_err(sql_err)?;
+            std::fs::create_dir_all(home.join(bid).join("cards"))?;
+        }
+        let mut added = 0;
+        let mut board_new = false;
+        for line in list(p.get("board_events")).iter().filter_map(Value::as_str) {
+            if insert_new(&ctx.tx, bid, "", line)? {
+                added += 1;
+                board_new = true;
+            }
+        }
+        if board_new && exists {
+            if let Some(m) = &meta {
+                ctx.tx.execute("UPDATE boards SET meta_json = ?2 WHERE id = ?1", params![bid, m]).map_err(sql_err)?;
+            }
+        }
+        let board = Board::open(&ctx.tx, &home, bid)?;
+        for c in list(p.get("cards")) {
+            let cid = c.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            crate::model::ids::check_id("card", &cid)?;
+            for line in list(c.get("events")).iter().filter_map(Value::as_str) {
+                if insert_new(&ctx.tx, bid, &cid, line)? {
+                    added += 1;
+                }
+            }
+            let Some(mut fields) = c.get("card").and_then(Value::as_object).cloned() else { continue };
+            fields.insert("id".into(), json!(cid));
+            let mine: Option<String> = ctx.tx.query_row("SELECT json FROM cards WHERE board = ?1 AND id = ?2", params![bid, cid], |r| r.get(0)).optional().map_err(sql_err)?;
+            let older = mine.and_then(|j| serde_json::from_str::<Value>(&j).ok()).and_then(|v| v.as_object().cloned()).is_none_or(|m| updated(&m) < updated(&fields));
+            if older {
+                board.store_card(ctx, &fields)?;
+                board.write_card_md(ctx, &cid, c.get("md").and_then(Value::as_str).unwrap_or(""))?;
+            }
+        }
+        Ok(added)
+    })
+}
+
+/// Returns the number kept under `key` in the data root's meta table, 0 when missing.
+fn cursor(db: &Db, key: &str) -> Result<i64> {
+    let v: Option<String> = db.conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional().map_err(sql_err)?;
+    Ok(v.and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+/// Syncs board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it (see `merge`) and remembers both positions. A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received). Fails with `cloud: …` when the Cloud cannot be reached or refuses, leaving everything to send for the next try.
+pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usize)> {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut db = Db::open_rw(home)?;
+    let (lk, rk) = (format!("sync.{bid}.local"), format!("sync.{bid}.remote"));
+    let mut out = changes(&db, bid, cursor(&db, &lk)?)?;
+    let sent = out["cards"].as_array().map_or(0, Vec::len);
+    let local = out["seq"].as_i64().unwrap_or(0);
+    out["since"] = json!(cursor(&db, &rk)?);
+    let fail = |e: String| BoardError::Io(format!("cloud: {e}"));
+    let at = format!("{}/api/sync/{bid}", url.trim_end_matches('/'));
+    let auth = format!("Bearer {key}");
+    let mut resp = match ureq::post(&at).header("Authorization", &auth).header("X-Board", "1").send_json(&out) {
+        Err(ureq::Error::StatusCode(403)) => ureq::get(&format!("{at}?since={}", out["since"])).header("Authorization", &auth).call(),
+        r => r,
+    }
+    .map_err(|e| fail(e.to_string()))?;
+    let back: Value = resp.body_mut().with_config().limit(LIMIT).read_json().map_err(|e| fail(e.to_string()))?;
+    let got = merge(&mut db, bid, &back)?;
+    let remote = back["seq"].as_i64().unwrap_or(0);
+    db.write(|ctx| {
+        for (k, v) in [(&lk, local), (&rk, remote)] {
+            ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![k, v.to_string()]).map_err(sql_err)?;
+        }
+        Ok(())
+    })?;
+    Ok((sent, got))
+}
+
+/// Returns the Cloud settings from the environment: (`DEVBOARD_CLOUD_URL`, `DEVBOARD_CLOUD_KEY`, the boards of `DEVBOARD_CLOUD_BOARDS` split on commas); None unless all three are set.
+pub fn settings() -> Option<(String, String, Vec<String>)> {
+    let get = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let boards: Vec<String> = get("DEVBOARD_CLOUD_BOARDS")?.split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).collect();
+    Some((get("DEVBOARD_CLOUD_URL")?, get("DEVBOARD_CLOUD_KEY")?, boards)).filter(|s| !s.2.is_empty())
+}
+
+/// Keeps the boards of `settings` in sync from a thread of its own: one `once` per board every `every` seconds; while the Cloud cannot be reached the work waits here and goes out on the first round that reaches it. Does nothing when the settings are missing.
+pub fn watch(home: std::path::PathBuf, every: u64) {
+    let Some((url, key, boards)) = settings() else { return };
+    std::thread::spawn(move || loop {
+        for b in &boards {
+            let _ = once(&home, b, &url, &key);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(every));
+    });
+}
