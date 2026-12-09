@@ -99,7 +99,7 @@ fn changes_from(title: Option<&str>, f: &Fields, current_tags: &[String]) -> Map
     if f.no_parent {
         ch.insert("parent".into(), Value::Null);
     }
-    for (k, v) in [("estimate", &f.estimate), ("spent", &f.spent), ("due", &f.due), ("situation", &f.situation), ("next", &f.next)] {
+    for (k, v) in [("estimate", &f.estimate), ("spent", &f.spent), ("due", &f.due), ("situation", &f.situation), ("next", &f.next), ("color", &f.color)] {
         if let Some(v) = v {
             ch.insert(k.into(), json!(v));
         }
@@ -288,7 +288,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let cs = tb.cards(&db.as_ref().expect("db").conn)?;
             out(&columns_text(&tb.lanes(), &cs, c.json));
         }
-        Cmd::Column { c, key, title, status, free, default, no_default, after, first, next, no_next, when, remove } => {
+        Cmd::Column { c, key, title, status, free, default, no_default, after, first, next, no_next, when, color, remove } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let mut tb = b.writable()?.clone();
@@ -300,6 +300,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 next: if no_next { Some(None) } else { next.map(Some) },
                 when: opt(when),
                 after: if first { Some(None) } else { after.map(Some) },
+                color: opt(color),
                 remove,
             };
             let ls = tb.set_lane(&mut db, &key, change, &by_of(&c))?;
@@ -738,7 +739,7 @@ pub fn summary_text(b: &AnyBoard, cs: &[Map<String, Value>]) -> String {
     s
 }
 
-/// Returns the columns text, one line per column: key, name when set, the status it stands for (`free` for none, `default` when cards of that status land there), `→ <next>` and `when: <condition>` when set, and its card count; with `json`, the columns as JSON objects with `cards` added.
+/// Returns the columns text, one line per column: key, name when set, the status it stands for (`free` for none, `default` when cards of that status land there), `→ <next>`, `when: <condition>` and `color: <#rrggbb>` when set, and its card count; with `json`, the columns as JSON objects with `cards` added.
 pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>], json: bool) -> String {
     let count = |k: &str| cs.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(k)).count();
     if json {
@@ -770,13 +771,16 @@ pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>],
         if let Some(w) = &l.when {
             row.push_str(&format!(" when: {w}"));
         }
+        if let Some(c) = &l.color {
+            row.push_str(&format!(" color: {c}"));
+        }
         row.push_str(&format!(" · {} card(s)\n", count(&l.key)));
         s.push_str(&row);
     }
     s
 }
 
-/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`.
+/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/color/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`.
 pub fn show_text(d: &Map<String, Value>) -> String {
     let mut s = line(d) + "\n";
     if crate::model::text::truthy(d.get("source_board")) {
@@ -787,7 +791,7 @@ pub fn show_text(d: &Map<String, Value>) -> String {
             d.get("source_title").map(plain).unwrap_or_default()
         ));
     }
-    for key in ["situation", "estimate", "spent", "due", "tags", "updated", "etag"] {
+    for key in ["situation", "estimate", "spent", "due", "tags", "color", "updated", "etag"] {
         if crate::model::text::truthy(d.get(key)) {
             s.push_str(&format!("  {key}: {}\n", fmt_value(&d[key])));
         }

@@ -286,3 +286,24 @@ fn ops_unsay_removes_a_message_and_keeps_its_number_taken() {
     let (code, body) = ops(&s, "p", json!([{"op": "unsay", "card": "2", "n": 9}]));
     assert_eq!(code, 404, "{body}");
 }
+
+#[test]
+fn ops_color_the_card_and_the_column() {
+    let s = start();
+    let (code, body) = ops(&s, "p", json!([{"op": "set", "card": "2", "changes": {"color": "#2F9E8F"}}, {"op": "column", "key": "doing", "color": "#7b61ff"}]));
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(card(&s, "2")["color"], "#2f9e8f");
+    let (out, _) = dev(&s.home, &["columns", "--board", "p", "--json"]);
+    let cols: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(cols.as_array().unwrap().iter().find(|c| c["key"] == "doing").unwrap()["color"], "#7b61ff");
+    let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "doing", "color": "blue"}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("op 1: column color must be a color #rrggbb (empty clears)")));
+    let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "nope", "color": "#000000"}]));
+    assert_eq!(code, 400, "{body}");
+    assert_eq!(ops(&s, "p", json!([{"op": "column", "key": "doing", "color": ""}])).0, 200);
+    let (out, _) = dev(&s.home, &["columns", "--board", "p", "--json"]);
+    assert!(!out.contains("#7b61ff"));
+    let (out, code) = dev(&s.home, &["set", "2", "--color", "red", "--board", "p"]);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("color must be a color #rrggbb (empty clears)"));
+}
