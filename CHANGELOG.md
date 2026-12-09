@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- **Planning leaves a card free.** In an agent session, `set --next`, `--title`, `--priority` and `move` no longer
+  claim the card; notes, checklist ticks, attachments, `--start`, progress, blocks and waits still do.
+- **The skill teaches how to organize a board:** one card per stage, a parent per front, cards in their final state.
 
 ## 1.7.0
 - **The conversation is a chat with threads.** Reply, Quote and Delete show on hover and in a right-click menu on
