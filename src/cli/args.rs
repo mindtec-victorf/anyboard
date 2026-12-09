@@ -230,6 +230,13 @@ pub enum Cmd {
         #[arg(long, help = "serve only an AnyBoard Cloud in front: every request needs Authorization: Bearer $DEVBOARD_BEHIND_TOKEN and the X-AnyBoard-User, -Role and -Boards headers")]
         behind: bool,
     },
+    #[command(about = "sync boards with AnyBoard Cloud: $DEVBOARD_CLOUD_URL with the agent key in $DEVBOARD_CLOUD_KEY, the board of --board or the folder, else every board of $DEVBOARD_CLOUD_BOARDS")]
+    Sync {
+        #[command(flatten)]
+        c: Common,
+        #[arg(long, help = "keep syncing every N seconds, also while offline")]
+        every: Option<u64>,
+    },
     #[command(about = "MCP server on stdin/stdout: the board commands as tools for agents and apps")]
     Mcp { #[command(flatten)] c: Common },
     #[command(about = "SessionStart hook entry point (reads the hook JSON on stdin)")]
