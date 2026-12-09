@@ -115,6 +115,7 @@ pub fn find<'a>(lanes: &'a [Lane], key: &str) -> Result<&'a Lane> {
     })
 }
 
+#[derive(Clone)]
 pub struct Change {
     pub title: Option<Option<String>>,
     pub status: Option<Option<String>>,
