@@ -175,3 +175,34 @@ fn an_agent_archives_and_restores_a_card() {
     assert!(text(&a[3]).contains("Module"));
     assert_eq!(a[4]["result"]["isError"], true);
 }
+
+/// Checks that `import` writes columns, nested subcards and comments in one batch, and writes nothing when one card names an unknown column.
+#[test]
+fn an_agent_imports_a_board_from_another_tool() {
+    let data = json!({
+        "columns": [{"title": "Em revisão", "status": "doing", "color": "#7b61ff"}],
+        "cards": [
+            {"title": "Roteiro", "content": "Plano aberto", "due": "2026-12-20", "tags": ["vídeo"], "column": "em-revisao",
+             "comments": [{"by": "Ana", "ts": "2026-12-01", "text": "Luz do forno às 5h?"}],
+             "subcards": [{"title": "Agendar", "subcards": [{"title": "Confirmar padeiro"}]}]},
+            {"title": "Reunião"}
+        ]
+    });
+    let bad = json!({"cards": [{"title": "X", "column": "nope"}]});
+    let a = session(
+        &[&["init", "m", "--title", "M"], &["add", "1", "--title", "Existing", "--board", "m"]],
+        &[
+            call(1, "import", json!({"board": "m", "data": data})),
+            call(2, "show", json!({"board": "m", "card": "2", "events": 0})),
+            call(3, "import", json!({"board": "m", "data": bad})),
+            call(4, "summary", json!({"board": "m"})),
+        ],
+    );
+    assert!(text(&a[0]).contains("1 column(s), 4 card(s), 1 comment(s)"), "{}", text(&a[0]));
+    let card = text(&a[1]);
+    assert!(card.contains("2 em-revisao") && card.contains("due: 2026-12-20") && card.contains("Plano aberto"), "{card}");
+    assert!(card.contains("    subtask 4 [") && card.contains("Ana (2026-12-01): Luz do forno às 5h?"), "{card}");
+    assert_eq!(a[2]["result"]["isError"], true);
+    assert!(text(&a[2]).contains("cards[0]: unknown column \"nope\""), "{}", text(&a[2]));
+    assert_eq!(text(&a[3]).lines().filter(|l| l.contains(" X")).count(), 0);
+}

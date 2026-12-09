@@ -143,6 +143,8 @@ pub enum Cmd {
     Audit { #[command(flatten)] c: Common },
     #[command(about = "run a batch of ops from a JSON file")]
     Apply { #[command(flatten)] c: Common, file: String, #[arg(long)] dry_run: bool },
+    #[command(about = "import columns and cards (content, due date, tags, nested subcards, comments) from a JSON file {columns, cards} into the board, all checked before anything is written")]
+    Import { #[command(flatten)] c: Common, file: String },
     #[command(about = "tell other agents you are working on a card (renew by claiming again)")]
     Claim {
         #[command(flatten)] c: Common,

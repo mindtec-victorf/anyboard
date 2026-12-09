@@ -75,6 +75,7 @@ fn tools() -> Value {
         tool("column", "Create, change or remove a column. A column stands for a status (todo, blocked, doing, final, done) or for none (free). The default column of a status gets the cards of that status on their own (a rename); other columns only get cards moved there. next and when say where advance takes a card and on what condition.", json!({"board": board, "key": {"type": "string", "description": "column id (lowercase letters, digits and -)"}, "title": {"type": "string", "description": "name shown on the page; empty = the standard name"}, "status": {"type": ["string", "null"], "description": "todo, blocked, doing, final or done; null = free"}, "default": {"type": "boolean"}, "after": {"type": ["string", "null"], "description": "place after this column; null = first"}, "next": {"type": ["string", "null"], "description": "where advance takes a card; null clears"}, "when": {"type": "string", "description": "condition to advance; empty clears"}, "color": {"type": "string", "description": "#rrggbb line on top of the column; empty = the color of its status"}, "remove": {"type": "boolean"}, "by": by}), &["board", "key"]),
         tool("archive", "Archive a card, or a column with every card in it: they leave the board, summary and searches (search is:archived finds them) and keep their whole history. restore brings them back.", json!({"board": board, "card": card, "column": {"type": "string", "description": "column key; give card or column"}, "by": by}), &["board"]),
         tool("restore", "Bring back an archived card, or an archived column with its cards.", json!({"board": board, "card": card, "column": {"type": "string", "description": "column key; give card or column"}, "by": by}), &["board"]),
+        tool("import", "Import columns and cards from another tool (Unidade, Trello) into an existing board in one checked batch; nothing is written when one entry is wrong. data: {columns: [{key?, title, status?, color?}], cards: [{title, content?, due?, tags?, column?, comments?: [{by?, ts?, text}], subcards?: [cards]}]}. The guide (anyboard://guide, section Importing a board) says how to read Unidade or Trello and build it.", json!({"board": board, "data": {"type": "object", "properties": {"columns": {"type": "array", "items": {"type": "object"}}, "cards": {"type": "array", "items": {"type": "object"}}}}, "by": by}), &["board", "data"]),
         tool("advance", "Move a card to the next column of its column and return the condition written on that column. Check the condition (show gives it under advance) before advancing.", json!({"board": board, "card": card, "by": by}), &["board", "card"]),
         tool("create_board", "Create a board.", json!({"board": {"type": "string", "description": "new board id (letters, digits, - and _)"}, "title": {"type": "string"}, "repo": {"type": "array", "items": {"type": "string"}, "description": "folders linked to the board"}, "template": {"type": "string", "description": "board template (default: stages)"}, "by": by}), &["board", "title"]),
     ])
@@ -94,7 +95,7 @@ fn need(a: &Map<String, Value>, k: &str) -> Result<String, String> {
     text(a, k).filter(|s| !s.is_empty()).ok_or_else(|| format!("missing argument {k}"))
 }
 
-/// Returns the CLI command line of tool `name` with arguments `a`, writing as `by`; `update` also returns the batch file it wrote, which the caller removes. Fails with a message for an unknown tool or a missing argument.
+/// Returns the CLI command line of tool `name` with arguments `a`, writing as `by`; `update` and `import` also return the file they wrote, which the caller removes. Fails with a message for an unknown tool or a missing argument.
 fn command(name: &str, a: &Map<String, Value>, by: &str) -> Result<(Vec<String>, Option<std::path::PathBuf>), String> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let mut file = None;
@@ -139,6 +140,14 @@ fn command(name: &str, a: &Map<String, Value>, by: &str) -> Result<(Vec<String>,
             std::fs::write(&path, json!({"board": board, "ops": ops}).to_string()).map_err(|e| e.to_string())?;
             file = Some(path.clone());
             s(&["apply", &path.to_string_lossy(), "--board", &board])
+        }
+        "import" => {
+            let board = need(a, "board")?;
+            let data = a.get("data").filter(|d| d.is_object()).ok_or("data must be an object {columns, cards}")?;
+            let path = std::env::temp_dir().join(format!("devboard-mcp-import-{}-{:?}.json", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+            std::fs::write(&path, data.to_string()).map_err(|e| e.to_string())?;
+            file = Some(path.clone());
+            s(&["import", &path.to_string_lossy(), "--board", &board])
         }
         "columns" => s(&["columns", "--board", &need(a, "board")?]),
         "advance" => s(&["advance", &need(a, "card")?, "--board", &need(a, "board")?]),

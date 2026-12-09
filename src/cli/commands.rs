@@ -589,6 +589,14 @@ pub fn run(cli: Cli) -> Result<()> {
             let id = crate::special::rollout::link(&ctx.home, &path, &ctx.cwd)?;
             out(&format!("linked as {id}\n"));
         }
+        Cmd::Import { c, file } => {
+            let raw = std::fs::read(&file).map_err(|e| os_error(&e, &file))?;
+            let doc: Value = serde_json::from_slice(&raw).map_err(|e| BoardError::Usage(format!("{file}: invalid JSON ({e})")))?;
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let (cols, cards, notes) = crate::cli::import::import(&mut db, &b, &doc, &by_of(&c))?;
+            out(&format!("imported into {}: {cols} column(s), {cards} card(s), {notes} comment(s)\n", b.id()));
+        }
         Cmd::Apply { c, file, dry_run } => {
             let (spec, src) = crate::cli::apply::load(&file)?;
             let mut db = ctx.rw()?;
