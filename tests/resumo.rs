@@ -1,0 +1,69 @@
+use std::path::Path;
+use std::process::Command;
+
+/// Runs the devboard binary with DEVBOARD_HOME = `home` and board `p`, notices off; returns (stdout, stderr, exit code).
+fn dev(home: &Path, args: &[&str]) -> (String, String, i32) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+    c.args(args).args(["--board", "p"]).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0");
+    for k in ["DEVBOARD_ROLLOUTS", "DEVBOARD_LANG", "DEVBOARD_TEMPLATE", "BOARD_ACTOR", "DEVBOARD_AGENT", "DEVBOARD_NOW", "DEVBOARD_SESSION"] {
+        c.env_remove(k);
+    }
+    let o = c.output().unwrap();
+    (String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into(), o.status.code().unwrap_or(-1))
+}
+
+/// Returns a home with board `p` holding cards 1 and 2.
+fn board() -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+    c.args(["init", "p", "--title", "P"]).env("DEVBOARD_HOME", t.path()).env("DEVBOARD_NOTIFY", "0").env_remove("DEVBOARD_TEMPLATE").env_remove("DEVBOARD_LANG");
+    assert!(c.output().unwrap().status.success());
+    assert_eq!(dev(t.path(), &["add", "1", "--title", "Login"]).2, 0);
+    assert_eq!(dev(t.path(), &["add", "2", "--title", "Free"]).2, 0);
+    t
+}
+
+#[test]
+fn a_card_is_born_with_a_brief_edited_by_parts() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["add", "3", "--title", "Banner", "--brief", "Entrega: banner azul no topo. Ponto: sem sombra."]).2, 0);
+    let (out, _, code) = dev(h, &["brief", "3", "--replace", "azul", "--with", "verde"]);
+    assert_eq!(code, 0, "{out}");
+    let (out, _, _) = dev(h, &["brief", "3"]);
+    assert!(out.contains("banner verde no topo"), "{out}");
+    assert_ne!(dev(h, &["brief", "3", "--replace", "roxo", "--with", "x"]).2, 0, "a part that is not there is refused");
+    let long = "x".repeat(900);
+    let (_, err, code) = dev(h, &["brief", "3", "--set", &long]);
+    assert_eq!(code, 0);
+    assert!(err.contains("800"), "{err}");
+}
+
+#[test]
+fn the_agent_reads_the_briefs_of_the_board_the_parents_and_the_card() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["brief", "--set", "Quadro: site novo da padaria"]).2, 0);
+    assert_eq!(dev(h, &["set", "1", "--brief", "Pai: login por passkey"]).2, 0);
+    assert_eq!(dev(h, &["add", "3", "--title", "Tela", "--parent", "1", "--brief", "Filho: tela de entrar"]).2, 0);
+    let (out, _, _) = dev(h, &["brief", "3"]);
+    let (q, p, f) = (out.find("site novo").unwrap(), out.find("passkey").unwrap(), out.find("tela de entrar").unwrap());
+    assert!(q < p && p < f, "{out}");
+    let (out, err, code) = dev(h, &["claim", "3", "--as", "codex-1"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("tela de entrar") && out.contains("passkey"), "{out}");
+}
+
+#[test]
+fn a_divergence_waits_for_the_person_before_done() {
+    let t = board();
+    let h = t.path();
+    let (out, err, code) = dev(h, &["diverge", "1", "cor: usei verde porque o azul some no fundo"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let (_, err, code) = dev(h, &["move", "1", "done"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("divergence"), "{err}");
+    assert_eq!(dev(h, &["reply", "1", "1", "aceito"]).2, 0);
+    let (_, err, code) = dev(h, &["move", "1", "done"]);
+    assert_eq!(code, 0, "{err}");
+}

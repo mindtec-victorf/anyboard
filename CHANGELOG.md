@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- **Card briefs.** A card carries a hidden brief (`add --brief`, `set --brief`, `brief <card> --replace ... --with ...`
+  to edit one part; past 800 characters it warns). `claim`, `brief <card>` and `verify` show the briefs of the board
+  (`brief --set` with no card), the parents and the card. MCP: `brief`, `diverge` and `verify` tools.
+- **Divergences wait for the person.** `diverge <card> "<item>: <why>"` asks the person; the card cannot enter Final or
+  Done while one is unanswered.
 - **Delivery proved against the approved reference.** `set --ref` gives a card references (`anyfeedback:<canvas>/<artboard>@<url>`
   or `check:<command>`); `verify <card>` runs them, attaches each result and logs a `verified` event. A card with
   references enters Final or Done only when each has a passing run since its last change; a card without references

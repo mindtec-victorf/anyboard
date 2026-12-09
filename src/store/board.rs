@@ -443,10 +443,15 @@ impl Board {
         Ok(refs.into_iter().filter(|r| !proven.contains(r)).collect())
     }
 
-    /// Fails with `card <cid> needs proof before <state>: <refs> (run devboard verify <cid>)` when card `cid`, read on `conn` after a write, has entered Final or Done from state `before` while one of its references is unproven (see `unproven`); a card without references always passes.
+    /// Checks card `cid`, read on `conn` after a write, when it has entered Final or Done from state `before`: fails with `card <cid> has a divergence waiting for the person: #<n> (they accept or refuse it on the card)` while one of its divergences is unanswered, and with `card <cid> needs proof before <state>: <refs> (run devboard verify <cid>)` while one of its references is unproven (see `unproven`); any other write, and a card with neither, passes.
     fn require_proof(&self, conn: &Connection, cid: &str, before: Option<&str>) -> Result<()> {
         let after = self.state(conn, cid)?;
         let Some(after) = after.filter(|a| (a == "final" || a == "done") && before != Some(a.as_str())) else { return Ok(()) };
+        let open = self.open_divergences(conn, cid)?;
+        if !open.is_empty() {
+            let ns: Vec<String> = open.iter().map(|n| format!("#{n}")).collect();
+            return Err(BoardError::Usage(format!("card {cid} has a divergence waiting for the person: {} (they accept or refuse it on the card)", ns.join(", "))));
+        }
         let missing = self.unproven(conn, cid)?;
         if missing.is_empty() {
             return Ok(());
@@ -456,14 +461,28 @@ impl Board {
 
     /// Logs a `verified` event on card `cid` with the reference `r`, whether it passed (`ok`) and the `extra` keys of the result, without changing the card; fails like `note` for a missing card.
     pub fn verified(&self, db: &mut Db, cid: &str, r: &str, ok: bool, by: &str, mut extra: Vec<(&str, Value)>) -> Result<()> {
-        let by = check_by(by)?;
         extra.insert(0, ("ok", json!(ok)));
         extra.insert(0, ("ref", json!(r)));
+        self.log(db, cid, "verified", by, extra)
+    }
+
+    /// Logs an event of kind `kind` with the `extra` keys on card `cid` without changing the card; fails like `note` for a missing card or a blank writer.
+    pub fn log(&self, db: &mut Db, cid: &str, kind: &str, by: &str, extra: Vec<(&str, Value)>) -> Result<()> {
+        let by = check_by(by)?;
         db.write(|ctx| {
             self.read_card(&ctx.tx, cid)?;
-            self.append_event(ctx, cid, &by, "verified", None, None, extra, None)?;
+            self.append_event(ctx, cid, &by, kind, None, None, extra, None)?;
             Ok(())
         })
+    }
+
+    /// Returns the numbers of the divergences of card `cid` (its `diverged` events) whose question to the person is still open.
+    fn open_divergences(&self, conn: &Connection, cid: &str) -> Result<Vec<i64>> {
+        let mut st = conn
+            .prepare("SELECT m.n FROM events e JOIN messages m ON m.board = e.board AND m.card = e.card AND m.n = CAST(json_extract(e.line, '$.n') AS INTEGER) WHERE e.board = ?1 AND e.card = ?2 AND e.kind = 'diverged' AND m.open = 1 ORDER BY m.n")
+            .map_err(sql_err)?;
+        let ns = st.query_map(params![self.id, cid], |r| r.get::<_, i64>(0)).map_err(sql_err)?.filter_map(|n| n.ok()).collect();
+        Ok(ns)
     }
 
     /// Logs a milestone on a card; fails with `note is empty` for blank text.

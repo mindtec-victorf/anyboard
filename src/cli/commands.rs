@@ -109,12 +109,40 @@ fn changes_from(title: Option<&str>, f: &Fields, current_tags: &[String], curren
     if f.no_parent {
         ch.insert("parent".into(), Value::Null);
     }
-    for (k, v) in [("estimate", &f.estimate), ("spent", &f.spent), ("due", &f.due), ("situation", &f.situation), ("next", &f.next), ("color", &f.color)] {
+    for (k, v) in [("estimate", &f.estimate), ("spent", &f.spent), ("due", &f.due), ("situation", &f.situation), ("next", &f.next), ("color", &f.color), ("brief", &f.brief)] {
         if let Some(v) = v {
             ch.insert(k.into(), json!(v));
         }
     }
     ch
+}
+
+/// Prints to stderr `warning: the brief has <n> characters; keep it near 800 (what delivery means and the points that matter)` when `brief` is longer than 800 characters; never refuses it.
+fn warn_long_brief(brief: Option<&str>) {
+    let n = brief.map(|b| b.trim().chars().count()).unwrap_or(0);
+    if n > 800 {
+        warn(&format!("warning: the brief has {n} characters; keep it near 800 (what delivery means and the points that matter)"));
+    }
+}
+
+/// Returns the briefs an agent works from for card `cid` of `tb`, one block per level from the widest: `board: <brief>`, then each ancestor and the card as `#<id> <title>: <brief>`; levels without a brief are left out, and no brief at all gives an empty text.
+fn brief_chain(tb: &crate::store::board::Board, db: &Db, cid: &str) -> Result<String> {
+    let mut levels: Vec<String> = Vec::new();
+    let mut next = Some(cid.to_string());
+    let mut seen: Vec<String> = Vec::new();
+    while let Some(id) = next.filter(|i| !seen.contains(i)) {
+        let v = tb.view(&db.conn, &id)?;
+        if let Some(b) = v.get("brief").and_then(Value::as_str).filter(|b| !b.is_empty()) {
+            levels.push(format!("#{id} {}: {b}\n", v.get("title").and_then(Value::as_str).unwrap_or("")));
+        }
+        next = v.get("parent").and_then(Value::as_str).map(str::to_string);
+        seen.push(id);
+    }
+    if let Some(b) = tb.meta.get("brief").and_then(Value::as_str).filter(|b| !b.is_empty()) {
+        levels.push(format!("board: {b}\n"));
+    }
+    levels.reverse();
+    Ok(levels.concat())
 }
 
 /// Runs delivery reference `r` (number `n` of the card) and returns whether it passed, the files to attach (written in `dir`) and the keys logged with the `verified` event. `check:<command>` runs the command in a shell from `cwd`: it passes on exit 0, and its output goes to `verify-<n>-check.txt`. `anyfeedback:<canvas>/<artboard>@<url>` runs `anyfeedback verify --canvas --artboard --url --out <dir>` (the binary in `ANYFEEDBACK_BIN`, else `anyfeedback` on the PATH) and reads its last stdout line as JSON: it passes when that JSON has `ok: true` and the command exits 0; its `image` and `report` are attached and its `approved_version` and `diff` are logged. A command that cannot start fails the reference, with the reason in the attached text.
@@ -269,6 +297,10 @@ pub fn run(cli: Cli) -> Result<()> {
                 Some(p) => Some(std::fs::read_to_string(&p).map_err(|e| os_error(&e, &p))?),
                 None => None,
             };
+            warn_long_brief(f.brief.as_deref());
+            if f.brief.is_none() && std::env::var("DEVBOARD_SESSION").is_ok_and(|s| !s.is_empty()) {
+                warn(&format!("card {card} has no brief: add --brief with what delivery means (devboard brief {card} --set ...)"));
+            }
             let view = b.writable()?.add(&mut db, &card, &title, changes_from(None, &f, &[], &[]), md, &by_of(&c), None)?;
             out(&format!("{}\n", line(&view)));
         }
@@ -278,6 +310,7 @@ pub fn run(cli: Cli) -> Result<()> {
             warn_claim(&b, &db, &card, &by_of(&c));
             let cur = b.view(&db, &card)?;
             let list = |k: &str| -> Vec<String> { cur.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect()).unwrap_or_default() };
+            warn_long_brief(f.brief.as_deref());
             let ch = changes_from(title.as_deref(), &f, &list("tags"), &list("refs"));
             if ch.is_empty() && note.as_deref().unwrap_or("").is_empty() {
                 return Err(BoardError::Usage("nothing to change (see devboard set --help)".into()));
@@ -387,6 +420,52 @@ pub fn run(cli: Cli) -> Result<()> {
             }
             out(&evs.iter().map(|e| ev_line(e) + "\n").collect::<String>());
         }
+        Cmd::Brief { c, card, set, replace, with } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let Some(card) = card else {
+                match set {
+                    Some(t) => {
+                        warn_long_brief(Some(&t));
+                        crate::store::admin::set_board_brief(&mut db, &b.id(), &t, &by_of(&c))?;
+                        out("board brief saved\n");
+                    }
+                    None => out(&format!("{}\n", b.meta().get("brief").and_then(Value::as_str).unwrap_or("(no board brief)"))),
+                }
+                return Ok(());
+            };
+            let (tb, tc, _) = b.target(&db, &card)?;
+            let cur = tb.view(&db.conn, &tc)?.get("brief").and_then(Value::as_str).unwrap_or("").to_string();
+            let new = match (set, replace, with) {
+                (Some(t), _, _) => Some(t),
+                (None, Some(old), Some(w)) => {
+                    let n = if old.is_empty() { 0 } else { cur.matches(old.as_str()).count() };
+                    if n != 1 {
+                        return Err(BoardError::Usage(format!("the brief of card {card} has {n} copies of {old:?}; --replace needs exactly one")));
+                    }
+                    Some(cur.replacen(old.as_str(), &w, 1))
+                }
+                _ => None,
+            };
+            match new {
+                Some(t) => {
+                    warn_long_brief(Some(&t));
+                    let mut ch = Map::new();
+                    ch.insert("brief".into(), json!(t));
+                    tb.set(&mut db, &tc, ch, None, &by_of(&c), None, None)?;
+                    out(&format!("brief of card {card} saved\n"));
+                }
+                None => out(&brief_chain(&tb, &db, &tc)?),
+            }
+        }
+        Cmd::Diverge { c, card, text } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let (tb, tc, _) = b.target(&db, &card)?;
+            let m = tb.ask(&mut db, &tc, &format!("Divergência: {}", text.trim()), &by_of(&c), None)?;
+            tb.log(&mut db, &tc, "diverged", &by_of(&c), vec![("n", m["n"].clone()), ("text", json!(text.trim()))])?;
+            out(&format!("{card}#{} asked the person to accept or refuse the divergence; Final and Done wait for their answer\n", plain(&m["n"])));
+        }
         Cmd::Verify { c, card } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
@@ -395,9 +474,12 @@ pub fn run(cli: Cli) -> Result<()> {
             if refs.is_empty() {
                 return Err(BoardError::Usage(format!("card {card} has no references (devboard set {card} --ref check:<command> or --ref anyfeedback:<canvas>/<artboard>@<url>)")));
             }
+            let mut s = brief_chain(&tb, &db, &tc)?;
+            if !s.is_empty() {
+                s = format!("deliver against:\n{s}");
+            }
             let dir = std::env::temp_dir().join(format!("devboard-verify-{}-{}", std::process::id(), tc));
             std::fs::create_dir_all(&dir).map_err(|e| BoardError::Usage(format!("cannot create {}: {e}", dir.display())))?;
-            let mut s = String::new();
             let mut failed = 0;
             for (i, r) in refs.iter().enumerate() {
                 let (ok, files, extra) = run_ref(r, i + 1, &dir, &ctx.cwd);
@@ -446,7 +528,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, linked) = b.target(&db, &card)?;
             let view = shown(&tb, linked, tb.claim(&mut db, &tc, &agent_name(as_.as_deref())?, &ttl, note.as_deref(), force, None)?);
-            out(&format!("{}\n", line(&view)));
+            out(&format!("{}\n{}", line(&view), brief_chain(&tb, &db, &tc)?));
         }
         Cmd::Release { c, card, as_, note } => {
             let mut db = ctx.rw()?;
