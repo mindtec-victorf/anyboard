@@ -387,7 +387,24 @@ pub fn run(cli: Cli) -> Result<()> {
             }
             out(&s);
         }
-        Cmd::Search { c: _, query } => {
+        Cmd::Search { c, query, deep: true } => {
+            let q = crate::query::parse(&query)?;
+            let db = ctx.ro()?.expect("ro always opens");
+            let hits = crate::query::search_deep(&db, &q)?;
+            if c.json {
+                out(&json_out(&Value::Array(hits.into_iter().map(|(b, v, f)| json!({"board": b, "card": v, "found": f})).collect())));
+            } else {
+                let mut s = String::new();
+                for (b, v, found) in hits {
+                    s.push_str(&format!("{b}  {}\n", line(&v)));
+                    for f in found {
+                        s.push_str(&format!("      in {}: {}\n", plain(&f["in"]), plain(&f["text"])));
+                    }
+                }
+                out(&s);
+            }
+        }
+        Cmd::Search { c: _, query, .. } => {
             let q = crate::query::parse(&query)?;
             let db = ctx.ro()?.expect("ro always opens");
             let s: String = crate::query::search(&db, &q)?.iter().map(|(b, v)| format!("{b}  {}

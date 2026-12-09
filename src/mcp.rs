@@ -63,7 +63,7 @@ fn tools() -> Value {
         tool("boards", "List the boards: id, title, card counts and who is working where.", json!({"all": {"type": "boolean", "description": "include archived boards"}}), &[]),
         tool("summary", "One line per card of a board: id, column, priority, title and next action.", json!({"board": board, "column": {"type": "string", "description": "only this column: one of the board's columns, or a status (todo, blocked, doing, final, done) for every column that stands for it"}}), &["board"]),
         tool("show", "A card in full: fields, its markdown text (goal, checklist, decisions), messages and its latest events.", json!({"board": board, "card": card, "events": {"type": "integer", "description": "how many events (0 = all, default 5)"}}), &["board", "card"]),
-        tool("search", "Find cards across boards. Query words: for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files, plus free text.", json!({"query": {"type": "string"}, "board": board}), &["query"]),
+        tool("search", "Find cards across boards. Query words: for:user is:blocked is:archived tag:x p:1 col:doing claimed:<agent> board:<id> has:files, plus free text. With deep, free text is also looked up in messages and replies, events and attachment names, and each card says where it was found (title, content, message, event or file).", json!({"query": {"type": "string"}, "board": board, "deep": {"type": "boolean", "description": "also search messages, events and attachment names"}}), &["query"]),
         tool("inbox", "Messages people left for the agents on a board, unanswered first. Read it at the start of a round.", json!({"board": board}), &["board"]),
         tool("requests", "Questions agents left for the person, on one board or on every board.", json!({"board": board}), &[]),
         tool("update", "Write to a board in one batch: all ops apply or none do. Ops: {op:add, card, title, fields}, {op:set, card, changes, note?}, {op:note, card, text}, {op:check, card, item (1-based)}, {op:ask, card, text}. Fields (in add, and as changes in set): status (todo, blocked, doing, final, done or a column of the board; moves the card), progress, priority (1-4), next, situation, due (YYYY-MM-DD), estimate, spent, tags, started, block, wait, for, color (#rrggbb stripe of the card on the board; empty clears), parent (makes the card a subtask of that card; a subtask can have subtasks of its own, at any depth, but never one of its ancestors; progress climbs the tree).", json!({"board": board, "ops": {"type": "array", "items": {"type": "object", "properties": {"fields": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}}}, "changes": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}}}}}}, "by": by}), &["board", "ops"]),
@@ -110,6 +110,9 @@ fn command(name: &str, a: &Map<String, Value>, by: &str) -> Result<(Vec<String>,
         "show" => s(&["show", &need(a, "card")?, "--board", &need(a, "board")?, "--events", &text(a, "events").unwrap_or_else(|| "5".into())]),
         "search" => {
             let mut v = s(&["search", &need(a, "query")?]);
+            if a.get("deep").and_then(Value::as_bool) == Some(true) {
+                v.push("--deep".into());
+            }
             if let Some(b) = text(a, "board") {
                 v.extend(["--board".into(), b]);
             }
