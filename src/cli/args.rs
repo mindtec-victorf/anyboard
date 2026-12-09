@@ -51,6 +51,8 @@ pub struct Fields {
     pub tag: Vec<String>,
     #[arg(long)]
     pub untag: Vec<String>,
+    #[arg(long, help = "the card's brief: what delivery means and the points that matter (agents read it when they take the card; about 800 characters)")]
+    pub brief: Option<String>,
     #[arg(long = "ref", value_name = "REF", help = "add a delivery reference the card must prove before Final or Done: check:<command> or anyfeedback:<canvas>/<artboard>@<url> (repeatable)")]
     pub add_ref: Vec<String>,
     #[arg(long = "unref", value_name = "REF", help = "remove a delivery reference (repeatable)")]
@@ -139,6 +141,16 @@ pub enum Cmd {
     History { #[command(flatten)] c: Common, #[arg(long, default_value_t = 30, allow_negative_numbers = true)] limit: i64 },
     #[command(about = "cards with a due date as Timeline bars: from when each started (or was created) to its due date")]
     Timeline { #[command(flatten)] c: Common },
+    #[command(about = "read the briefs an agent works from (the board's, the parents' and the card's), or write one: --set a whole brief, --replace a part --with its new text; no card = the board's brief")]
+    Brief {
+        #[command(flatten)] c: Common,
+        card: Option<String>,
+        #[arg(long, conflicts_with = "replace")] set: Option<String>,
+        #[arg(long, requires = "with")] replace: Option<String>,
+        #[arg(long, requires = "replace")] with: Option<String>,
+    },
+    #[command(about = "declare where the delivery differs from the brief or a reference (\"<item>: <why>\"); it asks the person, and the card cannot enter Final or Done until they answer")]
+    Diverge { #[command(flatten)] c: Common, card: String, text: String },
     #[command(about = "run the card's delivery references, attach each result and log it; exit 1 when one fails")]
     Verify { #[command(flatten)] c: Common, card: String },
     #[command(about = "blocked and waiting cards")]
