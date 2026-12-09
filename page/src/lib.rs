@@ -76,7 +76,7 @@ fn board() -> String {
 }
 
 /// Returns the current board payload, when a board is shown.
-fn data() -> Option<Rc<Value>> {
+pub(crate) fn data() -> Option<Rc<Value>> {
     with(|s| s.data.clone())
 }
 

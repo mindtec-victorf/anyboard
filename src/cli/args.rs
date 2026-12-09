@@ -63,7 +63,7 @@ pub struct Fields {
     pub next: Option<String>,
     #[arg(long, help = "pin the column: todo, blocked, doing, final, done or a column of the board (auto = derived again)")]
     pub status: Option<String>,
-    #[arg(long, value_name = "CARD", conflicts_with = "no_parent", help = "make the card a subtask of CARD (one level; the parent's progress sums its subtasks)")]
+    #[arg(long, value_name = "CARD", conflicts_with = "no_parent", help = "make the card a subtask of CARD (subtasks nest to any depth; progress climbs the tree)")]
     pub parent: Option<String>,
     #[arg(long, help = "the card is no longer a subtask")]
     pub no_parent: bool,

@@ -71,6 +71,7 @@
  "dot.no_state": "Nothing pending",
  "dot.priority": "Priority: {v}",
  "dot.state": "State: {v}",
+ "drawer.add_subcard": "Add subcard",
  "drawer.answer_hint": "Your answer — the card goes back to {agent}",
  "drawer.asks_you": "Asks you",
  "drawer.cancel": "Cancel",

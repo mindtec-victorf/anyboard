@@ -271,7 +271,7 @@ impl Board {
         Ok(ids)
     }
 
-    /// Checks that card `cid` may become a subtask of `parent` (subtasks have one level): fails with `a card cannot be its own parent`, `parent card <repr> not found in board <repr>`, `card <parent> is a subtask of <grandparent>; subtasks have one level` and `card <cid> has subtasks, so it cannot be a subtask`.
+    /// Checks that card `cid` may become a subtask of `parent` (subtasks nest to any depth): fails with `a card cannot be its own parent`, `parent card <repr> not found in board <repr>` and, when `parent` already sits somewhere under `cid`, `card <parent> is inside the subtasks of <cid>, so it cannot be its parent`.
     fn check_parent(&self, conn: &Connection, cid: &str, parent: &str) -> Result<()> {
         if parent == cid {
             return Err(BoardError::Usage("a card cannot be its own parent".into()));
@@ -279,11 +279,14 @@ impl Board {
         let (p, _, _) = self
             .read_card(conn, parent)
             .map_err(|_| BoardError::Usage(format!("parent card {} not found in board {}", quoted(parent), quoted(&self.id))))?;
-        if let Some(gp) = p.get("parent").and_then(Value::as_str) {
-            return Err(BoardError::Usage(format!("card {} is a subtask of {}; subtasks have one level", quoted(parent), quoted(gp))));
-        }
-        if !self.children_ids(conn, cid)?.is_empty() {
-            return Err(BoardError::Usage(format!("card {} has subtasks, so it cannot be a subtask", quoted(cid))));
+        let mut up = p.get("parent").and_then(Value::as_str).map(str::to_string);
+        let mut seen = vec![parent.to_string()];
+        while let Some(a) = up.filter(|a| !seen.contains(a)) {
+            if a == cid {
+                return Err(BoardError::Usage(format!("card {} is inside the subtasks of {}, so it cannot be its parent", quoted(parent), quoted(cid))));
+            }
+            up = self.read_card(conn, &a).ok().and_then(|(c, _, _)| c.get("parent").and_then(Value::as_str).map(str::to_string));
+            seen.push(a);
         }
         Ok(())
     }
