@@ -132,3 +132,27 @@ fn every_op_the_update_tool_describes_applies() {
     );
     assert!(a[..shapes.len()].iter().all(|r| r["result"]["isError"] == false), "{a:?}");
 }
+
+/// Checks that the schemas carry `color` for a column and a card, that `column` and `update` apply it, and that a subcard of a subcard goes through `update`.
+#[test]
+fn an_agent_colors_a_column_and_nests_subcards() {
+    let list = session(&[], &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
+    let tools = list[0]["result"]["tools"].as_array().unwrap();
+    let tool = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap().clone();
+    assert!(tool("column")["inputSchema"]["properties"]["color"].is_object());
+    assert!(tool("update")["inputSchema"]["properties"]["ops"]["items"]["properties"]["changes"]["properties"]["color"].is_object());
+    assert!(!tool("update")["description"].as_str().unwrap().contains("one level"));
+    let a = session(
+        &[&["init", "m", "--title", "M"], &["add", "1", "--title", "Module", "--board", "m"]],
+        &[
+            call(1, "column", json!({"board": "m", "key": "doing", "color": "#7B61FF"})),
+            call(2, "update", json!({"board": "m", "ops": [{"op": "add", "card": "2", "title": "A", "fields": {"parent": "1"}}, {"op": "add", "card": "3", "title": "A1", "fields": {"parent": "2", "color": "#2f9e8f"}}]})),
+            call(3, "show", json!({"board": "m", "card": "1"})),
+            call(4, "show", json!({"board": "m", "card": "3"})),
+        ],
+    );
+    assert!(text(&a[0]).contains("doing [doing] color: #7b61ff"), "{}", text(&a[0]));
+    assert_eq!(a[1]["result"]["isError"], false, "{a:?}");
+    assert!(text(&a[2]).contains("    subtask 3"), "{}", text(&a[2]));
+    assert!(text(&a[3]).contains("color: #2f9e8f"), "{}", text(&a[3]));
+}
