@@ -7,7 +7,7 @@ use crate::store::db::{home, Db};
 use crate::special::{link_view, AnyBoard};
 use crate::store::home::pick;
 use serde_json::{json, Map, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct Ctx {
     pub home: PathBuf,
@@ -45,7 +45,7 @@ pub fn os_error(e: &std::io::Error, path: &str) -> BoardError {
 }
 
 /// Builds the field changes of `add`/`set` from the flags, in the same order as devboard 0.7: title (set only), status (`auto` = null), progress, started, blocked, waiting, assignee, priority, tags (current tags plus `--tag`, minus `--untag`, de-duplicated in order), estimate, due, situation and next.
-fn changes_from(title: Option<&str>, f: &Fields, current_tags: &[String]) -> Map<String, Value> {
+fn changes_from(title: Option<&str>, f: &Fields, current_tags: &[String], current_refs: &[String]) -> Map<String, Value> {
     let mut ch = Map::new();
     if let Some(t) = title {
         ch.insert("title".into(), json!(t));
@@ -93,6 +93,16 @@ fn changes_from(title: Option<&str>, f: &Fields, current_tags: &[String]) -> Map
         tags.retain(|t| !f.untag.contains(t));
         ch.insert("tags".into(), json!(tags));
     }
+    if !f.add_ref.is_empty() || !f.unref.is_empty() {
+        let mut refs: Vec<String> = current_refs.iter().chain(f.add_ref.iter()).fold(Vec::new(), |mut v, r| {
+            if !v.contains(r) {
+                v.push(r.clone());
+            }
+            v
+        });
+        refs.retain(|r| !f.unref.contains(r));
+        ch.insert("refs".into(), json!(refs));
+    }
     if let Some(p) = &f.parent {
         ch.insert("parent".into(), json!(p));
     }
@@ -105,6 +115,48 @@ fn changes_from(title: Option<&str>, f: &Fields, current_tags: &[String]) -> Map
         }
     }
     ch
+}
+
+/// Runs delivery reference `r` (number `n` of the card) and returns whether it passed, the files to attach (written in `dir`) and the keys logged with the `verified` event. `check:<command>` runs the command in a shell from `cwd`: it passes on exit 0, and its output goes to `verify-<n>-check.txt`. `anyfeedback:<canvas>/<artboard>@<url>` runs `anyfeedback verify --canvas --artboard --url --out <dir>` (the binary in `ANYFEEDBACK_BIN`, else `anyfeedback` on the PATH) and reads its last stdout line as JSON: it passes when that JSON has `ok: true` and the command exits 0; its `image` and `report` are attached and its `approved_version` and `diff` are logged. A command that cannot start fails the reference, with the reason in the attached text.
+fn run_ref(r: &str, n: usize, dir: &Path, cwd: &Path) -> (bool, Vec<std::path::PathBuf>, Vec<(&'static str, Value)>) {
+    let text_file = |name: &str, body: &str| {
+        let p = dir.join(format!("verify-{n}-{name}.txt"));
+        let _ = std::fs::write(&p, body);
+        p
+    };
+    if let Some(cmd) = r.strip_prefix("check:") {
+        let mut sh = if cfg!(windows) { std::process::Command::new("cmd") } else { std::process::Command::new("sh") };
+        sh.arg(if cfg!(windows) { "/C" } else { "-c" }).arg(cmd).current_dir(cwd);
+        return match sh.output() {
+            Ok(o) => {
+                let body = format!("$ {cmd}\n{}{}\nexit {}\n", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr), o.status.code().unwrap_or(-1));
+                (o.status.success(), vec![text_file("check", &body)], vec![("exit", json!(o.status.code()))])
+            }
+            Err(e) => (false, vec![text_file("check", &format!("$ {cmd}\ncannot run: {e}\n"))], vec![]),
+        };
+    }
+    let spec = r.trim_start_matches("anyfeedback:");
+    let (ab, url) = spec.split_once('@').unwrap_or((spec, ""));
+    let (canvas, artboard) = ab.split_once('/').unwrap_or((ab, ""));
+    let bin = std::env::var("ANYFEEDBACK_BIN").ok().filter(|b| !b.is_empty()).unwrap_or_else(|| "anyfeedback".into());
+    let o = std::process::Command::new(&bin)
+        .args(["verify", "--canvas", canvas, "--artboard", artboard, "--url", url, "--out"])
+        .arg(dir)
+        .current_dir(cwd)
+        .output();
+    let o = match o {
+        Ok(o) => o,
+        Err(e) => return (false, vec![text_file("anyfeedback", &format!("{bin} verify: cannot run: {e}\n"))], vec![]),
+    };
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let res: Value = stdout.lines().rev().find_map(|l| serde_json::from_str(l.trim()).ok()).unwrap_or(Value::Null);
+    let ok = o.status.success() && res.get("ok") == Some(&Value::Bool(true));
+    let mut files: Vec<std::path::PathBuf> = ["image", "report"].iter().filter_map(|k| res.get(*k).and_then(Value::as_str)).map(std::path::PathBuf::from).filter(|p| p.is_file()).collect();
+    if files.is_empty() {
+        files.push(text_file("anyfeedback", &format!("{stdout}{}", String::from_utf8_lossy(&o.stderr))));
+    }
+    let extra = vec![("approved_version", res.get("approved_version").cloned().unwrap_or(Value::Null)), ("diff", res.get("diff").cloned().unwrap_or(Value::Null))];
+    (ok, files, extra)
 }
 
 /// Returns the agent name of claim/release: `--as`, else `DEVBOARD_AGENT`; fails with `say who you are: --as <agent-name> or DEVBOARD_AGENT=<agent-name> (e.g. codex-1)`.
@@ -217,20 +269,16 @@ pub fn run(cli: Cli) -> Result<()> {
                 Some(p) => Some(std::fs::read_to_string(&p).map_err(|e| os_error(&e, &p))?),
                 None => None,
             };
-            let view = b.writable()?.add(&mut db, &card, &title, changes_from(None, &f, &[]), md, &by_of(&c), None)?;
+            let view = b.writable()?.add(&mut db, &card, &title, changes_from(None, &f, &[], &[]), md, &by_of(&c), None)?;
             out(&format!("{}\n", line(&view)));
         }
         Cmd::Set { c, card, title, note, f } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             warn_claim(&b, &db, &card, &by_of(&c));
-            let tags: Vec<String> = b
-                .view(&db, &card)?
-                .get("tags")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect())
-                .unwrap_or_default();
-            let ch = changes_from(title.as_deref(), &f, &tags);
+            let cur = b.view(&db, &card)?;
+            let list = |k: &str| -> Vec<String> { cur.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect()).unwrap_or_default() };
+            let ch = changes_from(title.as_deref(), &f, &list("tags"), &list("refs"));
             if ch.is_empty() && note.as_deref().unwrap_or("").is_empty() {
                 return Err(BoardError::Usage("nothing to change (see devboard set --help)".into()));
             }
@@ -338,6 +386,33 @@ pub fn run(cli: Cli) -> Result<()> {
                 return Ok(());
             }
             out(&evs.iter().map(|e| ev_line(e) + "\n").collect::<String>());
+        }
+        Cmd::Verify { c, card } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let (tb, tc, _) = b.target(&db, &card)?;
+            let refs: Vec<String> = tb.view(&db.conn, &tc)?.get("refs").and_then(Value::as_array).map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            if refs.is_empty() {
+                return Err(BoardError::Usage(format!("card {card} has no references (devboard set {card} --ref check:<command> or --ref anyfeedback:<canvas>/<artboard>@<url>)")));
+            }
+            let dir = std::env::temp_dir().join(format!("devboard-verify-{}-{}", std::process::id(), tc));
+            std::fs::create_dir_all(&dir).map_err(|e| BoardError::Usage(format!("cannot create {}: {e}", dir.display())))?;
+            let mut s = String::new();
+            let mut failed = 0;
+            for (i, r) in refs.iter().enumerate() {
+                let (ok, files, extra) = run_ref(r, i + 1, &dir, &ctx.cwd);
+                for f in &files {
+                    tb.attach(&mut db, &tc, &f.to_string_lossy(), false, &by_of(&c), None, &ctx.cwd)?;
+                }
+                tb.verified(&mut db, &tc, r, ok, &by_of(&c), extra)?;
+                failed += usize::from(!ok);
+                s.push_str(&format!("{}  {r}\n", if ok { "ok" } else { "FAIL" }));
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            out(&s);
+            if failed > 0 {
+                return Err(BoardError::Findings);
+            }
         }
         Cmd::Timeline { c } => {
             let db = ctx.ro()?;
