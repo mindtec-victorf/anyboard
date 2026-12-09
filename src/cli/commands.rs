@@ -776,7 +776,7 @@ pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>],
     s
 }
 
-/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/updated/etag, `advance: → <next> when: <condition>` and one line per subtask when present, the card text after `---`, attachments, messages with their state, and the events after `--- events`.
+/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`.
 pub fn show_text(d: &Map<String, Value>) -> String {
     let mut s = line(d) + "\n";
     if crate::model::text::truthy(d.get("source_board")) {
@@ -798,7 +798,8 @@ pub fn show_text(d: &Map<String, Value>) -> String {
     }
     for k in d.get("subtasks").and_then(Value::as_array).cloned().unwrap_or_default() {
         let pct = k.get("progress").and_then(Value::as_i64).map(|p| format!(" {p}%")).unwrap_or_default();
-        s.push_str(&format!("  subtask {} [{}{pct}]: {}\n", plain(&k["id"]), plain(&k["column"]), plain(&k["title"])));
+        let pad = "  ".repeat(k.get("depth").and_then(Value::as_u64).unwrap_or(0) as usize);
+        s.push_str(&format!("  {pad}subtask {} [{}{pct}]: {}\n", plain(&k["id"]), plain(&k["column"]), plain(&k["title"])));
     }
     let md = d.get("md").and_then(Value::as_str).unwrap_or("");
     if !md.trim().is_empty() {

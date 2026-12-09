@@ -176,6 +176,72 @@ pub fn worked_of(evs: &[Map<String, Value>], now: f64) -> f64 {
     total.max(0.0)
 }
 
+/// Returns a card's (progress, column, status its column stands for) from its fields, its text and its subtask rows: its own progress when it has no checklist and no subtasks, else the mean over its checklist items (0 or 100 each) and its subtasks (100 when done, else their progress or 0), rounded half to even; a card with a subtask in a column standing for doing, final or done counts as started.
+fn settle(card: &Map<String, Value>, md: &str, kids: Option<&[(Map<String, Value>, Option<String>)]>, lanes: &[Lane]) -> (Option<i64>, String, Option<String>) {
+    let items = derive::checklist(md);
+    let done = items.iter().filter(|i| i.1).count();
+    let prog = match kids {
+        None if items.is_empty() => card.get("progress").and_then(Value::as_i64),
+        _ => {
+            let ks = kids.unwrap_or_default();
+            let sum: i64 = done as i64 * 100
+                + ks.iter().map(|(k, st)| if st.as_deref() == Some("done") { 100 } else { k.get("progress").and_then(Value::as_i64).unwrap_or(0) }).sum::<i64>();
+            Some(derive::round_half_even(sum as f64 / (items.len() + ks.len()) as f64))
+        }
+    };
+    let moving = kids.is_some_and(|ks| ks.iter().any(|(_, st)| matches!(st.as_deref(), Some("doing" | "final" | "done"))));
+    let (column, state) = if moving && !card.contains_key("started") {
+        let mut c = card.clone();
+        c.insert("started".into(), json!(true));
+        lanes::place(lanes, &c, prog)
+    } else {
+        lanes::place(lanes, card, prog)
+    };
+    (prog, column, state)
+}
+
+type Row = (Map<String, Value>, Option<String>);
+
+struct Tree {
+    raw: HashMap<String, (Map<String, Value>, String)>,
+    kids_of: HashMap<String, Vec<String>>,
+    rows: HashMap<String, Row>,
+}
+
+impl Tree {
+    /// Returns the subtask row ({id, title, column, progress}, the status its column stands for) of card `id`, settling its own subtasks first so progress climbs the whole tree; rows already built are reused, and a subtask already on `path` (a cycle) is left out.
+    fn row(&mut self, id: &str, lanes: &[Lane], path: &mut Vec<String>) -> Row {
+        if let Some(r) = self.rows.get(id) {
+            return r.clone();
+        }
+        path.push(id.to_string());
+        let ids: Vec<String> = self.kids_of.get(id).into_iter().flatten().filter(|k| !path.contains(k)).cloned().collect();
+        let kids: Vec<Row> = ids.iter().map(|k| self.row(k, lanes, path)).collect();
+        path.pop();
+        let (card, md) = &self.raw[id];
+        let (prog, col, state) = settle(card, md, (!kids.is_empty()).then_some(kids.as_slice()), lanes);
+        let row = (json!({"id": id, "title": card.get("title"), "column": col, "progress": prog}).as_object().cloned().unwrap_or_default(), state);
+        self.rows.insert(id.to_string(), row.clone());
+        row
+    }
+}
+
+/// Appends to `out` the subtask tree of card `cid` depth first, each row with its `depth` (0 for the card's own subtasks); a card already on `path` is not entered again.
+fn flatten(children: &HashMap<String, Vec<Row>>, cid: &str, depth: i64, path: &mut Vec<String>, out: &mut Vec<Value>) {
+    path.push(cid.to_string());
+    for (k, _) in children.get(cid).into_iter().flatten() {
+        let id = k.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        if path.contains(&id) {
+            continue;
+        }
+        let mut row = k.clone();
+        row.insert("depth".into(), json!(depth));
+        out.push(Value::Object(row));
+        flatten(children, &id, depth + 1, path, out);
+    }
+    path.pop();
+}
+
 pub struct Projections {
     pub messages_open: HashMap<String, i64>,
     pub requests_open: HashMap<String, i64>,
@@ -209,7 +275,7 @@ impl Board {
         Ok(lines.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v.as_object().cloned()).collect())
     }
 
-    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims, the board's columns, and per parent card its subtasks in display order as ({id, title, column, progress}, the status their column stands for).
+    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims, the board's columns, and per parent card its subtasks in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
     pub fn projections(&self, conn: &Connection) -> Result<Projections> {
         let mut p = Projections {
             messages_open: HashMap::new(),
@@ -222,18 +288,23 @@ impl Board {
         let mut st = conn
             .prepare_cached("SELECT id, json FROM cards WHERE board = ?1 AND json_extract(json, '$.parent') IS NOT NULL")
             .map_err(sql_err)?;
-        let mut kids: HashMap<String, String> = st.query_map([&self.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
-        let mut ids: Vec<String> = kids.keys().cloned().collect();
-        sort_ids(&mut ids);
-        for id in ids {
-            let json = kids.remove(&id).unwrap_or_default();
+        let kids: Vec<(String, String)> = st.query_map([&self.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
+        let mut tree = Tree { raw: HashMap::new(), kids_of: HashMap::new(), rows: HashMap::new() };
+        for (id, json) in kids {
             let Ok(Value::Object(card)) = serde_json::from_str::<Value>(&json) else { continue };
             let Some(parent) = card.get("parent").and_then(Value::as_str).map(str::to_string) else { continue };
             let md = String::from_utf8_lossy(&self.read_md(conn, &id)).into_owned();
-            let prog = derive::progress(&card, &md);
-            let (col, state) = lanes::place(&p.lanes, &card, prog);
-            let row = json!({"id": id, "title": card.get("title"), "column": col, "progress": prog});
-            p.children.entry(parent).or_default().push((row.as_object().cloned().unwrap_or_default(), state));
+            tree.kids_of.entry(parent).or_default().push(id.clone());
+            tree.raw.insert(id, (card, md));
+        }
+        for ids in tree.kids_of.values_mut() {
+            sort_ids(ids);
+        }
+        let parents: Vec<String> = tree.kids_of.keys().cloned().collect();
+        for parent in parents {
+            let ids = tree.kids_of[&parent].clone();
+            let list = ids.iter().map(|id| tree.row(id, &p.lanes, &mut vec![parent.clone()])).collect();
+            p.children.insert(parent, list);
         }
         let mut st = conn
             .prepare_cached("SELECT card, to_, count(*) FROM messages WHERE board = ?1 AND open = 1 GROUP BY card, to_")
@@ -264,29 +335,13 @@ impl Board {
         Ok(p)
     }
 
-    /// Builds a card view: the stored fields followed by progress, progress_source, checklist ([total, done] or null), children ([total, done], only for a card with subtasks), column, state (only when the column is not a base one: the status it stands for, or null), etag, messages_open, requests_open, files_count and claimed_by. Progress is the card's own when it has no checklist and no subtasks; otherwise the mean over its checklist items (0 or 100 each) and its subtasks (100 when done, else their progress or 0), rounded half to even; a card with a subtask in a column standing for doing, final or done counts as started; progress_source is `subtasks`, `checklist` or `manual`.
+    /// Builds a card view: the stored fields followed by progress, progress_source, checklist ([total, done] or null), children ([total, done] of its own subtasks, only for a card with subtasks), column, state (only when the column is not a base one: the status it stands for, or null), etag, messages_open, requests_open, files_count and claimed_by. Progress and column come from `settle`, each subtask's progress already climbed from its own subtasks; progress_source is `subtasks`, `checklist` or `manual`.
     pub fn build_view(&self, card: Map<String, Value>, md: &str, etag: String, p: &Projections) -> Map<String, Value> {
         let cid = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         let items = derive::checklist(md);
         let done = items.iter().filter(|i| i.1).count();
         let kids = p.children.get(&cid).filter(|k| !k.is_empty());
-        let prog = match kids {
-            None if items.is_empty() => card.get("progress").and_then(Value::as_i64),
-            _ => {
-                let ks = kids.map(Vec::as_slice).unwrap_or_default();
-                let sum: i64 = done as i64 * 100
-                    + ks.iter().map(|(k, st)| if st.as_deref() == Some("done") { 100 } else { k.get("progress").and_then(Value::as_i64).unwrap_or(0) }).sum::<i64>();
-                Some(derive::round_half_even(sum as f64 / (items.len() + ks.len()) as f64))
-            }
-        };
-        let moving = kids.is_some_and(|ks| ks.iter().any(|(_, st)| matches!(st.as_deref(), Some("doing" | "final" | "done"))));
-        let (column, state) = if moving && !card.contains_key("started") {
-            let mut c = card.clone();
-            c.insert("started".into(), json!(true));
-            lanes::place(&p.lanes, &c, prog)
-        } else {
-            lanes::place(&p.lanes, &card, prog)
-        };
+        let (prog, column, state) = settle(&card, md, kids.map(Vec::as_slice), &p.lanes);
         let mut v = card;
         v.insert("progress".into(), json!(prog));
         let source = if kids.is_some() { "subtasks" } else if items.is_empty() { "manual" } else { "checklist" };
@@ -353,11 +408,12 @@ impl Board {
         Ok(out)
     }
 
-    /// Returns a card view plus `subtasks` (only when it has some, as {id, title, column, progress}), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|), `messages`, `files` and `worked` (the whole seconds agents spent on it, see `worked_of`).
+    /// Returns a card view plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|), `messages`, `files` and `worked` (the whole seconds agents spent on it, see `worked_of`).
     pub fn detail(&self, conn: &Connection, cid: &str, events: i64) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
         let p = self.projections(conn)?;
-        let subtasks: Vec<Value> = p.children.get(cid).into_iter().flatten().map(|(k, _)| Value::Object(k.clone())).collect();
+        let mut subtasks = Vec::new();
+        flatten(&p.children, cid, 0, &mut Vec::new(), &mut subtasks);
         let mut v = self.build_view(card, &md, etag, &p);
         if !subtasks.is_empty() {
             v.insert("subtasks".into(), Value::Array(subtasks));

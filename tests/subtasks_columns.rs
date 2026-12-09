@@ -46,18 +46,26 @@ fn subtasks_sum_into_the_parent() {
 }
 
 #[test]
-fn subtasks_have_one_level() {
+fn subtasks_nest_and_progress_climbs_the_tree() {
     let t = board();
     let h = t.path();
     dev(h, &["add", "2", "--title", "A", "--parent", "1"]);
-    assert!(dev(h, &["add", "4", "--title", "X", "--parent", "2"]).1.contains("card \"2\" is a subtask of \"1\"; subtasks have one level"));
-    dev(h, &["add", "5", "--title", "Y"]);
-    assert!(dev(h, &["set", "1", "--parent", "5"]).1.contains("card \"1\" has subtasks, so it cannot be a subtask"));
+    assert_eq!(dev(h, &["add", "3", "--title", "A1", "--parent", "2", "--progress", "50"]).2, 0);
+    assert_eq!(dev(h, &["add", "4", "--title", "A2", "--parent", "2"]).2, 0);
+    dev(h, &["add", "5", "--title", "B", "--parent", "1"]);
+    assert_eq!(card(h, "2")["progress"].as_i64(), Some(25));
+    assert_eq!(card(h, "1")["progress"].as_i64(), Some(12));
+    dev(h, &["move", "4", "done"]);
+    assert_eq!(card(h, "1")["progress"].as_i64(), Some(38));
+    let depths: Vec<(String, i64)> = card(h, "1")["subtasks"].as_array().unwrap().iter().map(|k| (k["id"].as_str().unwrap().to_string(), k["depth"].as_i64().unwrap())).collect();
+    assert_eq!(depths, [("2".into(), 0), ("3".into(), 1), ("4".into(), 1), ("5".into(), 0)]);
+    assert!(dev(h, &["show", "1"]).0.contains("    subtask 3 [doing 50%]: A1"));
+    assert!(dev(h, &["set", "1", "--parent", "3"]).1.contains("card \"3\" is inside the subtasks of \"1\", so it cannot be its parent"));
     assert!(dev(h, &["set", "1", "--parent", "1"]).1.contains("a card cannot be its own parent"));
     assert!(dev(h, &["add", "6", "--title", "Z", "--parent", "9"]).1.contains("parent card \"9\" not found in board \"p\""));
-    assert!(dev(h, &["set", "1", "--progress", "10"]).1.contains("progress comes from the subtasks"));
-    assert_eq!(dev(h, &["set", "2", "--no-parent"]).2, 0);
-    assert!(card(h, "1").get("children").is_none());
+    assert!(dev(h, &["set", "2", "--progress", "10"]).1.contains("progress comes from the subtasks"));
+    assert_eq!(dev(h, &["set", "3", "--parent", "5"]).2, 0);
+    assert_eq!(card(h, "5")["children"], serde_json::json!([1, 0]));
 }
 
 #[test]
