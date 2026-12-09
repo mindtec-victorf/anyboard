@@ -124,4 +124,36 @@ stays out of the process list. Every request then needs these headers, set by th
 
 A board outside the list answers 404, and `/api/boards`, search and `/api/events` leave it out. A viewer only reads.
 A commenter reads and leaves card messages and replies, also through `/api/ops`. An editor does everything. The
-agent terminal and `/mcp` answer 403, because they run on the server's machine.
+agent terminal answers 403, because it runs on the server's machine.
+
+`/mcp` serves the gateway's agents under the same headers: tools write as `X-AnyBoard-User` whatever `by` says,
+`boards` lists only the allowed boards, `search` and `requests` need a `board`, a search query may not name boards, and
+`create_board` is refused (boards are created on the gateway). The role decides the rest: a viewer only reads, a
+commenter also uses `ask` and `reply`, an editor also uses `update`, `claim`, `release`, `column` and `advance`. A
+refused call is a tool result with `isError` set. On AnyBoard Cloud an agent reaches it with its key:
+
+```bash
+claude mcp add --transport http anyboard https://<cloud>/mcp --header "Authorization: Bearer ab_live_…"
+```
+
+## Sync with AnyBoard Cloud
+
+A board kept on this machine works offline and meets its copy on AnyBoard Cloud when the connection is back.
+
+```bash
+export DEVBOARD_CLOUD_URL=https://<cloud> DEVBOARD_CLOUD_KEY=ab_live_…
+devboard sync --board site            # once; offline it exits 1 and keeps the work for the next run
+devboard sync --board site --every 30 # keeps going, also through the time offline
+```
+
+With `DEVBOARD_CLOUD_BOARDS=site,app` set as well, `devboard serve` and the desktop app sync those boards every
+30 seconds on their own. Each sync is one request that sends what changed here since the last sync and brings back what
+changed there since the last answer. History lines are merged without repeats; a card's fields and text follow the
+copy with the newer `updated`. A key that may only read the board brings the changes back without sending any.
+
+The server side, which AnyBoard Cloud reaches through `serve --behind`, is:
+
+| Request | Answer |
+|---|---|
+| `GET /api/sync/<board>?since=<seq>` | `{seq, board, board_events, cards: [{id, card, md, events}]}` for the cards with events after `seq` |
+| `POST /api/sync/<board>` with that shape plus `since` | Merges it (creating the board when missing), then answers like the GET from `since` |

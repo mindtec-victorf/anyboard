@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 const MAX_BODY: usize = 256_000;
+const MAX_SYNC: usize = 64 << 20;
 const MAX_BACKGROUND: usize = 10 * 1024 * 1024;
 const BACKGROUND_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "avif"];
 
@@ -208,8 +209,8 @@ fn json_resp(code: u16, v: &Value) -> Response {
         .expect("response")
 }
 
-/// Answers one MCP JSON-RPC message posted to `/mcp` (Streamable HTTP without sessions): 200 with the JSON answer, 202 for a notification. Refuses with 403 a request whose `Origin` is not a loopback page and with 415 a body that is not `application/json`, 400 when the body is not JSON.
-async fn mcp(req: Request) -> Response {
+/// Answers one MCP JSON-RPC message posted to `/mcp` (Streamable HTTP without sessions): 200 with the JSON answer, 202 for a notification. Refuses with 403 a request whose `Origin` is not a loopback page and with 415 a body that is not `application/json`, 400 when the body is not JSON. With a guest (`serve --behind`), the tools run as that guest: its user signs the writes, only its boards are reachable, and its role decides which tools work (see `mcp::Remote`).
+async fn mcp(req: Request, who: Option<Arc<Guest>>) -> Response {
     let h = req.headers();
     let origin = h.get("origin").and_then(|v| v.to_str().ok()).unwrap_or("");
     let local = ["http://127.0.0.1", "http://localhost", "tauri://localhost", "http://tauri.localhost"];
@@ -221,7 +222,9 @@ async fn mcp(req: Request) -> Response {
     }
     let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_BODY).await else { return err(413, "body too large") };
     let Ok(msg) = serde_json::from_slice::<Value>(&bytes) else { return err(400, "body is not JSON") };
-    match tokio::task::spawn_blocking(move || crate::mcp::handle(&msg, &mut crate::mcp::Session::default())).await {
+    let mut session = crate::mcp::Session::default();
+    session.remote = who.map(|g| crate::mcp::Remote { by: g.user.clone(), boards: g.boards.clone(), edit: g.role == Role::Editor, talk: g.role != Role::Viewer });
+    match tokio::task::spawn_blocking(move || crate::mcp::handle(&msg, &mut session)).await {
         Ok(Some(v)) => json_resp(200, &v),
         Ok(None) => Response::builder().status(202).body(axum::body::Body::empty()).unwrap_or_default(),
         Err(_) => err(500, "the request crashed"),
@@ -277,7 +280,7 @@ fn int_query(q: &str, key: &str, default: i64) -> i64 {
     }
 }
 
-/// Serves the page and the JSON API on 127.0.0.1:`port` (0 picks a free port), printing `board: serving http://127.0.0.1:<port>/ (Ctrl+C stops)` and, with `open`, opening the browser; keeps the git backup current (`backup::watch`) and blocks until stopped. With `behind` (the token AnyBoard Cloud sends), every request goes through `guest`: it sees only its boards, its role limits its writes, its user signs them, and the agent terminal and `/mcp` are refused.
+/// Serves the page and the JSON API on 127.0.0.1:`port` (0 picks a free port), printing `board: serving http://127.0.0.1:<port>/ (Ctrl+C stops)` and, with `open`, opening the browser; keeps the git backup current (`backup::watch`) and blocks until stopped. With `behind` (the token AnyBoard Cloud sends), every request goes through `guest`: it sees only its boards, its role limits its writes, its user signs them, `/mcp` serves its agents with the same limits, and the agent terminal is refused.
 pub fn serve(home: PathBuf, port: u16, open: bool, behind: Option<String>) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     rt.block_on(async move {
@@ -289,6 +292,9 @@ pub fn serve(home: PathBuf, port: u16, open: bool, behind: Option<String>) -> Re
             open_browser(&url);
         }
         crate::backup::watch(home.clone());
+        if behind.is_none() {
+            crate::sync::watch(home.clone(), 30);
+        }
         let app = Router::new().fallback(handle).with_state(Arc::new(App { home, port, behind }));
         axum::serve(listener, app).await?;
         Ok(())
@@ -301,6 +307,7 @@ pub fn spawn(home: PathBuf) -> Result<u16> {
     let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
     let port = listener.local_addr()?.port();
     crate::backup::watch(home.clone());
+    crate::sync::watch(home.clone(), 30);
     std::thread::spawn(move || {
         rt.block_on(async move {
             let app = Router::new().fallback(handle).with_state(Arc::new(App { home, port, behind: None }));
@@ -355,7 +362,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
 async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: HeaderMap, who: Option<Arc<Guest>>) -> Response {
     let hidden = |bid: &str| who.as_ref().is_some_and(|g| !g.sees(bid));
     let board_of = match parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["api", "b", bid, ..] => Some(bid.to_string()),
+        ["api", "b" | "sync", bid, ..] => Some(bid.to_string()),
         ["api", "rev"] => Some(query(q, "board").unwrap_or_default()),
         _ => None,
     };
@@ -385,6 +392,10 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
     let p: Vec<&str> = parts.iter().map(String::as_str).collect();
     match p.as_slice() {
         ["api", "config"] => json_resp(200, &config(&home)),
+        ["api", "sync", bid] => {
+            let (bid, since) = (bid.to_string(), query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0));
+            blocking(move || Ok((200, crate::sync::changes(&ro(&home)?, &bid, since)?)), false).await
+        }
         ["api", "events"] => events(home, query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()), who),
         ["api", "search"] => {
             let text = query(q, "q").unwrap_or_default();
@@ -559,15 +570,18 @@ async fn download(home: PathBuf, bid: String, cid: String, name: String, headers
     b.body(Body::from_stream(stream)).expect("response")
 }
 
-/// Serves POST routes: MCP at `/mcp`, board creation (`/api/boards` with {id, title}: 201 {id}), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` and the agent route answer 403; a board it may not open answers 404; a viewer gets 403 on every write, and a commenter on everything but card messages and replies (also inside `/api/ops`).
+/// Serves POST routes: MCP at `/mcp`, board creation (`/api/boards` with {id, title}: 201 {id}), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, and a commenter on everything but card messages and replies (also inside `/api/ops`).
 async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<Guest>>) -> Response {
     let by = who.as_ref().map_or_else(|| "human".to_string(), |g| g.user.clone());
     if let Some(g) = &who {
         let p: Vec<&str> = parts.iter().map(String::as_str).collect();
-        if p == ["mcp"] || matches!(p.as_slice(), ["api", "b", _, "cards", _, "agent"]) {
+        if p == ["mcp"] {
+            return mcp(req, Some(g.clone())).await;
+        }
+        if matches!(p.as_slice(), ["api", "b", _, "cards", _, "agent"]) {
             return err(403, "not available behind AnyBoard Cloud");
         }
-        if let ["api", "b" | "boards", bid, ..] = p.as_slice() {
+        if let ["api", "b" | "boards" | "sync", bid, ..] = p.as_slice() {
             if !g.sees(bid) {
                 return err(404, "not found");
             }
@@ -578,7 +592,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         }
     }
     if parts == ["mcp"] {
-        return mcp(req).await;
+        return mcp(req, None).await;
     }
     if req.headers().get("x-board").and_then(|v| v.to_str().ok()) != Some("1") {
         return err(403, "missing X-Board header");
@@ -602,6 +616,17 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_BACKGROUND).await else { return err(413, "background image too large (10 MB at most)") };
         let bid = p[2].clone();
         return blocking(move || save_background(&home, &bid, &name, &bytes, &by), true).await;
+    }
+    if p.len() == 3 && p[0] == "api" && p[1] == "sync" {
+        let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_SYNC).await else { return err(413, "body too large") };
+        let Ok(body) = serde_json::from_slice::<Value>(&bytes) else { return err(400, "body is not JSON") };
+        let bid = p[2].clone();
+        return blocking(move || {
+            let mut db = Db::open_rw(&home)?;
+            crate::sync::merge(&mut db, &bid, &body)?;
+            Ok((200, crate::sync::changes(&db, &bid, body.get("since").and_then(Value::as_i64).unwrap_or(0))?))
+        }, true)
+        .await;
     }
     if p == ["api", "ops"] {
         if n as usize > MAX_BODY {

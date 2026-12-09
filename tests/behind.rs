@@ -185,7 +185,32 @@ fn editor_writes_signed_with_the_user() {
 fn refuses_what_runs_on_the_server() {
     let s = start();
     assert_eq!(call(&s, "POST", "/api/b/p/cards/1/agent", "ana", "editor", "p", Some(json!({}))).0, 403);
-    assert_eq!(call(&s, "POST", "/mcp", "ana", "editor", "p", Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))).0, 403);
+}
+
+/// Calls MCP tool `name` with `args` as `user` with `role` on boards `boards`; returns (isError, text).
+fn tool(s: &Srv, user: &str, role: &str, boards: &str, name: &str, args: Value) -> (bool, String) {
+    let (code, v) = call(s, "POST", "/mcp", user, role, boards, Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})));
+    assert_eq!(code, 200, "{v}");
+    (v["result"]["isError"].as_bool().unwrap(), v["result"]["content"][0]["text"].as_str().unwrap().to_string())
+}
+
+#[test]
+fn mcp_runs_as_the_guest() {
+    let s = start();
+    let (bad, list) = tool(&s, "ana.claude", "viewer", "p", "boards", json!({}));
+    assert!(!bad && list.contains("\"id\":\"p\"") && !list.contains("\"id\":\"q\""), "{list}");
+    assert!(tool(&s, "ana.claude", "viewer", "p", "summary", json!({"board": "q"})).0);
+    assert!(!tool(&s, "ana.claude", "viewer", "p", "summary", json!({"board": "p"})).0);
+    assert!(tool(&s, "ana.claude", "viewer", "p", "search", json!({"query": "A"})).0);
+    assert!(tool(&s, "ana.claude", "editor", "p", "search", json!({"query": "board:q A", "board": "p"})).0);
+    assert!(tool(&s, "ana.claude", "editor", "p", "create_board", json!({"board": "z", "title": "Z"})).0);
+    assert!(tool(&s, "ana.claude", "viewer", "p", "claim", json!({"board": "p", "card": 1})).0);
+    assert!(tool(&s, "ana.claude", "commenter", "p", "update", json!({"board": "p", "ops": [{"op": "note", "card": "1", "text": "x"}]})).0);
+    assert!(!tool(&s, "ana.claude", "commenter", "p", "ask", json!({"board": "p", "card": 1, "text": "pode?"})).0);
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "update", json!({"board": "p", "by": "outro", "ops": [{"op": "note", "card": "1", "text": "via mcp"}]}));
+    assert!(!bad, "{out}");
+    let (_, hist) = call(&s, "GET", "/api/b/p/history?limit=1", "ana", "editor", "p", None);
+    assert_eq!(hist[0]["by"], "ana.claude", "{hist}");
 }
 
 #[test]
