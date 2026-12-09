@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 const MAX_BODY: usize = 256_000;
+const MAX_SYNC: usize = 64 << 20;
 const MAX_BACKGROUND: usize = 10 * 1024 * 1024;
 const BACKGROUND_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "avif"];
 
@@ -291,6 +292,9 @@ pub fn serve(home: PathBuf, port: u16, open: bool, behind: Option<String>) -> Re
             open_browser(&url);
         }
         crate::backup::watch(home.clone());
+        if behind.is_none() {
+            crate::sync::watch(home.clone(), 30);
+        }
         let app = Router::new().fallback(handle).with_state(Arc::new(App { home, port, behind }));
         axum::serve(listener, app).await?;
         Ok(())
@@ -303,6 +307,7 @@ pub fn spawn(home: PathBuf) -> Result<u16> {
     let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
     let port = listener.local_addr()?.port();
     crate::backup::watch(home.clone());
+    crate::sync::watch(home.clone(), 30);
     std::thread::spawn(move || {
         rt.block_on(async move {
             let app = Router::new().fallback(handle).with_state(Arc::new(App { home, port, behind: None }));
@@ -357,7 +362,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
 async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: HeaderMap, who: Option<Arc<Guest>>) -> Response {
     let hidden = |bid: &str| who.as_ref().is_some_and(|g| !g.sees(bid));
     let board_of = match parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["api", "b", bid, ..] => Some(bid.to_string()),
+        ["api", "b" | "sync", bid, ..] => Some(bid.to_string()),
         ["api", "rev"] => Some(query(q, "board").unwrap_or_default()),
         _ => None,
     };
@@ -387,6 +392,10 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
     let p: Vec<&str> = parts.iter().map(String::as_str).collect();
     match p.as_slice() {
         ["api", "config"] => json_resp(200, &config(&home)),
+        ["api", "sync", bid] => {
+            let (bid, since) = (bid.to_string(), query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0));
+            blocking(move || Ok((200, crate::sync::changes(&ro(&home)?, &bid, since)?)), false).await
+        }
         ["api", "events"] => events(home, query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()), who),
         ["api", "search"] => {
             let text = query(q, "q").unwrap_or_default();
@@ -572,7 +581,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         if matches!(p.as_slice(), ["api", "b", _, "cards", _, "agent"]) {
             return err(403, "not available behind AnyBoard Cloud");
         }
-        if let ["api", "b" | "boards", bid, ..] = p.as_slice() {
+        if let ["api", "b" | "boards" | "sync", bid, ..] = p.as_slice() {
             if !g.sees(bid) {
                 return err(404, "not found");
             }
@@ -607,6 +616,17 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_BACKGROUND).await else { return err(413, "background image too large (10 MB at most)") };
         let bid = p[2].clone();
         return blocking(move || save_background(&home, &bid, &name, &bytes, &by), true).await;
+    }
+    if p.len() == 3 && p[0] == "api" && p[1] == "sync" {
+        let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_SYNC).await else { return err(413, "body too large") };
+        let Ok(body) = serde_json::from_slice::<Value>(&bytes) else { return err(400, "body is not JSON") };
+        let bid = p[2].clone();
+        return blocking(move || {
+            let mut db = Db::open_rw(&home)?;
+            crate::sync::merge(&mut db, &bid, &body)?;
+            Ok((200, crate::sync::changes(&db, &bid, body.get("since").and_then(Value::as_i64).unwrap_or(0))?))
+        }, true)
+        .await;
     }
     if p == ["api", "ops"] {
         if n as usize > MAX_BODY {
