@@ -118,6 +118,10 @@ new messages and the person's answers; `devboard requests` lists what still wait
 - **Cards hold the final state only.** Feedback or a changed plan rewrites the title, next and checklist; the
   reason goes in a `note`, never as a new card or a decisions file.
 - **Done means delivered:** move a card to Done only with its evidence (commit, PR, attachment) in a note.
+- **Delivery is proved, not reported.** Give a card what it must match: `set <card> --ref anyfeedback:<canvas>/<artboard>@<url>`
+  (the approved screen and the real page) or `--ref check:"<command>"` (a run that proves back-end work). To deliver,
+  run `verify <card>`: it runs every reference, attaches the result (side-by-side image, report or output) and logs it.
+  Final and Done refuse a card whose references have no passing run since its last change. The person reviews the proof.
 
 ## A full session
 

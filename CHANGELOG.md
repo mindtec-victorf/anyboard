@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- **Delivery proved against the approved reference.** `set --ref` gives a card references (`anyfeedback:<canvas>/<artboard>@<url>`
+  or `check:<command>`); `verify <card>` runs them, attaches each result and logs a `verified` event. A card with
+  references enters Final or Done only when each has a passing run since its last change; a card without references
+  works as before.
 - **Planning leaves a card free.** In an agent session, `set --next`, `--title`, `--priority` and `move` no longer
   claim the card; notes, checklist ticks, attachments, `--start`, progress, blocks and waits still do.
 - **The skill teaches how to organize a board:** one card per stage, a parent per front, cards in their final state.

@@ -4,8 +4,8 @@ use crate::model::ids::normalize_assignee;
 use chrono::NaiveDate;
 use serde_json::{Map, Value};
 
-pub const FIELD_ORDER: [&str; 20] = [
-    "id", "title", "parent", "status", "started", "progress", "blocked", "waiting", "assignee", "priority", "rank", "tags", "color", "archived",
+pub const FIELD_ORDER: [&str; 21] = [
+    "id", "title", "parent", "status", "started", "progress", "blocked", "waiting", "assignee", "priority", "rank", "tags", "refs", "color", "archived",
     "estimate", "spent", "due", "situation", "next", "updated",
 ];
 pub const TEXT_FIELDS: [&str; 7] = ["title", "blocked", "waiting", "estimate", "spent", "situation", "next"];
@@ -32,6 +32,17 @@ pub fn canonical(card: &Map<String, Value>) -> String {
     let mut s = crate::model::text::pretty(&Value::Object(out));
     s.push('\n');
     s
+}
+
+/// Returns true when `s` is a delivery reference: `check:<command>` with a command, or `anyfeedback:<canvas>/<artboard>@<url>` with all three parts.
+pub fn is_ref(s: &str) -> bool {
+    if let Some(cmd) = s.strip_prefix("check:") {
+        return !cmd.trim().is_empty();
+    }
+    s.strip_prefix("anyfeedback:")
+        .and_then(|r| r.split_once('@'))
+        .and_then(|(ab, url)| ab.split_once('/').map(|(c, a)| !c.is_empty() && !a.is_empty() && !url.trim().is_empty()))
+        .unwrap_or(false)
 }
 
 /// Returns a color as `#rrggbb` in lowercase, or fails with `<what> must be a color #rrggbb (empty clears)` when `v` is not six hex digits after `#`.
@@ -127,6 +138,18 @@ pub fn validate_changes(changes: Map<String, Value>) -> Result<Map<String, Value
                     let mut seen: Vec<String> = Vec::new();
                     for t in list {
                         let s = t.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(bad)?;
+                        if !seen.iter().any(|x| x == s) {
+                            seen.push(s.to_string());
+                        }
+                    }
+                    Value::Array(seen.into_iter().map(Value::String).collect())
+                }
+                "refs" => {
+                    let bad = || BoardError::Usage("refs must be a list of anyfeedback:<canvas>/<artboard>@<url> or check:<command>".into());
+                    let list = v.as_array().ok_or_else(bad)?;
+                    let mut seen: Vec<String> = Vec::new();
+                    for r in list {
+                        let s = r.as_str().map(str::trim).filter(|s| crate::model::card::is_ref(s)).ok_or_else(bad)?;
                         if !seen.iter().any(|x| x == s) {
                             seen.push(s.to_string());
                         }
