@@ -33,7 +33,7 @@ fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String>
         None if matches!(name, "search" | "requests") => return Err("missing argument board".into()),
         _ => {}
     }
-    let edit = matches!(name, "update" | "claim" | "release" | "column" | "advance");
+    let edit = matches!(name, "update" | "claim" | "release" | "column" | "advance" | "archive" | "restore" | "import");
     let talk = matches!(name, "ask" | "reply");
     if (edit && !r.edit) || (talk && !r.talk) {
         return Err("your role cannot do this on this board".into());
@@ -63,16 +63,19 @@ fn tools() -> Value {
         tool("boards", "List the boards: id, title, card counts and who is working where.", json!({"all": {"type": "boolean", "description": "include archived boards"}}), &[]),
         tool("summary", "One line per card of a board: id, column, priority, title and next action.", json!({"board": board, "column": {"type": "string", "description": "only this column: one of the board's columns, or a status (todo, blocked, doing, final, done) for every column that stands for it"}}), &["board"]),
         tool("show", "A card in full: fields, its markdown text (goal, checklist, decisions), messages and its latest events.", json!({"board": board, "card": card, "events": {"type": "integer", "description": "how many events (0 = all, default 5)"}}), &["board", "card"]),
-        tool("search", "Find cards across boards. Query words: for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files, plus free text.", json!({"query": {"type": "string"}, "board": board}), &["query"]),
+        tool("search", "Find cards across boards. Query words: for:user is:blocked is:archived tag:x p:1 col:doing claimed:<agent> board:<id> has:files, plus free text. With deep, free text is also looked up in messages and replies, events and attachment names, and each card says where it was found (title, content, message, event or file).", json!({"query": {"type": "string"}, "board": board, "deep": {"type": "boolean", "description": "also search messages, events and attachment names"}}), &["query"]),
         tool("inbox", "Messages people left for the agents on a board, unanswered first. Read it at the start of a round.", json!({"board": board}), &["board"]),
         tool("requests", "Questions agents left for the person, on one board or on every board.", json!({"board": board}), &[]),
-        tool("update", "Write to a board in one batch: all ops apply or none do. Ops: {op:add, card, title, fields}, {op:set, card, changes, note?}, {op:note, card, text}, {op:check, card, item (1-based)}, {op:ask, card, text}. Fields (in add, and as changes in set): status (todo, blocked, doing, final, done or a column of the board; moves the card), progress, priority (1-4), next, situation, due (YYYY-MM-DD), estimate, spent, tags, started, block, wait, for, parent (makes the card a subtask of that card; one level; the parent's progress sums its subtasks).", json!({"board": board, "ops": {"type": "array", "items": {"type": "object"}}, "by": by}), &["board", "ops"]),
+        tool("update", "Write to a board in one batch: all ops apply or none do. Ops: {op:add, card, title, fields}, {op:set, card, changes, note?}, {op:note, card, text}, {op:check, card, item (1-based)}, {op:ask, card, text}. Fields (in add, and as changes in set): status (todo, blocked, doing, final, done or a column of the board; moves the card), progress, priority (1-4), next, situation, due (YYYY-MM-DD), estimate, spent, tags, started, block, wait, for, color (#rrggbb stripe of the card on the board; empty clears), parent (makes the card a subtask of that card; a subtask can have subtasks of its own, at any depth, but never one of its ancestors; progress climbs the tree).", json!({"board": board, "ops": {"type": "array", "items": {"type": "object", "properties": {"fields": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}}}, "changes": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}}}}}}, "by": by}), &["board", "ops"]),
         tool("ask", "Ask the person something on a card; the card waits for them until they answer.", json!({"board": board, "card": card, "text": {"type": "string"}, "by": by}), &["board", "card", "text"]),
         tool("reply", "Answer message number n of a card: the first answer closes it, later answers continue its thread.", json!({"board": board, "card": card, "n": {"type": "integer"}, "text": {"type": "string"}, "by": by}), &["board", "card", "n", "text"]),
         tool("claim", "Tell the other agents you are working on a card for the next 2 hours; claim again to renew.", json!({"board": board, "card": card, "note": {"type": "string"}, "by": by}), &["board", "card"]),
         tool("release", "Drop your claim on a card, with a note on what is done and what is next.", json!({"board": board, "card": card, "note": {"type": "string"}, "by": by}), &["board", "card"]),
         tool("columns", "The board's columns in order: the status each stands for (or free), which one is the default of its status, where advance takes a card and the condition to advance.", json!({"board": board}), &["board"]),
-        tool("column", "Create, change or remove a column. A column stands for a status (todo, blocked, doing, final, done) or for none (free). The default column of a status gets the cards of that status on their own (a rename); other columns only get cards moved there. next and when say where advance takes a card and on what condition.", json!({"board": board, "key": {"type": "string", "description": "column id (lowercase letters, digits and -)"}, "title": {"type": "string", "description": "name shown on the page; empty = the standard name"}, "status": {"type": ["string", "null"], "description": "todo, blocked, doing, final or done; null = free"}, "default": {"type": "boolean"}, "after": {"type": ["string", "null"], "description": "place after this column; null = first"}, "next": {"type": ["string", "null"], "description": "where advance takes a card; null clears"}, "when": {"type": "string", "description": "condition to advance; empty clears"}, "remove": {"type": "boolean"}, "by": by}), &["board", "key"]),
+        tool("column", "Create, change or remove a column. A column stands for a status (todo, blocked, doing, final, done) or for none (free). The default column of a status gets the cards of that status on their own (a rename); other columns only get cards moved there. next and when say where advance takes a card and on what condition.", json!({"board": board, "key": {"type": "string", "description": "column id (lowercase letters, digits and -)"}, "title": {"type": "string", "description": "name shown on the page; empty = the standard name"}, "status": {"type": ["string", "null"], "description": "todo, blocked, doing, final or done; null = free"}, "default": {"type": "boolean"}, "after": {"type": ["string", "null"], "description": "place after this column; null = first"}, "next": {"type": ["string", "null"], "description": "where advance takes a card; null clears"}, "when": {"type": "string", "description": "condition to advance; empty clears"}, "color": {"type": "string", "description": "#rrggbb line on top of the column; empty = the color of its status"}, "remove": {"type": "boolean"}, "by": by}), &["board", "key"]),
+        tool("archive", "Archive a card, or a column with every card in it: they leave the board, summary and searches (search is:archived finds them) and keep their whole history. restore brings them back.", json!({"board": board, "card": card, "column": {"type": "string", "description": "column key; give card or column"}, "by": by}), &["board"]),
+        tool("restore", "Bring back an archived card, or an archived column with its cards.", json!({"board": board, "card": card, "column": {"type": "string", "description": "column key; give card or column"}, "by": by}), &["board"]),
+        tool("import", "Import columns and cards from another tool (Unidade, Trello) into an existing board in one checked batch; nothing is written when one entry is wrong. data: {columns: [{key?, title, status?, color?}], cards: [{title, content?, due?, tags?, column?, comments?: [{by?, ts?, text}], subcards?: [cards]}]}. The guide (anyboard://guide, section Importing a board) says how to read Unidade or Trello and build it.", json!({"board": board, "data": {"type": "object", "properties": {"columns": {"type": "array", "items": {"type": "object"}}, "cards": {"type": "array", "items": {"type": "object"}}}}, "by": by}), &["board", "data"]),
         tool("advance", "Move a card to the next column of its column and return the condition written on that column. Check the condition (show gives it under advance) before advancing.", json!({"board": board, "card": card, "by": by}), &["board", "card"]),
         tool("create_board", "Create a board.", json!({"board": {"type": "string", "description": "new board id (letters, digits, - and _)"}, "title": {"type": "string"}, "repo": {"type": "array", "items": {"type": "string"}, "description": "folders linked to the board"}, "template": {"type": "string", "description": "board template (default: stages)"}, "by": by}), &["board", "title"]),
     ])
@@ -92,7 +95,7 @@ fn need(a: &Map<String, Value>, k: &str) -> Result<String, String> {
     text(a, k).filter(|s| !s.is_empty()).ok_or_else(|| format!("missing argument {k}"))
 }
 
-/// Returns the CLI command line of tool `name` with arguments `a`, writing as `by`; `update` also returns the batch file it wrote, which the caller removes. Fails with a message for an unknown tool or a missing argument.
+/// Returns the CLI command line of tool `name` with arguments `a`, writing as `by`; `update` and `import` also return the file they wrote, which the caller removes. Fails with a message for an unknown tool or a missing argument.
 fn command(name: &str, a: &Map<String, Value>, by: &str) -> Result<(Vec<String>, Option<std::path::PathBuf>), String> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let mut file = None;
@@ -108,6 +111,9 @@ fn command(name: &str, a: &Map<String, Value>, by: &str) -> Result<(Vec<String>,
         "show" => s(&["show", &need(a, "card")?, "--board", &need(a, "board")?, "--events", &text(a, "events").unwrap_or_else(|| "5".into())]),
         "search" => {
             let mut v = s(&["search", &need(a, "query")?]);
+            if a.get("deep").and_then(Value::as_bool) == Some(true) {
+                v.push("--deep".into());
+            }
             if let Some(b) = text(a, "board") {
                 v.extend(["--board".into(), b]);
             }
@@ -135,11 +141,28 @@ fn command(name: &str, a: &Map<String, Value>, by: &str) -> Result<(Vec<String>,
             file = Some(path.clone());
             s(&["apply", &path.to_string_lossy(), "--board", &board])
         }
+        "import" => {
+            let board = need(a, "board")?;
+            let data = a.get("data").filter(|d| d.is_object()).ok_or("data must be an object {columns, cards}")?;
+            let path = std::env::temp_dir().join(format!("devboard-mcp-import-{}-{:?}.json", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+            std::fs::write(&path, data.to_string()).map_err(|e| e.to_string())?;
+            file = Some(path.clone());
+            s(&["import", &path.to_string_lossy(), "--board", &board])
+        }
         "columns" => s(&["columns", "--board", &need(a, "board")?]),
         "advance" => s(&["advance", &need(a, "card")?, "--board", &need(a, "board")?]),
+        "archive" | "restore" => {
+            let mut v = s(&[name, "--board", &need(a, "board")?]);
+            match (text(a, "card"), text(a, "column")) {
+                (Some(c), _) => v.extend(["--card".into(), c]),
+                (None, Some(k)) => v.extend(["--column".into(), k]),
+                (None, None) => return Err("give card or column".into()),
+            }
+            v
+        }
         "column" => {
             let mut v = s(&["column", &need(a, "key")?, "--board", &need(a, "board")?]);
-            for k in ["title", "when"] {
+            for k in ["title", "when", "color"] {
                 if let Some(t) = text(a, k) {
                     v.extend([format!("--{k}"), t]);
                 }

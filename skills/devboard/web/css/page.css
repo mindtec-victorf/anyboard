@@ -348,3 +348,19 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .deliver .mini{margin:16px 0 10px;padding:10px 12px;border-radius:10px;background:var(--card);box-shadow:var(--sh);border:1px solid var(--line);display:flex;gap:8px;align-items:baseline}
 .deliver .tt1{font-weight:500;overflow-wrap:anywhere}
 .deliver p{margin:0;font-size:13px}
+.tree{list-style:none;margin:0;padding:0}
+.tree li{display:flex;align-items:center;gap:8px;padding:5px 0;font-size:13px}
+.tree .ind{display:inline-block;flex:none}.tree .tw{width:14px;flex:none;color:var(--muted);text-align:center}
+.tree a{color:inherit;text-decoration:none;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tree a:hover{text-decoration:underline}.tree .num{color:var(--muted)}
+.tree .bar{margin-left:auto;width:70px;height:4px;border-radius:2px;background:var(--line);overflow:hidden;flex:none}.tree .bar i{display:block;height:100%;background:#3aa55d}
+.tree .pc{font-size:12px;color:var(--muted);width:34px;text-align:right;flex:none}
+.tree li.add,.tree li.add button{color:var(--muted);display:flex;gap:8px;align-items:center}.tree li.add input{flex:1;border:1px solid var(--focus);border-radius:6px;padding:4px 8px;background:var(--card);color:var(--text);font:inherit}
+.col{position:relative}
+.col::before{content:"";position:absolute;top:0;left:14px;right:14px;height:3px;background:var(--cc,transparent)}
+.ch .cdot{width:10px;height:10px;border-radius:50%;background:var(--cc);flex:none}
+.c.tint{position:relative}
+.c.tint::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:4px;background:var(--ct)}
+.menu .sws{display:grid;grid-template-columns:repeat(6,28px);gap:6px;padding:2px 10px 6px}
+.menu button.sw{width:28px;height:28px;padding:0;border-radius:50%;border:2px solid transparent}
+.menu button.sw.on{border-color:var(--text);box-shadow:inset 0 0 0 2px var(--drawer)}
+.menu hr{border:0;border-top:1px solid var(--line);margin:6px 4px}

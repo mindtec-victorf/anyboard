@@ -146,10 +146,16 @@ impl AnyBoard {
         }
     }
 
-    /// Returns the board metadata.
+    /// Returns the board metadata as the page and listings show it: archived columns are left out of `lanes`.
     pub fn meta(&self) -> Map<String, Value> {
         match self {
-            AnyBoard::Board(b) => b.meta.clone(),
+            AnyBoard::Board(b) => {
+                let mut m = b.meta.clone();
+                if let Some(ls) = m.get_mut("lanes").and_then(Value::as_array_mut) {
+                    ls.retain(|l| l.get("archived").and_then(Value::as_bool) != Some(true));
+                }
+                m
+            }
             AnyBoard::User => userboard::meta(),
             AnyBoard::Rollout(r) => r.meta.clone(),
         }
@@ -282,6 +288,26 @@ impl AnyBoard {
             AnyBoard::User => userboard::history(db, limit),
             AnyBoard::Rollout(r) => Ok(r.history(limit)),
         }
+    }
+
+    /// Returns the Timeline rows: one per card shown on the board (archived ones left out) that has a due date, in board order, as {id, title, column, start, end, started, color}: start is the date (YYYY-MM-DD) the card started, or was created when it has not started (`started` says which; see `Board::started_at`, read on the source board for linked and For you cards), and end is its due date.
+    pub fn timeline(&self, db: &Db) -> Result<Vec<Map<String, Value>>> {
+        let mut out = Vec::new();
+        for c in self.cards(db)? {
+            let Some(due) = c.get("due").and_then(Value::as_str).map(str::to_string) else { continue };
+            let s = |k: &str| c.get(k).and_then(Value::as_str).map(str::to_string);
+            let (src, cid) = match (s("source_board"), s("source_id"), self) {
+                (Some(sb), Some(si), _) => match crate::store::board::Board::open(&db.conn, &db.home, &sb) {
+                    Ok(b) => (b, si),
+                    Err(_) => continue,
+                },
+                (_, _, AnyBoard::Board(b)) => (b.clone(), s("id").unwrap_or_default()),
+                _ => continue,
+            };
+            let Some((ts, started)) = src.started_at(&db.conn, &cid)? else { continue };
+            out.push(serde_json::json!({"id": c.get("id"), "title": c.get("title"), "column": c.get("column"), "start": ts.get(..10).unwrap_or(&ts), "end": due, "started": started, "color": c.get("color")}).as_object().cloned().unwrap_or_default());
+        }
+        Ok(out)
     }
 
     /// Returns the blocked and waiting cards (and cards in the blocked column).

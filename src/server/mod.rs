@@ -445,6 +445,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
                     [] => json!({"board": b.meta(), "kind": b.kind(), "readonly": b.readonly(), "rev": b.rev(&db)?, "cards": arr(b.cards(&db)?)}),
                     ["history"] => arr(b.history(&db, limit)?),
                     ["pending"] => arr(b.pending(&db)?),
+                    ["timeline"] => arr(b.timeline(&db)?),
                     ["inbox"] => arr(b.inbox(&db, "agent")?),
                     ["requests"] => arr(b.inbox(&db, "user")?),
                     ["claims"] => arr(b.claims(&db)?),

@@ -92,8 +92,8 @@ fn term(key: &str, v: &str) -> Result<Term> {
     Ok(match key {
         "for" => Term::For(if v == "me" { "user".into() } else { v.to_string() }),
         "is" => match v {
-            "blocked" | "waiting" | "open" | "claimed" | "done" => Term::Is(v.into()),
-            _ => return Err(bad(key, v, "blocked, waiting, open, claimed, done")),
+            "blocked" | "waiting" | "open" | "claimed" | "done" | "archived" => Term::Is(v.into()),
+            _ => return Err(bad(key, v, "blocked, waiting, open, claimed, done, archived")),
         },
         "col" => Term::Col(v.into()),
         "tag" => Term::Tag(fold(v)),
@@ -144,6 +144,11 @@ impl Query {
         self.terms.iter().any(|(n, t)| !n && (*t == Term::Is("done".into()) || *t == Term::Col("done".into())))
     }
 
+    /// Returns whether the query names archived cards (`is:archived`, not negated), which are otherwise left out.
+    pub fn wants_archived(&self) -> bool {
+        self.terms.iter().any(|(n, t)| !n && *t == Term::Is("archived".into()))
+    }
+
     /// Returns whether the query names board `id` with a `board:` term that is not negated.
     pub fn names_board(&self, id: &str) -> bool {
         self.terms.iter().any(|(n, t)| !n && *t == Term::Board(id.into()))
@@ -183,6 +188,7 @@ fn holds(t: &Term, board: &str, c: &Map<String, Value>, md: &str) -> bool {
             "waiting" => !text(c, "waiting").is_empty(),
             "open" => crate::store::read::state_of(c) != Some("done"),
             "claimed" => c.get("claimed_by").is_some_and(|v| !v.is_null()),
+            "archived" => c.get("archived").is_some_and(|v| v == &Value::Bool(true)),
             _ => crate::store::read::state_of(c) == Some("done"),
         },
         Term::Col(col) => text(c, "column") == col || crate::store::read::state_of(c) == Some(col.as_str()),
@@ -206,7 +212,7 @@ pub fn matches(q: &Query, board: &str, c: &Map<String, Value>, md: &str) -> bool
     q.terms.iter().all(|(neg, t)| holds(t, board, c, md) != *neg)
 }
 
-/// Returns (board id, card view) of every card matching the query across the regular boards, boards in id order and cards in board order; archived boards are searched only when a `board:` term names them.
+/// Returns (board id, card view) of every card matching the query across the regular boards, boards in id order and cards in board order; archived boards are searched only when a `board:` term names them, and archived cards only when the query has `is:archived`.
 pub fn search(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>)>> {
     let hidden = crate::store::home::archived(Some(db))?;
     let mut ids: Vec<String> = crate::store::home::list_boards(Some(db))?.into_iter().filter(|(_, k)| k == "board").map(|(b, _)| b).collect();
@@ -217,13 +223,79 @@ pub fn search(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<S
             continue;
         }
         let Ok(b) = crate::store::board::Board::open(&db.conn, &db.home, &bid) else { continue };
-        for c in b.cards(&db.conn)? {
+        let cards = if q.wants_archived() { b.all_cards(&db.conn, true)? } else { b.cards(&db.conn)? };
+        for c in cards {
             let cid = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
             let md = String::from_utf8_lossy(&b.read_md(&db.conn, &cid)).into_owned();
             if matches(q, &bid, &c, &md) {
                 out.push((bid.clone(), c));
             }
         }
+    }
+    Ok(out)
+}
+
+/// Returns a short excerpt of `text` around the first place its folded form contains `word` (a folded word): up to 30 characters before and 60 after, with `…` where it was cut, on one line.
+fn excerpt(text: &str, word: &str) -> String {
+    let folded = fold(text);
+    let chars: Vec<char> = text.chars().collect();
+    let at = folded.find(word).map(|b| folded[..b].chars().count()).filter(|_| folded.chars().count() == chars.len()).unwrap_or(0);
+    let from = at.saturating_sub(30);
+    let to = (at + word.chars().count() + 60).min(chars.len());
+    let mid: String = chars[from..to].iter().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{}{mid}{}", if from > 0 { "…" } else { "" }, if to < chars.len() { "…" } else { "" })
+}
+
+/// Returns the searchable texts of a card detail (see `Board::detail`) as (place, text): `title`; `content` for the card text, next and situation; `message` for each message and each reply in its thread; `event` for the note and the changed values of every event that is not a message, reply or claim; `file` for each attachment name.
+fn places(d: &Map<String, Value>) -> Vec<(&'static str, String)> {
+    let s = |v: &Value| v.as_str().map(str::to_string).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() });
+    let mut out = vec![("title", s(d.get("title").unwrap_or(&Value::Null)))];
+    for k in ["md", "next", "situation"] {
+        out.push(("content", s(d.get(k).unwrap_or(&Value::Null))));
+    }
+    for m in d.get("messages").and_then(Value::as_array).into_iter().flatten() {
+        out.push(("message", s(&m["text"])));
+        for r in m.get("replies").and_then(Value::as_array).into_iter().flatten() {
+            out.push(("message", s(&r["text"])));
+        }
+    }
+    for e in d.get("events").and_then(Value::as_array).into_iter().flatten() {
+        if matches!(e.get("kind").and_then(Value::as_str), Some("message" | "reply" | "claim" | "release")) {
+            continue;
+        }
+        out.push(("event", s(e.get("note").unwrap_or(&Value::Null))));
+        for pair in e.get("changes").and_then(Value::as_object).into_iter().flat_map(|c| c.values()) {
+            out.push(("event", pair.as_array().map(|p| p.iter().map(s).collect::<Vec<_>>().join(" → ")).unwrap_or_default()));
+        }
+    }
+    for f in d.get("files").and_then(Value::as_array).into_iter().flatten() {
+        out.push(("file", s(&f["name"])));
+    }
+    out.retain(|(_, t)| !t.is_empty());
+    out
+}
+
+/// Returns the deep search: like `search`, but the free-text words (not negated) may be found in the title, the card text, next and situation, the messages and their replies, the events and the attachment names; every word must be found somewhere. Each hit is (board id, card view, where it was found as [{in: title|content|message|event|file, text: excerpt}], one entry per place in that order, from the first text of that place holding a word).
+pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>, Vec<Value>)>> {
+    let words: Vec<String> = q.terms.iter().filter_map(|(n, t)| match t { Term::Text(w) if !n => Some(w.clone()), _ => None }).collect();
+    let rest = Query { terms: q.terms.iter().filter(|(n, t)| *n || !matches!(t, Term::Text(_))).cloned().collect() };
+    let mut out = Vec::new();
+    for (bid, c) in search(db, &rest)? {
+        let cid = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let Ok(b) = crate::store::board::Board::open(&db.conn, &db.home, &bid) else { continue };
+        let d = b.detail(&db.conn, &cid, 0)?;
+        let texts = places(&d);
+        if !words.iter().all(|w| texts.iter().any(|(_, t)| fold(t).contains(w.as_str()))) {
+            continue;
+        }
+        let mut found: Vec<Value> = Vec::new();
+        for place in ["title", "content", "message", "event", "file"] {
+            let hit = texts.iter().filter(|(p, _)| *p == place).find_map(|(_, t)| words.iter().find(|w| fold(t).contains(w.as_str())).map(|w| excerpt(t, w)));
+            if let Some(text) = hit {
+                found.push(serde_json::json!({"in": place, "text": text}));
+            }
+        }
+        out.push((bid, c, found));
     }
     Ok(out)
 }

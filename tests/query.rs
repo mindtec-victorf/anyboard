@@ -103,3 +103,31 @@ fn search_cli_line() {
     assert_eq!(dev(&home, &["search", "is:blocked"]).0.lines().count(), 1);
     assert_eq!(dev(&home, &["search", "is:blocked board:q"]).0.lines().count(), 1);
 }
+
+#[test]
+fn deep_search_looks_in_messages_events_and_files_and_says_where() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    let pdf = t.path().join("referencias-panetone.pdf");
+    std::fs::write(&pdf, "x").unwrap();
+    dev(&home, &["init", "p", "--title", "P"]);
+    dev(&home, &["add", "1", "--title", "Roteiro do vídeo do Panetone", "--board", "p"]);
+    dev(&home, &["add", "2", "--title", "Reunião", "--board", "p"]);
+    dev(&home, &["ask", "2", "O plano aberto do panetone precisa da luz do forno?", "--board", "p"]);
+    dev(&home, &["add", "3", "--title", "Cardápio", "--board", "p"]);
+    dev(&home, &["note", "3", "peça do panetone trufado", "--board", "p"]);
+    dev(&home, &["add", "4", "--title", "Identidade", "--board", "p"]);
+    dev(&home, &["attach", "4", pdf.to_str().unwrap(), "--board", "p"]);
+    dev(&home, &["add", "5", "--title", "Nada aqui", "--board", "p"]);
+    assert_eq!(dev(&home, &["search", "panet"]).0.lines().count(), 1);
+    let (out, _, code) = dev(&home, &["search", "panet", "--deep", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let hits: Value = serde_json::from_str(&out).unwrap();
+    let got: Vec<(String, String)> = hits.as_array().unwrap().iter().map(|h| (h["card"]["id"].as_str().unwrap().to_string(), h["found"][0]["in"].as_str().unwrap().to_string())).collect();
+    let want: Vec<(String, String)> = [("1", "title"), ("2", "message"), ("3", "event"), ("4", "file")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    assert_eq!(got, want);
+    assert!(hits[1]["found"][0]["text"].as_str().unwrap().contains("plano aberto do panetone"));
+    let (out, _, _) = dev(&home, &["search", "panet", "--deep"]);
+    assert!(out.contains("      in file: referencias-panetone.pdf"), "{out}");
+    assert_eq!(dev(&home, &["search", "panet trufado", "--deep"]).0.lines().filter(|l| l.starts_with("p  ")).count(), 1);
+}

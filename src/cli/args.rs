@@ -63,18 +63,31 @@ pub struct Fields {
     pub next: Option<String>,
     #[arg(long, help = "pin the column: todo, blocked, doing, final, done or a column of the board (auto = derived again)")]
     pub status: Option<String>,
-    #[arg(long, value_name = "CARD", conflicts_with = "no_parent", help = "make the card a subtask of CARD (one level; the parent's progress sums its subtasks)")]
+    #[arg(long, value_name = "CARD", conflicts_with = "no_parent", help = "make the card a subtask of CARD (subtasks nest to any depth; progress climbs the tree)")]
     pub parent: Option<String>,
     #[arg(long, help = "the card is no longer a subtask")]
     pub no_parent: bool,
+    #[arg(long, value_name = "#RRGGBB", help = "color stripe of the card on the board (empty clears)")]
+    pub color: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
     #[command(about = "list boards, rollouts included (archived ones with --all)")]
     Boards { #[command(flatten)] c: Common, #[arg(long, help = "include archived boards")] all: bool },
-    #[command(about = "hide a board from the page, boards and the session hint (data stays)")]
-    Archive { #[command(flatten)] c: Common, id: String },
+    #[command(about = "hide a board, a card (--card) or a column with its cards (--column) from the page, listings and searches (data and history stay)")]
+    Archive {
+        #[command(flatten)] c: Common,
+        #[arg(required_unless_present_any = ["card", "column"], help = "board to archive")] id: Option<String>,
+        #[arg(long, conflicts_with_all = ["id", "column"], help = "archive this card of --board")] card: Option<String>,
+        #[arg(long, conflicts_with = "id", help = "archive this column of --board and the cards in it")] column: Option<String>,
+    },
+    #[command(about = "bring back an archived card (--card) or column with its cards (--column); a board with unarchive")]
+    Restore {
+        #[command(flatten)] c: Common,
+        #[arg(long, conflicts_with = "column", required_unless_present = "column", help = "restore this card of --board")] card: Option<String>,
+        #[arg(long, help = "restore this column of --board and the cards in it")] column: Option<String>,
+    },
     #[command(about = "bring an archived board back")]
     Unarchive { #[command(flatten)] c: Common, id: String },
     #[command(about = "create a board")]
@@ -120,6 +133,8 @@ pub enum Cmd {
     },
     #[command(about = "board timeline, newest first")]
     History { #[command(flatten)] c: Common, #[arg(long, default_value_t = 30, allow_negative_numbers = true)] limit: i64 },
+    #[command(about = "cards with a due date as Timeline bars: from when each started (or was created) to its due date")]
+    Timeline { #[command(flatten)] c: Common },
     #[command(about = "blocked and waiting cards")]
     Pending { #[command(flatten)] c: Common },
     #[command(about = "check files and schema (exit 1 on problems)")]
@@ -128,6 +143,8 @@ pub enum Cmd {
     Audit { #[command(flatten)] c: Common },
     #[command(about = "run a batch of ops from a JSON file")]
     Apply { #[command(flatten)] c: Common, file: String, #[arg(long)] dry_run: bool },
+    #[command(about = "import columns and cards (content, due date, tags, nested subcards, comments) from a JSON file {columns, cards} into the board, all checked before anything is written")]
+    Import { #[command(flatten)] c: Common, file: String },
     #[command(about = "tell other agents you are working on a card (renew by claiming again)")]
     Claim {
         #[command(flatten)] c: Common,
@@ -171,12 +188,13 @@ pub enum Cmd {
         #[arg(long, value_name = "COLUMN", conflicts_with = "no_next", help = "where advance takes a card from this column")] next: Option<String>,
         #[arg(long)] no_next: bool,
         #[arg(long, value_name = "TEXT", help = "condition to advance a card from this column (empty clears)")] when: Option<String>,
+        #[arg(long, value_name = "#RRGGBB", help = "color line on top of the column (empty = the color of its status)")] color: Option<String>,
         #[arg(long, help = "remove the column (it must be empty; a base column only when another column is default for its status)")] remove: bool,
     },
     #[command(about = "messages the humans left for the agent (read at the start of a round)")]
     Inbox { #[command(flatten)] c: Common, #[arg(long)] watch: bool },
     #[command(about = "find cards across boards (for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files, plus free text)")]
-    Search { #[command(flatten)] c: Common, query: String },
+    Search { #[command(flatten)] c: Common, query: String, #[arg(long, help = "also look in messages and replies, events and attachment names, and say where each card was found")] deep: bool },
     #[command(about = "ask the user for something; the card is for the user until they answer")]
     Ask { #[command(flatten)] c: Common, card: String, text: String },
     #[command(about = "requests the agents left for the user (--all: every board)")]
