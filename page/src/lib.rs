@@ -54,6 +54,7 @@ struct S {
     refresh_timer: i32,
     holding: bool,
     pending: bool,
+    undrawn: bool,
 }
 
 thread_local! {
@@ -157,9 +158,10 @@ fn set_view(v: &str) {
     draw(true);
 }
 
-/// Loads what the current route needs: the home rows, or the board with its open requests (and the filter's matches).
-async fn fetch_route() -> Result<(), api::ApiErr> {
+/// Loads what the current route needs: the home rows, or the board with its open requests (and the filter's matches). Returns false when a board came back as it was already loaded (cards, requests and board list) and no filter is set, true otherwise.
+async fn fetch_route() -> Result<bool, api::ApiErr> {
     let rows = api::get("/api/boards").await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    let mut changed = with(|s| s.rows != rows);
     upd(|s| s.rows = rows);
     if with(|s| s.route.name == "home") {
         let h = load_home().await?;
@@ -167,7 +169,7 @@ async fn fetch_route() -> Result<(), api::ApiErr> {
             s.home = Some(Rc::new(h));
             s.data = None;
         });
-        return Ok(());
+        return Ok(true);
     }
     let b = dom::enc(&board());
     let d = api::get(&format!("/api/b/{b}")).await?;
@@ -177,13 +179,15 @@ async fn fetch_route() -> Result<(), api::ApiErr> {
         requests.entry(s(&m, "card")).or_insert((s(&m, "by"), s(&m, "text")));
     }
     upd(|s| {
+        changed |= s.data.as_deref() != Some(&d) || s.requests != requests;
         s.data = Some(Rc::new(d));
         s.requests = requests;
     });
     if with(|s| !s.filter.is_empty()) {
         run_filter().await;
+        changed = true;
     }
-    Ok(())
+    Ok(changed)
 }
 
 /// Renders the current view into `#view` at once, keeping the focused field and its caret and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still).
@@ -446,7 +450,7 @@ fn track_holding() {
     listen(&window(), "dragend", true, release);
 }
 
-/// Reloads the current route's data and redraws in place (no animation), at most every 250 ms and never while the person holds a card (it runs once they let go); an open drawer reloads its card.
+/// Reloads the current route's data and redraws in place (no animation) when it changed (see `fetch_route`), at most every 250 ms and never while the person holds a card (it runs once they let go); an open drawer reloads its card.
 fn refresh() {
     clear_timeout(with(|s| s.refresh_timer));
     let id = set_timeout(250, || {
@@ -454,13 +458,16 @@ fn refresh() {
             if with(|s| s.holding) {
                 return upd(|s| s.pending = true);
             }
-            if fetch_route().await.is_err() {
-                return;
-            }
+            let Ok(changed) = fetch_route().await else { return };
             if with(|s| s.holding) {
-                return upd(|s| s.pending = true);
+                return upd(|s| {
+                    s.pending = true;
+                    s.undrawn |= changed;
+                });
             }
-            draw(false);
+            if changed || upd(|s| std::mem::take(&mut s.undrawn)) {
+                draw(false);
+            }
             if let Some(card) = with(|s| s.route.card.clone()).filter(|_| drawer_open()) {
                 let _ = open_drawer(&board(), &card, drawer_opts(None, false)).await;
             }
