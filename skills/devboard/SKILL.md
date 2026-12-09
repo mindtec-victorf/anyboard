@@ -28,8 +28,9 @@ Without it, claims refuse to run and your writes are signed `agent`, which tells
 word also picks the icon people see next to your claims (`claude`, `gemini`, `copilot`, `cursor`, `codex`).
 
 In Claude Code the plugin's hook does this for you: each session gets `DEVBOARD_AGENT=claude-<session>` (unless
-you exported a name) and `DEVBOARD_SESSION`. Then every `set`, `note`, `check`, `move` or `attach` on a card claims
-it for you when nobody holds it, each prompt renews your claims, moving a card to Done releases it, and closing
+you exported a name) and `DEVBOARD_SESSION`. Then work on a card (`note`, `check`, `attach`, or `set` with a note,
+`--start`, `--progress`, `--block` or `--wait`) claims it for you when nobody holds it; planning (`set --next`,
+`--title`, `--priority`, `move`) leaves it free. Each prompt renews your claims, moving a card to Done releases it, and closing
 the session releases the rest. Claim explicitly anyway when you start a card without writing to it yet.
 
 ## The round — do this every time you pick up work
@@ -109,6 +110,14 @@ new messages and the person's answers; `devboard requests` lists what still wait
 - **Situation:** one line of state ("hold queue in staging, threshold not tuned").
 - **Checklist:** items a reviewer can verify; the progress comes from them.
 - **Blocked/waiting:** who and what, never "blocked".
+
+## Organizing the board
+
+- **One card per stage**, in the order it runs; **priority gives the order** (1 first).
+- **A front with several stages:** one parent card, the stages as its subcards (`--parent`).
+- **Cards hold the final state only.** Feedback or a changed plan rewrites the title, next and checklist; the
+  reason goes in a `note`, never as a new card or a decisions file.
+- **Done means delivered:** move a card to Done only with its evidence (commit, PR, attachment) in a note.
 
 ## A full session
 
