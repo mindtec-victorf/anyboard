@@ -257,3 +257,25 @@ impl Board {
         Ok(drift)
     }
 }
+
+/// Sets (or, for blank text, removes) a board's brief, the text agents read with every card of the board, in its metadata and logs a `brief` board event with it, in one transaction; fails with `NotFound` for an unknown board and with the `by` rule for a blank writer. Returns the new metadata.
+pub fn set_board_brief(db: &mut Db, bid: &str, brief: &str, by: &str) -> Result<Map<String, Value>> {
+    let by = check_by(by)?;
+    let b = crate::store::board::Board::open(&db.conn, &db.home, bid)?;
+    let mut meta = b.meta.clone();
+    let brief = brief.trim();
+    if brief.is_empty() {
+        meta.remove("brief");
+    } else {
+        meta.insert("brief".into(), json!(brief));
+    }
+    let text = pretty(&Value::Object(meta.clone())) + "\n";
+    db.write(|ctx| {
+        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", rusqlite::params![text, bid]).map_err(sql_err)?;
+        let mut payload = Map::new();
+        payload.insert("brief".into(), if brief.is_empty() { Value::Null } else { json!(brief) });
+        crate::store::board::append_board_event(ctx, bid, "brief", payload, &by)?;
+        Ok(())
+    })?;
+    Ok(meta)
+}

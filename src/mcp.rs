@@ -33,8 +33,9 @@ fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String>
         None if matches!(name, "search" | "requests") => return Err("missing argument board".into()),
         _ => {}
     }
-    let edit = matches!(name, "update" | "claim" | "release" | "column" | "advance" | "archive" | "restore" | "import");
-    let talk = matches!(name, "ask" | "reply");
+    let writes_brief = name == "brief" && (a.contains_key("set") || a.contains_key("replace"));
+    let edit = writes_brief || matches!(name, "update" | "claim" | "release" | "column" | "advance" | "archive" | "restore" | "import" | "verify");
+    let talk = matches!(name, "ask" | "reply" | "diverge");
     if (edit && !r.edit) || (talk && !r.talk) {
         return Err("your role cannot do this on this board".into());
     }
@@ -66,10 +67,13 @@ fn tools() -> Value {
         tool("search", "Find cards across boards. Query words: for:user is:blocked is:archived tag:x p:1 col:doing claimed:<agent> board:<id> has:files, plus free text. With deep, free text is also looked up in messages and replies, events and attachment names, and each card says where it was found (title, content, message, event or file).", json!({"query": {"type": "string"}, "board": board, "deep": {"type": "boolean", "description": "also search messages, events and attachment names"}}), &["query"]),
         tool("inbox", "Messages people left for the agents on a board, unanswered first. Read it at the start of a round.", json!({"board": board}), &["board"]),
         tool("requests", "Questions agents left for the person, on one board or on every board.", json!({"board": board}), &[]),
-        tool("update", "Write to a board in one batch: all ops apply or none do. Ops: {op:add, card, title, fields}, {op:set, card, changes, note?}, {op:note, card, text}, {op:check, card, item (1-based)}, {op:ask, card, text}. Fields (in add, and as changes in set): status (todo, blocked, doing, final, done or a column of the board; moves the card), progress, priority (1-4), next, situation, due (YYYY-MM-DD), estimate, spent, tags, started, block, wait, for, color (#rrggbb stripe of the card on the board; empty clears), parent (makes the card a subtask of that card; a subtask can have subtasks of its own, at any depth, but never one of its ancestors; progress climbs the tree).", json!({"board": board, "ops": {"type": "array", "items": {"type": "object", "properties": {"fields": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}}}, "changes": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}}}}}}, "by": by}), &["board", "ops"]),
+        tool("update", "Write to a board in one batch: all ops apply or none do. Ops: {op:add, card, title, fields}, {op:set, card, changes, note?}, {op:note, card, text}, {op:check, card, item (1-based)}, {op:ask, card, text}. Fields (in add, and as changes in set): status (todo, blocked, doing, final, done or a column of the board; moves the card), progress, priority (1-4), next, situation, due (YYYY-MM-DD), estimate, spent, tags, started, block, wait, for, color (#rrggbb stripe of the card on the board; empty clears), parent (makes the card a subtask of that card; a subtask can have subtasks of its own, at any depth, but never one of its ancestors; progress climbs the tree), brief (what delivery means and the points that matter, about 800 characters; give every new card one), refs (list of check:<command> or anyfeedback:<canvas>/<artboard>@<url> the delivery must prove before Final or Done).", json!({"board": board, "ops": {"type": "array", "items": {"type": "object", "properties": {"fields": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}}}, "changes": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}}}}}}, "by": by}), &["board", "ops"]),
         tool("ask", "Ask the person something on a card; the card waits for them until they answer.", json!({"board": board, "card": card, "text": {"type": "string"}, "by": by}), &["board", "card", "text"]),
         tool("reply", "Answer message number n of a card: the first answer closes it, later answers continue its thread.", json!({"board": board, "card": card, "n": {"type": "integer"}, "text": {"type": "string"}, "by": by}), &["board", "card", "n", "text"]),
-        tool("claim", "Tell the other agents you are working on a card for the next 2 hours; claim again to renew.", json!({"board": board, "card": card, "note": {"type": "string"}, "by": by}), &["board", "card"]),
+        tool("brief", "Read the briefs to work from (the board's, the parents' and the card's), or write one: set = a whole brief, replace + with = change only that part (it must occur once). No card = the board's brief.", json!({"board": board, "card": card, "set": {"type": "string"}, "replace": {"type": "string"}, "with": {"type": "string"}, "by": by}), &["board"]),
+        tool("diverge", "Declare one point where the delivery differs from the brief or a reference, as '<item>: <why>'. It asks the person to accept or refuse it, and the card cannot enter Final or Done until they answer.", json!({"board": board, "card": card, "text": {"type": "string"}, "by": by}), &["board", "card", "text"]),
+        tool("verify", "Run the card's references (refs), attach each result and log it; Final and Done need a passing run of each since the card's last change. Returns the briefs to deliver against and ok/FAIL per reference.", json!({"board": board, "card": card, "by": by}), &["board", "card"]),
+        tool("claim", "Tell the other agents you are working on a card for the next 2 hours; claim again to renew. Returns the briefs of the board, the parents and the card: read them before you work.", json!({"board": board, "card": card, "note": {"type": "string"}, "by": by}), &["board", "card"]),
         tool("release", "Drop your claim on a card, with a note on what is done and what is next.", json!({"board": board, "card": card, "note": {"type": "string"}, "by": by}), &["board", "card"]),
         tool("columns", "The board's columns in order: the status each stands for (or free), which one is the default of its status, where advance takes a card and the condition to advance.", json!({"board": board}), &["board"]),
         tool("column", "Create, change or remove a column. A column stands for a status (todo, blocked, doing, final, done) or for none (free). The default column of a status gets the cards of that status on their own (a rename); other columns only get cards moved there. next and when say where advance takes a card and on what condition.", json!({"board": board, "key": {"type": "string", "description": "column id (lowercase letters, digits and -)"}, "title": {"type": "string", "description": "name shown on the page; empty = the standard name"}, "status": {"type": ["string", "null"], "description": "todo, blocked, doing, final or done; null = free"}, "default": {"type": "boolean"}, "after": {"type": ["string", "null"], "description": "place after this column; null = first"}, "next": {"type": ["string", "null"], "description": "where advance takes a card; null clears"}, "when": {"type": "string", "description": "condition to advance; empty clears"}, "color": {"type": "string", "description": "#rrggbb line on top of the column; empty = the color of its status"}, "remove": {"type": "boolean"}, "by": by}), &["board", "key"]),
@@ -125,6 +129,21 @@ fn command(name: &str, a: &Map<String, Value>, by: &str) -> Result<(Vec<String>,
             None => s(&["requests", "--all"]),
         },
         "ask" => s(&["ask", &need(a, "card")?, &need(a, "text")?, "--board", &need(a, "board")?]),
+        "brief" => {
+            let mut v = s(&["brief"]);
+            if let Some(c) = text(a, "card") {
+                v.push(c);
+            }
+            v.extend(["--board".into(), need(a, "board")?]);
+            if let Some(t) = text(a, "set") {
+                v.extend(["--set".into(), t]);
+            } else if let Some(t) = text(a, "replace") {
+                v.extend(["--replace".into(), t, "--with".into(), text(a, "with").unwrap_or_default()]);
+            }
+            v
+        }
+        "diverge" => s(&["diverge", &need(a, "card")?, &need(a, "text")?, "--board", &need(a, "board")?]),
+        "verify" => s(&["verify", &need(a, "card")?, "--board", &need(a, "board")?]),
         "reply" => s(&["reply", &need(a, "card")?, &need(a, "n")?, &need(a, "text")?, "--board", &need(a, "board")?]),
         "claim" | "release" => {
             let mut v = s(&[name, &need(a, "card")?, "--board", &need(a, "board")?]);
