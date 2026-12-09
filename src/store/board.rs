@@ -121,7 +121,7 @@ impl Board {
     /// Creates, changes or removes column `key` (see `lanes::apply`, which counts the cards sitting in it), stores the columns as `lanes` in the board metadata and logs a `columns` board event with the key and the new columns, in one transaction. Returns the new columns.
     pub fn set_lane(&mut self, db: &mut Db, key: &str, change: lanes::Change, by: &str) -> Result<Vec<Lane>> {
         let by = check_by(by)?;
-        let cards_in = self.cards(&db.conn)?.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(key)).count();
+        let cards_in = self.all_cards(&db.conn, false)?.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(key)).count();
         let ls = lanes::apply(self.lanes(), key, change, cards_in)?;
         let mut meta = self.meta.clone();
         meta.insert("lanes".into(), lanes::to_meta(&ls));

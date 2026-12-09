@@ -63,7 +63,7 @@ fn ljust(s: &str, width: usize) -> String {
     if n >= width { s.to_string() } else { format!("{s}{}", " ".repeat(width - n)) }
 }
 
-/// Returns the one-line form of a card: `{id:>4} {column:<7} {pct:>4} {prio:<3} {title}`, then ` | subtask of: <parent>`, ` | subtasks: <done>/<total> done`, ` | for: …`, ` | blocked: …`, ` | waiting: …`, ` | next: …`, ` | inbox: N`, ` | asked the user: N`, ` | files: N` and ` | claimed: <agent> (until <short time>)` for each one that is set.
+/// Returns the one-line form of a card: `{id:>4} {column:<7} {pct:>4} {prio:<3} {title}`, then ` | subtask of: <parent>`, ` | subtasks: <done>/<total> done`, ` | for: …`, ` | blocked: …`, ` | waiting: …`, ` | next: …`, ` | inbox: N`, ` | asked the user: N`, ` | files: N`, ` | archived` and ` | claimed: <agent> (until <short time>)` for each one that is set.
 pub fn line(c: &Map<String, Value>) -> String {
     let get = |k: &str| c.get(k).unwrap_or(&Value::Null);
     let pct = match get("progress") {
@@ -99,6 +99,9 @@ pub fn line(c: &Map<String, Value>) -> String {
     }
     if truthy(c.get("files_count")) {
         s.push_str(&format!(" | files: {}", plain(get("files_count"))));
+    }
+    if truthy(c.get("archived")) {
+        s.push_str(" | archived");
     }
     if let Some(Value::Object(cl)) = c.get("claimed_by") {
         let until = cl.get("until").map(plain).unwrap_or_default();

@@ -351,7 +351,7 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             (Op::Column { key, color }, _) => {
                 let mut tb = board.writable()?.clone();
                 crate::model::lanes::find(&tb.lanes(), &key)?;
-                let change = crate::model::lanes::Change { title: None, status: None, default: None, next: None, when: None, after: None, color: Some(color), remove: false };
+                let change = crate::model::lanes::Change { title: None, status: None, default: None, next: None, when: None, after: None, color: Some(color), archived: None, remove: false };
                 tb.set_lane(db, &key, change, by)?;
             }
             (Op::UserOrder { cards }, _) => {

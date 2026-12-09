@@ -75,8 +75,19 @@ pub struct Fields {
 pub enum Cmd {
     #[command(about = "list boards, rollouts included (archived ones with --all)")]
     Boards { #[command(flatten)] c: Common, #[arg(long, help = "include archived boards")] all: bool },
-    #[command(about = "hide a board from the page, boards and the session hint (data stays)")]
-    Archive { #[command(flatten)] c: Common, id: String },
+    #[command(about = "hide a board, a card (--card) or a column with its cards (--column) from the page, listings and searches (data and history stay)")]
+    Archive {
+        #[command(flatten)] c: Common,
+        #[arg(required_unless_present_any = ["card", "column"], help = "board to archive")] id: Option<String>,
+        #[arg(long, conflicts_with_all = ["id", "column"], help = "archive this card of --board")] card: Option<String>,
+        #[arg(long, conflicts_with = "id", help = "archive this column of --board and the cards in it")] column: Option<String>,
+    },
+    #[command(about = "bring back an archived card (--card) or column with its cards (--column); a board with unarchive")]
+    Restore {
+        #[command(flatten)] c: Common,
+        #[arg(long, conflicts_with = "column", required_unless_present = "column", help = "restore this card of --board")] card: Option<String>,
+        #[arg(long, help = "restore this column of --board and the cards in it")] column: Option<String>,
+    },
     #[command(about = "bring an archived board back")]
     Unarchive { #[command(flatten)] c: Common, id: String },
     #[command(about = "create a board")]

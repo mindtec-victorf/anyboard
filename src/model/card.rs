@@ -4,8 +4,8 @@ use crate::model::ids::normalize_assignee;
 use chrono::NaiveDate;
 use serde_json::{Map, Value};
 
-pub const FIELD_ORDER: [&str; 19] = [
-    "id", "title", "parent", "status", "started", "progress", "blocked", "waiting", "assignee", "priority", "rank", "tags", "color",
+pub const FIELD_ORDER: [&str; 20] = [
+    "id", "title", "parent", "status", "started", "progress", "blocked", "waiting", "assignee", "priority", "rank", "tags", "color", "archived",
     "estimate", "spent", "due", "situation", "next", "updated",
 ];
 pub const TEXT_FIELDS: [&str; 7] = ["title", "blocked", "waiting", "estimate", "spent", "situation", "next"];
@@ -49,7 +49,7 @@ fn int_at_least(v: &Value, low: i64) -> bool {
     }
 }
 
-/// Validates and normalises card changes in their given order, failing on the first problem: unknown fields, text fields that are not text (text is stripped and empty becomes null; title may not be empty), status that is not null or a valid id (whether the board has that column is checked by the board), parent that is not null, empty (null) or a valid card id, non-bool started, progress outside 0–100, priority below 1, tags that are not non-empty texts (stripped and de-duplicated in order), rank that is not a finite number within 1e15, a color that is not `#rrggbb` (lowercased; empty is null), an invalid assignee (normalised, repos resolved against the process directory) and due dates that are not real YYYY-MM-DD dates; every message matches devboard 0.7 word for word.
+/// Validates and normalises card changes in their given order, failing on the first problem: unknown fields, text fields that are not text (text is stripped and empty becomes null; title may not be empty), status that is not null or a valid id (whether the board has that column is checked by the board), parent that is not null, empty (null) or a valid card id, non-bool started, an archived that is not true/false (false is stored as null), progress outside 0–100, priority below 1, tags that are not non-empty texts (stripped and de-duplicated in order), rank that is not a finite number within 1e15, a color that is not `#rrggbb` (lowercased; empty is null), an invalid assignee (normalised, repos resolved against the process directory) and due dates that are not real YYYY-MM-DD dates; every message matches devboard 0.7 word for word.
 pub fn validate_changes(changes: Map<String, Value>) -> Result<Map<String, Value>> {
     let cwd = std::env::current_dir().unwrap_or_default();
     let err = |m: String| Err(BoardError::Usage(m));
@@ -97,6 +97,11 @@ pub fn validate_changes(changes: Map<String, Value>) -> Result<Map<String, Value
                     Value::String(s) if s.trim().is_empty() => Value::Null,
                     Value::String(s) => Value::String(check_color("color", s)?),
                     _ => return err("color must be a color #rrggbb (empty clears)".into()),
+                },
+                "archived" => match &v {
+                    Value::Bool(true) => v,
+                    Value::Bool(false) | Value::Null => Value::Null,
+                    _ => return err("archived must be true/false".into()),
                 },
                 "started" => {
                     if !v.is_boolean() {

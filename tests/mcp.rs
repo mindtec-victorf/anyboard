@@ -156,3 +156,22 @@ fn an_agent_colors_a_column_and_nests_subcards() {
     assert!(text(&a[2]).contains("    subtask 3"), "{}", text(&a[2]));
     assert!(text(&a[3]).contains("color: #2f9e8f"), "{}", text(&a[3]));
 }
+
+/// Checks that `archive` and `restore` take a card off the board and bring it back.
+#[test]
+fn an_agent_archives_and_restores_a_card() {
+    let a = session(
+        &[&["init", "m", "--title", "M"], &["add", "1", "--title", "Module", "--board", "m"]],
+        &[
+            call(1, "archive", json!({"board": "m", "card": "1"})),
+            call(2, "summary", json!({"board": "m"})),
+            call(3, "restore", json!({"board": "m", "card": "1"})),
+            call(4, "summary", json!({"board": "m"})),
+            call(5, "archive", json!({"board": "m"})),
+        ],
+    );
+    assert!(text(&a[0]).contains("| archived"), "{}", text(&a[0]));
+    assert!(!text(&a[1]).contains("Module"));
+    assert!(text(&a[3]).contains("Module"));
+    assert_eq!(a[4]["result"]["isError"], true);
+}
