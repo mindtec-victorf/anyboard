@@ -190,7 +190,7 @@ pub enum Cmd {
     #[command(about = "messages the humans left for the agent (read at the start of a round)")]
     Inbox { #[command(flatten)] c: Common, #[arg(long)] watch: bool },
     #[command(about = "find cards across boards (for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files, plus free text)")]
-    Search { #[command(flatten)] c: Common, query: String },
+    Search { #[command(flatten)] c: Common, query: String, #[arg(long, help = "also look in messages and replies, events and attachment names, and say where each card was found")] deep: bool },
     #[command(about = "ask the user for something; the card is for the user until they answer")]
     Ask { #[command(flatten)] c: Common, card: String, text: String },
     #[command(about = "requests the agents left for the user (--all: every board)")]

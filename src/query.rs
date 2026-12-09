@@ -234,3 +234,68 @@ pub fn search(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<S
     }
     Ok(out)
 }
+
+/// Returns a short excerpt of `text` around the first place its folded form contains `word` (a folded word): up to 30 characters before and 60 after, with `…` where it was cut, on one line.
+fn excerpt(text: &str, word: &str) -> String {
+    let folded = fold(text);
+    let chars: Vec<char> = text.chars().collect();
+    let at = folded.find(word).map(|b| folded[..b].chars().count()).filter(|_| folded.chars().count() == chars.len()).unwrap_or(0);
+    let from = at.saturating_sub(30);
+    let to = (at + word.chars().count() + 60).min(chars.len());
+    let mid: String = chars[from..to].iter().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{}{mid}{}", if from > 0 { "…" } else { "" }, if to < chars.len() { "…" } else { "" })
+}
+
+/// Returns the searchable texts of a card detail (see `Board::detail`) as (place, text): `title`; `content` for the card text, next and situation; `message` for each message and each reply in its thread; `event` for the note and the changed values of every event that is not a message, reply or claim; `file` for each attachment name.
+fn places(d: &Map<String, Value>) -> Vec<(&'static str, String)> {
+    let s = |v: &Value| v.as_str().map(str::to_string).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() });
+    let mut out = vec![("title", s(d.get("title").unwrap_or(&Value::Null)))];
+    for k in ["md", "next", "situation"] {
+        out.push(("content", s(d.get(k).unwrap_or(&Value::Null))));
+    }
+    for m in d.get("messages").and_then(Value::as_array).into_iter().flatten() {
+        out.push(("message", s(&m["text"])));
+        for r in m.get("replies").and_then(Value::as_array).into_iter().flatten() {
+            out.push(("message", s(&r["text"])));
+        }
+    }
+    for e in d.get("events").and_then(Value::as_array).into_iter().flatten() {
+        if matches!(e.get("kind").and_then(Value::as_str), Some("message" | "reply" | "claim" | "release")) {
+            continue;
+        }
+        out.push(("event", s(e.get("note").unwrap_or(&Value::Null))));
+        for pair in e.get("changes").and_then(Value::as_object).into_iter().flat_map(|c| c.values()) {
+            out.push(("event", pair.as_array().map(|p| p.iter().map(s).collect::<Vec<_>>().join(" → ")).unwrap_or_default()));
+        }
+    }
+    for f in d.get("files").and_then(Value::as_array).into_iter().flatten() {
+        out.push(("file", s(&f["name"])));
+    }
+    out.retain(|(_, t)| !t.is_empty());
+    out
+}
+
+/// Returns the deep search: like `search`, but the free-text words (not negated) may be found in the title, the card text, next and situation, the messages and their replies, the events and the attachment names; every word must be found somewhere. Each hit is (board id, card view, where it was found as [{in: title|content|message|event|file, text: excerpt}], one entry per place in that order, from the first text of that place holding a word).
+pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>, Vec<Value>)>> {
+    let words: Vec<String> = q.terms.iter().filter_map(|(n, t)| match t { Term::Text(w) if !n => Some(w.clone()), _ => None }).collect();
+    let rest = Query { terms: q.terms.iter().filter(|(n, t)| *n || !matches!(t, Term::Text(_))).cloned().collect() };
+    let mut out = Vec::new();
+    for (bid, c) in search(db, &rest)? {
+        let cid = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let Ok(b) = crate::store::board::Board::open(&db.conn, &db.home, &bid) else { continue };
+        let d = b.detail(&db.conn, &cid, 0)?;
+        let texts = places(&d);
+        if !words.iter().all(|w| texts.iter().any(|(_, t)| fold(t).contains(w.as_str()))) {
+            continue;
+        }
+        let mut found: Vec<Value> = Vec::new();
+        for place in ["title", "content", "message", "event", "file"] {
+            let hit = texts.iter().filter(|(p, _)| *p == place).find_map(|(_, t)| words.iter().find(|w| fold(t).contains(w.as_str())).map(|w| excerpt(t, w)));
+            if let Some(text) = hit {
+                found.push(serde_json::json!({"in": place, "text": text}));
+            }
+        }
+        out.push((bid, c, found));
+    }
+    Ok(out)
+}
