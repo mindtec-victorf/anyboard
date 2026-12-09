@@ -128,8 +128,8 @@ fn warn_claim(b: &AnyBoard, db: &Db, cid: &str, by: &str) {
     }
 }
 
-/// Keeps the writer's claim in step with a write made from an agent session (`DEVBOARD_SESSION` set, `by` as the agent): a card now in Done drops `by`'s claim, any other card is held for `by` as `Board::hold` does. Does nothing outside a session and never fails the write.
-fn auto_claim(tb: &Board, db: &mut Db, cid: &str, by: &str) {
+/// Keeps the writer's claim in step with a write made from an agent session (`DEVBOARD_SESSION` set, `by` as the agent): a card now in Done drops `by`'s claim; any other card is held for `by` as `Board::hold` does when `work` is true, the write being work on the card (a note, a checklist tick, an attachment, a start, progress, a block or a wait), and left as it is when the write only plans it. Does nothing outside a session and never fails the write.
+fn auto_claim(tb: &Board, db: &mut Db, cid: &str, by: &str, work: bool) {
     let Some(session) = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty()) else { return };
     let Ok(view) = tb.view(&db.conn, cid) else { return };
     if crate::store::read::state_of(&view) == Some("done") {
@@ -137,7 +137,7 @@ fn auto_claim(tb: &Board, db: &mut Db, cid: &str, by: &str) {
         if held {
             let _ = tb.release(db, cid, by, None, None);
         }
-    } else {
+    } else if work {
         let _ = tb.hold(db, cid, by, &session);
     }
 }
@@ -235,8 +235,9 @@ pub fn run(cli: Cli) -> Result<()> {
                 return Err(BoardError::Usage("nothing to change (see devboard set --help)".into()));
             }
             let (tb, tc, linked) = b.target(&db, &card)?;
+            let work = note.is_some() || ["progress", "started", "blocked", "waiting"].iter().any(|k| ch.contains_key(*k));
             let (view, _) = tb.set(&mut db, &tc, ch, note.as_deref(), &by_of(&c), None, None)?;
-            auto_claim(&tb, &mut db, &tc, &by_of(&c));
+            auto_claim(&tb, &mut db, &tc, &by_of(&c), work);
             out(&format!("{}\n", line(&shown(&tb, linked, view))));
         }
         Cmd::Note { c, card, text } => {
@@ -245,7 +246,7 @@ pub fn run(cli: Cli) -> Result<()> {
             warn_claim(&b, &db, &card, &by_of(&c));
             let (tb, tc, linked) = b.target(&db, &card)?;
             let view = shown(&tb, linked, tb.note(&mut db, &tc, &text, &by_of(&c), None)?);
-            auto_claim(&tb, &mut db, &tc, &by_of(&c));
+            auto_claim(&tb, &mut db, &tc, &by_of(&c), true);
             out(&format!("{}\n", line(&view)));
         }
         Cmd::Check { c, card, item, undo } => {
@@ -254,7 +255,7 @@ pub fn run(cli: Cli) -> Result<()> {
             warn_claim(&b, &db, &card, &by_of(&c));
             let (tb, tc, linked) = b.target(&db, &card)?;
             let view = shown(&tb, linked, tb.check(&mut db, &tc, item, !undo, &by_of(&c), None, None)?);
-            auto_claim(&tb, &mut db, &tc, &by_of(&c));
+            auto_claim(&tb, &mut db, &tc, &by_of(&c), true);
             out(&format!("{}\n", line(&view)));
         }
         Cmd::Move { c, card, status, rank } => {
@@ -264,7 +265,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let (tb, tc, linked) = b.target(&db, &card)?;
             let rank = if linked { None } else { rank.map(|r| json!(r)) };
             let view = shown(&tb, linked, tb.move_(&mut db, &tc, &status, &by_of(&c), None, None, rank)?);
-            auto_claim(&tb, &mut db, &tc, &by_of(&c));
+            auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
             out(&format!("{}\n", line(&view)));
         }
         Cmd::Advance { c, card } => {
@@ -273,7 +274,7 @@ pub fn run(cli: Cli) -> Result<()> {
             warn_claim(&b, &db, &card, &by_of(&c));
             let (tb, tc, linked) = b.target(&db, &card)?;
             let (view, when) = tb.advance(&mut db, &tc, &by_of(&c), None)?;
-            auto_claim(&tb, &mut db, &tc, &by_of(&c));
+            auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
             let mut s = format!("{}\n", line(&shown(&tb, linked, view)));
             if let Some(w) = when {
                 s.push_str(&format!("  condition to advance: {w}\n"));
@@ -444,7 +445,7 @@ pub fn run(cli: Cli) -> Result<()> {
             warn_claim(&b, &db, &card, &by_of(&c));
             let (tb, tc, _) = b.target(&db, &card)?;
             let f = tb.attach(&mut db, &tc, &path, link, &by_of(&c), None, &ctx.cwd)?;
-            auto_claim(&tb, &mut db, &tc, &by_of(&c));
+            auto_claim(&tb, &mut db, &tc, &by_of(&c), true);
             let sha: String = f.get("sha1").and_then(Value::as_str).unwrap_or("").chars().take(12).collect();
             out(&format!("{card}: attached {} ({}, {} B, sha1 {sha})\n", plain(&f["name"]), plain(&f["mode"]), plain(&f["size"])));
         }
