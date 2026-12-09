@@ -133,6 +133,8 @@ pub enum Cmd {
     },
     #[command(about = "board timeline, newest first")]
     History { #[command(flatten)] c: Common, #[arg(long, default_value_t = 30, allow_negative_numbers = true)] limit: i64 },
+    #[command(about = "cards with a due date as Timeline bars: from when each started (or was created) to its due date")]
+    Timeline { #[command(flatten)] c: Common },
     #[command(about = "blocked and waiting cards")]
     Pending { #[command(flatten)] c: Common },
     #[command(about = "check files and schema (exit 1 on problems)")]

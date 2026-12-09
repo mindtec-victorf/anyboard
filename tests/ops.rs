@@ -307,3 +307,13 @@ fn ops_color_the_card_and_the_column() {
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("color must be a color #rrggbb (empty clears)"));
 }
+
+#[test]
+fn the_page_reads_the_timeline() {
+    let s = start();
+    dev(&s.home, &["set", "2", "--due", "2026-12-24", "--board", "p"]);
+    let (code, body) = req(&s, "GET", "/api/b/p/timeline", None);
+    assert_eq!(code, 200, "{body}");
+    let rows = body.as_array().unwrap();
+    assert_eq!((rows.len(), rows[0]["id"].as_str(), rows[0]["end"].as_str(), rows[0]["started"].as_bool()), (1, Some("2"), Some("2026-12-24"), Some(false)));
+}

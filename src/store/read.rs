@@ -543,3 +543,24 @@ mod tests {
         assert_eq!(worked_of(&evs[..4], 10.0 * h + 60.0), h + 60.0);
     }
 }
+
+impl Board {
+    /// Returns when card `cid` started as (time, true): the first event that set `started`, gave it a progress above 0, pinned it to a column standing for doing, final or done, or ticked a checklist item; else (the time of its first event, false), the moment it was created; None for a card with no events.
+    pub fn started_at(&self, conn: &Connection, cid: &str) -> Result<Option<(String, bool)>> {
+        let evs = self.events(conn, cid)?;
+        let lanes = self.lanes();
+        let working = |st: &str| lanes::find(&lanes, st).ok().and_then(|l| l.status.clone()).is_some_and(|s| matches!(s.as_str(), "doing" | "final" | "done"));
+        let began = |e: &Map<String, Value>| {
+            let new = |k: &str| e.get("changes").and_then(|c| c.get(k)).and_then(|p| p.get(1)).cloned().unwrap_or(Value::Null);
+            new("started") == json!(true)
+                || new("progress").as_i64().is_some_and(|p| p > 0)
+                || new("status").as_str().is_some_and(working)
+                || (e.get("kind").and_then(Value::as_str) == Some("check") && e.get("done") == Some(&json!(true)))
+        };
+        let ts = |e: &Map<String, Value>| e.get("ts").and_then(Value::as_str).unwrap_or_default().to_string();
+        Ok(match evs.iter().find(|e| began(e)) {
+            Some(e) => Some((ts(e), true)),
+            None => evs.first().map(|e| (ts(e), false)),
+        })
+    }
+}
