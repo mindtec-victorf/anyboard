@@ -9,6 +9,48 @@ const INSTRUCTIONS: &str = "AnyBoard keeps one Kanban board per project for agen
 #[derive(Default)]
 pub struct Session {
     by: Option<String>,
+    pub remote: Option<Remote>,
+}
+
+/// Who an MCP call comes from when the server runs behind AnyBoard Cloud: the author of its writes, the boards it may open, and whether its role on the board of the call lets it edit (`update`, `claim`, `release`, `column`, `advance`) and talk (`ask`, `reply`).
+pub struct Remote {
+    pub by: String,
+    pub boards: Vec<String>,
+    pub edit: bool,
+    pub talk: bool,
+}
+
+/// Checks that a remote caller may run tool `name` with arguments `a`: no board creation, a board it may open (named in the `board` argument; `search` and `requests` need one and a search query may not name boards), and the role the tool needs. Returns the refusal message otherwise.
+fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String> {
+    if name == "create_board" {
+        return Err("create boards in AnyBoard Cloud".into());
+    }
+    if name == "search" && text(a, "query").is_some_and(|q| q.contains("board:")) {
+        return Err("name the board with the board argument".into());
+    }
+    match text(a, "board") {
+        Some(b) if !r.boards.contains(&b) => return Err(format!("unknown board {b}")),
+        None if matches!(name, "search" | "requests") => return Err("missing argument board".into()),
+        _ => {}
+    }
+    let edit = matches!(name, "update" | "claim" | "release" | "column" | "advance");
+    let talk = matches!(name, "ask" | "reply");
+    if (edit && !r.edit) || (talk && !r.talk) {
+        return Err("your role cannot do this on this board".into());
+    }
+    Ok(())
+}
+
+/// Returns the `boards` tool result for a remote caller: the board rows of the data root (as `GET /api/boards` gives them, in JSON) limited to the boards it may open.
+fn remote_boards(r: &Remote) -> Value {
+    let home = crate::store::db::home();
+    match crate::store::db::Db::open_ro(&home).and_then(|db| crate::store::admin::overview(db.as_ref())) {
+        Ok(rows) => {
+            let seen: Vec<Value> = rows.into_iter().filter(|x| x.get("id").and_then(Value::as_str).is_some_and(|id| r.boards.iter().any(|b| b == id))).map(Value::Object).collect();
+            json!({"content": [{"type": "text", "text": Value::Array(seen).to_string()}], "isError": false})
+        }
+        Err(e) => json!({"content": [{"type": "text", "text": e.render()}], "isError": true}),
+    }
 }
 
 /// Returns the tool list: name, description and JSON Schema of the arguments of every tool.
@@ -143,9 +185,17 @@ fn command(name: &str, a: &Map<String, Value>, by: &str) -> Result<(Vec<String>,
     Ok((cmd, file))
 }
 
-/// Runs tool `name` as the matching CLI command on a thread of this process and returns its MCP result: the command's text, with `isError` set and the error line appended when the command failed. The writer is the `by` argument, else `DEVBOARD_AGENT`, else the session's client name, else `agent`.
+/// Runs tool `name` as the matching CLI command on a thread of this process and returns its MCP result: the command's text, with `isError` set and the error line appended when the command failed. The writer is the `by` argument, else `DEVBOARD_AGENT`, else the session's client name, else `agent`. A remote caller (see `Remote`) writes as its own user whatever `by` says, sees only its boards and is refused what `allowed` refuses.
 fn call(name: &str, a: &Map<String, Value>, session: &Session) -> Value {
-    let by = text(a, "by")
+    if let Some(r) = &session.remote {
+        if let Err(m) = allowed(name, a, r) {
+            return json!({"content": [{"type": "text", "text": format!("board: {m}")}], "isError": true});
+        }
+        if name == "boards" {
+            return remote_boards(r);
+        }
+    }
+    let by = session.remote.as_ref().map(|r| r.by.clone()).or_else(|| text(a, "by"))
         .or_else(|| std::env::var("DEVBOARD_AGENT").ok().filter(|v| !v.is_empty()))
         .or_else(|| session.by.clone())
         .unwrap_or_else(|| "agent".into());
