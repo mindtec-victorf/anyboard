@@ -146,10 +146,16 @@ impl AnyBoard {
         }
     }
 
-    /// Returns the board metadata.
+    /// Returns the board metadata as the page and listings show it: archived columns are left out of `lanes`.
     pub fn meta(&self) -> Map<String, Value> {
         match self {
-            AnyBoard::Board(b) => b.meta.clone(),
+            AnyBoard::Board(b) => {
+                let mut m = b.meta.clone();
+                if let Some(ls) = m.get_mut("lanes").and_then(Value::as_array_mut) {
+                    ls.retain(|l| l.get("archived").and_then(Value::as_bool) != Some(true));
+                }
+                m
+            }
             AnyBoard::User => userboard::meta(),
             AnyBoard::Rollout(r) => r.meta.clone(),
         }

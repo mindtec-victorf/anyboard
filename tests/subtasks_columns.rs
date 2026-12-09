@@ -113,3 +113,32 @@ fn free_columns_and_removal() {
     assert_eq!(card(h, "1")["column"], "backlog");
     assert!(dev(h, &["column", "backlog", "--status", "doing", "--next", "backlog"]).1.contains("a column cannot lead to itself"));
 }
+
+#[test]
+fn archived_cards_and_columns_leave_the_board_and_come_back() {
+    let t = board();
+    let h = t.path();
+    dev(h, &["add", "2", "--title", "Two"]);
+    dev(h, &["add", "3", "--title", "Three"]);
+    assert!(dev(h, &["archive", "--card", "2"]).0.contains("| archived"));
+    assert!(!dev(h, &["summary"]).0.contains("Two"));
+    assert!(!dev(h, &["search", "Two"]).0.contains("Two"));
+    assert!(dev(h, &["search", "Two is:archived"]).0.contains("Two"));
+    assert_eq!(card(h, "2")["archived"], true);
+    assert!(dev(h, &["show", "2", "--events", "0"]).0.contains("archived: — → true"));
+    assert_eq!(dev(h, &["restore", "--card", "2"]).2, 0);
+    assert!(dev(h, &["summary"]).0.contains("Two"));
+    assert!(dev(h, &["archive", "--column", "todo"]).1.contains("cannot archive a base column while no other column is default for todo"));
+    assert_eq!(dev(h, &["column", "later", "--status", "todo"]).2, 0);
+    dev(h, &["move", "3", "later"]);
+    let (out, _, code) = dev(h, &["archive", "--column", "later"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("later [todo, manual] archived · 1 card(s)"), "{out}");
+    assert!(!dev(h, &["summary"]).0.contains("Three"));
+    let page: Value = serde_json::from_str(&dev(h, &["summary", "--json"]).0).unwrap();
+    assert!(page["board"]["lanes"].as_array().unwrap().iter().all(|l| l["key"] != "later"));
+    assert_eq!(dev(h, &["restore", "--column", "later"]).2, 0);
+    assert_eq!(card(h, "3")["column"], "later");
+    assert!(card(h, "3").get("archived").is_none());
+    assert!(dev(h, &["summary"]).0.contains("Three"));
+}

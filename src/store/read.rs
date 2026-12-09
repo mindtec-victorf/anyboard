@@ -335,7 +335,7 @@ impl Board {
         Ok(p)
     }
 
-    /// Builds a card view: the stored fields followed by progress, progress_source, checklist ([total, done] or null), children ([total, done] of its own subtasks, only for a card with subtasks), column, state (only when the column is not a base one: the status it stands for, or null), etag, messages_open, requests_open, files_count and claimed_by. Progress and column come from `settle`, each subtask's progress already climbed from its own subtasks; progress_source is `subtasks`, `checklist` or `manual`.
+    /// Builds a card view: the stored fields (with `archived: true` also when the card sits in an archived column) followed by progress, progress_source, checklist ([total, done] or null), children ([total, done] of its own subtasks, only for a card with subtasks), column, state (only when the column is not a base one: the status it stands for, or null), etag, messages_open, requests_open, files_count and claimed_by. Progress and column come from `settle`, each subtask's progress already climbed from its own subtasks; progress_source is `subtasks`, `checklist` or `manual`.
     pub fn build_view(&self, card: Map<String, Value>, md: &str, etag: String, p: &Projections) -> Map<String, Value> {
         let cid = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         let items = derive::checklist(md);
@@ -353,6 +353,9 @@ impl Board {
         if !derive::COLUMNS.contains(&column.as_str()) {
             v.insert("state".into(), json!(state));
         }
+        if p.lanes.iter().any(|l| l.archived && l.key == column) {
+            v.insert("archived".into(), json!(true));
+        }
         v.insert("column".into(), json!(column));
         v.insert("etag".into(), json!(etag));
         v.insert("messages_open".into(), json!(p.messages_open.get(&cid).copied().unwrap_or(0)));
@@ -369,13 +372,18 @@ impl Board {
         Ok(self.build_view(card, &md, etag, &p))
     }
 
-    /// Returns the views of every card in display order, reading each card row once, the projections once, and each card text from the cache when its file has not changed (see `file_stamp`).
+    /// Returns the views of every card that is not archived (see `build_view`) in display order, reading each card row once, the projections once, and each card text from the cache when its file has not changed (see `file_stamp`).
     pub fn cards(&self, conn: &Connection) -> Result<Vec<Map<String, Value>>> {
         self.cards_with(conn, true)
     }
 
     /// Returns the card views like `cards`, with an empty etag when `with_etag` is false (for text output, which never shows it).
     pub fn cards_with(&self, conn: &Connection, with_etag: bool) -> Result<Vec<Map<String, Value>>> {
+        Ok(self.all_cards(conn, with_etag)?.into_iter().filter(|c| c.get("archived").is_none()).collect())
+    }
+
+    /// Returns the views of every card of the board, archived ones included, like `cards_with`.
+    pub fn all_cards(&self, conn: &Connection, with_etag: bool) -> Result<Vec<Map<String, Value>>> {
         let p = self.projections(conn)?;
         let mut st = conn.prepare_cached("SELECT id, json FROM cards WHERE board = ?1").map_err(sql_err)?;
         let rows: Vec<(String, String)> =

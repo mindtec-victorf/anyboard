@@ -92,8 +92,8 @@ fn term(key: &str, v: &str) -> Result<Term> {
     Ok(match key {
         "for" => Term::For(if v == "me" { "user".into() } else { v.to_string() }),
         "is" => match v {
-            "blocked" | "waiting" | "open" | "claimed" | "done" => Term::Is(v.into()),
-            _ => return Err(bad(key, v, "blocked, waiting, open, claimed, done")),
+            "blocked" | "waiting" | "open" | "claimed" | "done" | "archived" => Term::Is(v.into()),
+            _ => return Err(bad(key, v, "blocked, waiting, open, claimed, done, archived")),
         },
         "col" => Term::Col(v.into()),
         "tag" => Term::Tag(fold(v)),
@@ -144,6 +144,11 @@ impl Query {
         self.terms.iter().any(|(n, t)| !n && (*t == Term::Is("done".into()) || *t == Term::Col("done".into())))
     }
 
+    /// Returns whether the query names archived cards (`is:archived`, not negated), which are otherwise left out.
+    pub fn wants_archived(&self) -> bool {
+        self.terms.iter().any(|(n, t)| !n && *t == Term::Is("archived".into()))
+    }
+
     /// Returns whether the query names board `id` with a `board:` term that is not negated.
     pub fn names_board(&self, id: &str) -> bool {
         self.terms.iter().any(|(n, t)| !n && *t == Term::Board(id.into()))
@@ -183,6 +188,7 @@ fn holds(t: &Term, board: &str, c: &Map<String, Value>, md: &str) -> bool {
             "waiting" => !text(c, "waiting").is_empty(),
             "open" => crate::store::read::state_of(c) != Some("done"),
             "claimed" => c.get("claimed_by").is_some_and(|v| !v.is_null()),
+            "archived" => c.get("archived").is_some_and(|v| v == &Value::Bool(true)),
             _ => crate::store::read::state_of(c) == Some("done"),
         },
         Term::Col(col) => text(c, "column") == col || crate::store::read::state_of(c) == Some(col.as_str()),
@@ -206,7 +212,7 @@ pub fn matches(q: &Query, board: &str, c: &Map<String, Value>, md: &str) -> bool
     q.terms.iter().all(|(neg, t)| holds(t, board, c, md) != *neg)
 }
 
-/// Returns (board id, card view) of every card matching the query across the regular boards, boards in id order and cards in board order; archived boards are searched only when a `board:` term names them.
+/// Returns (board id, card view) of every card matching the query across the regular boards, boards in id order and cards in board order; archived boards are searched only when a `board:` term names them, and archived cards only when the query has `is:archived`.
 pub fn search(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>)>> {
     let hidden = crate::store::home::archived(Some(db))?;
     let mut ids: Vec<String> = crate::store::home::list_boards(Some(db))?.into_iter().filter(|(_, k)| k == "board").map(|(b, _)| b).collect();
@@ -217,7 +223,8 @@ pub fn search(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<S
             continue;
         }
         let Ok(b) = crate::store::board::Board::open(&db.conn, &db.home, &bid) else { continue };
-        for c in b.cards(&db.conn)? {
+        let cards = if q.wants_archived() { b.all_cards(&db.conn, true)? } else { b.cards(&db.conn)? };
+        for c in cards {
             let cid = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
             let md = String::from_utf8_lossy(&b.read_md(&db.conn, &cid)).into_owned();
             if matches(q, &bid, &c, &md) {

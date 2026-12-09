@@ -285,7 +285,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let db = ctx.ro()?;
             let b = board_of(&ctx, db.as_ref(), &c)?;
             let tb = b.writable()?;
-            let cs = tb.cards(&db.as_ref().expect("db").conn)?;
+            let cs = tb.all_cards(&db.as_ref().expect("db").conn, false)?;
             out(&columns_text(&tb.lanes(), &cs, c.json));
         }
         Cmd::Column { c, key, title, status, free, default, no_default, after, first, next, no_next, when, color, remove } => {
@@ -301,10 +301,11 @@ pub fn run(cli: Cli) -> Result<()> {
                 when: opt(when),
                 after: if first { Some(None) } else { after.map(Some) },
                 color: opt(color),
+                archived: None,
                 remove,
             };
             let ls = tb.set_lane(&mut db, &key, change, &by_of(&c))?;
-            let cs = tb.cards(&db.conn)?;
+            let cs = tb.all_cards(&db.conn, false)?;
             out(&columns_text(&ls, &cs, c.json));
         }
         Cmd::Summary { c, column, watch } => {
@@ -502,11 +503,13 @@ pub fn run(cli: Cli) -> Result<()> {
             }
             out(&s);
         }
-        Cmd::Archive { c, id } => {
+        Cmd::Archive { c, id: Some(id), .. } => {
             let mut db = ctx.rw()?;
             crate::store::admin::set_archived(&mut db, &id, true, &by_of(&c))?;
             out(&format!("board {id} archived (devboard unarchive {id} brings it back)\n"));
         }
+        Cmd::Archive { c, card, column, .. } => archive_part(&ctx, &c, card, column, true)?,
+        Cmd::Restore { c, card, column } => archive_part(&ctx, &c, card, column, false)?,
         Cmd::Unarchive { c, id } => {
             let mut db = ctx.rw()?;
             crate::store::admin::set_archived(&mut db, &id, false, &by_of(&c))?;
@@ -712,6 +715,29 @@ pub fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
+/// Archives (`on`) or restores card `card` or column `column` of the board of `c`: a card through `set archived`, printing its line; a column through `set_lane`, printing the columns. Fails like `set` and `lanes::apply`.
+fn archive_part(ctx: &Ctx, c: &Common, card: Option<String>, column: Option<String>, on: bool) -> Result<()> {
+    let mut db = ctx.rw()?;
+    let b = board_of(ctx, Some(&db), c)?;
+    let by = by_of(c);
+    if let Some(card) = card {
+        let (tb, tc, linked) = b.target(&db, &card)?;
+        let mut ch = Map::new();
+        ch.insert("archived".into(), json!(on));
+        let (view, _) = tb.set(&mut db, &tc, ch, None, &by, None, None)?;
+        out(&format!("{}\n", line(&shown(&tb, linked, view))));
+        return Ok(());
+    }
+    let key = column.unwrap_or_default();
+    let mut tb = b.writable()?.clone();
+    crate::model::lanes::find(&tb.lanes(), &key)?;
+    let change = crate::model::lanes::Change { title: None, status: None, default: None, next: None, when: None, after: None, color: None, archived: Some(on), remove: false };
+    let ls = tb.set_lane(&mut db, &key, change, &by)?;
+    let cs = tb.all_cards(&db.conn, false)?;
+    out(&columns_text(&ls, &cs, c.json));
+    Ok(())
+}
+
 /// Returns the summary text: the header `<id> — <title> · <N> cards · avg <A> · <column> <n> ...` (plus ` · inbox <M> (devboard inbox)` when messages wait) and one line per card.
 pub fn summary_text(b: &AnyBoard, cs: &[Map<String, Value>]) -> String {
     let meta = b.meta();
@@ -739,7 +765,7 @@ pub fn summary_text(b: &AnyBoard, cs: &[Map<String, Value>]) -> String {
     s
 }
 
-/// Returns the columns text, one line per column: key, name when set, the status it stands for (`free` for none, `default` when cards of that status land there), `→ <next>`, `when: <condition>` and `color: <#rrggbb>` when set, and its card count; with `json`, the columns as JSON objects with `cards` added.
+/// Returns the columns text, one line per column: key, name when set, the status it stands for (`free` for none, `default` when cards of that status land there), `→ <next>`, `when: <condition>`, `color: <#rrggbb>` and `archived` when set, and its card count (archived cards included); with `json`, the columns as JSON objects with `cards` added.
 pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>], json: bool) -> String {
     let count = |k: &str| cs.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(k)).count();
     if json {
@@ -773,6 +799,9 @@ pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>],
         }
         if let Some(c) = &l.color {
             row.push_str(&format!(" color: {c}"));
+        }
+        if l.archived {
+            row.push_str(" archived");
         }
         row.push_str(&format!(" · {} card(s)\n", count(&l.key)));
         s.push_str(&row);
