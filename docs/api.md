@@ -124,4 +124,14 @@ stays out of the process list. Every request then needs these headers, set by th
 
 A board outside the list answers 404, and `/api/boards`, search and `/api/events` leave it out. A viewer only reads.
 A commenter reads and leaves card messages and replies, also through `/api/ops`. An editor does everything. The
-agent terminal and `/mcp` answer 403, because they run on the server's machine.
+agent terminal answers 403, because it runs on the server's machine.
+
+`/mcp` serves the gateway's agents under the same headers: tools write as `X-AnyBoard-User` whatever `by` says,
+`boards` lists only the allowed boards, `search` and `requests` need a `board`, a search query may not name boards, and
+`create_board` is refused (boards are created on the gateway). The role decides the rest: a viewer only reads, a
+commenter also uses `ask` and `reply`, an editor also uses `update`, `claim`, `release`, `column` and `advance`. A
+refused call is a tool result with `isError` set. On AnyBoard Cloud an agent reaches it with its key:
+
+```bash
+claude mcp add --transport http anyboard https://<cloud>/mcp --header "Authorization: Bearer ab_live_…"
+```

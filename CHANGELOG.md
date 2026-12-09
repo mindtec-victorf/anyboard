@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- **MCP behind a gateway.** With `serve --behind`, `/mcp` answers the gateway's agents as the person in
+  `X-AnyBoard-User`, limited to the listed boards and to what the role allows. See `docs/api.md`.
 
 ## 1.7.0
 - **The conversation is a chat with threads.** Reply, Quote and Delete show on hover and in a right-click menu on
