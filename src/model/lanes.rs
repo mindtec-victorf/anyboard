@@ -12,11 +12,12 @@ pub struct Lane {
     pub default: bool,
     pub next: Option<String>,
     pub when: Option<String>,
+    pub color: Option<String>,
 }
 
 /// Returns the lane of a base column: its key is the status, with no title, next or condition.
 fn base(key: &str) -> Lane {
-    Lane { key: key.into(), title: None, status: Some(key.into()), default: false, next: None, when: None }
+    Lane { key: key.into(), title: None, status: Some(key.into()), default: false, next: None, when: None, color: None }
 }
 
 /// Returns a board's columns in order: the `lanes` list of its metadata when present (a base key always has its own status; `default` counts only on other keys), else the five base columns todo, blocked, doing, final, done.
@@ -36,13 +37,14 @@ pub fn lanes(meta: &Map<String, Value>) -> Vec<Lane> {
                 title: s(o, "title"),
                 next: s(o, "next"),
                 when: s(o, "when"),
+                color: s(o, "color"),
                 key,
             })
         })
         .collect()
 }
 
-/// Returns the metadata form of the columns: one object per lane with key and only the parts that are set (title, status for other keys, default when true, next, when).
+/// Returns the metadata form of the columns: one object per lane with key and only the parts that are set (title, status for other keys, default when true, next, when, color).
 pub fn to_meta(lanes: &[Lane]) -> Value {
     Value::Array(
         lanes
@@ -50,7 +52,7 @@ pub fn to_meta(lanes: &[Lane]) -> Value {
             .map(|l| {
                 let mut o = Map::new();
                 o.insert("key".into(), json!(l.key));
-                for (k, v) in [("title", &l.title), ("next", &l.next), ("when", &l.when)] {
+                for (k, v) in [("title", &l.title), ("next", &l.next), ("when", &l.when), ("color", &l.color)] {
                     if let Some(v) = v {
                         o.insert(k.into(), json!(v));
                     }
@@ -115,10 +117,11 @@ pub struct Change {
     pub next: Option<Option<String>>,
     pub when: Option<Option<String>>,
     pub after: Option<Option<String>>,
+    pub color: Option<Option<String>>,
     pub remove: bool,
 }
 
-/// Returns the columns with column `key` created or changed by `c`, or removed with `c.remove`. The column goes after `after` (None in `after` puts it first); without `after` a column keeps its place and a new one goes at the end. Fails with `invalid column id ...` for a bad key; `status must be one of todo, blocked, doing, final, done`; `a base column always stands for its own status`; `default needs a status`; an unknown `next` or `after` column; `a column cannot lead to itself`; `cannot remove a base column while no other column is default for <status>`; removing an unknown column; and `column <key> has <n> card(s); move them first` when `cards_in` is above 0.
+/// Returns the columns with column `key` created or changed by `c`, or removed with `c.remove`. The column goes after `after` (None in `after` puts it first); without `after` a column keeps its place and a new one goes at the end. Fails with `invalid column id ...` for a bad key; `status must be one of todo, blocked, doing, final, done`; `a base column always stands for its own status`; `default needs a status`; an unknown `next` or `after` column; `column color must be a color #rrggbb (empty clears)`; `a column cannot lead to itself`; `cannot remove a base column while no other column is default for <status>`; removing an unknown column; and `column <key> has <n> card(s); move them first` when `cards_in` is above 0.
 pub fn apply(mut lanes: Vec<Lane>, key: &str, c: Change, cards_in: usize) -> Result<Vec<Lane>> {
     check_id("column", key)?;
     let is_base = COLUMNS.contains(&key);
@@ -139,7 +142,7 @@ pub fn apply(mut lanes: Vec<Lane>, key: &str, c: Change, cards_in: usize) -> Res
     let kept = lanes.iter().position(|l| l.key == key);
     let mut lane = match kept {
         Some(i) => lanes.remove(i),
-        None => Lane { key: key.into(), title: None, status: if is_base { Some(key.into()) } else { None }, default: false, next: None, when: None },
+        None => Lane { key: key.into(), title: None, status: if is_base { Some(key.into()) } else { None }, default: false, next: None, when: None, color: None },
     };
     if let Some(st) = c.status {
         if is_base && st.as_deref() != Some(key) {
@@ -163,6 +166,9 @@ pub fn apply(mut lanes: Vec<Lane>, key: &str, c: Change, cards_in: usize) -> Res
     }
     if let Some(w) = c.when {
         lane.when = w;
+    }
+    if let Some(col) = c.color {
+        lane.color = col.map(|v| crate::model::card::check_color("column color", &v)).transpose()?;
     }
     if let Some(n) = c.next {
         if let Some(n) = &n {

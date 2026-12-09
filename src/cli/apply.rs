@@ -29,6 +29,7 @@ pub enum Op {
     Detach { card: String, name: String },
     Archive { on: bool },
     Background { value: Value },
+    Column { key: String, color: Option<String> },
     UserOrder { cards: Vec<String> },
 }
 
@@ -38,7 +39,7 @@ impl Op {
         match self {
             Op::Add { card, .. } | Op::Set { card, .. } | Op::Note { card, .. } | Op::Ask { card, .. } | Op::Check { card, .. } => Some(card),
             Op::Move { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Detach { card, .. } => Some(card),
-            Op::Archive { .. } | Op::Background { .. } | Op::UserOrder { .. } => None,
+            Op::Archive { .. } | Op::Background { .. } | Op::Column { .. } | Op::UserOrder { .. } => None,
         }
     }
 }
@@ -117,8 +118,14 @@ fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op>
     })
 }
 
-/// Validates a board-level page op: archive, unarchive, or background whose value is {kind: builtin|gradient|upload, id: lowercase letters, digits and '-'}.
+/// Validates a board-level page op: archive, unarchive, background whose value is {kind: builtin|gradient|upload, id: lowercase letters, digits and '-'}, or column {key, color: #rrggbb, or empty or null for the color of its status}; running a column op on a key the board lacks fails with `unknown column`.
 fn plan_board_op(kind: &str, o: &Map<String, Value>) -> Result<Op> {
+    if kind == "column" {
+        let key = need_text(o, "column", "key")?;
+        check_id("column", &key)?;
+        let color = o.get("color").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty());
+        return Ok(Op::Column { key, color: color.map(|c| crate::model::card::check_color("column color", c)).transpose()? });
+    }
     if kind != "background" {
         return Ok(Op::Archive { on: kind == "archive" });
     }
@@ -166,7 +173,7 @@ pub fn load(path: &str) -> Result<(Map<String, Value>, String)> {
 /// Validates one op against the board plus the earlier ops (`known` maps card ids to their text as it will be); the card id is checked before the op kind.
 fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut HashMap<String, String>, set: OpSet) -> Result<Op> {
     let Some(o) = op.as_object() else { return Err(BoardError::Usage("must be an object".into())) };
-    if let Some(k @ ("archive" | "unarchive" | "background")) = o.get("op").and_then(Value::as_str).filter(|_| set == OpSet::Page) {
+    if let Some(k @ ("archive" | "unarchive" | "background" | "column")) = o.get("op").and_then(Value::as_str).filter(|_| set == OpSet::Page) {
         return plan_board_op(k, o);
     }
     let cid = match o.get("card") {
@@ -261,7 +268,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             }
         }
         _ if set == OpSet::Page => Err(BoardError::Usage(format!(
-            "unknown op {} (add, set, note, check, ask, move, message, reply, unsay, detach, archive, unarchive, background)",
+            "unknown op {} (add, set, note, check, ask, move, message, reply, unsay, detach, archive, unarchive, background, column)",
             json_text(&kind)
         ))),
         _ => Err(BoardError::Usage(format!("unknown op {} (add, set, note, check, ask)", json_text(&kind)))),
@@ -340,6 +347,12 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             }
             (Op::Background { value }, _) => {
                 crate::store::admin::set_background(db, &board.id(), value, by)?;
+            }
+            (Op::Column { key, color }, _) => {
+                let mut tb = board.writable()?.clone();
+                crate::model::lanes::find(&tb.lanes(), &key)?;
+                let change = crate::model::lanes::Change { title: None, status: None, default: None, next: None, when: None, after: None, color: Some(color), remove: false };
+                tb.set_lane(db, &key, change, by)?;
             }
             (Op::UserOrder { cards }, _) => {
                 crate::special::userboard::set_order(db, &cards, by)?;

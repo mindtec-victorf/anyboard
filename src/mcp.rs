@@ -139,7 +139,7 @@ fn command(name: &str, a: &Map<String, Value>, by: &str) -> Result<(Vec<String>,
         "advance" => s(&["advance", &need(a, "card")?, "--board", &need(a, "board")?]),
         "column" => {
             let mut v = s(&["column", &need(a, "key")?, "--board", &need(a, "board")?]);
-            for k in ["title", "when"] {
+            for k in ["title", "when", "color"] {
                 if let Some(t) = text(a, k) {
                     v.extend([format!("--{k}"), t]);
                 }

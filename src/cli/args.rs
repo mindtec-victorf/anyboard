@@ -67,6 +67,8 @@ pub struct Fields {
     pub parent: Option<String>,
     #[arg(long, help = "the card is no longer a subtask")]
     pub no_parent: bool,
+    #[arg(long, value_name = "#RRGGBB", help = "color stripe of the card on the board (empty clears)")]
+    pub color: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -171,6 +173,7 @@ pub enum Cmd {
         #[arg(long, value_name = "COLUMN", conflicts_with = "no_next", help = "where advance takes a card from this column")] next: Option<String>,
         #[arg(long)] no_next: bool,
         #[arg(long, value_name = "TEXT", help = "condition to advance a card from this column (empty clears)")] when: Option<String>,
+        #[arg(long, value_name = "#RRGGBB", help = "color line on top of the column (empty = the color of its status)")] color: Option<String>,
         #[arg(long, help = "remove the column (it must be empty; a base column only when another column is default for its status)")] remove: bool,
     },
     #[command(about = "messages the humans left for the agent (read at the start of a round)")]

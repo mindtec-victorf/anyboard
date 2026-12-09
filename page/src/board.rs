@@ -17,6 +17,24 @@ pub struct Lane {
     pub key: String,
     pub status: Option<String>,
     pub title: Option<String>,
+    pub color: Option<String>,
+}
+
+pub const SWATCHES: [&str; 6] = ["#e0a526", "#d9534f", "#7b61ff", "#2f9e8f", "#3aa55d", "#8a8f98"];
+
+/// Returns the color of a column: its own color when set, else the color of the status it stands for (to do amber, blocked red, doing violet, final teal, done green, no status gray).
+pub fn lane_color(l: &Lane) -> String {
+    l.color.clone().unwrap_or_else(|| {
+        let i = match l.status.as_deref() {
+            Some("todo") => 0,
+            Some("blocked") => 1,
+            Some("doing") => 2,
+            Some("final") => 3,
+            Some("done") => 4,
+            _ => 5,
+        };
+        SWATCHES[i].to_string()
+    })
 }
 
 thread_local! {
@@ -25,7 +43,7 @@ thread_local! {
 
 /// Returns the five base columns, each standing for its own status.
 fn base() -> Vec<Lane> {
-    COLUMNS.iter().map(|k| Lane { key: k.to_string(), status: Some(k.to_string()), title: None }).collect()
+    COLUMNS.iter().map(|k| Lane { key: k.to_string(), status: Some(k.to_string()), title: None, color: None }).collect()
 }
 
 /// Returns the icon of a column from the status it stands for.
@@ -48,7 +66,7 @@ pub fn lanes_of(data: &Value) -> Vec<Lane> {
             .map(|l| {
                 let k = s(l, "key");
                 let status = if COLUMNS.contains(&k.as_str()) { Some(k.clone()) } else { Some(s(l, "status")).filter(|x| !x.is_empty()) };
-                Lane { key: k, status, title: Some(s(l, "title")).filter(|x| !x.is_empty()) }
+                Lane { key: k, status, title: Some(s(l, "title")).filter(|x| !x.is_empty()), color: Some(s(l, "color")).filter(|x| !x.is_empty()) }
             })
             .collect(),
         None => base(),
@@ -95,6 +113,7 @@ pub struct BoardAct {
     pub order: Rc<dyn Fn(Vec<String>)>,
     pub add: Rc<dyn Fn(String, String)>,
     pub move_all: Rc<dyn Fn(String, String)>,
+    pub color: Rc<dyn Fn(String, String)>,
     pub filter: Rc<dyn Fn(String)>,
 }
 
@@ -107,7 +126,7 @@ pub struct BoardOpts {
     pub act: Rc<BoardAct>,
 }
 
-/// Renders the board view: the filter field, then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns; "+ Add a card" and the column menu ("Move all to…") write through `act`. Read-only boards show no drag, add or menu. A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
+/// Renders the board view: the filter field, then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns; "+ Add a card" and the column menu (color, "Move all to…") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. Read-only boards show no drag, add or menu. A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
 pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     let user = s(&data, "kind") == "user";
     let ro = has(&data, "readonly") && !user;
@@ -121,7 +140,7 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
                 let (k, act) = (key.clone(), o.act.clone());
                 el("button.dots").a("aria-label", tf("col.menu", &[("col", &name)])).a("aria-haspopup", "menu").on("click", move |e| menu(&e, &k, &act)).c("···")
             });
-            let head = el("div.ch").c(icon(icon_of(lane.status.as_deref()))).c(&name).c(el("span.n").c(cs.len())).c(menu_btn);
+            let head = el("div.ch").c(el("span.cdot")).c(icon(icon_of(lane.status.as_deref()))).c(&name).c(el("span.n").c(cs.len())).c(menu_btn);
             let add = (!ro && !user).then(|| {
                 let (k, act) = (key.clone(), o.act.clone());
                 el("button.add").on("click", move |e| {
@@ -138,7 +157,7 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
                 })
                 .collect();
             let empty = cs.is_empty().then(|| el("div.empty").c(if user && key == "done" { t("col.deliver") } else { t("col.empty") }));
-            el("section.col").data("col", &key).a("aria-label", &name).c(head).c(add).c(el("div.cards").c(cards).c(empty))
+            el("section.col").data("col", &key).a("aria-label", &name).style(format!("--cc:{}", lane_color(&lane))).c(head).c(add).c(el("div.cards").c(cards).c(empty))
         })
         .collect();
     let big = arr(&data, "cards").len() > BIG;
@@ -158,7 +177,7 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     el("div").style("height:100%").c(el("div.filter").c(icon("filter")).c(input).c(err)).c(board).e()
 }
 
-/// Opens the column menu with "Move all to…" one entry per other column; it closes on a choice, Esc or a click elsewhere.
+/// Opens the column menu: the column color as six swatches (the current one marked; a click sets it), then "Move all to…" one entry per other column; it closes on a choice, Esc or a click elsewhere.
 fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>) {
     e.stop_propagation();
     let Some(btn) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
@@ -189,13 +208,25 @@ fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>) {
             }).c(col_name(&c.key))
         })
         .collect();
+    let now = current_lanes().iter().find(|l| l.key == key).map(lane_color).unwrap_or_default();
+    let swatches: Vec<El> = SWATCHES
+        .iter()
+        .map(|c| {
+            let (close, act, k, v) = (close.clone(), act.clone(), key.to_string(), c.to_string());
+            el("button.sw").cls(if now == *c { "on" } else { "" }).a("role", "menuitemradio").a("aria-checked", if now == *c { "true" } else { "false" }).a("aria-label", *c).style(format!("background:{c}"))
+                .on("click", move |_| {
+                    close();
+                    (act.color)(k.clone(), v.clone());
+                })
+        })
+        .collect();
     let (c2, b2) = (close.clone(), btn.clone());
     let menu = el("div.menu").a("role", "menu").on("keydown", move |ev| {
         if key_of(&ev) == "Escape" {
             c2();
             focus(&b2);
         }
-    }).c(el("div.mh").c(t("col.move_all"))).c(items).e();
+    }).c(el("div.mh").c(t("col.color"))).c(el("div.sws").c(swatches)).c(el("hr")).c(el("div.mh").c(t("col.move_all"))).c(items).e();
     *m.borrow_mut() = Some(menu.clone());
     let _ = head.append_child(&menu);
     if let Some(first) = q(&menu, "button") {
