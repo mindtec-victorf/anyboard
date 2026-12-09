@@ -14,7 +14,7 @@ pub struct CardOpts {
     pub selected: bool,
 }
 
-/// Renders a board card in two parts. The task part on top: `#id` with the message/file/checklist/subtask counters and three signal dots on its right (priority, due date, state; see `dots`), the title (clamped at three lines, whole in the tooltip), the source board's title in small muted text under it when the card comes from another board, the parent card of a subtask, and one row with the status pill followed by the tag chips. The responsibility part below a thin rule: the avatars of who is on the card on the left (see `people`) followed by who has it (see `holder`), the time to the due date on the right (see `due_in`), the agent's question as a chat bubble when there is one, and at the bottom the time bar of a card with an estimate (see `time_bar`) or, without an estimate and checklist, a thin progress bar between 1 and 99 %. A card waiting for the person or held by an agent has no pill (its state dot says it; a card waiting for the person is also tinted violet with a violet border), so its row holds only the tags, and there is no row without tags.
+/// Renders a board card in two parts, with a straight stripe of the card's color on its left edge when it has one. The task part on top: `#id` with the message/file/checklist/subtask counters and three signal dots on its right (priority, due date, state; see `dots`), the title (clamped at three lines, whole in the tooltip), the source board's title in small muted text under it when the card comes from another board, the parent card of a subtask, and one row with the status pill followed by the tag chips. The responsibility part below a thin rule: the avatars of who is on the card on the left (see `people`) followed by who has it (see `holder`), the time to the due date on the right (see `due_in`), the agent's question as a chat bubble when there is one, and at the bottom the time bar of a card with an estimate (see `time_bar`) or, without an estimate and checklist, a thin progress bar between 1 and 99 %. A card waiting for the person or held by an agent has no pill (its state dot says it; a card waiting for the person is also tinted violet with a violet border), so its row holds only the tags, and there is no row without tags.
 pub fn render_card(c: &Value, o: &CardOpts) -> Element {
     let (cls, st_text) = status_of(c);
     let tags: Vec<El> = arr(c, "tags").iter().map(|tag| el("span.fv").c(text(tag))).collect();
@@ -63,6 +63,9 @@ pub fn render_card(c: &Value, o: &CardOpts) -> Element {
     if o.selected {
         classes.push("sel");
     }
+    if has(c, "color") {
+        classes.push("tint");
+    }
     if cls == "you" {
         classes.push("you");
     }
@@ -74,6 +77,9 @@ pub fn render_card(c: &Value, o: &CardOpts) -> Element {
         b = b.a("draggable", "true");
     }
     let asker = o.request.as_ref().map(|(by, _)| by.as_str());
+    if has(c, "color") {
+        b = b.style(format!("--ct:{}", s(c, "color")));
+    }
     b.a("title", s(c, "title")).a("aria-label", format!("#{id} {} · {st_text}", s(c, "title")))
         .c(el("div.chd").c(el("span.num").c(format!("#{shown_id}"))).c((!counters.is_empty()).then(|| el("span.sq").c(counters))).c(dots(c, cls, &st_text)))
         .c(el("div.tt").c(s(c, "title")))

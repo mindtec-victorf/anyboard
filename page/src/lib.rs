@@ -76,7 +76,7 @@ fn board() -> String {
 }
 
 /// Returns the current board payload, when a board is shown.
-fn data() -> Option<Rc<Value>> {
+pub(crate) fn data() -> Option<Rc<Value>> {
     with(|s| s.data.clone())
 }
 
@@ -350,6 +350,7 @@ fn board_actions() -> Rc<BoardAct> {
             let fields = if col == "todo" { json!({}) } else { json!({"status": col}) };
             write(board(), vec![json!({"op": "add", "card": n.to_string(), "title": title, "fields": fields})], tf("toast.added", &[("id", &n)]));
         }),
+        color: Rc::new(|key, color| write(board(), vec![json!({"op": "column", "key": key, "color": color})], t("toast.column_color"))),
         move_all: Rc::new(|from, to| {
             let d = data().expect("board data");
             let list: Vec<Value> = column_cards(&d, &from, None).iter().filter(|c| !has(c, "source_board")).map(|c| json!({"op": "move", "card": s(c, "id"), "status": to})).collect();

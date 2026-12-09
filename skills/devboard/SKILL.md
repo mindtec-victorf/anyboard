@@ -142,10 +142,13 @@ devboard release 6 --note "baseline in the card; next: cache on, same script (sc
 |---|---|
 | `init <id> --title T --repo <folder>` | new board (`--template stages`) |
 | `add <card> --title T [--priority N --tag T --estimate T --due D --next T --for WHO --md-file F]` | new card |
-| `set <card> [--progress N --start --block T/--unblock --wait T/--unwait --for WHO/--unassign --next T --situation T --estimate T --spent T --status S] [--note T]` | change fields |
+| `set <card> [--progress N --start --block T/--unblock --wait T/--unwait --for WHO/--unassign --next T --situation T --estimate T --spent T --status S --color #RRGGBB] [--note T]` | change fields (color: stripe on the board card) |
 | `note` · `check <card> <n> [--undo]` · `move <card> <column> [--rank N]` | milestone · tick item n · pin the column (and place) |
-| `add`/`set <card> --parent <card>` · `--no-parent` · `search parent:<card>` | subtask (one level): the parent shows its subtasks and its progress is the mean of its checklist items and subtasks (a done subtask counts 100) |
-| `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
+| `add`/`set <card> --parent <card>` · `--no-parent` · `search parent:<card>` | subtask (any depth): the parent shows its subtask tree and its progress is the mean of its checklist items and subtasks (a done subtask counts 100; a subtask's own progress climbs from its subtasks) |
+| `timeline` | cards with a due date as bars from when each started (or was created) to the due date; the page reads `GET /api/b/<board>/timeline` |
+| `search --deep <words>` | also looks in messages and replies, events and attachment names; each card says where it was found (title, content, message, event, file) |
+| `archive --card <card>` · `archive --column <key>` · `restore --card <card>` / `--column <key>` · `search is:archived` | archive a card, or a column with its cards: they leave the board, summary and searches and keep their history · bring them back · find them |
+| `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --color #RRGGBB --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
 | `claim <card> [--as NAME --ttl 2h --note T --force]` · `release <card> [--note T]` · `who` | agent claims |
 | `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |
 | `ask <card> "text"` · `requests [--all]` | ask the person (card becomes `--for user` until they answer) · what waits for them |
@@ -187,3 +190,28 @@ holds what). UI language: `DEVBOARD_LANG` (translations in `web/i18n/`).
 
 Read the file once, write one `apply` file with an `add` per stage (title, next action,
 blocked/waiting, estimate, due) and run it. From then on, update the board and stop editing the file.
+
+## Importing a board from another tool (Unidade, Trello)
+
+One `import` (CLI `devboard import <file> --board B`, MCP tool `import` with `data`) writes columns and
+cards into an existing board; it checks everything first and writes nothing when one entry is wrong.
+
+```json
+{"columns": [{"title": "Em revisão", "status": "doing", "color": "#7b61ff"}],
+ "cards": [{"title": "Roteiro do vídeo", "content": "markdown body", "due": "2026-12-20",
+            "tags": ["vídeo"], "column": "em-revisao",
+            "comments": [{"by": "Ana", "ts": "2026-12-01", "text": "Luz do forno às 5h?"}],
+            "subcards": [{"title": "Agendar gravação", "subcards": []}]}]}
+```
+
+- A column's key is its `key`, else its title in lowercase with `-` (`Em revisão` → `em-revisao`);
+  `status` is todo, blocked, doing, final or done (null or absent on a new column: free).
+- A card's `column` is a base status or a column key; cards get the next free numeric ids, subcards
+  nest to any depth, comments become notes on the card (`Ana (2026-12-01): …`).
+- Unidade: read the project with its MCP connector (projects, then each demand with its checklist,
+  comments and due date); its lists become columns, demands become cards, sub-demands subcards.
+- Trello: read the board through its MCP or `GET https://api.trello.com/1/boards/<id>?lists=open&cards=open&actions=commentCard`
+  (or the board's JSON export); lists become columns, cards keep `name` → title, `desc` → content,
+  `due` (first 10 characters) → due, label names → tags, checklists as `- [ ]` lines in content,
+  `commentCard` actions → comments.
+- Show the person the counts the tool returns and open the board.

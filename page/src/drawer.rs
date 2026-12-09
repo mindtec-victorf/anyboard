@@ -40,6 +40,7 @@ struct St {
     threads: HashSet<String>,
     replying: Option<String>,
     seen: Option<usize>,
+    adding: bool,
 }
 
 thread_local! {
@@ -65,7 +66,7 @@ fn target(board: &str, d: &Value) -> (String, String) {
     if has(d, "source_board") { (s(d, "source_board"), s(d, "source_id")) } else { (board.to_string(), s(d, "id")) }
 }
 
-/// Opens (or refreshes) the drawer for a card of a board (`user` for For you) on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the quote, the open threads, the reply box and the count of items already seen.
+/// Opens (or refreshes) the drawer for a card of a board (`user` for For you) on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the quote, the open threads, the reply box and the count of items already seen.
 pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), ApiErr> {
     let prev = STATE.with(|s| s.borrow().clone()).filter(|p| p.board == board && p.card == card);
     let d = get(&format!("/api/b/{}/cards/{}?events=0", enc(board), enc(card))).await?;
@@ -84,6 +85,7 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
         threads: prev.as_ref().map(|p| p.threads.clone()).unwrap_or_default(),
         replying: prev.as_ref().and_then(|p| p.replying.clone()),
         seen: prev.as_ref().and_then(|p| p.seen),
+        adding: prev.as_ref().is_some_and(|p| p.adding),
     };
     STATE.with(|s| *s.borrow_mut() = Some(next));
     let Some(drawer) = by_id("drawer") else { return Ok(()) };
@@ -477,7 +479,7 @@ fn conversation() -> Element {
     db
 }
 
-/// Returns the first post of the conversation: who created the card and when, the Description mark, the card text (cut to a few lines with "See all" when longer), its checklist with progress and its subtasks with their column and progress; a card with none of the first two says it has no description.
+/// Returns the first post of the conversation: who created the card and when, the Description mark, the card text (cut to a few lines with "See all" when longer), its checklist with progress and its subtask tree (each row indented by depth, ▾ on a row with subtasks under it, a progress bar and percentage; the head counts done subtasks and shows the card's progress) ending in "+ Add subcard" on a writable card of its own board; a card with none of the first two says it has no description.
 fn opening(x: &St) -> El {
     let d = x.d.clone();
     let created = arr(&d, "events").iter().find(|e| s(e, "kind") == "create").cloned();
@@ -513,15 +515,45 @@ fn opening(x: &St) -> El {
         .collect();
     let subs = arr(&d, "subtasks");
     let base = format!("#/b/{}/c/", enc(&target(&x.board, &d).0));
-    let sub_items: Vec<El> = subs
+    let mut sub_items: Vec<El> = subs
         .iter()
-        .map(|st| {
-            let pct = n(st, "progress").map(|p| format!(" · {}%", num_text(p))).unwrap_or_default();
-            el("li").cls(if s(st, "column") == "done" { "d" } else { "" }).c(el("a").a("href", format!("{base}{}", enc(&s(st, "id"))))
-                .c(el("span.num").c(format!("#{}", s(st, "id")))).c(" ").c(s(st, "title")).c(el("span.muted").c(format!(" · {}{pct}", col_name(&s(st, "column"))))))
+        .enumerate()
+        .map(|(i, st)| {
+            let depth = n(st, "depth").unwrap_or(0.0);
+            let opens = subs.get(i + 1).is_some_and(|nx| n(nx, "depth").unwrap_or(0.0) > depth);
+            let pct = if s(st, "column") == "done" { 100.0 } else { n(st, "progress").unwrap_or(0.0) };
+            el("li").cls(if s(st, "column") == "done" { "d" } else { "" })
+                .c(el("span.ind").a("style", format!("width:{}px", depth * 18.0)))
+                .c(el("span.tw").c(if opens { "▾" } else { "" }))
+                .c(el("a").a("href", format!("{base}{}", enc(&s(st, "id")))).a("title", col_name(&s(st, "column")))
+                    .c(el("span.num").c(format!("#{}", s(st, "id")))).c(" ").c(s(st, "title")))
+                .c(el("span.bar").c(el("i").a("style", format!("width:{}%", num_text(pct)))))
+                .c(el("span.pc").c(format!("{}%", num_text(pct))))
         })
         .collect();
-    let children_done = arr(&d, "children").get(1).map(text).filter(|x| !x.is_empty() && x != "0").unwrap_or_else(|| "0".into());
+    let can_add = !ro && !has(&d, "source_board");
+    if can_add && x.adding {
+        sub_items.push(el("li.add").c(el("span.tw").c("+")).c(el("input").a("name", "subcard").a("aria-label", t("drawer.add_subcard")).a("placeholder", t("drawer.add_subcard"))
+            .on("keydown", |e| match key(&e).as_str() {
+                "Enter" => add_subcard(target_value(&e).trim().to_string()),
+                "Escape" => {
+                    e.stop_propagation();
+                    upd(|s| s.adding = false);
+                    render();
+                }
+                _ => {}
+            })));
+    } else if can_add {
+        sub_items.push(el("li.add").c(el("button").on("click", |_| {
+            upd(|s| s.adding = true);
+            render();
+            if let Some(i) = crate::dom::qs("#drawer [name=\"subcard\"]") {
+                focus(&i);
+            }
+        }).c(el("span.tw").c("+")).c(t("drawer.add_subcard"))));
+    }
+    let children_done = subs.iter().filter(|k| s(k, "column") == "done").count();
+    let sub_head = format!("{} · {}%", tf("drawer.of", &[("done", &children_done), ("total", &subs.len())]), n(&d, "progress").map(num_text).unwrap_or_else(|| "0".into()));
     let meta = match &created {
         Some(c) => el("div.m").c(face(&s(c, "by"))).c(el("b").c(who(&s(c, "by")))).c(tf("drawer.created", &[("when", &ago(&s(c, "ts")))])),
         None => el("div.m"),
@@ -536,7 +568,19 @@ fn opening(x: &St) -> El {
     };
     el("div.op").c(meta).c(text_part)
         .c((!items.is_empty()).then(|| el("div.opcl").c(el("div.sh").c(t("f.checklist")).c(el("span").c(tf("drawer.of", &[("done", &done), ("total", &items.len())])))).c(el("ul.cl").c(checks))))
-        .c((!subs.is_empty()).then(|| el("div.opcl.subs").c(el("div.sh").c(t("f.subtasks")).c(el("span").c(tf("drawer.of", &[("done", &children_done), ("total", &subs.len())])))).c(el("ul.cl").c(sub_items))))
+        .c((!subs.is_empty() || can_add).then(|| el("div.opcl.subs").c(el("div.sh").c(t("f.subtasks")).c((!subs.is_empty()).then(|| el("span").c(sub_head)))).c(el("ul.tree").c(sub_items))))
+}
+
+/// Creates a subcard of the open card titled `title` with the next free numeric id of the board shown (an empty title only closes the box) and closes the box.
+fn add_subcard(title: String) {
+    upd(|s| s.adding = false);
+    if title.is_empty() {
+        return render();
+    }
+    let x = st();
+    let next = crate::data().map(|b| arr(&b, "cards").iter().filter_map(|c| s(c, "id").parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1).unwrap_or(1);
+    let parent = target(&x.board, &x.d).1;
+    write_later(vec![json!({"op": "add", "card": next.to_string(), "title": title, "fields": {"parent": parent}})]);
 }
 
 /// Returns the open request to the person, if any and not set aside with "Not now" in this browser session.

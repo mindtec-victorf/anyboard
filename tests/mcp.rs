@@ -132,3 +132,77 @@ fn every_op_the_update_tool_describes_applies() {
     );
     assert!(a[..shapes.len()].iter().all(|r| r["result"]["isError"] == false), "{a:?}");
 }
+
+/// Checks that the schemas carry `color` for a column and a card, that `column` and `update` apply it, and that a subcard of a subcard goes through `update`.
+#[test]
+fn an_agent_colors_a_column_and_nests_subcards() {
+    let list = session(&[], &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
+    let tools = list[0]["result"]["tools"].as_array().unwrap();
+    let tool = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap().clone();
+    assert!(tool("column")["inputSchema"]["properties"]["color"].is_object());
+    assert!(tool("update")["inputSchema"]["properties"]["ops"]["items"]["properties"]["changes"]["properties"]["color"].is_object());
+    assert!(!tool("update")["description"].as_str().unwrap().contains("one level"));
+    let a = session(
+        &[&["init", "m", "--title", "M"], &["add", "1", "--title", "Module", "--board", "m"]],
+        &[
+            call(1, "column", json!({"board": "m", "key": "doing", "color": "#7B61FF"})),
+            call(2, "update", json!({"board": "m", "ops": [{"op": "add", "card": "2", "title": "A", "fields": {"parent": "1"}}, {"op": "add", "card": "3", "title": "A1", "fields": {"parent": "2", "color": "#2f9e8f"}}]})),
+            call(3, "show", json!({"board": "m", "card": "1"})),
+            call(4, "show", json!({"board": "m", "card": "3"})),
+        ],
+    );
+    assert!(text(&a[0]).contains("doing [doing] color: #7b61ff"), "{}", text(&a[0]));
+    assert_eq!(a[1]["result"]["isError"], false, "{a:?}");
+    assert!(text(&a[2]).contains("    subtask 3"), "{}", text(&a[2]));
+    assert!(text(&a[3]).contains("color: #2f9e8f"), "{}", text(&a[3]));
+}
+
+/// Checks that `archive` and `restore` take a card off the board and bring it back.
+#[test]
+fn an_agent_archives_and_restores_a_card() {
+    let a = session(
+        &[&["init", "m", "--title", "M"], &["add", "1", "--title", "Module", "--board", "m"]],
+        &[
+            call(1, "archive", json!({"board": "m", "card": "1"})),
+            call(2, "summary", json!({"board": "m"})),
+            call(3, "restore", json!({"board": "m", "card": "1"})),
+            call(4, "summary", json!({"board": "m"})),
+            call(5, "archive", json!({"board": "m"})),
+        ],
+    );
+    assert!(text(&a[0]).contains("| archived"), "{}", text(&a[0]));
+    assert!(!text(&a[1]).contains("Module"));
+    assert!(text(&a[3]).contains("Module"));
+    assert_eq!(a[4]["result"]["isError"], true);
+}
+
+/// Checks that `import` writes columns, nested subcards and comments in one batch, and writes nothing when one card names an unknown column.
+#[test]
+fn an_agent_imports_a_board_from_another_tool() {
+    let data = json!({
+        "columns": [{"title": "Em revisão", "status": "doing", "color": "#7b61ff"}],
+        "cards": [
+            {"title": "Roteiro", "content": "Plano aberto", "due": "2026-12-20", "tags": ["vídeo"], "column": "em-revisao",
+             "comments": [{"by": "Ana", "ts": "2026-12-01", "text": "Luz do forno às 5h?"}],
+             "subcards": [{"title": "Agendar", "subcards": [{"title": "Confirmar padeiro"}]}]},
+            {"title": "Reunião"}
+        ]
+    });
+    let bad = json!({"cards": [{"title": "X", "column": "nope"}]});
+    let a = session(
+        &[&["init", "m", "--title", "M"], &["add", "1", "--title", "Existing", "--board", "m"]],
+        &[
+            call(1, "import", json!({"board": "m", "data": data})),
+            call(2, "show", json!({"board": "m", "card": "2", "events": 0})),
+            call(3, "import", json!({"board": "m", "data": bad})),
+            call(4, "summary", json!({"board": "m"})),
+        ],
+    );
+    assert!(text(&a[0]).contains("1 column(s), 4 card(s), 1 comment(s)"), "{}", text(&a[0]));
+    let card = text(&a[1]);
+    assert!(card.contains("2 em-revisao") && card.contains("due: 2026-12-20") && card.contains("Plano aberto"), "{card}");
+    assert!(card.contains("    subtask 4 [") && card.contains("Ana (2026-12-01): Luz do forno às 5h?"), "{card}");
+    assert_eq!(a[2]["result"]["isError"], true);
+    assert!(text(&a[2]).contains("cards[0]: unknown column \"nope\""), "{}", text(&a[2]));
+    assert_eq!(text(&a[3]).lines().filter(|l| l.contains(" X")).count(), 0);
+}

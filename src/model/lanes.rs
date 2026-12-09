@@ -12,11 +12,13 @@ pub struct Lane {
     pub default: bool,
     pub next: Option<String>,
     pub when: Option<String>,
+    pub color: Option<String>,
+    pub archived: bool,
 }
 
 /// Returns the lane of a base column: its key is the status, with no title, next or condition.
 fn base(key: &str) -> Lane {
-    Lane { key: key.into(), title: None, status: Some(key.into()), default: false, next: None, when: None }
+    Lane { key: key.into(), title: None, status: Some(key.into()), default: false, next: None, when: None, color: None, archived: false }
 }
 
 /// Returns a board's columns in order: the `lanes` list of its metadata when present (a base key always has its own status; `default` counts only on other keys), else the five base columns todo, blocked, doing, final, done.
@@ -36,13 +38,15 @@ pub fn lanes(meta: &Map<String, Value>) -> Vec<Lane> {
                 title: s(o, "title"),
                 next: s(o, "next"),
                 when: s(o, "when"),
+                color: s(o, "color"),
+                archived: o.get("archived").and_then(Value::as_bool).unwrap_or(false),
                 key,
             })
         })
         .collect()
 }
 
-/// Returns the metadata form of the columns: one object per lane with key and only the parts that are set (title, status for other keys, default when true, next, when).
+/// Returns the metadata form of the columns: one object per lane with key and only the parts that are set (title, status for other keys, default when true, next, when, color, archived when true).
 pub fn to_meta(lanes: &[Lane]) -> Value {
     Value::Array(
         lanes
@@ -50,10 +54,13 @@ pub fn to_meta(lanes: &[Lane]) -> Value {
             .map(|l| {
                 let mut o = Map::new();
                 o.insert("key".into(), json!(l.key));
-                for (k, v) in [("title", &l.title), ("next", &l.next), ("when", &l.when)] {
+                for (k, v) in [("title", &l.title), ("next", &l.next), ("when", &l.when), ("color", &l.color)] {
                     if let Some(v) = v {
                         o.insert(k.into(), json!(v));
                     }
+                }
+                if l.archived {
+                    o.insert("archived".into(), json!(true));
                 }
                 if !COLUMNS.contains(&l.key.as_str()) {
                     if let Some(st) = &l.status {
@@ -77,14 +84,14 @@ pub fn keys(meta: &Map<String, Value>) -> Vec<String> {
     meta.get("columns").and_then(Value::as_object).map(|c| c.keys().cloned().collect()).unwrap_or_default()
 }
 
-/// Returns the key of the column where cards with base status `status` land on their own: the first other column marked default for it, else the base column itself, else the first column with that status, else `status`.
+/// Returns the key of the column where cards with base status `status` land on their own, among the columns that are not archived: the first other column marked default for it, else the base column itself, else the first column with that status, else `status`.
 pub fn landing<'a>(lanes: &'a [Lane], status: &'a str) -> &'a str {
-    let of = |l: &&Lane| l.status.as_deref() == Some(status);
+    let of = |l: &&Lane| l.status.as_deref() == Some(status) && !l.archived;
     lanes
         .iter()
         .filter(of)
         .find(|l| l.default)
-        .or_else(|| lanes.iter().find(|l| l.key == status))
+        .or_else(|| lanes.iter().find(|l| l.key == status && !l.archived))
         .or_else(|| lanes.iter().find(of))
         .map(|l| l.key.as_str())
         .unwrap_or(status)
@@ -108,6 +115,7 @@ pub fn find<'a>(lanes: &'a [Lane], key: &str) -> Result<&'a Lane> {
     })
 }
 
+#[derive(Clone)]
 pub struct Change {
     pub title: Option<Option<String>>,
     pub status: Option<Option<String>>,
@@ -115,10 +123,12 @@ pub struct Change {
     pub next: Option<Option<String>>,
     pub when: Option<Option<String>>,
     pub after: Option<Option<String>>,
+    pub color: Option<Option<String>>,
+    pub archived: Option<bool>,
     pub remove: bool,
 }
 
-/// Returns the columns with column `key` created or changed by `c`, or removed with `c.remove`. The column goes after `after` (None in `after` puts it first); without `after` a column keeps its place and a new one goes at the end. Fails with `invalid column id ...` for a bad key; `status must be one of todo, blocked, doing, final, done`; `a base column always stands for its own status`; `default needs a status`; an unknown `next` or `after` column; `a column cannot lead to itself`; `cannot remove a base column while no other column is default for <status>`; removing an unknown column; and `column <key> has <n> card(s); move them first` when `cards_in` is above 0.
+/// Returns the columns with column `key` created or changed by `c`, or removed with `c.remove`. The column goes after `after` (None in `after` puts it first); without `after` a column keeps its place and a new one goes at the end. Fails with `invalid column id ...` for a bad key; `status must be one of todo, blocked, doing, final, done`; `a base column always stands for its own status`; `default needs a status`; an unknown `next` or `after` column; `column color must be a color #rrggbb (empty clears)`; `cannot archive a base column while no other column is default for <status>`; `a column cannot lead to itself`; `cannot remove a base column while no other column is default for <status>`; removing an unknown column; and `column <key> has <n> card(s); move them first` when `cards_in` is above 0.
 pub fn apply(mut lanes: Vec<Lane>, key: &str, c: Change, cards_in: usize) -> Result<Vec<Lane>> {
     check_id("column", key)?;
     let is_base = COLUMNS.contains(&key);
@@ -139,7 +149,7 @@ pub fn apply(mut lanes: Vec<Lane>, key: &str, c: Change, cards_in: usize) -> Res
     let kept = lanes.iter().position(|l| l.key == key);
     let mut lane = match kept {
         Some(i) => lanes.remove(i),
-        None => Lane { key: key.into(), title: None, status: if is_base { Some(key.into()) } else { None }, default: false, next: None, when: None },
+        None => Lane { key: key.into(), title: None, status: if is_base { Some(key.into()) } else { None }, default: false, next: None, when: None, color: None, archived: false },
     };
     if let Some(st) = c.status {
         if is_base && st.as_deref() != Some(key) {
@@ -163,6 +173,15 @@ pub fn apply(mut lanes: Vec<Lane>, key: &str, c: Change, cards_in: usize) -> Res
     }
     if let Some(w) = c.when {
         lane.when = w;
+    }
+    if let Some(a) = c.archived {
+        if a && is_base && !lanes.iter().any(|l| l.default && !l.archived && l.status.as_deref() == Some(key)) {
+            return Err(BoardError::Usage(format!("cannot archive a base column while no other column is default for {key}")));
+        }
+        lane.archived = a;
+    }
+    if let Some(col) = c.color {
+        lane.color = col.map(|v| crate::model::card::check_color("column color", &v)).transpose()?;
     }
     if let Some(n) = c.next {
         if let Some(n) = &n {

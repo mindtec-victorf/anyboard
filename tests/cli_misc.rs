@@ -158,3 +158,26 @@ fn history_orders_by_time_then_card_then_seq() {
     let got: Vec<(String, i64)> = evs.iter().map(|e| (e["card"].as_str().unwrap().to_string(), e["seq"].as_i64().unwrap())).collect();
     assert_eq!(got, vec![("10".into(), 2), ("10".into(), 1), ("1".into(), 1), ("2".into(), 1)]);
 }
+
+/// Checks the Timeline rows: a card with a due date runs from when it started (or was created, when it has not started) to its due date; a card without a due date or archived is left out.
+#[test]
+fn timeline_runs_from_start_or_creation_to_due() {
+    let t = tempfile::tempdir().unwrap();
+    let (home, repo) = (t.path().join("home"), t.path().join("repo"));
+    std::fs::create_dir_all(&repo).unwrap();
+    let at = |ts: &str, args: &[&str]| assert_eq!(dev(&home, &repo, args, &[("DEVBOARD_NOW", ts)]).2, 0, "{args:?}");
+    at("2026-12-01T09:00:00-03:00", &["init", "h", "--title", "H"]);
+    at("2026-12-01T09:00:00-03:00", &["add", "1", "--title", "Roteiro", "--due", "2026-12-08", "--board", "h"]);
+    at("2026-12-02T09:00:00-03:00", &["add", "2", "--title", "Reunião", "--due", "2026-12-11", "--board", "h"]);
+    at("2026-12-03T09:00:00-03:00", &["add", "3", "--title", "Sem prazo", "--board", "h"]);
+    at("2026-12-04T09:00:00-03:00", &["add", "4", "--title", "Arquivado", "--due", "2026-12-20", "--board", "h"]);
+    at("2026-12-05T09:00:00-03:00", &["move", "1", "doing", "--board", "h"]);
+    at("2026-12-06T09:00:00-03:00", &["archive", "--card", "4", "--board", "h"]);
+    let (out, _, code) = dev(&home, &repo, &["timeline", "--board", "h", "--json"], &[]);
+    assert_eq!(code, 0, "{out}");
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    let got: Vec<(String, String, String, bool)> = rows.iter().map(|r| (r["id"].as_str().unwrap().into(), r["start"].as_str().unwrap().into(), r["end"].as_str().unwrap().into(), r["started"].as_bool().unwrap())).collect();
+    assert_eq!(got, vec![("1".into(), "2026-12-05".into(), "2026-12-08".into(), true), ("2".into(), "2026-12-02".into(), "2026-12-11".into(), false)]);
+    let (out, _, _) = dev(&home, &repo, &["timeline", "--board", "h"], &[]);
+    assert_eq!(out, "   1 2026-12-05 → 2026-12-08  Roteiro\n   2 2026-12-02 → 2026-12-11 (created)  Reunião\n");
+}
