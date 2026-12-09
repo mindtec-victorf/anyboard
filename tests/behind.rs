@@ -205,6 +205,9 @@ fn mcp_runs_as_the_guest() {
     assert!(tool(&s, "ana.claude", "editor", "p", "search", json!({"query": "board:q A", "board": "p"})).0);
     assert!(tool(&s, "ana.claude", "editor", "p", "create_board", json!({"board": "z", "title": "Z"})).0);
     assert!(tool(&s, "ana.claude", "viewer", "p", "claim", json!({"board": "p", "card": 1})).0);
+    for (name, args) in [("archive", json!({"board": "p", "card": 1})), ("restore", json!({"board": "p", "card": 1})), ("import", json!({"board": "p", "data": {"cards": [{"title": "X"}]}}))] {
+        assert!(tool(&s, "ana.claude", "commenter", "p", name, args).0, "{name}");
+    }
     assert!(tool(&s, "ana.claude", "commenter", "p", "update", json!({"board": "p", "ops": [{"op": "note", "card": "1", "text": "x"}]})).0);
     assert!(!tool(&s, "ana.claude", "commenter", "p", "ask", json!({"board": "p", "card": 1, "text": "pode?"})).0);
     let (bad, out) = tool(&s, "ana.claude", "editor", "p", "update", json!({"board": "p", "by": "outro", "ops": [{"op": "note", "card": "1", "text": "via mcp"}]}));

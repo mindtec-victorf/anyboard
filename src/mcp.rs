@@ -33,7 +33,7 @@ fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String>
         None if matches!(name, "search" | "requests") => return Err("missing argument board".into()),
         _ => {}
     }
-    let edit = matches!(name, "update" | "claim" | "release" | "column" | "advance");
+    let edit = matches!(name, "update" | "claim" | "release" | "column" | "advance" | "archive" | "restore" | "import");
     let talk = matches!(name, "ask" | "reply");
     if (edit && !r.edit) || (talk && !r.talk) {
         return Err("your role cannot do this on this board".into());
