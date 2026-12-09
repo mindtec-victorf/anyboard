@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- **Planning leaves a card free.** In an agent session, `set --next`, `--title`, `--priority` and `move` no longer
+  claim the card; notes, checklist ticks, attachments, `--start`, progress, blocks and waits still do.
+- **The skill teaches how to organize a board:** one card per stage, a parent per front, cards in their final state.
 - **`devboard sync`.** A local board syncs with AnyBoard Cloud with an agent key: offline work waits and goes out
   when the connection is back, and the other copies' changes come in. `serve` and the app do it on their own with
   `DEVBOARD_CLOUD_URL`, `DEVBOARD_CLOUD_KEY` and `DEVBOARD_CLOUD_BOARDS`. See `docs/api.md`.

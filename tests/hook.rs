@@ -145,6 +145,17 @@ fn writes_from_a_session_claim_the_card() {
 }
 
 #[test]
+fn planning_writes_from_a_session_leave_the_card_free() {
+    let (_t, home, repo) = board("x", &[]);
+    for args in [&["set", "1", "--next", "plan it"][..], &["set", "1", "--priority", "1"], &["set", "1", "--title", "Renamed"], &["move", "1", "blocked"], &["move", "1", "todo"]] {
+        assert_eq!(run(&home, &repo, args, &SESSION, "").2, 0, "{args:?}");
+        assert!(claim(&home, &repo, "1").is_null(), "{args:?} claimed the card");
+    }
+    assert_eq!(run(&home, &repo, &["set", "1", "--start"], &SESSION, "").2, 0);
+    assert_eq!(claim(&home, &repo, "1")["agent"], "claude-s1");
+}
+
+#[test]
 fn writes_from_a_session_leave_another_agents_claim() {
     let (_t, home, repo) = board("x", &[]);
     assert_eq!(run(&home, &repo, &["claim", "1", "--as", "codex-1"], &[], "").2, 0);
