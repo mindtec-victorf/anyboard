@@ -10,3 +10,4 @@ pub mod query;
 pub mod server;
 pub mod special;
 pub mod store;
+pub mod sync;

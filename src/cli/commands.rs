@@ -642,6 +642,41 @@ pub fn run(cli: Cli) -> Result<()> {
             out(&format!("devboard instructions written to {}\n", path.display()));
         }
         Cmd::Mcp { c: _ } => crate::mcp::stdio()?,
+        Cmd::Sync { c, every } => {
+            let get = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+            let (Some(url), Some(key)) = (get("DEVBOARD_CLOUD_URL"), get("DEVBOARD_CLOUD_KEY")) else {
+                return Err(BoardError::Usage("sync needs DEVBOARD_CLOUD_URL and DEVBOARD_CLOUD_KEY".into()));
+            };
+            let boards = match c.board.clone() {
+                Some(b) => vec![b],
+                None => match crate::store::home::resolve(ctx.ro()?.as_ref(), &ctx.cwd)? {
+                    Some(b) => vec![b],
+                    None => crate::sync::settings().map(|s| s.2).unwrap_or_default(),
+                },
+            };
+            if boards.is_empty() {
+                return Err(BoardError::Usage("say which board: --board, a board folder, or DEVBOARD_CLOUD_BOARDS".into()));
+            }
+            loop {
+                let mut failed = None;
+                for b in &boards {
+                    match crate::sync::once(&ctx.home, b, &url, &key) {
+                        Ok((sent, got)) => out(&format!("{b}: sent {sent} cards, got {got} events
+")),
+                        Err(e) => {
+                            out(&format!("{b}: offline, kept for the next sync ({})
+", e.render().trim()));
+                            failed = Some(e);
+                        }
+                    }
+                }
+                match (every, failed) {
+                    (Some(n), _) => std::thread::sleep(std::time::Duration::from_secs(n.max(1))),
+                    (None, Some(e)) => return Err(e),
+                    (None, None) => break,
+                }
+            }
+        }
         Cmd::Backup { c: _, to, off } => {
             if off {
                 let was = crate::backup::off(&ctx.home)?;
