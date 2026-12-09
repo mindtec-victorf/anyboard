@@ -339,6 +339,19 @@ pub fn run(cli: Cli) -> Result<()> {
             }
             out(&evs.iter().map(|e| ev_line(e) + "\n").collect::<String>());
         }
+        Cmd::Timeline { c } => {
+            let db = ctx.ro()?;
+            let b = board_of(&ctx, db.as_ref(), &c)?;
+            let rows = b.timeline(db.as_ref().expect("db"))?;
+            if c.json {
+                out(&json_out(&Value::Array(rows.into_iter().map(Value::Object).collect())));
+                return Ok(());
+            }
+            out(&rows
+                .iter()
+                .map(|r| format!("{} {} → {}{}  {}\n", format!("{:>4}", plain(&r["id"])), plain(&r["start"]), plain(&r["end"]), if r["started"] == json!(true) { "" } else { " (created)" }, plain(&r["title"])))
+                .collect::<String>());
+        }
         Cmd::Pending { c } => {
             let db = ctx.ro()?;
             let b = board_of(&ctx, db.as_ref(), &c)?;
