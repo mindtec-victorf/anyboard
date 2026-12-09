@@ -135,3 +135,25 @@ refused call is a tool result with `isError` set. On AnyBoard Cloud an agent rea
 ```bash
 claude mcp add --transport http anyboard https://<cloud>/mcp --header "Authorization: Bearer ab_live_…"
 ```
+
+## Sync with AnyBoard Cloud
+
+A board kept on this machine works offline and meets its copy on AnyBoard Cloud when the connection is back.
+
+```bash
+export DEVBOARD_CLOUD_URL=https://<cloud> DEVBOARD_CLOUD_KEY=ab_live_…
+devboard sync --board site            # once; offline it exits 1 and keeps the work for the next run
+devboard sync --board site --every 30 # keeps going, also through the time offline
+```
+
+With `DEVBOARD_CLOUD_BOARDS=site,app` set as well, `devboard serve` and the desktop app sync those boards every
+30 seconds on their own. Each sync is one request that sends what changed here since the last sync and brings back what
+changed there since the last answer. History lines are merged without repeats; a card's fields and text follow the
+copy with the newer `updated`. A key that may only read the board brings the changes back without sending any.
+
+The server side, which AnyBoard Cloud reaches through `serve --behind`, is:
+
+| Request | Answer |
+|---|---|
+| `GET /api/sync/<board>?since=<seq>` | `{seq, board, board_events, cards: [{id, card, md, events}]}` for the cards with events after `seq` |
+| `POST /api/sync/<board>` with that shape plus `since` | Merges it (creating the board when missing), then answers like the GET from `since` |
