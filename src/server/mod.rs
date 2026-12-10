@@ -624,8 +624,9 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         let bid = p[2].clone();
         return blocking(move || {
             let mut db = Db::open_rw(&home)?;
-            crate::sync::merge(&mut db, &bid, &body)?;
-            Ok((200, crate::sync::changes(&db, &bid, body.get("since").and_then(Value::as_i64).unwrap_or(0))?))
+            let since = body.get("since").and_then(Value::as_i64).unwrap_or(0);
+            crate::sync::merge(&mut db, &bid, &body, since)?;
+            Ok((200, crate::sync::changes(&db, &bid, since)?))
         }, true)
         .await;
     }
