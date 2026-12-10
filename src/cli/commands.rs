@@ -850,13 +850,36 @@ pub fn run(cli: Cli) -> Result<()> {
             out(&format!("devboard instructions written to {}\n", path.display()));
         }
         Cmd::Mcp { c: _ } => crate::mcp::stdio()?,
+        Cmd::Login { c: _, cloud, status } => {
+            if status {
+                match crate::login::saved(&ctx.home)? {
+                    None => out("not signed in to AnyBoard Cloud: run devboard login\n"),
+                    Some(v) => {
+                        let exp = v["expires_at"].as_i64().unwrap_or(0);
+                        let access = if exp > chrono::Utc::now().timestamp() { format!("valid until {}", crate::model::time::iso(exp as f64)) } else { "expired".into() };
+                        out(&format!("signed in to {} · access token {access} · renewed with the refresh token when needed\n", v["url"].as_str().unwrap_or_default()));
+                    }
+                }
+                return Ok(());
+            }
+            let url = cloud.or_else(|| std::env::var("DEVBOARD_CLOUD_URL").ok().filter(|v| !v.trim().is_empty())).unwrap_or_else(|| crate::login::DEFAULT_CLOUD.into());
+            crate::login::login(&ctx.home, &url, &|start| {
+                out(&format!("opening the browser to sign in to {url}; if it does not open, visit {start}\n"));
+                crate::server::open_browser(start);
+            })?;
+            out(&format!("signed in to {}\n", url.trim_end_matches('/')));
+        }
+        Cmd::Logout { c: _ } => match crate::login::logout(&ctx.home)? {
+            Some(url) => out(&format!("signed out of {url}; to end this access on the Cloud too, revoke devboard in Minha conta > Agentes conectados\n")),
+            None => out("not signed in to AnyBoard Cloud\n"),
+        },
         Cmd::Sync { c, cloud, key, status, every } => {
             let get = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
             let boards = match c.board.clone() {
                 Some(b) => vec![b],
                 None => match crate::store::home::resolve(ctx.ro()?.as_ref(), &ctx.cwd)? {
                     Some(b) => vec![b],
-                    None => crate::sync::settings().map(|s| s.2).unwrap_or_default(),
+                    None => crate::sync::settings(&ctx.home).map(|s| s.2).unwrap_or_default(),
                 },
             };
             if boards.is_empty() {
@@ -871,13 +894,20 @@ pub fn run(cli: Cli) -> Result<()> {
                 }
                 return Ok(());
             }
-            let (Some(url), Some(key)) = (cloud.or_else(|| get("DEVBOARD_CLOUD_URL")), key.or_else(|| get("DEVBOARD_CLOUD_KEY"))) else {
-                return Err(BoardError::Usage("sync needs --cloud and --key (or DEVBOARD_CLOUD_URL and DEVBOARD_CLOUD_KEY)".into()));
+            let login = crate::login::saved(&ctx.home)?;
+            let Some(url) = cloud.or_else(|| get("DEVBOARD_CLOUD_URL")).or_else(|| login.as_ref().and_then(|v| v["url"].as_str().map(str::to_string))) else {
+                return Err(BoardError::Usage("sync needs --cloud (or DEVBOARD_CLOUD_URL, or devboard login)".into()));
             };
+            let key = key.or_else(|| get("DEVBOARD_CLOUD_KEY"));
+            if key.is_none() {
+                if let Err(e @ BoardError::Usage(_)) = crate::login::access(&ctx.home, &url, false) {
+                    return Err(e);
+                }
+            }
             loop {
                 let mut failed = None;
                 for b in &boards {
-                    match crate::sync::once(&ctx.home, b, &url, &key) {
+                    match crate::sync::run(&ctx.home, b, &url, key.as_deref()) {
                         Ok((sent, got)) => out(&format!("{b}: sent {sent} cards, got {got} events
 ")),
                         Err(e) => {

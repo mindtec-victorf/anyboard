@@ -149,6 +149,25 @@ devboard sync --board site --cloud https://<cloud> --key ab_live_…  # flags in
 devboard sync --board site --status   # events written here that have not gone out yet, no network
 ```
 
+Instead of an agent key, the sync can sign as you, with your AnyBoard Cloud account:
+
+```bash
+devboard login                        # opens the browser; --cloud https://<cloud> for another Cloud
+devboard sync --board site            # no key needed: signs with the login
+devboard login --status               # which Cloud, until when the access token is good, no network
+devboard logout                       # forgets the login on this machine
+```
+
+`login` is OAuth 2.1 with a loopback redirect and PKCE (S256): it reads the Cloud's
+`/.well-known/oauth-authorization-server`, registers devboard as a public client whose redirect is
+`http://127.0.0.1:<free port>/callback`, opens the Cloud's consent page and trades the code for an access token
+(`ab_oat_…`, one hour) and a refresh token (`ab_ort_…`, 90 days, replaced on each use). Both stay in the data root, in
+`cloud.json`, readable only by you (mode 0600; on Windows only your user has access), never in a repository or in the
+backup. `sync`, `serve` and the app renew the access token on their own before it expires, and once more when the Cloud
+refuses it; a refused refresh token asks for `devboard login` again. A key from `--key` or `DEVBOARD_CLOUD_KEY` wins
+over the login, and the Cloud comes from `--cloud`, else `DEVBOARD_CLOUD_URL`, else the login. `logout` only forgets
+the login here: to end it on the Cloud as well, revoke devboard in Minha conta > Agentes conectados.
+
 With `DEVBOARD_CLOUD_BOARDS=site,app` set as well, `devboard serve` and the desktop app sync those boards every
 30 seconds on their own. Each sync is one request that sends what changed here since the last sync and brings back what
 changed there since the last answer. History lines are merged without repeats. A card merges field by field: the copy with
