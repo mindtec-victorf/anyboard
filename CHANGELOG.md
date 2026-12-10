@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.0
 - **`anyfeedback:` proofs read the canvas.** `verify` logs the artboard, page and file briefs and the divergences
   `anyfeedback verify` returns; a divergence the person has not accepted keeps the reference unproven.
 - **Card briefs.** A card carries a hidden brief (`add --brief`, `set --brief`, `brief <card> --replace ... --with ...`
