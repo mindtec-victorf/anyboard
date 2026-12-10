@@ -4,7 +4,7 @@ version = "1.8.0"
 edition = "2021"
 rust-version = "1.89"
 description = "devboard as a desktop app: the board in its own window, with a tray icon"
-license = "MIT"
+license = "AGPL-3.0-only"
 repository = "https://github.com/mindtec-victorf/anyboard"
 
 [[bin]]

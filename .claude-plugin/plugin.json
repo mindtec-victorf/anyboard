@@ -5,6 +5,6 @@
   "author": { "name": "Victor Ferreira" },
   "homepage": "https://github.com/mindtec-victorf/anyboard",
   "repository": "https://github.com/mindtec-victorf/anyboard",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "keywords": ["kanban", "progress", "board", "agents", "async", "claude-code", "skill"]
 }
