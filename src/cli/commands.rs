@@ -900,7 +900,9 @@ pub fn run(cli: Cli) -> Result<()> {
             };
             let key = key.or_else(|| get("DEVBOARD_CLOUD_KEY"));
             if key.is_none() {
-                crate::login::access(&ctx.home, &url, false)?;
+                if let Err(e @ BoardError::Usage(_)) = crate::login::access(&ctx.home, &url, false) {
+                    return Err(e);
+                }
             }
             loop {
                 let mut failed = None;

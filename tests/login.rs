@@ -225,6 +225,15 @@ fn login_trades_the_code_with_the_verifier_and_keeps_the_tokens_private() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(t.path().join("cloud.json")).unwrap().permissions().mode() & 0o777, 0o600);
     }
+    #[cfg(windows)]
+    {
+        let o = Command::new("icacls").arg(t.path().join("cloud.json")).output().unwrap();
+        let acl = String::from_utf8_lossy(&o.stdout).to_string();
+        let user = std::env::var("USERNAME").unwrap().to_lowercase();
+        let aces: Vec<&str> = acl.lines().filter(|l| l.contains(":(")).collect();
+        assert_eq!(aces.len(), 1, "{acl}");
+        assert!(aces[0].to_lowercase().contains(&format!("\\{user}:(f)")) && !aces[0].contains("(I)"), "{acl}");
+    }
     let url = f.lock().unwrap().base.clone();
     let status = text(&dev(t.path(), &url, &["login", "--status"]));
     assert!(status.contains(&format!("signed in to {url}")) && status.contains("valid until"), "{status}");

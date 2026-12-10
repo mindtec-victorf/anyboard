@@ -91,6 +91,11 @@ fn fail(e: impl std::fmt::Display) -> BoardError {
     BoardError::Io(format!("cloud: {e}"))
 }
 
+/// Returns an HTTP client whose every request gives up after 20 seconds.
+fn http() -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).build().into()
+}
+
 /// Reads the JSON body of a Cloud answer.
 fn body(mut r: ureq::http::Response<ureq::Body>) -> Result<Value> {
     r.body_mut().read_json().map_err(fail)
@@ -100,7 +105,7 @@ fn body(mut r: ureq::http::Response<ureq::Body>) -> Result<Value> {
 fn token_call(at: &str, f: &[(&str, &str)]) -> std::result::Result<Value, (Option<u16>, String)> {
     tls();
     let form: String = f.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&");
-    match ureq::post(at).header("Content-Type", "application/x-www-form-urlencoded").send(form) {
+    match http().post(at).header("Content-Type", "application/x-www-form-urlencoded").send(form) {
         Ok(r) => body(r).map_err(|e| (None, e.message())),
         Err(ureq::Error::StatusCode(s)) => Err((Some(s), format!("http status: {s}"))),
         Err(e) => Err((None, e.to_string())),
@@ -193,7 +198,7 @@ pub fn login(home: &Path, url: &str, open: &dyn Fn(&str)) -> Result<()> {
     tls();
     let url = base(url);
     check_url(url)?;
-    let meta = ureq::get(&format!("{url}/.well-known/oauth-authorization-server")).call().map_err(fail).and_then(body)?;
+    let meta = http().get(&format!("{url}/.well-known/oauth-authorization-server")).call().map_err(fail).and_then(body)?;
     let end = |k: &str| -> Result<String> {
         let e = meta[k].as_str().ok_or_else(|| fail(format!("the OAuth metadata has no {k}")))?;
         check_url(e)?;
@@ -203,7 +208,7 @@ pub fn login(home: &Path, url: &str, open: &dyn Fn(&str)) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     let redirect = format!("http://127.0.0.1:{port}/callback");
-    let reg = ureq::post(&register).send_json(json!({"client_name": "devboard", "redirect_uris": [redirect], "token_endpoint_auth_method": "none"})).map_err(fail).and_then(body)?;
+    let reg = http().post(&register).send_json(json!({"client_name": "devboard", "redirect_uris": [redirect], "token_endpoint_auth_method": "none"})).map_err(fail).and_then(body)?;
     let client_id = reg["client_id"].as_str().ok_or_else(|| fail("the registration answer has no client_id"))?.to_string();
     let (verifier, state) = (verifier()?, random(16)?);
     let sep = if authorize.contains('?') { '&' } else { '?' };
