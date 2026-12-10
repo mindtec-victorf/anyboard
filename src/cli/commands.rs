@@ -145,7 +145,7 @@ fn brief_chain(tb: &crate::store::board::Board, db: &Db, cid: &str) -> Result<St
     Ok(levels.concat())
 }
 
-/// Runs delivery reference `r` (number `n` of the card) and returns whether it passed, the files to attach (written in `dir`) and the keys logged with the `verified` event. `check:<command>` runs the command in a shell from `cwd`: it passes on exit 0, and its output goes to `verify-<n>-check.txt`. `anyfeedback:<canvas>/<artboard>@<url>` runs `anyfeedback verify --canvas --artboard --url --out <dir>` (the binary in `ANYFEEDBACK_BIN`, else `anyfeedback` on the PATH) and reads its last stdout line as JSON: it passes when that JSON has `ok: true` and the command exits 0; its `image` and `report` are attached and its `approved_version` and `diff` are logged. A command that cannot start fails the reference, with the reason in the attached text.
+/// Runs delivery reference `r` (number `n` of the card) and returns whether it passed, the files to attach (written in `dir`) and the keys logged with the `verified` event. `check:<command>` runs the command in a shell from `cwd`: it passes on exit 0, and its output goes to `verify-<n>-check.txt`. `anyfeedback:<canvas>/<artboard>@<url>` runs `anyfeedback verify --canvas --artboard --url --out <dir>` (the binary in `ANYFEEDBACK_BIN`, else `anyfeedback` on the PATH) and reads its last stdout line as JSON: it passes when that JSON has `ok: true` and the command exits 0; its `image` and `report` are attached; see `judge_anyfeedback` for when it passes and what is logged. A command that cannot start fails the reference, with the reason in the attached text.
 fn run_ref(r: &str, n: usize, dir: &Path, cwd: &Path) -> (bool, Vec<std::path::PathBuf>, Vec<(&'static str, Value)>) {
     let text_file = |name: &str, body: &str| {
         let p = dir.join(format!("verify-{n}-{name}.txt"));
@@ -178,13 +178,21 @@ fn run_ref(r: &str, n: usize, dir: &Path, cwd: &Path) -> (bool, Vec<std::path::P
     };
     let stdout = String::from_utf8_lossy(&o.stdout);
     let res: Value = stdout.lines().rev().find_map(|l| serde_json::from_str(l.trim()).ok()).unwrap_or(Value::Null);
-    let ok = o.status.success() && res.get("ok") == Some(&Value::Bool(true));
+    let (ok, extra) = judge_anyfeedback(&res, o.status.success());
     let mut files: Vec<std::path::PathBuf> = ["image", "report"].iter().filter_map(|k| res.get(*k).and_then(Value::as_str)).map(std::path::PathBuf::from).filter(|p| p.is_file()).collect();
     if files.is_empty() {
         files.push(text_file("anyfeedback", &format!("{stdout}{}", String::from_utf8_lossy(&o.stderr))));
     }
-    let extra = vec![("approved_version", res.get("approved_version").cloned().unwrap_or(Value::Null)), ("diff", res.get("diff").cloned().unwrap_or(Value::Null))];
     (ok, files, extra)
+}
+
+/// Judges the JSON `res` of `anyfeedback verify`, whose command exited with success `exited_ok`: it passes when the command succeeded, `ok` is true and every entry of `divergences` has `state: "accepted"` (a divergence the person has not accepted keeps the delivery unproven). Returns that and the keys logged with the `verified` event: `approved_version`, `diff`, `brief` (the artboard, page and file briefs) and `divergences`, each null when absent.
+pub fn judge_anyfeedback(res: &Value, exited_ok: bool) -> (bool, Vec<(&'static str, Value)>) {
+    let divs = res.get("divergences").and_then(Value::as_array).cloned().unwrap_or_default();
+    let settled = divs.iter().all(|d| d.get("state").and_then(Value::as_str) == Some("accepted"));
+    let ok = exited_ok && res.get("ok") == Some(&Value::Bool(true)) && settled;
+    let get = |k: &str| res.get(k).cloned().unwrap_or(Value::Null);
+    (ok, vec![("approved_version", get("approved_version")), ("diff", get("diff")), ("brief", get("brief")), ("divergences", get("divergences"))])
 }
 
 /// Returns the agent name of claim/release: `--as`, else `DEVBOARD_AGENT`; fails with `say who you are: --as <agent-name> or DEVBOARD_AGENT=<agent-name> (e.g. codex-1)`.
