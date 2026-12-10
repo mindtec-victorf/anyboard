@@ -77,3 +77,82 @@ fn two_machines_meet_through_the_cloud_and_offline_work_waits() {
     ok(&b, &url, &["sync", "--board", "s"]);
     assert!(ok(&b, &url, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
 }
+
+/// Runs the devboard CLI on data root `home` with no Cloud settings in the environment, failing the test when the command fails.
+fn bare(home: &Path, args: &[&str]) -> String {
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(args)
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env_remove("DEVBOARD_CLOUD_URL")
+        .env_remove("DEVBOARD_CLOUD_KEY")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn status_counts_what_waits_offline_and_flags_replace_the_environment() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    bare(&a, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    bare(&a, &["note", "1", "offline", "--board", "s"]);
+    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 2 events pending"));
+    let off = dev(&a, "http://127.0.0.1:9", &["sync", "--board", "s"]);
+    assert!(!off.status.success());
+    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 2 events pending"));
+    assert!(bare(&a, &["sync", "--board", "s", "--cloud", &url, "--key", "ab_live_test"]).contains("s: sent 1 cards"));
+    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 0 events pending"), "received events are not pending");
+    let none = Command::new(env!("CARGO_BIN_EXE_devboard")).args(["sync", "--board", "s"]).env_remove("DEVBOARD_CLOUD_URL").env_remove("DEVBOARD_CLOUD_KEY").env("DEVBOARD_HOME", &a).output().unwrap();
+    assert!(String::from_utf8_lossy(&none.stderr).contains("--cloud and --key"));
+}
+
+/// Runs the devboard CLI like `ok`, with the clock set to `at`.
+fn at(home: &Path, url: &str, when: &str, args: &[&str]) -> String {
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(args)
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_NOW", when)
+        .env("DEVBOARD_CLOUD_URL", url)
+        .env("DEVBOARD_CLOUD_KEY", "ab_live_test")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn field_conflict_keeps_the_newest_write_and_logs_it_once() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", "1", "--priority", "1", "--for", "user", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", "1", "--priority", "2", "--tag", "b", "--board", "s"]);
+    for h in [&a, &b, &a] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for (name, h) in [("a", &a), ("b", &b), ("cloud", &cloud)] {
+        let card = ok(h, &url, &["show", "1", "--board", "s", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&card).unwrap();
+        let c = v.get("card").unwrap_or(&v);
+        assert_eq!(c["priority"], 2, "{name}: newest write wins: {card}");
+        assert_eq!(c["assignee"], "user", "{name}: a field only the older side changed survives: {card}");
+        assert_eq!(c["tags"], serde_json::json!(["b"]), "{name}: {card}");
+        let hist = ok(h, &url, &["show", "1", "--board", "s", "--events", "0", "--json"]);
+        assert_eq!(hist.matches("\"conflict\"").count(), 1, "{name}: one conflict event: {hist}");
+        assert!(hist.contains("\"lost\""), "{name}: {hist}");
+    }
+}
