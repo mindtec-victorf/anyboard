@@ -235,9 +235,10 @@ fn login_trades_the_code_with_the_verifier_and_keeps_the_tokens_private() {
         let who = String::from_utf8_lossy(&Command::new("whoami").args(["/user", "/fo", "csv", "/nh"]).output().unwrap().stdout).to_string();
         let me = who.trim().rsplit(',').next().unwrap().trim_matches('"').to_string();
         assert!(dacl.starts_with('P'), "inherited access left on: {dacl}");
+        let is_me = |sid: &str| sid == me || (sid == "LA" && me.ends_with("-500"));
         let aces: Vec<Vec<&str>> = dacl.split('(').skip(1).map(|a| a.trim_end_matches(')').split(';').collect()).collect();
-        assert!(aces.iter().all(|a| a[0] == "A" && !a[1].contains("ID") && [me.as_str(), "SY", "BA"].contains(&a[5])), "only this user, SYSTEM and Administrators may open it: {dacl}");
-        assert!(aces.iter().any(|a| a[5] == me && a[2] == "FA"), "this user lacks full access: {dacl}");
+        assert!(aces.iter().all(|a| a[0] == "A" && !a[1].contains("ID") && (is_me(a[5]) || ["SY", "BA"].contains(&a[5]))), "only this user, SYSTEM and Administrators may open it: {dacl}");
+        assert!(aces.iter().any(|a| is_me(a[5]) && a[2] == "FA"), "this user lacks full access: {dacl}");
     }
     let url = f.lock().unwrap().base.clone();
     let status = text(&dev(t.path(), &url, &["login", "--status"]));
