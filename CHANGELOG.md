@@ -12,6 +12,9 @@
   shows the checklist with the briefs. Final and Done refuse a card with an open item unless `diverge --item <n>`
   names it; a person moving the card on the page gets a warning instead of the refusal. MCP `claim` signs as its
   writer, and takes `no_checklist`.
+- **Every question also reaches the chat.** `ask`, `diverge` and `apply` with an `ask` op end with
+  `Repita no chat: <question>`, and the skill forbids a question only on the card. A question asked from an agent
+  session records the session; the hook recalls each one still open on the session's next prompt, once.
 
 ## 1.8.0
 - **License: AGPL-3.0.** From 1.8.0 the code is AGPL-3.0-only, like AnyFeedback; 1.7.0 and earlier stay MIT, with a commercial license available; pull requests accept the CLA.

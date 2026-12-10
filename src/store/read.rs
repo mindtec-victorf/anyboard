@@ -20,7 +20,7 @@ pub fn sort_ids(ids: &mut [String]) {
     });
 }
 
-/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee` kept when present, `replies` empty); each `reply` to it adds {ts, by, text} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread.
+/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee` and `session` kept when present, `replies` empty); each `reply` to it adds {ts, by, text} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread.
 pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
     let mut out: Vec<(i64, Map<String, Value>)> = Vec::new();
     for ev in evs {
@@ -36,8 +36,10 @@ pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
                 m.insert("open".into(), json!(true));
                 m.insert("reply".into(), Value::Null);
                 m.insert("replies".into(), json!([]));
-                if let Some(p) = ev.get("prev_assignee") {
-                    m.insert("prev_assignee".into(), p.clone());
+                for k in ["prev_assignee", "session"] {
+                    if let Some(v) = ev.get(k) {
+                        m.insert(k.into(), v.clone());
+                    }
                 }
                 match out.iter_mut().find(|(k, _)| *k == n) {
                     Some(slot) => slot.1 = m,

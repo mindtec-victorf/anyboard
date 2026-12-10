@@ -220,3 +220,9 @@ fn claim_by_mcp_needs_a_checklist_or_a_reason() {
     assert!(text(&out[0]).contains("has no checklist"), "{}", text(&out[0]));
     assert_eq!(out[1]["result"]["isError"], false, "{}", text(&out[1]));
 }
+
+#[test]
+fn ask_by_mcp_ends_with_the_question_to_repeat_in_the_chat() {
+    let out = session(&[&["init", "p", "--title", "P"], &["add", "1", "--title", "A", "--board", "p"]], &[call(1, "ask", json!({"board": "p", "card": "1", "text": "Ship on Friday?"}))]);
+    assert!(text(&out[0]).trim_end().ends_with("Repita no chat: Ship on Friday?"), "{}", text(&out[0]));
+}

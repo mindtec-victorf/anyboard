@@ -126,7 +126,7 @@ impl Board {
         self.message_n(db, cid, n)
     }
 
-    /// An agent asks the person for something: logs a message to `user` with the card's previous assignee, assigns the card to `user` (a `set` event, only when it was not already), and shows a desktop notice; fails with `request is empty` for blank text.
+    /// An agent asks the person for something: logs a message to `user` with the card's previous assignee (and, when an agent writes from an agent session, `DEVBOARD_SESSION` as `session`, so that session hears about the open question), assigns the card to `user` (a `set` event, only when it was not already), and shows a desktop notice; fails with `request is empty` for blank text.
     pub fn ask(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         let text = text.trim();
@@ -137,7 +137,11 @@ impl Board {
             let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
             let n = next_n(&self.events(&ctx.tx, cid)?);
             let prev = card.get("assignee").cloned().unwrap_or(Value::Null);
-            self.append_event(ctx, cid, &by, "message", None, Some(text), vec![("n", json!(n)), ("to", json!("user")), ("prev_assignee", prev.clone())], src)?;
+            let mut fields = vec![("n", json!(n)), ("to", json!("user")), ("prev_assignee", prev.clone())];
+            if let Some(s) = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty() && !ctx.person) {
+                fields.push(("session", json!(s)));
+            }
+            self.append_event(ctx, cid, &by, "message", None, Some(text), fields, src)?;
             if prev.as_str() != Some("user") {
                 card.insert("assignee".into(), json!("user"));
                 card.insert("updated".into(), json!(now()));

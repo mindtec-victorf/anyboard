@@ -212,6 +212,11 @@ fn require_checklist(tb: &Board, db: &mut Db, cid: &str, card: &str, agent: &str
     }
 }
 
+/// Returns the line that closes the output of every question to the person (`ask`, `diverge`, an `ask` op): `Repita no chat: <question>`, the question trimmed with its line breaks as spaces, so the agent also asks it in its chat answer.
+fn repeat_line(question: &str) -> String {
+    format!("Repita no chat: {}\n", question.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 /// Returns the checklist of card text as `checklist:` and one `  <n> [ ] <item>` line per item (`[x]` when ticked), or an empty text when there is none.
 fn checklist_text(md: &str) -> String {
     let items = crate::model::derive::checklist(md);
@@ -531,7 +536,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let m = tb.ask(&mut db, &tc, &format!("Divergência: {}", text.trim()), &by_of(&c), None)?;
             extra.insert(0, ("n", m["n"].clone()));
             tb.log(&mut db, &tc, "diverged", &by_of(&c), extra)?;
-            out(&format!("{card}#{} asked the person to accept or refuse the divergence; Final and Done wait for their answer\n", plain(&m["n"])));
+            out(&format!("{card}#{} asked the person to accept or refuse the divergence; Final and Done wait for their answer\n{}", plain(&m["n"]), repeat_line(&format!("Divergência: {}", text.trim()))));
         }
         Cmd::Verify { c, card } => {
             let mut db = ctx.rw()?;
@@ -673,7 +678,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
             let m = tb.ask(&mut db, &tc, &text, &by_of(&c), None)?;
-            out(&format!("{card}#{} asked the user; the card is assigned to user until they answer (devboard requests shows what is open)\n", plain(&m["n"])));
+            out(&format!("{card}#{} asked the user; the card is assigned to user until they answer (devboard requests shows what is open)\n{}", plain(&m["n"]), repeat_line(&text)));
         }
         Cmd::Requests { c, all } => {
             let db = ctx.ro()?;
@@ -839,8 +844,9 @@ pub fn run(cli: Cli) -> Result<()> {
                 out(&format!("ok: {} op(s) valid for board {} (dry run, nothing written)\n", ops.len(), b.id()));
                 return Ok(());
             }
+            let asked: String = ops.iter().filter_map(|o| match o { crate::cli::apply::Op::Ask { text, .. } => Some(repeat_line(text)), _ => None }).collect();
             let n = crate::cli::apply::run(&mut db, &b, ops, Some(&src), &by_of(&c))?;
-            out(&format!("applied {n} op(s) to board {} (src {src})\n", b.id()));
+            out(&format!("applied {n} op(s) to board {} (src {src})\n{asked}", b.id()));
         }
         Cmd::Migrate { c: _, dry_run } => {
             if dry_run {

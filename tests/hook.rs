@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 /// Runs `devboard <args>` for `home` from `cwd` with extra env, feeding `stdin`; returns (stdout, stderr, code, elapsed).
 fn run(home: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)], stdin: &str) -> (String, String, i32, Duration) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
-    c.args(args).current_dir(cwd).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").env_remove("DEVBOARD_ROLLOUTS").env_remove("DEVBOARD_LANG").env_remove("DEVBOARD_TEMPLATE").env_remove("BOARD_ACTOR").env_remove("DEVBOARD_AGENT");
+    c.args(args).current_dir(cwd).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").env_remove("DEVBOARD_ROLLOUTS").env_remove("DEVBOARD_LANG").env_remove("DEVBOARD_TEMPLATE").env_remove("BOARD_ACTOR").env_remove("DEVBOARD_AGENT").env_remove("DEVBOARD_SESSION").env_remove("DEVBOARD_BINARY").env_remove("CLAUDE_CODE_SESSION_ID");
     for (k, v) in env {
         c.env(k, v);
     }
@@ -199,4 +199,21 @@ fn plugin_session_start_command_prints_the_board() {
     let out = String::from_utf8_lossy(&o.stdout);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
     assert!(v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("Board p"), "{v}");
+}
+
+#[test]
+fn a_question_on_the_card_is_repeated_for_the_chat_and_recalled_by_the_hook() {
+    let (_t, home, repo) = board("x", &[]);
+    assert_eq!(run(&home, &repo, &["add", "2", "--title", "y"], &[], "").2, 0);
+    let (out, err, code, _) = run(&home, &repo, &["ask", "1", "Which  domain\nfor the passkey?"], &SESSION, "");
+    assert_eq!(code, 0, "{err}");
+    assert!(out.ends_with("\nRepita no chat: Which domain for the passkey?\n"), "{out}");
+    let (out, _, _, _) = run(&home, &repo, &["diverge", "1", "item 2: out of scope"], &SESSION, "");
+    assert!(out.ends_with("\nRepita no chat: Divergência: item 2: out of scope\n"), "{out}");
+    assert_eq!(run(&home, &repo, &["ask", "2", "Asked from elsewhere?"], &[("DEVBOARD_SESSION", "s2")], "").2, 0);
+    let (out, _, _, _) = run(&home, &repo, &["hook"], &[], &payload("UserPromptSubmit", &repo));
+    assert!(out.contains("p:1#1 you asked the person and they have not answered yet; repeat it in the chat: Which domain"), "{out}");
+    assert!(!out.contains("Asked from elsewhere"), "only this session's questions: {out}");
+    let (out, _, _, _) = run(&home, &repo, &["hook"], &[], &payload("UserPromptSubmit", &repo));
+    assert!(!out.contains("you asked the person"), "each question is recalled once: {out}");
 }

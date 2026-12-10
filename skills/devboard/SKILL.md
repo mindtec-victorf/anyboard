@@ -77,6 +77,9 @@ moves the card on the page gets a warning instead of a refusal.
    Ask on the card instead: `devboard ask <card> "Which domain for the passkey?"`. The card becomes
    **for the user**, lands on their **For you** board and pops a desktop notice. Their answer hands the card
    back to you, and you hear it on your next prompt. Never put a secret in the question or expect one in the answer.
+   **A question only on the card is forbidden:** the person reads the chat, not the board. `ask` and `diverge` end
+   with `Repita no chat: <question>`; end your chat answer with that question. In Claude Code the hook reminds you,
+   on your next prompt, of each question you asked that is still open.
 7. **Hand off when you stop.** `devboard release <card> --note "done: X; next: Y; watch out for Z"`.
    The next agent reads that note in `who`/`show` and starts where you stopped.
 
