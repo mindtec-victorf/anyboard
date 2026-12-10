@@ -18,6 +18,9 @@
 - **`devboard sync`.** A local board syncs with AnyBoard Cloud with an agent key: offline work waits and goes out
   when the connection is back, and the other copies' changes come in. `serve` and the app do it on their own with
   `DEVBOARD_CLOUD_URL`, `DEVBOARD_CLOUD_KEY` and `DEVBOARD_CLOUD_BOARDS`. See `docs/api.md`.
+- **`sync --cloud --key --status`.** The Cloud and the key can come as flags; `--status` counts the events still waiting
+  to go out. Cards merge field by field: the newer write wins a field both copies changed, and a `conflict` event keeps
+  the value that lost.
 - **MCP behind a gateway.** With `serve --behind`, `/mcp` answers the gateway's agents as the person in
   `X-AnyBoard-User`, limited to the listed boards and to what the role allows. See `docs/api.md`.
 

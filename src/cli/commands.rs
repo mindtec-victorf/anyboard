@@ -850,11 +850,8 @@ pub fn run(cli: Cli) -> Result<()> {
             out(&format!("devboard instructions written to {}\n", path.display()));
         }
         Cmd::Mcp { c: _ } => crate::mcp::stdio()?,
-        Cmd::Sync { c, every } => {
+        Cmd::Sync { c, cloud, key, status, every } => {
             let get = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-            let (Some(url), Some(key)) = (get("DEVBOARD_CLOUD_URL"), get("DEVBOARD_CLOUD_KEY")) else {
-                return Err(BoardError::Usage("sync needs DEVBOARD_CLOUD_URL and DEVBOARD_CLOUD_KEY".into()));
-            };
             let boards = match c.board.clone() {
                 Some(b) => vec![b],
                 None => match crate::store::home::resolve(ctx.ro()?.as_ref(), &ctx.cwd)? {
@@ -865,6 +862,18 @@ pub fn run(cli: Cli) -> Result<()> {
             if boards.is_empty() {
                 return Err(BoardError::Usage("say which board: --board, a board folder, or DEVBOARD_CLOUD_BOARDS".into()));
             }
+            if status {
+                let db = Db::open_rw(&ctx.home)?;
+                for b in &boards {
+                    let (pending, local, remote) = crate::sync::status(&db, b)?;
+                    out(&format!("{b}: {pending} events pending, synced up to local seq {local} and cloud seq {remote}
+"));
+                }
+                return Ok(());
+            }
+            let (Some(url), Some(key)) = (cloud.or_else(|| get("DEVBOARD_CLOUD_URL")), key.or_else(|| get("DEVBOARD_CLOUD_KEY"))) else {
+                return Err(BoardError::Usage("sync needs --cloud and --key (or DEVBOARD_CLOUD_URL and DEVBOARD_CLOUD_KEY)".into()));
+            };
             loop {
                 let mut failed = None;
                 for b in &boards {
