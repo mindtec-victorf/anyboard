@@ -77,3 +77,37 @@ fn two_machines_meet_through_the_cloud_and_offline_work_waits() {
     ok(&b, &url, &["sync", "--board", "s"]);
     assert!(ok(&b, &url, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
 }
+
+/// Runs the devboard CLI on data root `home` with no Cloud settings in the environment, failing the test when the command fails.
+fn bare(home: &Path, args: &[&str]) -> String {
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(args)
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env_remove("DEVBOARD_CLOUD_URL")
+        .env_remove("DEVBOARD_CLOUD_KEY")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn status_counts_what_waits_offline_and_flags_replace_the_environment() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    bare(&a, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    bare(&a, &["note", "1", "offline", "--board", "s"]);
+    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 2 events pending"));
+    let off = dev(&a, "http://127.0.0.1:9", &["sync", "--board", "s"]);
+    assert!(!off.status.success());
+    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 2 events pending"));
+    assert!(bare(&a, &["sync", "--board", "s", "--cloud", &url, "--key", "ab_live_test"]).contains("s: sent 1 cards"));
+    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 0 events pending"), "received events are not pending");
+    let none = Command::new(env!("CARGO_BIN_EXE_devboard")).args(["sync", "--board", "s"]).env_remove("DEVBOARD_CLOUD_URL").env_remove("DEVBOARD_CLOUD_KEY").env("DEVBOARD_HOME", &a).output().unwrap();
+    assert!(String::from_utf8_lossy(&none.stderr).contains("--cloud and --key"));
+}
