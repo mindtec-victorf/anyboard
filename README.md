@@ -368,3 +368,7 @@ Project Authors, SIL Open Font License 1.1.
 ## License
 
 The code is licensed under the [AGPL-3.0](LICENSE): anyone may use, study, change and redistribute it. Versions up to 1.7.0 were released under MIT.
+
+Anyone who offers the software as a network service, changed or not, must publish the source code of their changes under the AGPL.
+
+A commercial license is available for companies that cannot use the AGPL or want other terms. To ask for one, open an issue in this repository titled "Commercial license". Opening a pull request means you accept the [CLA](CLA.md).
