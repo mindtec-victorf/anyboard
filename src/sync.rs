@@ -9,7 +9,7 @@ const LIMIT: u64 = 64 << 20;
 
 /// Returns what changed on board `bid` after event `since`: {seq: the newest event number of the data root, board: the board metadata, board_events: the lines of its board-level events, cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. A board that does not exist gives {seq, cards: []}.
 pub fn changes(db: &Db, bid: &str, since: i64) -> Result<Value> {
-    let seq: i64 = db.conn.query_row("SELECT coalesce(max(seq), 0) FROM events", [], |r| r.get(0)).map_err(sql_err)?;
+    let seq = max_seq(&db.conn)?;
     let meta: Option<String> = db.conn.query_row("SELECT meta_json FROM boards WHERE id = ?1", [bid], |r| r.get(0)).optional().map_err(sql_err)?;
     let Some(meta) = meta else { return Ok(json!({"seq": seq, "cards": []})) };
     let board = Board::open(&db.conn, &db.home, bid)?;
@@ -51,8 +51,8 @@ fn updated(card: &Map<String, Value>) -> f64 {
     card.get("updated").and_then(Value::as_str).and_then(crate::model::time::parse_ts).unwrap_or(0.0)
 }
 
-/// Merges changes from another copy of board `bid` (in the shape `changes` returns) in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments), takes the board metadata when a new board event came with it, and takes a card's fields and text when they are newer (by `updated`) than its own or it has no such card. A payload without cards, events or metadata for a missing board changes nothing. Returns how many events were new.
-pub fn merge(db: &mut Db, bid: &str, p: &Value) -> Result<usize> {
+/// Merges changes from another copy of board `bid` (in the shape `changes` returns) in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments), takes the board metadata when a new board event came with it, and takes a card's fields and text when they are newer (by `updated`) than its own or it has no such card. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
+pub fn merge(db: &mut Db, bid: &str, p: &Value) -> Result<(usize, i64, i64)> {
     crate::model::ids::check_id("board", bid)?;
     let home = db.home.clone();
     let exists: bool = db.conn.query_row("SELECT 1 FROM boards WHERE id = ?1", [bid], |_| Ok(true)).optional().map_err(sql_err)?.unwrap_or(false);
@@ -62,11 +62,13 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value) -> Result<usize> {
         Value::Object(m).to_string()
     });
     if !exists && meta.is_none() {
-        return Ok(0);
+        let seq = max_seq(&db.conn)?;
+        return Ok((0, seq, seq));
     }
     let empty = Vec::new();
     let list = |v: Option<&Value>| v.and_then(Value::as_array).unwrap_or(&empty).clone();
     db.write(|ctx| {
+        let before = max_seq(&ctx.tx)?;
         if !exists {
             ctx.tx.execute("INSERT INTO boards (id, meta_json) VALUES (?1, ?2)", params![bid, meta.as_deref().unwrap_or("{}")]).map_err(sql_err)?;
             std::fs::create_dir_all(home.join(bid).join("cards"))?;
@@ -102,8 +104,20 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value) -> Result<usize> {
                 board.write_card_md(ctx, &cid, c.get("md").and_then(Value::as_str).unwrap_or(""))?;
             }
         }
-        Ok(added)
+        Ok((added, before, max_seq(&ctx.tx)?))
     })
+}
+
+/// Returns the newest event number of the data root, 0 when there is none.
+fn max_seq(conn: &rusqlite::Connection) -> Result<i64> {
+    conn.query_row("SELECT coalesce(max(seq), 0) FROM events", [], |r| r.get(0)).map_err(sql_err)
+}
+
+/// Returns (events of board `bid` written here that the Cloud has not got yet, the local event number synced up to, the Cloud event number synced up to), without reaching the Cloud.
+pub fn status(db: &Db, bid: &str) -> Result<(i64, i64, i64)> {
+    let local = cursor(db, &format!("sync.{bid}.local"))?;
+    let pending = db.conn.query_row("SELECT count(*) FROM events WHERE board = ?1 AND seq > ?2", params![bid, local], |r| r.get(0)).map_err(sql_err)?;
+    Ok((pending, local, cursor(db, &format!("sync.{bid}.remote"))?))
 }
 
 /// Returns the number kept under `key` in the data root's meta table, 0 when missing.
@@ -131,7 +145,9 @@ pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usiz
     }
     .map_err(|e| fail(e.to_string()))?;
     let back: Value = resp.body_mut().with_config().limit(LIMIT).read_json().map_err(|e| fail(e.to_string()))?;
-    let got = merge(&mut db, bid, &back)?;
+    let (got, before, after) = merge(&mut db, bid, &back)?;
+    // what came from the Cloud is not pending; a local write that slipped in before the merge keeps the old mark
+    let local = if before == local { after } else { local };
     let remote = back["seq"].as_i64().unwrap_or(0);
     db.write(|ctx| {
         for (k, v) in [(&lk, local), (&rk, remote)] {

@@ -266,10 +266,16 @@ pub enum Cmd {
         #[arg(long, help = "serve only an AnyBoard Cloud in front: every request needs Authorization: Bearer $DEVBOARD_BEHIND_TOKEN and the X-AnyBoard-User, -Role and -Boards headers")]
         behind: bool,
     },
-    #[command(about = "sync boards with AnyBoard Cloud: $DEVBOARD_CLOUD_URL with the agent key in $DEVBOARD_CLOUD_KEY, the board of --board or the folder, else every board of $DEVBOARD_CLOUD_BOARDS")]
+    #[command(about = "sync boards with AnyBoard Cloud: --cloud (else $DEVBOARD_CLOUD_URL) with the agent key of --key (else $DEVBOARD_CLOUD_KEY), the board of --board or the folder, else every board of $DEVBOARD_CLOUD_BOARDS")]
     Sync {
         #[command(flatten)]
         c: Common,
+        #[arg(long, help = "AnyBoard Cloud address (default: $DEVBOARD_CLOUD_URL)")]
+        cloud: Option<String>,
+        #[arg(long, help = "agent key (default: $DEVBOARD_CLOUD_KEY)")]
+        key: Option<String>,
+        #[arg(long, help = "show how many local events wait to go out, without reaching the Cloud")]
+        status: bool,
         #[arg(long, help = "keep syncing every N seconds, also while offline")]
         every: Option<u64>,
     },
