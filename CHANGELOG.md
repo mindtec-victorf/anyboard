@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- **`anyfeedback:` proofs read the canvas.** `verify` logs the artboard, page and file briefs and the divergences
+  `anyfeedback verify` returns; a divergence the person has not accepted keeps the reference unproven.
 - **Card briefs.** A card carries a hidden brief (`add --brief`, `set --brief`, `brief <card> --replace ... --with ...`
   to edit one part; past 800 characters it warns). `claim`, `brief <card>` and `verify` show the briefs of the board
   (`brief --set` with no card), the parents and the card. MCP: `brief`, `diverge` and `verify` tools.
