@@ -109,7 +109,7 @@ fn status_counts_what_waits_offline_and_flags_replace_the_environment() {
     assert!(bare(&a, &["sync", "--board", "s", "--cloud", &url, "--key", "ab_live_test"]).contains("s: sent 1 cards"));
     assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 0 events pending"), "received events are not pending");
     let none = Command::new(env!("CARGO_BIN_EXE_devboard")).args(["sync", "--board", "s"]).env_remove("DEVBOARD_CLOUD_URL").env_remove("DEVBOARD_CLOUD_KEY").env("DEVBOARD_HOME", &a).output().unwrap();
-    assert!(String::from_utf8_lossy(&none.stderr).contains("--cloud and --key"));
+    assert!(String::from_utf8_lossy(&none.stderr).contains("sync needs --cloud (or DEVBOARD_CLOUD_URL, or devboard login)"));
 }
 
 /// Runs the devboard CLI like `ok`, with the clock set to `at`.
