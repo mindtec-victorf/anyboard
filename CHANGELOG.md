@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased
+## 1.8.0
+- **License: AGPL-3.0.** From 1.8.0 the code is AGPL-3.0-only, like AnyFeedback; 1.7.0 and earlier stay MIT, with a commercial license available; pull requests accept the CLA.
 - **`anyfeedback:` proofs read the canvas.** `verify` logs the artboard, page and file briefs and the divergences
   `anyfeedback verify` returns; a divergence the person has not accepted keeps the reference unproven.
 - **Card briefs.** A card carries a hidden brief (`add --brief`, `set --brief`, `brief <card> --replace ... --with ...`

@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/mindtec-victorf/anyboard/actions/workflows/tests.yml"><img src="https://github.com/mindtec-victorf/anyboard/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-lightgrey" alt="Linux, Windows">
   <img src="https://img.shields.io/badge/single%20binary-Rust-orange" alt="Single binary, written in Rust">
 </p>
@@ -48,7 +48,7 @@ devboard replaces that with a board:
 - 📎 **Attachments.** PRDs, screenshots, PDFs and videos, with previews
 - 🧾 **Full history.** Every change records who made it and when; `devboard audit` checks nothing was edited by hand
 - 🏠 **All your projects on one screen,** grouped by repository, with archiving
-- 🔒 **Local and private.** One SQLite file plus plain card texts in `~/.devboard`, a page on `127.0.0.1`, no account, no cloud
+- 🔒 **Local and private.** One SQLite file plus plain card texts in `~/.devboard`, a page on `127.0.0.1`, no account; AnyBoard Cloud is optional
 - 🌍 **In your language:** English, Spanish, French, German, Italian, Japanese, Simplified Chinese
 - 🪶 **One binary.** Written in Rust, no runtime to install; data in one SQLite file
 
@@ -367,4 +367,8 @@ Project Authors, SIL Open Font License 1.1.
 
 ## License
 
-[MIT](LICENSE)
+The code is licensed under the [AGPL-3.0](LICENSE): anyone may use, study, change and redistribute it. Versions up to 1.7.0 were released under MIT.
+
+Anyone who offers the software as a network service, changed or not, must publish the source code of their changes under the AGPL.
+
+A commercial license is available for companies that cannot use the AGPL or want other terms. To ask for one, open an issue in this repository titled "Commercial license". Opening a pull request means you accept the [CLA](CLA.md).

@@ -53,7 +53,7 @@ fn updated(card: &Map<String, Value>) -> f64 {
     card.get("updated").and_then(Value::as_str).and_then(crate::model::time::parse_ts).unwrap_or(0.0)
 }
 
-/// Merges changes from another copy of board `bid` (in the shape `changes` returns) in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments), takes the board metadata when a new board event came with it, and merges each card field by field: the copy with the newer `updated` wins (with its text), a field only the older copy changed (by the `changes` of its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change, and a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
+/// Merges changes from another copy of board `bid` (in the shape `changes` returns) in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments), takes the board metadata when a new board event came with it, and merges each card field by field: the copy with the newer `updated` wins, the local copy on a tie, and the card text (with its checklist) comes whole from the winner, a field only the older copy changed (by the `changes` of its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change, and a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
 pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i64, i64)> {
     crate::model::ids::check_id("board", bid)?;
     let home = db.home.clone();
@@ -113,7 +113,6 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                 board.write_card_md(ctx, &cid, md)?;
                 continue;
             };
-            // shortcut: equal `updated` keeps the local copy; the text follows the winner whole, as checklist edits carry no per-line changes
             let theirs_win = updated(&mine) < updated(&fields);
             let (win, lose, win_keys, lose_keys) = if theirs_win { (&fields, &mine, &their_keys, &mine_keys) } else { (&mine, &fields, &mine_keys, &their_keys) };
             let mut out = win.clone();
@@ -174,7 +173,7 @@ fn cursor(db: &Db, key: &str) -> Result<i64> {
     Ok(v.and_then(|v| v.parse().ok()).unwrap_or(0))
 }
 
-/// Syncs board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it (see `merge`) and remembers both positions. A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received). Fails with `cloud: …` when the Cloud cannot be reached or refuses, leaving everything to send for the next try.
+/// Syncs board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it (see `merge`) and remembers both positions: the local position moves past the merged events when nothing was written here during the request, and otherwise stays so those writes go out next time. A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received). Fails with `cloud: …` when the Cloud cannot be reached or refuses, leaving everything to send for the next try.
 pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usize)> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -195,7 +194,6 @@ pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usiz
     .map_err(|e| fail(e.to_string()))?;
     let back: Value = resp.body_mut().with_config().limit(LIMIT).read_json().map_err(|e| fail(e.to_string()))?;
     let (got, before, after) = merge(&mut db, bid, &back, since)?;
-    // what came from the Cloud is not pending; a local write that slipped in before the merge keeps the old mark
     let local = if before == local { after } else { local };
     let remote = back["seq"].as_i64().unwrap_or(0);
     db.write(|ctx| {
