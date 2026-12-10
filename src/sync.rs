@@ -1,8 +1,10 @@
 use crate::error::{BoardError, Result};
-use crate::store::board::{insert_event, Board};
+use crate::model::card::canonical;
+use crate::store::board::{insert_event, same_value, Board};
 use crate::store::db::{sql_err, Db};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 const LIMIT: u64 = 64 << 20;
@@ -51,8 +53,8 @@ fn updated(card: &Map<String, Value>) -> f64 {
     card.get("updated").and_then(Value::as_str).and_then(crate::model::time::parse_ts).unwrap_or(0.0)
 }
 
-/// Merges changes from another copy of board `bid` (in the shape `changes` returns) in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments), takes the board metadata when a new board event came with it, and takes a card's fields and text when they are newer (by `updated`) than its own or it has no such card. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
-pub fn merge(db: &mut Db, bid: &str, p: &Value) -> Result<(usize, i64, i64)> {
+/// Merges changes from another copy of board `bid` (in the shape `changes` returns) in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments), takes the board metadata when a new board event came with it, and merges each card field by field: the copy with the newer `updated` wins (with its text), a field only the older copy changed (by the `changes` of its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change, and a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
+pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i64, i64)> {
     crate::model::ids::check_id("board", bid)?;
     let home = db.home.clone();
     let exists: bool = db.conn.query_row("SELECT 1 FROM boards WHERE id = ?1", [bid], |_| Ok(true)).optional().map_err(sql_err)?.unwrap_or(false);
@@ -90,22 +92,68 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value) -> Result<(usize, i64, i64)> {
         for c in list(p.get("cards")) {
             let cid = c.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
             crate::model::ids::check_id("card", &cid)?;
-            for line in list(c.get("events")).iter().filter_map(Value::as_str) {
+            let lines = list(c.get("events"));
+            let incoming: Vec<&str> = lines.iter().filter_map(Value::as_str).collect();
+            let mine_keys = local_changes(&ctx.tx, bid, &cid, since, &incoming)?;
+            let (mut their_keys, mut logged) = (BTreeSet::new(), false);
+            for line in &incoming {
                 if insert_new(&ctx.tx, bid, &cid, line)? {
                     added += 1;
+                    let ev: Value = serde_json::from_str(line).unwrap_or_default();
+                    logged |= ev["kind"] == "conflict";
+                    their_keys.extend(ev["changes"].as_object().into_iter().flat_map(|m| m.keys().cloned()));
                 }
             }
             let Some(mut fields) = c.get("card").and_then(Value::as_object).cloned() else { continue };
             fields.insert("id".into(), json!(cid));
+            let md = c.get("md").and_then(Value::as_str).unwrap_or("");
             let mine: Option<String> = ctx.tx.query_row("SELECT json FROM cards WHERE board = ?1 AND id = ?2", params![bid, cid], |r| r.get(0)).optional().map_err(sql_err)?;
-            let older = mine.and_then(|j| serde_json::from_str::<Value>(&j).ok()).and_then(|v| v.as_object().cloned()).is_none_or(|m| updated(&m) < updated(&fields));
-            if older {
+            let Some(mine) = mine.and_then(|j| serde_json::from_str::<Value>(&j).ok()).and_then(|v| v.as_object().cloned()) else {
                 board.store_card(ctx, &fields)?;
-                board.write_card_md(ctx, &cid, c.get("md").and_then(Value::as_str).unwrap_or(""))?;
+                board.write_card_md(ctx, &cid, md)?;
+                continue;
+            };
+            // shortcut: equal `updated` keeps the local copy; the text follows the winner whole, as checklist edits carry no per-line changes
+            let theirs_win = updated(&mine) < updated(&fields);
+            let (win, lose, win_keys, lose_keys) = if theirs_win { (&fields, &mine, &their_keys, &mine_keys) } else { (&mine, &fields, &mine_keys, &their_keys) };
+            let mut out = win.clone();
+            let mut lost = Map::new();
+            for k in lose_keys {
+                if !win_keys.contains(k) {
+                    match lose.get(k) {
+                        Some(v) => out.insert(k.clone(), v.clone()),
+                        None => out.remove(k),
+                    };
+                } else if !same_value(win.get(k), lose.get(k)) {
+                    lost.insert(k.clone(), json!({"kept": win.get(k), "lost": lose.get(k)}));
+                }
+            }
+            if canonical(&out) != canonical(&mine) {
+                board.store_card(ctx, &out)?;
+            }
+            if theirs_win {
+                board.write_card_md(ctx, &cid, md)?;
+            }
+            if !lost.is_empty() && !logged {
+                board.append_event(ctx, &cid, "sync", "conflict", None, None, vec![("fields", Value::Object(lost))], None)?;
             }
         }
         Ok((added, before, max_seq(&ctx.tx)?))
     })
+}
+
+/// Returns the fields named in the `changes` of card `cid`'s events after event `since`, leaving out the lines in `skip`.
+fn local_changes(conn: &rusqlite::Connection, bid: &str, cid: &str, since: i64, skip: &[&str]) -> Result<BTreeSet<String>> {
+    let mut st = conn.prepare("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND seq > ?3").map_err(sql_err)?;
+    let mut keys = BTreeSet::new();
+    for line in st.query_map(params![bid, cid, since], |r| r.get::<_, String>(0)).map_err(sql_err)? {
+        let line = line.map_err(sql_err)?;
+        if !skip.contains(&line.as_str()) {
+            let ev: Value = serde_json::from_str(&line).unwrap_or_default();
+            keys.extend(ev["changes"].as_object().into_iter().flat_map(|m| m.keys().cloned()));
+        }
+    }
+    Ok(keys)
 }
 
 /// Returns the newest event number of the data root, 0 when there is none.
@@ -132,7 +180,8 @@ pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usiz
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut db = Db::open_rw(home)?;
     let (lk, rk) = (format!("sync.{bid}.local"), format!("sync.{bid}.remote"));
-    let mut out = changes(&db, bid, cursor(&db, &lk)?)?;
+    let since = cursor(&db, &lk)?;
+    let mut out = changes(&db, bid, since)?;
     let sent = out["cards"].as_array().map_or(0, Vec::len);
     let local = out["seq"].as_i64().unwrap_or(0);
     out["since"] = json!(cursor(&db, &rk)?);
@@ -145,7 +194,7 @@ pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usiz
     }
     .map_err(|e| fail(e.to_string()))?;
     let back: Value = resp.body_mut().with_config().limit(LIMIT).read_json().map_err(|e| fail(e.to_string()))?;
-    let (got, before, after) = merge(&mut db, bid, &back)?;
+    let (got, before, after) = merge(&mut db, bid, &back, since)?;
     // what came from the Cloud is not pending; a local write that slipped in before the merge keeps the old mark
     let local = if before == local { after } else { local };
     let remote = back["seq"].as_i64().unwrap_or(0);
