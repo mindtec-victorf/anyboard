@@ -151,14 +151,14 @@ fn planning_writes_from_a_session_leave_the_card_free() {
         assert_eq!(run(&home, &repo, args, &SESSION, "").2, 0, "{args:?}");
         assert!(claim(&home, &repo, "1").is_null(), "{args:?} claimed the card");
     }
-    assert_eq!(run(&home, &repo, &["set", "1", "--start"], &SESSION, "").2, 0);
+    assert_eq!(run(&home, &repo, &["set", "1", "--start", "--sem-checklist", "test"], &SESSION, "").2, 0);
     assert_eq!(claim(&home, &repo, "1")["agent"], "claude-s1");
 }
 
 #[test]
 fn writes_from_a_session_leave_another_agents_claim() {
     let (_t, home, repo) = board("x", &[]);
-    assert_eq!(run(&home, &repo, &["claim", "1", "--as", "codex-1"], &[], "").2, 0);
+    assert_eq!(run(&home, &repo, &["claim", "1", "--as", "codex-1", "--sem-checklist", "test"], &[], "").2, 0);
     let (_, err, code, _) = run(&home, &repo, &["note", "1", "hi"], &SESSION, "");
     assert_eq!(code, 0, "{err}");
     assert_eq!(claim(&home, &repo, "1")["agent"], "codex-1");
@@ -167,7 +167,7 @@ fn writes_from_a_session_leave_another_agents_claim() {
 #[test]
 fn prompts_renew_and_session_end_releases_the_sessions_claims() {
     let (_t, home, repo) = board("x", &[]);
-    assert_eq!(run(&home, &repo, &["claim", "1", "--ttl", "30m"], &SESSION, "").2, 0);
+    assert_eq!(run(&home, &repo, &["claim", "1", "--ttl", "30m", "--sem-checklist", "test"], &SESSION, "").2, 0);
     let before = claim(&home, &repo, "1")["until"].clone();
     assert_eq!(run(&home, &repo, &["hook"], &[], &payload("UserPromptSubmit", &repo)).2, 0);
     let after = claim(&home, &repo, "1");

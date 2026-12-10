@@ -737,9 +737,10 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
     blocking(move || write(&home, &bid, &rest, body, &by), true).await
 }
 
-/// Runs one card write from the page on the open board (linked cards are written on their source board and answered with their linked id).
+/// Runs one card write from the page on the open board, written as a person (see `Db::person`; linked cards are written on their source board and answered with their linked id).
 fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, Value>, by: &str) -> Result<(u16, Value)> {
     let mut db = Db::open_rw(home)?;
+    db.person = true;
     let b = crate::special::open(&db, bid)?;
     let text = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let r: Vec<&str> = rest.iter().map(String::as_str).collect();

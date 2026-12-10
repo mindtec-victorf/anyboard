@@ -4,6 +4,14 @@
 - **`devboard login`, `logout` and `login --status`.** Signs in to AnyBoard Cloud with your account in the browser
   (OAuth 2.1, loopback redirect, PKCE). `sync`, `serve` and the app then sign with that login when no agent key is
   given, and renew the access token on their own. See `docs/api.md`.
+- **A checklist before work.** `claim`, `set --start` and `add --start` refuse a card with no checklist item (and no subtask) and show
+  how to write one: `set <card> --item "<what delivery means and how to check it>"` (repeatable; MCP: `items` in a
+  `set` op; `add --start` takes a `--md-file` with items, and an `add` op with `started` an `md` with items;
+  `no_checklist` on an `add` or `set` op gives the reason).
+  `--sem-checklist "<why>"` goes on without one and logs the reason as a `no_checklist` event. `claim`
+  shows the checklist with the briefs. Final and Done refuse a card with an open item unless `diverge --item <n>`
+  names it; a person moving the card on the page gets a warning instead of the refusal. MCP `claim` signs as its
+  writer, and takes `no_checklist`.
 
 ## 1.8.0
 - **License: AGPL-3.0.** From 1.8.0 the code is AGPL-3.0-only, like AnyFeedback; 1.7.0 and earlier stay MIT, with a commercial license available; pull requests accept the CLA.

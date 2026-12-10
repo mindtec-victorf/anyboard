@@ -33,6 +33,26 @@ you exported a name) and `DEVBOARD_SESSION`. Then work on a card (`note`, `check
 `--title`, `--priority`, `move`) leaves it free. Each prompt renews your claims, moving a card to Done releases it, and closing
 the session releases the rest. Claim explicitly anyway when you start a card without writing to it yet.
 
+## Before you work
+
+Every card you work on has a checklist that says what delivery means, and you write it before you start. The CLI
+holds you to it.
+
+1. **Read the brief.** `devboard brief <card>` gives the briefs of the board, the parents and the card.
+2. **Write the checklist.** One item per thing a reviewer will check, each saying how to check it (a command, a
+   screenshot or a criterion): `devboard set <card> --item "login refuses a wrong password (cargo test --test login)" --item "..."`.
+   - Good: `CSV export keeps accents (open out.csv: "São Paulo")`, `p95 under 300 ms at 200 rps (k6 run load.js)`.
+   - Bad: `implement export`, `tests`, `fix bugs`. Nobody can tell when they are done.
+3. **Claim.** `devboard claim <card>` shows the briefs and the checklist. It refuses a card without a checklist, and
+   so do `set --start` and `add --start` (give `add` a `--md-file` with `- [ ]` items). A card that really needs none (a rename, a one-line fix) passes with
+   `--sem-checklist "<why>"`, and the reason goes in its history.
+4. **Work, and tick each item when it is done:** `devboard check <card> <n>`.
+5. **Prove it:** `devboard verify <card>` runs the card's references (see Writing cards people can trust).
+
+Final and Done refuse a card with an open item. An item you will not deliver is a divergence:
+`devboard diverge <card> --item <n> "<why>"` asks the person, and the card waits for their answer. A person who
+moves the card on the page gets a warning instead of a refusal.
+
 ## The round — do this every time you pick up work
 
 1. **Orient.** The SessionStart line (or `devboard hint`) tells you if this folder has a board, how many
@@ -43,8 +63,8 @@ the session releases the rest. Claim explicitly anyway when you start a card wit
    later replies continue its thread; an unanswered message is the one thing a person checks first.
 3. **See the board.** `devboard summary` (one line per card) and `devboard who` (active claims).
    Read `devboard show <card>` only for the card you will work on. Never open the board files.
-4. **Claim before you work.** Choose a card nobody holds, highest priority first, then:
-   `devboard claim <card> --note "what you are about to do"`. Default length 2 h (`--ttl 30m|4h|1d`).
+4. **Claim before you work.** Choose a card nobody holds, highest priority first, write its checklist (see Before you
+   work), then: `devboard claim <card> --note "what you are about to do"`. Default length 2 h (`--ttl 30m|4h|1d`).
    Claim again to renew while you keep working.
 5. **Work and record as you go** — one command per fact, never a summary at the end:
    - a milestone: `devboard note <card> "migration 000190 merged"`
@@ -127,7 +147,8 @@ new messages and the person's answers; `devboard requests` lists what still wait
   run `verify <card>`: it runs every reference, attaches the result (side-by-side image, report or output) and logs it.
   Final and Done refuse a card whose references have no passing run since its last change. The person reviews the proof.
 - **Check the delivery against the briefs too.** Where it differs, fix it, or declare each point:
-  `diverge <card> "<item>: <why>"`. That asks the person, and the card stays out of Final and Done until they answer.
+  `diverge <card> "<item>: <why>"` (`--item <n>` when it leaves checklist item n open). That asks the person, and the
+  card stays out of Final and Done until they answer.
   A divergence is a cost, not a way out: deliver what the brief says.
 
 ## A full session
@@ -152,7 +173,8 @@ devboard release 6 --note "baseline in the card; next: cache on, same script (sc
 | Command | Use |
 |---|---|
 | `init <id> --title T --repo <folder>` | new board (`--template stages`) |
-| `add <card> --title T [--priority N --tag T --estimate T --due D --next T --for WHO --md-file F]` | new card |
+| `add <card> --title T [--priority N --tag T --estimate T --due D --next T --for WHO --md-file F --start --sem-checklist WHY]` | new card (`--start` needs a checklist in the text, or `--sem-checklist`) |
+| `set <card> --item T [--item T ...]` | add checklist items (what delivery means and how to check each) |
 | `set <card> [--progress N --start --block T/--unblock --wait T/--unwait --for WHO/--unassign --next T --situation T --estimate T --spent T --status S --color #RRGGBB] [--note T]` | change fields (color: stripe on the board card) |
 | `note` · `check <card> <n> [--undo]` · `move <card> <column> [--rank N]` | milestone · tick item n · pin the column (and place) |
 | `add`/`set <card> --parent <card>` · `--no-parent` · `search parent:<card>` | subtask (any depth): the parent shows its subtask tree and its progress is the mean of its checklist items and subtasks (a done subtask counts 100; a subtask's own progress climbs from its subtasks) |
@@ -160,7 +182,8 @@ devboard release 6 --note "baseline in the card; next: cache on, same script (sc
 | `search --deep <words>` | also looks in messages and replies, events and attachment names; each card says where it was found (title, content, message, event, file) |
 | `archive --card <card>` · `archive --column <key>` · `restore --card <card>` / `--column <key>` · `search is:archived` | archive a card, or a column with its cards: they leave the board, summary and searches and keep their history · bring them back · find them |
 | `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --color #RRGGBB --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
-| `claim <card> [--as NAME --ttl 2h --note T --force]` · `release <card> [--note T]` · `who` | agent claims |
+| `claim <card> [--as NAME --ttl 2h --note T --force --sem-checklist WHY]` · `release <card> [--note T]` · `who` | agent claims (refused on a card without checklist unless `--sem-checklist`) |
+| `diverge <card> "<item>: <why>" [--item N]` | declare a gap with the brief; with `--item`, Final and Done accept item N open once the person answers |
 | `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |
 | `ask <card> "text"` · `requests [--all]` | ask the person (card becomes `--for user` until they answer) · what waits for them |
 | `attach <card> <file> [--link]` · `files <card>` · `detach <card> <name>` | attachments |
@@ -179,12 +202,15 @@ Batch file for `apply`:
 ```json
 {"board": "checkout", "ops": [
   {"op": "add", "card": "3", "title": "Fraud checks", "fields": {"priority": 1, "next": "wire the score API"}},
-  {"op": "set", "card": "3", "changes": {"started": true}, "note": "phase 1 merged"},
+  {"op": "set", "card": "3", "items": ["score API wired (cargo test --test score)", "hold queue in staging"], "changes": {"started": true}, "note": "phase 1 merged"},
   {"op": "check", "card": "3", "item": 2},
   {"op": "note", "card": "3", "text": "threshold agreed with the risk team"},
   {"op": "ask", "card": "4", "text": "OK to spend up to US$ 4 on the acceptance run?"}
 ]}
 ```
+
+An op that starts a card (`started: true`, in `add` or `set`) needs a checklist: `items` in `set`, `md` with
+`- [ ]` items in `add`, or `"no_checklist": "<why>"`, which goes in the card's history.
 
 Columns: every board has todo, blocked, doing, final and done. `column` adds others: a column stands for one of
 those statuses (`--status`) or for none (`--free`). The default column of a status (`--default`) gets the cards of

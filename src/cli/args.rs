@@ -110,6 +110,7 @@ pub enum Cmd {
         card: String,
         #[arg(long)] title: String,
         #[arg(long, help = "initial .md (default: the board's card template)")] md_file: Option<String>,
+        #[arg(long = "sem-checklist", value_name = "REASON", help = "create a started card with no checklist, logging why it needs none")] no_checklist: Option<String>,
         #[command(flatten)] f: Fields,
     },
     #[command(about = "change card fields")]
@@ -118,6 +119,8 @@ pub enum Cmd {
         card: String,
         #[arg(long)] title: Option<String>,
         #[arg(long)] note: Option<String>,
+        #[arg(long = "item", value_name = "TEXT", help = "add a checklist item: what delivery means and how to check it (repeatable)")] items: Vec<String>,
+        #[arg(long = "sem-checklist", value_name = "REASON", help = "start a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
         #[command(flatten)] f: Fields,
     },
     #[command(about = "log a milestone on a card")]
@@ -150,7 +153,7 @@ pub enum Cmd {
         #[arg(long, requires = "replace")] with: Option<String>,
     },
     #[command(about = "declare where the delivery differs from the brief or a reference (\"<item>: <why>\"); it asks the person, and the card cannot enter Final or Done until they answer")]
-    Diverge { #[command(flatten)] c: Common, card: String, text: String },
+    Diverge { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, help = "the checklist item (1-based) the delivery leaves open; Final and Done then accept it open")] item: Option<i64> },
     #[command(about = "run the card's delivery references, attach each result and log it; exit 1 when one fails")]
     Verify { #[command(flatten)] c: Common, card: String },
     #[command(about = "blocked and waiting cards")]
@@ -171,6 +174,7 @@ pub enum Cmd {
         #[arg(long, default_value = "2h", help = "how long the claim lasts: 30m, 2h, 1d (default 2h)")] ttl: String,
         #[arg(long, help = "what you are doing, for the others")] note: Option<String>,
         #[arg(long, help = "take over another agent's active claim (logged)")] force: bool,
+        #[arg(long = "sem-checklist", value_name = "REASON", help = "claim a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
     },
     #[command(about = "drop your claim on a card")]
     Release {

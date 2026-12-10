@@ -49,7 +49,7 @@ fn the_agent_reads_the_briefs_of_the_board_the_parents_and_the_card() {
     let (out, _, _) = dev(h, &["brief", "3"]);
     let (q, p, f) = (out.find("site novo").unwrap(), out.find("passkey").unwrap(), out.find("tela de entrar").unwrap());
     assert!(q < p && p < f, "{out}");
-    let (out, err, code) = dev(h, &["claim", "3", "--as", "codex-1"]);
+    let (out, err, code) = dev(h, &["claim", "3", "--as", "codex-1", "--sem-checklist", "test"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("tela de entrar") && out.contains("passkey"), "{out}");
 }

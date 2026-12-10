@@ -332,7 +332,10 @@ async fn run_filter() {
 fn move_card(id: String, col: String, rank: Option<f64>) {
     spawn(async move {
         match actions::move_card(&board(), &id, &col, rank).await {
-            Ok(Some(_)) => toast(&tf("toast.moved", &[("col", &col_name(&col))])),
+            Ok(Some(v)) => match arr(&v, "warnings").first() {
+                Some(_) => toast(&tf("toast.moved_open", &[("col", &col_name(&col))])),
+                None => toast(&tf("toast.moved", &[("col", &col_name(&col))])),
+            },
             Ok(None) => {}
             Err(e) if e.status == 409 => toast(&t("toast.move_conflict")),
             Err(e) => toast(&tf("toast.move_fail", &[("err", &e.msg())])),

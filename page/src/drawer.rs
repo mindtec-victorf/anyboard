@@ -1009,7 +1009,7 @@ fn files() -> Vec<El> {
     vec![section, El(zone)]
 }
 
-/// Describes one history event in words: claims and releases (forced or not), attachments, notes, deleted messages, moves to a column, and the names of the fields an update changed, with its note.
+/// Describes one history event in words: claims and releases (forced or not), attachments, notes, deleted messages, work started without a checklist and why, moves to a column, and the names of the fields an update changed, with its note.
 fn describe(e: &Value) -> String {
     let ch = field(e, "changes");
     let hhmm = |k: &str| s(e, k).chars().skip(11).take(5).collect::<String>();
@@ -1022,6 +1022,7 @@ fn describe(e: &Value) -> String {
         "detach" => tf("ev.detach", &[("name", &s(e, "name"))]),
         "note" => s(e, "note"),
         "unsay" => tf("ev.unsay", &[("n", &s(e, "n"))]),
+        "no_checklist" => tf("ev.no_checklist", &[("why", &s(e, "note"))]),
         _ => {
             if let Some(st) = ch.get("status") {
                 return tf("ev.moved", &[("col", &col_name(&st.get(1).map(text).unwrap_or_default()))]);

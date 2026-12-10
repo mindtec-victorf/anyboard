@@ -1,0 +1,129 @@
+use std::path::Path;
+use std::process::Command;
+
+/// Runs the devboard binary as agent `claude-t` with DEVBOARD_HOME = `home` and board `p`, notices and agent sessions off; returns (stdout, stderr, exit code).
+fn dev(home: &Path, args: &[&str]) -> (String, String, i32) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+    c.args(args).args(["--board", "p"]).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").env("DEVBOARD_AGENT", "claude-t");
+    for k in ["DEVBOARD_ROLLOUTS", "DEVBOARD_LANG", "DEVBOARD_TEMPLATE", "BOARD_ACTOR", "DEVBOARD_NOW", "DEVBOARD_SESSION", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID"] {
+        c.env_remove(k);
+    }
+    let o = c.output().unwrap();
+    (String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into(), o.status.code().unwrap_or(-1))
+}
+
+/// Returns a home with board `p` holding card 1, made from the default template (no checklist item).
+fn board() -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+    c.args(["init", "p", "--title", "P"]).env("DEVBOARD_HOME", t.path()).env("DEVBOARD_NOTIFY", "0").env_remove("DEVBOARD_TEMPLATE").env_remove("DEVBOARD_LANG");
+    assert!(c.output().unwrap().status.success());
+    assert_eq!(dev(t.path(), &["add", "1", "--title", "Login"]).2, 0);
+    t
+}
+
+#[test]
+fn claim_and_start_refuse_a_card_without_checklist_and_show_how_to_write_one() {
+    let t = board();
+    let h = t.path();
+    let (_, err, code) = dev(h, &["claim", "1"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("card 1 has no checklist") && err.contains("devboard set 1 --item") && err.contains("--sem-checklist"), "{err}");
+    let (_, err, code) = dev(h, &["set", "1", "--start"]);
+    assert_ne!(code, 0, "--start is refused too");
+    assert!(err.contains("card 1 has no checklist"), "{err}");
+    let (show, _, _) = dev(h, &["show", "1", "--json"]);
+    assert!(show.contains("\"claimed_by\": null") && !show.contains("\"started\": true"), "nothing was written: {show}");
+    let (out, err, code) = dev(h, &["set", "1", "--item", "login refuses a wrong password (cargo test --test login)", "--item", "page shows the error", "--start"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("doing"), "{out}");
+    let (out, err, code) = dev(h, &["claim", "1"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("checklist:\n  1 [ ] login refuses a wrong password (cargo test --test login)\n  2 [ ] page shows the error"), "claim shows the checklist: {out}");
+}
+
+#[test]
+fn sem_checklist_lets_the_claim_through_and_logs_why() {
+    let t = board();
+    let h = t.path();
+    let (_, err, code) = dev(h, &["claim", "1", "--sem-checklist", "only a rename"]);
+    assert_eq!(code, 0, "{err}");
+    let (hist, _, _) = dev(h, &["history"]);
+    assert!(hist.contains("claude-t no_checklist only a rename"), "{hist}");
+    assert_eq!(dev(h, &["release", "1"]).2, 0);
+    assert_eq!(dev(h, &["claim", "1"]).2, 0, "the reason stays on the card");
+}
+
+#[test]
+fn final_and_done_refuse_open_items_unless_a_divergence_names_them() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["set", "1", "--item", "a", "--item", "b"]).2, 0);
+    assert_eq!(dev(h, &["check", "1", "1"]).2, 0);
+    let (_, err, code) = dev(h, &["move", "1", "final"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("open checklist items before final: #2 b") && err.contains("devboard diverge 1 --item <n>"), "{err}");
+    assert_ne!(dev(h, &["move", "1", "done"]).2, 0);
+    assert_ne!(dev(h, &["diverge", "1", "b: out of scope", "--item", "3"]).2, 0, "an item that does not exist");
+    assert_eq!(dev(h, &["diverge", "1", "b: out of scope", "--item", "2"]).2, 0);
+    let (_, err, code) = dev(h, &["move", "1", "final"]);
+    assert!(code != 0 && err.contains("divergence waiting for the person"), "the person answers first: {err}");
+    assert_eq!(dev(h, &["reply", "1", "1", "ok", "--by", "human"]).2, 0);
+    let (_, err, code) = dev(h, &["move", "1", "final"]);
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn an_apply_batch_starts_a_card_only_with_a_checklist() {
+    let t = board();
+    let h = t.path();
+    let ops = h.join("ops.json");
+    std::fs::write(&ops, r#"{"board": "p", "ops": [{"op": "set", "card": "1", "changes": {"started": true}}]}"#).unwrap();
+    let (_, err, code) = dev(h, &["apply", &ops.to_string_lossy()]);
+    assert!(code != 0 && err.contains("has no checklist"), "{err}");
+    std::fs::write(&ops, r#"{"board": "p", "ops": [{"op": "set", "card": "1", "items": ["a"], "changes": {"started": true}}]}"#).unwrap();
+    let (_, err, code) = dev(h, &["apply", &ops.to_string_lossy()]);
+    assert_eq!(code, 0, "{err}");
+    let (show, _, _) = dev(h, &["show", "1", "--json"]);
+    assert!(show.contains("- [ ] a") && show.contains("\"started\": true"), "{show}");
+}
+
+#[test]
+fn add_start_refuses_a_card_without_checklist_unless_its_text_has_items_or_a_reason() {
+    let t = board();
+    let h = t.path();
+    let (_, err, code) = dev(h, &["add", "2", "--title", "Logout", "--start"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("card 2 has no checklist") && err.contains("--md-file") && err.contains("--sem-checklist"), "{err}");
+    let (_, _, code) = dev(h, &["show", "2"]);
+    assert_ne!(code, 0, "nothing was written");
+    let md = h.join("card.md");
+    std::fs::write(&md, "# Logout\n\n## Checklist\n\n- [ ] logout ends the session (cargo test --test logout)\n").unwrap();
+    let (out, err, code) = dev(h, &["add", "2", "--title", "Logout", "--start", "--md-file", &md.to_string_lossy()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("doing"), "{out}");
+    let (_, err, code) = dev(h, &["add", "3", "--title", "Rename", "--start", "--sem-checklist", "only a rename"]);
+    assert_eq!(code, 0, "{err}");
+    let (hist, _, _) = dev(h, &["history"]);
+    assert!(hist.contains("claude-t no_checklist only a rename"), "{hist}");
+}
+
+#[test]
+fn an_apply_batch_adds_a_started_card_only_with_a_checklist() {
+    let t = board();
+    let h = t.path();
+    let ops = h.join("ops.json");
+    std::fs::write(&ops, r#"{"board": "p", "ops": [{"op": "add", "card": "2", "title": "Logout", "fields": {"started": true}}]}"#).unwrap();
+    let (_, err, code) = dev(h, &["apply", &ops.to_string_lossy()]);
+    assert!(code != 0 && err.contains("card \"2\" has no checklist"), "{err}");
+    std::fs::write(&ops, r##"{"board": "p", "ops": [{"op": "add", "card": "2", "title": "Logout", "md": "# Logout\n\n## Checklist\n\n- [ ] a\n", "fields": {"started": true}}]}"##).unwrap();
+    let (_, err, code) = dev(h, &["apply", &ops.to_string_lossy()]);
+    assert_eq!(code, 0, "{err}");
+    let (show, _, _) = dev(h, &["show", "2", "--json"]);
+    assert!(show.contains("\"started\": true"), "{show}");
+    std::fs::write(&ops, r#"{"board": "p", "ops": [{"op": "add", "card": "3", "title": "Rename", "fields": {"started": true}, "no_checklist": "only a rename"}]}"#).unwrap();
+    let (_, err, code) = dev(h, &["apply", &ops.to_string_lossy()]);
+    assert_eq!(code, 0, "{err}");
+    let (hist, _, _) = dev(h, &["history"]);
+    assert!(hist.contains("claude-t no_checklist only a rename"), "{hist}");
+}

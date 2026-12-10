@@ -206,3 +206,17 @@ fn an_agent_imports_a_board_from_another_tool() {
     assert!(text(&a[2]).contains("cards[0]: unknown column \"nope\""), "{}", text(&a[2]));
     assert_eq!(text(&a[3]).lines().filter(|l| l.contains(" X")).count(), 0);
 }
+
+#[test]
+fn claim_by_mcp_needs_a_checklist_or_a_reason() {
+    let out = session(
+        &[&["init", "p", "--title", "P"], &["add", "1", "--title", "A", "--board", "p"]],
+        &[
+            call(1, "claim", json!({"board": "p", "card": "1", "by": "claude-m"})),
+            call(2, "claim", json!({"board": "p", "card": "1", "by": "claude-m", "no_checklist": "one-line fix"})),
+        ],
+    );
+    assert_eq!(out[0]["result"]["isError"], true, "{}", text(&out[0]));
+    assert!(text(&out[0]).contains("has no checklist"), "{}", text(&out[0]));
+    assert_eq!(out[1]["result"]["isError"], false, "{}", text(&out[1]));
+}

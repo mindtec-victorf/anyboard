@@ -353,3 +353,13 @@ fn agent_route_checks_ids_card_and_folder() {
     assert_eq!(req(&s, "POST", "/api/b/p/cards/9/agent", None, true).status, 404);
     assert_eq!(req(&s, "POST", "/api/b/p/cards/a%26b/agent", None, true).status, 400);
 }
+
+#[test]
+fn a_person_moving_a_card_with_open_items_to_done_gets_a_warning_not_a_refusal() {
+    let s = start(|_| {});
+    let r = req(&s, "POST", "/api/ops", Some(json!({"board": "p", "ops": [{"op": "move", "card": "1", "status": "done"}]})), true);
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let w = r.json()["warnings"][0].as_str().unwrap_or_default().to_string();
+    assert!(w.contains("card 1 is in done with open checklist items: #1 a"), "{w}");
+    assert_eq!(r.json()["cards"]["1"]["column"], "done");
+}

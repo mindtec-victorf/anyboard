@@ -138,3 +138,11 @@ test("a board's own columns show in its order and names, a card moved to the man
   await page.waitForSelector('#drawer.on .subs a');
   expect(await page.locator('#drawer .chip.colm select').evaluate((s) => s.selectedOptions[0].text)).toContain('After the MVP');
 });
+
+test('a person who drags a card with an open checklist item to Final touches moves it and the toast says the items are still open', async ({ open, page, base }) => {
+  await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '6', items: ['still open'] }] });
+  await open('#/b/checkout');
+  await drag(page, '.c[data-id="6"]', '.col[data-col="final"] .cards');
+  await page.waitForFunction("() => document.getElementById('toast').textContent.includes('checklist items still open')");
+  await expect.poll(async () => (await card(base, '6')).column).toBe('final');
+});
