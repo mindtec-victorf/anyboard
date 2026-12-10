@@ -227,12 +227,17 @@ fn login_trades_the_code_with_the_verifier_and_keeps_the_tokens_private() {
     }
     #[cfg(windows)]
     {
-        let o = Command::new("icacls").arg(t.path().join("cloud.json")).output().unwrap();
-        let acl = String::from_utf8_lossy(&o.stdout).to_string();
-        let user = std::env::var("USERNAME").unwrap().to_lowercase();
-        let aces: Vec<&str> = acl.lines().filter(|l| l.contains(":(")).collect();
-        assert_eq!(aces.len(), 1, "{acl}");
-        assert!(aces[0].to_lowercase().contains(&format!("\\{user}:(f)")) && !aces[0].contains("(I)"), "{acl}");
+        let sddl = t.path().join("acl.txt");
+        assert!(Command::new("icacls").arg(t.path().join("cloud.json")).arg("/save").arg(&sddl).output().unwrap().status.success());
+        let raw = std::fs::read(&sddl).unwrap();
+        let text = String::from_utf16_lossy(&raw.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>());
+        let dacl = text.split("D:").nth(1).unwrap().trim().to_string();
+        let who = String::from_utf8_lossy(&Command::new("whoami").args(["/user", "/fo", "csv", "/nh"]).output().unwrap().stdout).to_string();
+        let me = who.trim().rsplit(',').next().unwrap().trim_matches('"').to_string();
+        assert!(dacl.starts_with('P'), "inherited access left on: {dacl}");
+        let aces: Vec<Vec<&str>> = dacl.split('(').skip(1).map(|a| a.trim_end_matches(')').split(';').collect()).collect();
+        assert!(aces.iter().all(|a| a[0] == "A" && !a[1].contains("ID") && [me.as_str(), "SY", "BA"].contains(&a[5])), "only this user, SYSTEM and Administrators may open it: {dacl}");
+        assert!(aces.iter().any(|a| a[5] == me && a[2] == "FA"), "this user lacks full access: {dacl}");
     }
     let url = f.lock().unwrap().base.clone();
     let status = text(&dev(t.path(), &url, &["login", "--status"]));
