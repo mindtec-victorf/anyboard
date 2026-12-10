@@ -1,6 +1,8 @@
 # Changelog
 
 ## Next
+- **The skill connects an agent to the person's AnyBoard Cloud account.** It shows `claude mcp add --transport http
+  anyboard https://anyboard.ocerne.org/mcp` and how to send a local board there with `devboard login` and `devboard sync`.
 - **For you behind AnyBoard Cloud shows only your boards.** With `serve --behind`, For you (`user`) opens for every
   guest and is built only from the boards in `X-AnyBoard-Boards`: its cards, history, requests, change token, home row
   and attachments. A card of another board answers 404. Guests write on the card's own board, never through For you

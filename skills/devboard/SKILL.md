@@ -196,6 +196,23 @@ devboard set 6 --next "rerun with the new cache" --situation "baseline done"
 devboard release 6 --note "baseline in the card; next: cache on, same script (scripts/load.js)"
 ```
 
+## AnyBoard Cloud: the person's account
+
+When the person wants their boards with a team, on the web (`https://anyboard.ocerne.org/user/boards`) or on
+another machine, connect this agent to their account:
+
+```bash
+claude mcp add --transport http anyboard https://anyboard.ocerne.org/mcp
+```
+
+Their browser opens; they sign in with the code sent to their e-mail and authorize. No key. The `anyboard` MCP tools
+then read and write the boards of their space as them. They sign up at `https://anyboard.ocerne.org/cloud/`.
+
+To send a local board there, the person signs in once with `devboard login` (or **Conectar ao Cloud** under the gear
+of the page), then `devboard sync --board <id>` sends it; from then on it syncs on its own. An agent key they create
+under Minha conta › Criar chave, set by them in `DEVBOARD_CLOUD_KEY`, works in place of the login. Never ask for the
+e-mail code, a token or a key in the chat.
+
 ## Reference
 
 | Command | Use |
