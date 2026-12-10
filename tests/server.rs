@@ -43,7 +43,7 @@ fn dev(home: &Path, args: &[&str]) {
     assert!(st.success(), "{args:?}");
 }
 
-/// Starts `devboard serve --port 0` on a fresh data root with board p and card 1 (text `- [ ] a\n`) after running `setup` on the home; returns the server.
+/// Starts `devboard serve --port 0` on a fresh data root with board p and card 1 (text `- [ ] a\n`) after running `setup` on the home, as if from an agent session (its session variables set); returns the server.
 fn start(setup: impl FnOnce(&Path)) -> Srv {
     let t = tempfile::tempdir().unwrap();
     let home = t.path().join("home");
@@ -56,6 +56,8 @@ fn start(setup: impl FnOnce(&Path)) -> Srv {
         .args(["serve", "--port", "0"])
         .env_remove("DEVBOARD_ROLLOUTS")
         .env_remove("DEVBOARD_AGENT")
+        .env("DEVBOARD_SESSION", "started-from-an-agent")
+        .env("CLAUDE_CODE_HOST_SESSION_ID", "local_started")
         .env("DEVBOARD_HOME", &home)
         .env("DEVBOARD_NOTIFY", "0")
         .env("DEVBOARD_LANG", "pt-BR")
@@ -362,4 +364,16 @@ fn a_person_moving_a_card_with_open_items_to_done_gets_a_warning_not_a_refusal()
     let w = r.json()["warnings"][0].as_str().unwrap_or_default().to_string();
     assert!(w.contains("card 1 is in done with open checklist items: #1 a"), "{w}");
     assert_eq!(r.json()["cards"]["1"]["column"], "done");
+}
+
+#[test]
+fn writes_through_the_server_name_no_agent_session() {
+    let s = start(|_| {});
+    assert_eq!(req(&s, "POST", "/api/b/p/cards/1/message", Some(json!({"text": "hi"})), true).status, 201);
+    assert_eq!(req(&s, "POST", "/api/ops", Some(json!({"board": "p", "ops": [{"op": "move", "card": "1", "status": "doing"}]})), true).status, 200);
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "update", "arguments": {"board": "p", "by": "cerne", "ops": [{"op": "note", "card": "1", "text": "from mcp"}]}}});
+    assert_eq!(req(&s, "POST", "/mcp", Some(call), false).json()["result"]["isError"], false);
+    let hist = req(&s, "GET", "/api/b/p/history", None, false);
+    let body = String::from_utf8_lossy(&hist.body).to_string();
+    assert!(!body.contains("started-from-an-agent") && !body.contains("\"back\""), "{body}");
 }

@@ -216,7 +216,7 @@ impl Board {
         Ok(())
     }
 
-    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, src (when given), and updates the message, claim and file projections from it.
+    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, the agent session, src (when given), and updates the message, claim and file projections from it. The agent session is added when an agent writes (`WriteCtx::person` false), the extra keys carry no `session` and `DEVBOARD_SESSION` is set: `session` from it, and `host` as `host_session` gives it.
     #[allow(clippy::too_many_arguments)]
     pub fn append_event(
         &self,
@@ -241,6 +241,14 @@ impl Board {
         }
         for (k, v) in extra {
             ev.insert(k.into(), v);
+        }
+        if !ctx.person && !ev.contains_key("session") {
+            if let Some(s) = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty()) {
+                ev.insert("session".into(), json!(s));
+                if let Some(h) = host_session() {
+                    ev.insert("host".into(), json!(h));
+                }
+            }
         }
         if let Some(s) = src.filter(|s| !s.is_empty()) {
             ev.insert("src".into(), json!(s));
@@ -692,7 +700,7 @@ pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value
                 _ => ts.to_string(),
             };
             conn.execute(
-                "INSERT OR REPLACE INTO claims (board, card, agent, since, until, until_ts, note) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT OR REPLACE INTO claims (board, card, agent, since, until, until_ts, note, session, host) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     board,
                     cid,
@@ -700,7 +708,9 @@ pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value
                     since,
                     ev.get("until").and_then(Value::as_str),
                     until_ts,
-                    ev.get("note").and_then(Value::as_str)
+                    ev.get("note").and_then(Value::as_str),
+                    ev.get("session").and_then(Value::as_str),
+                    ev.get("host").and_then(Value::as_str)
                 ],
             )
             .map_err(sql_err)?;
@@ -740,4 +750,21 @@ pub fn file_stamp(path: &Path) -> Option<(i64, i64)> {
         return None;
     }
     Some((ns, m.len() as i64))
+}
+
+/// Returns the id under which the app running this agent session shows it: `CLAUDE_CODE_HOST_SESSION_ID` (a `local_…` session of the Claude desktop app), else `CLAUDE_CODE_REMOTE_SESSION_ID` (a `session_…` cloud session of claude.ai/code), else None; empty values count as unset.
+pub fn host_session() -> Option<String> {
+    ["CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+}
+
+/// Returns the way back to the agent session that wrote `ev` (an event, a message or an answer), or None when it names no session: `claude://code/continue?session=<host>` for a `local_…` host (the Claude desktop app), `https://claude.ai/code/<host>` for a `session_…` or `cse_…` host (claude.ai/code), else the command that resumes the session in a terminal, `codex resume <session>` when the writer (`by`, or `agent`) starts with `codex`, otherwise `claude --resume <session>`.
+pub fn back_link(ev: &Map<String, Value>) -> Option<String> {
+    let get = |k: &str| ev.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
+    let session = get("session")?;
+    match get("host") {
+        Some(h) if h.starts_with("local_") => Some(format!("claude://code/continue?session={h}")),
+        Some(h) if h.starts_with("session_") || h.starts_with("cse_") => Some(format!("https://claude.ai/code/{h}")),
+        _ if get("agent").or(get("by")).is_some_and(|a| a.starts_with("codex")) => Some(format!("codex resume {session}")),
+        _ => Some(format!("claude --resume {session}")),
+    }
 }

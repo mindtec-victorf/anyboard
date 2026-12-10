@@ -16,6 +16,15 @@
   `Repita no chat: <question>`, and the skill forbids a question only on the card. A question asked from an agent
   session records the session; the hook recalls each one still open on the session's next prompt, once.
 
+- **Back to the session, from anything an agent wrote.** Every event an agent writes from an agent session (claim,
+  note, set, check, move, ask, reply, attach and the rest) records the session as `session` and the app's id of it
+  as `host`, read from `CLAUDE_CODE_HOST_SESSION_ID` or `CLAUDE_CODE_REMOTE_SESSION_ID`; writes from the page record
+  neither. On the page, the agent's avatar on the card, "Back to the session" in the card's panel, and the back
+  button on a message, a question, an answer or a history line open that session: a session of the Claude desktop app
+  opens in the app; a claude.ai/code session opens in the app or the browser; a terminal session copies
+  `claude --resume <id>` (or `codex resume <id>` for Codex). The API gives each event, message and answer a `back`
+  link, and `show` (CLI and MCP) prints it. The database moves to schema 3 on its own; events written before keep no
+  way back.
 ## 1.8.0
 - **License: AGPL-3.0.** From 1.8.0 the code is AGPL-3.0-only, like AnyFeedback; 1.7.0 and earlier stay MIT, with a commercial license available; pull requests accept the CLA.
 - **`anyfeedback:` proofs read the canvas.** `verify` logs the artboard, page and file briefs and the divergences

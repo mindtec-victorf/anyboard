@@ -146,3 +146,13 @@ test('a person who drags a card with an open checklist item to Final touches mov
   await page.waitForFunction("() => document.getElementById('toast').textContent.includes('checklist items still open')");
   await expect.poll(async () => (await card(base, '6')).column).toBe('final');
 });
+
+test('the avatar of an agent that claimed a card from a session leads back to it: a click opens the session menu instead of the card', async ({ open, page, home }) => {
+  cli({ ...home.env, DEVBOARD_SESSION: 'e2e-session', CLAUDE_CODE_HOST_SESSION_ID: 'local_e2e' }, 'claim', '7', '--board', 'checkout', '--as', 'claude-e2e', '--sem-checklist', 'demo');
+  await open('#/b/checkout');
+  expect(await page.getAttribute('.c[data-id="7"] .held.back .av', 'title')).toContain('Back to the session');
+  await page.locator('.c[data-id="7"] .held.back').click();
+  await page.waitForSelector('.menu.sess');
+  expect(await page.innerText('.menu.sess')).toContain('Open in the Claude app');
+  await expect(page.locator('#drawer.on')).toHaveCount(0);
+});

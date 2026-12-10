@@ -1119,7 +1119,7 @@ pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>],
     s
 }
 
-/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/color/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`.
+/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/color/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`.
 pub fn show_text(d: &Map<String, Value>) -> String {
     let mut s = line(d) + "\n";
     if crate::model::text::truthy(d.get("source_board")) {
@@ -1159,7 +1159,8 @@ pub fn show_text(d: &Map<String, Value>) -> String {
         } else {
             format!("answered: {}", plain(&m["reply"]["text"]))
         };
-        s.push_str(&format!("  message #{} {}: {} [{state}]\n", plain(&m["n"]), plain(&m["by"]), plain(&m["text"])));
+        let back = m.get("back").and_then(Value::as_str).map(|b| format!(" (back: {b})")).unwrap_or_default();
+        s.push_str(&format!("  message #{} {}: {} [{state}]{back}\n", plain(&m["n"]), plain(&m["by"]), plain(&m["text"])));
     }
     let evs = d.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
     if !evs.is_empty() {

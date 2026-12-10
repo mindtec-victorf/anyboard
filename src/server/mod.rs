@@ -280,8 +280,11 @@ fn int_query(q: &str, key: &str, default: i64) -> i64 {
     }
 }
 
-/// Serves the page and the JSON API on 127.0.0.1:`port` (0 picks a free port), printing `board: serving http://127.0.0.1:<port>/ (Ctrl+C stops)` and, with `open`, opening the browser; keeps the git backup current (`backup::watch`) and blocks until stopped. With `behind` (the token AnyBoard Cloud sends), every request goes through `guest`: it sees only its boards, its role limits its writes, its user signs them, `/mcp` serves its agents with the same limits, and the agent terminal is refused.
+/// Serves the page and the JSON API on 127.0.0.1:`port` (0 picks a free port), first dropping from its environment the agent session it may have been started from (`DEVBOARD_SESSION`, `CLAUDE_CODE_HOST_SESSION_ID`, `CLAUDE_CODE_REMOTE_SESSION_ID`), so no write it serves names that session; printing `board: serving http://127.0.0.1:<port>/ (Ctrl+C stops)` and, with `open`, opening the browser; keeps the git backup current (`backup::watch`) and blocks until stopped. With `behind` (the token AnyBoard Cloud sends), every request goes through `guest`: it sees only its boards, its role limits its writes, its user signs them, `/mcp` serves its agents with the same limits, and the agent terminal is refused.
 pub fn serve(home: PathBuf, port: u16, open: bool, behind: Option<String>) -> Result<()> {
+    for k in ["DEVBOARD_SESSION", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID"] {
+        std::env::remove_var(k);
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     rt.block_on(async move {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;

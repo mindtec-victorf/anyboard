@@ -221,7 +221,7 @@ fn span_text(secs: f64) -> String {
     }
 }
 
-/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card, one chip per filled field (click to edit), Spent as the typed time plus the time agents spent on the card in their sessions once that is a minute or more (the tooltip splits the two; a click edits the typed part), `+ Priority` and `+ Due` when empty, one chip per tag with × to take it off, and a More menu for the other fields (Tags adds one); the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
+/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card followed, when its claim leads back to the agent session, by a "Back to the session" button that opens that menu (see `session::open_menu`), one chip per filled field (click to edit), Spent as the typed time plus the time agents spent on the card in their sessions once that is a minute or more (the tooltip splits the two; a click edits the typed part), `+ Priority` and `+ Due` when empty, one chip per tag with × to take it off, and a More menu for the other fields (Tags adds one); the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
 fn chips() -> El {
     let x = st();
     let d = x.d.clone();
@@ -259,6 +259,15 @@ fn chips() -> El {
         let until = s(cb, "until");
         let tail = if until.is_empty() { String::new() } else { format!(" · {}", tf("drawer.until", &[("time", &until.chars().skip(11).take(5).collect::<String>())])) };
         out = out.c(el("span.chip").c(avatar(Some(&agent), None)).c(&agent).c(tail));
+        if crate::session::ways(cb).is_some() {
+            let claim = cb.clone();
+            out = out.c(el("button.chip.back").a("type", "button").a("aria-haspopup", "menu").on("click", move |e| {
+                e.stop_propagation();
+                if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) {
+                    crate::session::open_menu(&b, &claim);
+                }
+            }).c(crate::dom::icon("back")).c(t("back.title")).c(crate::dom::icon("chev")));
+        }
     }
     let worked = n(&d, "worked").unwrap_or(0.0);
     let agents = worked >= 60.0;
@@ -589,7 +598,7 @@ fn open_request(x: &St) -> Option<Value> {
     arr(&x.d, "messages").iter().find(|m| s(m, "to") == "user" && !has(m, "reply") && session_get(&format!("notnow:{b}:{c}:{}", s(m, "n"))).is_none()).cloned()
 }
 
-/// Returns a message: its writer's avatar and a bubble with the time, a mark when it asks the person something and its text as markdown, then its thread under the bubble (see `thread`). Reply, Quote and Delete show on hover and in the menu a right click opens on the message; Reply opens the thread with a box at its end (on the open request `req`, the answer box that answers it), Delete asks first, then removes the message with its thread.
+/// Returns a message: its writer's avatar and a bubble with the time, the "back to the session" button when an agent session wrote it (see `session::back_button`), a mark when it asks the person something and its text as markdown, then its thread under the bubble (see `thread`). Reply, Quote and Delete show on hover and in the menu a right click opens on the message; Reply opens the thread with a box at its end (on the open request `req`, the answer box that answers it), Delete asks first, then removes the message with its thread.
 fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
     let asks = s(m, "to") == "user" && !has(m, "reply");
     let mn = s(m, "n");
@@ -625,7 +634,7 @@ fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
     };
     let mut msg = el("div.msg").cls(classes).data("n", &mn).c(face(&by))
         .c(el("div.bub")
-            .c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(m, "ts")))).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(tools))
+            .c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(m, "ts")))).c(crate::session::back_button(m, &by)).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(tools))
             .c(render_md(&s(m, "text"), false)));
     if !ro {
         msg = msg.on("contextmenu", move |e| ctx_menu(&e, &actions));
@@ -712,7 +721,7 @@ fn ctx_menu(e: &web_sys::Event, actions: &[(String, Rc<dyn Fn()>)]) {
     });
 }
 
-/// Returns the thread under message `m`, with `open_box` (a reply or answer box) at its end: every answer in order with its writer's avatar, time and markdown text. A thread of more than two answers with no box open starts folded as one line with the avatars of who answered, "N replies" and the time of the last one, and opens on click (it stays open while the card is open). Returns nothing when there are no answers and no box.
+/// Returns the thread under message `m`, with `open_box` (a reply or answer box) at its end: every answer in order with its writer's avatar, time, "back to the session" button when an agent session wrote it, and markdown text. A thread of more than two answers with no box open starts folded as one line with the avatars of who answered, "N replies" and the time of the last one, and opens on click (it stays open while the card is open). Returns nothing when there are no answers and no box.
 fn thread(m: &Value, x: &St, open_box: Option<El>) -> Option<El> {
     let list: Vec<Value> = if has(m, "replies") { arr(m, "replies").to_vec() } else if has(m, "reply") { vec![field(m, "reply").clone()] } else { Vec::new() };
     if list.is_empty() && open_box.is_none() {
@@ -741,7 +750,7 @@ fn thread(m: &Value, x: &St, open_box: Option<El>) -> Option<El> {
     }
     Some(el("div.thr").c(list.iter().map(|r| {
         let by = s(r, "by");
-        el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(r, "ts"))))).c(render_md(&s(r, "text"), false)))
+        el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(r, "ts")))).c(crate::session::back_button(r, &by))).c(render_md(&s(r, "text"), false)))
     }).collect::<Vec<_>>()).c(open_box))
 }
 
@@ -774,10 +783,10 @@ fn reply_box(m: &Value) -> El {
         .c(el("button.btn#send-reply").on("click", send).c(t("drawer.reply"))))
 }
 
-/// Returns a history event as one short line: the writer's avatar, what changed, and the time.
+/// Returns a history event as one short line: the writer's avatar, what changed, the "back to the session" button when an agent session wrote it (see `session::back_button`), and the time.
 fn line(e: &Value) -> El {
     let by = s(e, "by");
-    el("div.ev").c(face(&by)).c(el("span").c(el("b").c(who(&by))).c(" ").c(describe(e))).c(el("time").a("datetime", s(e, "ts")).a("title", s(e, "ts")).c(ago(&s(e, "ts"))))
+    el("div.ev").c(face(&by)).c(el("span").c(el("b").c(who(&by))).c(" ").c(describe(e))).c(crate::session::back_button(e, &by)).c(el("time").a("datetime", s(e, "ts")).a("title", s(e, "ts")).c(ago(&s(e, "ts"))))
 }
 
 /// Sets the quote of the message box to the first 200 characters of message `m` (whitespace runs as one space) and focuses the box.

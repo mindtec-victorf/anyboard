@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 /// Runs `devboard <args>` for `home` from `cwd` with extra env, feeding `stdin`; returns (stdout, stderr, code, elapsed).
 fn run(home: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)], stdin: &str) -> (String, String, i32, Duration) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
-    c.args(args).current_dir(cwd).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").env_remove("DEVBOARD_ROLLOUTS").env_remove("DEVBOARD_LANG").env_remove("DEVBOARD_TEMPLATE").env_remove("BOARD_ACTOR").env_remove("DEVBOARD_AGENT").env_remove("DEVBOARD_SESSION").env_remove("DEVBOARD_BINARY").env_remove("CLAUDE_CODE_SESSION_ID");
+    c.args(args).current_dir(cwd).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").env_remove("DEVBOARD_ROLLOUTS").env_remove("DEVBOARD_LANG").env_remove("DEVBOARD_TEMPLATE").env_remove("BOARD_ACTOR").env_remove("DEVBOARD_AGENT").env_remove("DEVBOARD_SESSION").env_remove("DEVBOARD_BINARY").env_remove("CLAUDE_CODE_SESSION_ID").env_remove("CLAUDE_CODE_HOST_SESSION_ID").env_remove("CLAUDE_CODE_REMOTE_SESSION_ID");
     for (k, v) in env {
         c.env(k, v);
     }
@@ -156,6 +156,25 @@ fn planning_writes_from_a_session_leave_the_card_free() {
 }
 
 #[test]
+fn claims_record_the_app_that_runs_the_session() {
+    let (_t, home, repo) = board("x", &[]);
+    for id in ["2", "3"] {
+        assert_eq!(run(&home, &repo, &["add", id, "--title", id], &[], "").2, 0);
+    }
+    assert_eq!(run(&home, &repo, &["claim", "1", "--sem-checklist", "test"], &[SESSION[0], SESSION[1], ("CLAUDE_CODE_HOST_SESSION_ID", "local_abc")], "").2, 0);
+    let c = claim(&home, &repo, "1");
+    assert_eq!((c["session"].as_str(), c["host"].as_str()), (Some("s1"), Some("local_abc")), "{c}");
+    let (out, _, _, _) = run(&home, &repo, &["show", "1", "--json"], &[], "");
+    assert!(out.contains("\"host\": \"local_abc\"") || out.contains("\"host\":\"local_abc\""), "the card view carries the host: {out}");
+    assert_eq!(run(&home, &repo, &["claim", "2", "--sem-checklist", "test"], &[SESSION[0], SESSION[1], ("CLAUDE_CODE_REMOTE_SESSION_ID", "session_01H")], "").2, 0);
+    assert_eq!(claim(&home, &repo, "2")["host"], "session_01H");
+    assert_eq!(run(&home, &repo, &["claim", "3", "--sem-checklist", "test"], &SESSION, "").2, 0);
+    assert!(claim(&home, &repo, "3").get("host").is_none(), "a terminal session has no host");
+    assert_eq!(run(&home, &repo, &["claim", "3", "--as", "codex-1", "--force"], &[("CLAUDE_CODE_HOST_SESSION_ID", "local_abc")], "").2, 0);
+    assert!(claim(&home, &repo, "3").get("host").is_none(), "no session, no host");
+}
+
+#[test]
 fn writes_from_a_session_leave_another_agents_claim() {
     let (_t, home, repo) = board("x", &[]);
     assert_eq!(run(&home, &repo, &["claim", "1", "--as", "codex-1", "--sem-checklist", "test"], &[], "").2, 0);
@@ -216,4 +235,33 @@ fn a_question_on_the_card_is_repeated_for_the_chat_and_recalled_by_the_hook() {
     assert!(!out.contains("Asked from elsewhere"), "only this session's questions: {out}");
     let (out, _, _, _) = run(&home, &repo, &["hook"], &[], &payload("UserPromptSubmit", &repo));
     assert!(!out.contains("you asked the person"), "each question is recalled once: {out}");
+}
+
+#[test]
+fn every_event_an_agent_session_writes_leads_back_to_it() {
+    let (t, home, repo) = board("x", &[]);
+    let app = [SESSION[0], SESSION[1], ("CLAUDE_CODE_HOST_SESSION_ID", "local_abc")];
+    let file = t.path().join("proof.txt");
+    std::fs::write(&file, "ok").unwrap();
+    let f = file.to_string_lossy().to_string();
+    for args in [&["note", "1", "n"][..], &["set", "1", "--next", "y"], &["set", "1", "--item", "a"], &["check", "1", "1"], &["ask", "1", "q?"], &["reply", "1", "1", "r"], &["move", "1", "doing"], &["attach", "1", &f]] {
+        let (_, err, code, _) = run(&home, &repo, args, &app, "");
+        assert_eq!(code, 0, "{args:?}: {err}");
+    }
+    let (out, _, _, _) = run(&home, &repo, &["show", "1", "--json", "--events", "0"], &[], "");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let back = "claude://code/continue?session=local_abc";
+    for e in v["events"].as_array().unwrap().iter().filter(|e| e["kind"] != "create") {
+        assert_eq!((e["session"].as_str(), e["host"].as_str(), e["back"].as_str()), (Some("s1"), Some("local_abc"), Some(back)), "{e}");
+    }
+    assert_eq!(v["messages"][0]["back"], back);
+    assert_eq!(v["messages"][0]["replies"][0]["back"], back);
+    let (text, _, _, _) = run(&home, &repo, &["show", "1"], &[], "");
+    assert!(text.contains(&format!("(back: {back})")), "{text}");
+    assert_eq!(run(&home, &repo, &["note", "1", "from a terminal"], &SESSION, "").2, 0);
+    let (hist, _, _, _) = run(&home, &repo, &["history", "--json", "--limit", "1"], &[], "");
+    assert!(hist.contains("\"back\": \"claude --resume s1\""), "{hist}");
+    assert_eq!(run(&home, &repo, &["note", "1", "no session"], &[], "").2, 0);
+    let (hist, _, _, _) = run(&home, &repo, &["history", "--json", "--limit", "1"], &[], "");
+    assert!(!hist.contains("\"session\""), "{hist}");
 }

@@ -31,7 +31,9 @@ In Claude Code the plugin's hook does this for you: each session gets `DEVBOARD_
 you exported a name) and `DEVBOARD_SESSION`. Then work on a card (`note`, `check`, `attach`, or `set` with a note,
 `--start`, `--progress`, `--block` or `--wait`) claims it for you when nobody holds it; planning (`set --next`,
 `--title`, `--priority`, `move`) leaves it free. Each prompt renews your claims, moving a card to Done releases it, and closing
-the session releases the rest. Claim explicitly anyway when you start a card without writing to it yet.
+the session releases the rest. Claim explicitly anyway when you start a card without writing to it yet. Every event
+you write from the session records it, so people can go back to it from the card: the page opens the session from
+your avatar, a message, a question or a history line, and `show` prints `(back: <link>)`.
 
 ## Before you work
 

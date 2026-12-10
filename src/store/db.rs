@@ -44,6 +44,23 @@ fn configure(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Adds the `session` and `host` columns to a `claims` table made before schema 3; does nothing when the table is missing or already has them.
+fn add_claim_columns(conn: &Connection) -> Result<()> {
+    let cols: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('claims')")
+        .and_then(|mut st| st.query_map([], |r| r.get(0)).and_then(|rows| rows.collect()))
+        .map_err(sql_err)?;
+    if cols.is_empty() {
+        return Ok(());
+    }
+    for c in ["session", "host"] {
+        if !cols.iter().any(|x| x == c) {
+            conn.execute_batch(&format!("ALTER TABLE claims ADD COLUMN {c} TEXT")).map_err(sql_err)?;
+        }
+    }
+    Ok(())
+}
+
 impl Db {
     /// Opens the database of `home` for writing, creating the folder, the file and the schema when missing; the journal is WAL, or DELETE with the shared-home lock when the folder is on a shared filesystem (see `lock::detect_shared`) or the database is already in DELETE mode because another machine or system detected one (shared mode is sticky unless DEVBOARD_SHARED forces it).
     pub fn open_rw(home: &Path) -> Result<Db> {
@@ -58,6 +75,7 @@ impl Db {
         let mode = if shared { "PRAGMA journal_mode=DELETE" } else { "PRAGMA journal_mode=WAL" };
         conn.query_row(mode, [], |r| r.get::<_, String>(0)).map_err(sql_err)?;
         if version < schema::VERSION {
+            add_claim_columns(&conn)?;
             conn.execute_batch(schema::SQL).map_err(sql_err)?;
             conn.pragma_update(None, "user_version", schema::VERSION).map_err(sql_err)?;
         }
@@ -138,4 +156,25 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         return Err(e.into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod claim_columns_tests {
+    use super::*;
+
+    #[test]
+    fn opening_a_schema_2_database_adds_session_and_host_to_claims() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(db_path(dir.path())).unwrap();
+            conn.execute_batch("CREATE TABLE claims (board TEXT NOT NULL, card TEXT NOT NULL, agent TEXT NOT NULL, since TEXT, until TEXT, until_ts REAL NOT NULL, note TEXT, PRIMARY KEY (board, card)); INSERT INTO claims VALUES ('b','1','codex',NULL,NULL,1.0,NULL); PRAGMA user_version = 2;").unwrap();
+        }
+        let db = Db::open_rw(dir.path()).unwrap();
+        let cols: Vec<String> = db.conn.prepare("SELECT name FROM pragma_table_info('claims')").unwrap().query_map([], |r| r.get(0)).unwrap().flatten().collect();
+        assert!(cols.contains(&"session".to_string()) && cols.contains(&"host".to_string()), "{cols:?}");
+        let n: i64 = db.conn.query_row("SELECT count(*) FROM claims", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1, "old claims stay");
+        drop(db);
+        Db::open_rw(dir.path()).unwrap();
+    }
 }

@@ -12,6 +12,7 @@ mod md;
 mod palette;
 mod picker;
 mod router;
+mod session;
 mod table;
 mod ui;
 mod val;

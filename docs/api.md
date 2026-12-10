@@ -83,9 +83,15 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | `GET /api/rev?board=<board>` | `{rev}`, a number that changes whenever the board changes (cheap polling) |
 | `GET /api/events?since=<seq>` | Server-Sent Events: one event per change, from `since` on |
 
+An event, message or answer an agent wrote from an agent session carries `session`, `host` (the app's id of it, when
+known) and `back`, the way back to that session: `claude://code/continue?session=<host>` (Claude desktop app),
+`https://claude.ai/code/<host>` (claude.ai/code) or the command that resumes it in a terminal
+(`claude --resume <session>`, `codex resume <session>`). Writes from the page carry none.
+
 ### Write
 
-`POST /api/ops` with the header `X-Board: 1` (it keeps web pages of other sites out) runs a batch:
+`POST /api/ops` with the header `X-Board: 1` (it keeps web pages of other sites out) runs a batch. Its answer has
+`warnings` when a write passed with a notice, such as a card moved to Final or Done with open checklist items:
 
 ```bash
 curl -s http://127.0.0.1:8765/api/ops -H 'X-Board: 1' -H 'Content-Type: application/json' -d '{
