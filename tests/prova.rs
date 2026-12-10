@@ -59,3 +59,18 @@ fn a_failing_check_keeps_the_card_out_of_done_and_is_attached() {
     let (files, _, _) = dev(h, &["files", "1"]);
     assert!(files.contains("verify-"), "{files}");
 }
+
+#[test]
+fn an_anyfeedback_proof_passes_only_with_every_divergence_accepted() {
+    use devboard::cli::commands::judge_anyfeedback;
+    let base = serde_json::json!({"ok": true, "diff": 0.01, "approved_version": 4, "brief": {"artboard": "a", "page": "p", "file": "f"}});
+    let (ok, extra) = judge_anyfeedback(&base, true);
+    assert!(ok);
+    assert!(extra.iter().any(|(k, v)| *k == "brief" && v["page"] == "p"));
+    let mut open = base.clone();
+    open["divergences"] = serde_json::json!([{"id": "d1", "text": "cor: verde", "state": "accepted"}, {"id": "d2", "text": "margem", "state": "open"}]);
+    assert!(!judge_anyfeedback(&open, true).0, "an open divergence keeps it unproven");
+    open["divergences"][1]["state"] = serde_json::json!("accepted");
+    assert!(judge_anyfeedback(&open, true).0);
+    assert!(!judge_anyfeedback(&base, false).0, "a failing exit fails it");
+}
