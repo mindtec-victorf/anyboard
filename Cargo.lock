@@ -345,6 +345,7 @@ name = "devboard"
 version = "1.8.0"
 dependencies = [
  "axum",
+ "base64",
  "chrono",
  "clap",
  "futures-util",

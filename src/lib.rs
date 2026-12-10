@@ -2,6 +2,7 @@ pub mod agent;
 pub mod backup;
 pub mod cli;
 pub mod error;
+pub mod login;
 pub mod mcp;
 pub mod migrate;
 pub mod model;

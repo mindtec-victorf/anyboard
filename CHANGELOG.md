@@ -1,5 +1,10 @@
 # Changelog
 
+## Next
+- **`devboard login`, `logout` and `login --status`.** Signs in to AnyBoard Cloud with your account in the browser
+  (OAuth 2.1, loopback redirect, PKCE). `sync`, `serve` and the app then sign with that login when no agent key is
+  given, and renew the access token on their own. See `docs/api.md`.
+
 ## 1.8.0
 - **License: AGPL-3.0.** From 1.8.0 the code is AGPL-3.0-only, like AnyFeedback; 1.7.0 and earlier stay MIT, with a commercial license available; pull requests accept the CLA.
 - **`anyfeedback:` proofs read the canvas.** `verify` logs the artboard, page and file briefs and the divergences

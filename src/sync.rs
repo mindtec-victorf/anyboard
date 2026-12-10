@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 const LIMIT: u64 = 64 << 20;
+pub const REFUSED: &str = "cloud: the Cloud refused the key (401)";
 
 /// Returns what changed on board `bid` after event `since`: {seq: the newest event number of the data root, board: the board metadata, board_events: the lines of its board-level events, cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. A board that does not exist gives {seq, cards: []}.
 pub fn changes(db: &Db, bid: &str, since: i64) -> Result<Value> {
@@ -173,10 +174,9 @@ fn cursor(db: &Db, key: &str) -> Result<i64> {
     Ok(v.and_then(|v| v.parse().ok()).unwrap_or(0))
 }
 
-/// Syncs board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it (see `merge`) and remembers both positions: the local position moves past the merged events when nothing was written here during the request, and otherwise stays so those writes go out next time. A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received). Fails with `cloud: …` when the Cloud cannot be reached or refuses, leaving everything to send for the next try.
+/// Syncs board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it (see `merge`) and remembers both positions: the local position moves past the merged events when nothing was written here during the request, and otherwise stays so those writes go out next time. A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received). Fails with `cloud: …` when the Cloud cannot be reached or refuses (a refused key, HTTP 401, gives exactly `REFUSED`), leaving everything to send for the next try.
 pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usize)> {
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::login::tls();
     let mut db = Db::open_rw(home)?;
     let (lk, rk) = (format!("sync.{bid}.local"), format!("sync.{bid}.remote"));
     let since = cursor(&db, &lk)?;
@@ -191,7 +191,10 @@ pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usiz
         Err(ureq::Error::StatusCode(403)) => ureq::get(&format!("{at}?since={}", out["since"])).header("Authorization", &auth).call(),
         r => r,
     }
-    .map_err(|e| fail(e.to_string()))?;
+    .map_err(|e| match e {
+        ureq::Error::StatusCode(401) => BoardError::Io(REFUSED.into()),
+        e => fail(e.to_string()),
+    })?;
     let back: Value = resp.body_mut().with_config().limit(LIMIT).read_json().map_err(|e| fail(e.to_string()))?;
     let (got, before, after) = merge(&mut db, bid, &back, since)?;
     let local = if before == local { after } else { local };
@@ -205,19 +208,31 @@ pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usiz
     Ok((sent, got))
 }
 
-/// Returns the Cloud settings from the environment: (`DEVBOARD_CLOUD_URL`, `DEVBOARD_CLOUD_KEY`, the boards of `DEVBOARD_CLOUD_BOARDS` split on commas); None unless all three are set.
-pub fn settings() -> Option<(String, String, Vec<String>)> {
-    let get = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    let boards: Vec<String> = get("DEVBOARD_CLOUD_BOARDS")?.split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).collect();
-    Some((get("DEVBOARD_CLOUD_URL")?, get("DEVBOARD_CLOUD_KEY")?, boards)).filter(|s| !s.2.is_empty())
+/// Syncs board `bid` with the Cloud at `url` like `once`, signed with agent key `key` when given, else with the access token of `devboard login` (see `login::access`), which is renewed before it expires and renewed once more, with the sync tried again, when the Cloud refuses it (HTTP 401). Fails like `once`, and with a usage error when there is no key and no login for `url`.
+pub fn run(home: &Path, bid: &str, url: &str, key: Option<&str>) -> Result<(usize, usize)> {
+    if let Some(k) = key {
+        return once(home, bid, url, k);
+    }
+    match once(home, bid, url, &crate::login::access(home, url, false)?) {
+        Err(BoardError::Io(m)) if m == REFUSED => once(home, bid, url, &crate::login::access(home, url, true)?),
+        r => r,
+    }
 }
 
-/// Keeps the boards of `settings` in sync from a thread of its own: one `once` per board every `every` seconds; while the Cloud cannot be reached the work waits here and goes out on the first round that reaches it. Does nothing when the settings are missing.
+/// Returns the Cloud settings of data root `home`: (the address of `DEVBOARD_CLOUD_URL`, else of the `devboard login`; the agent key of `DEVBOARD_CLOUD_KEY` when set, else None to sign with the login; the boards of `DEVBOARD_CLOUD_BOARDS` split on commas). None without boards or an address.
+pub fn settings(home: &Path) -> Option<(String, Option<String>, Vec<String>)> {
+    let get = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let boards: Vec<String> = get("DEVBOARD_CLOUD_BOARDS")?.split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).collect();
+    let url = get("DEVBOARD_CLOUD_URL").or_else(|| crate::login::saved(home).ok().flatten().and_then(|v| v["url"].as_str().map(str::to_string)))?;
+    Some((url, get("DEVBOARD_CLOUD_KEY"), boards)).filter(|s| !s.2.is_empty())
+}
+
+/// Keeps the boards of `settings` in sync from a thread of its own: one `run` per board every `every` seconds; while the Cloud cannot be reached the work waits here and goes out on the first round that reaches it. Does nothing when the settings are missing.
 pub fn watch(home: std::path::PathBuf, every: u64) {
-    let Some((url, key, boards)) = settings() else { return };
+    let Some((url, key, boards)) = settings(&home) else { return };
     std::thread::spawn(move || loop {
         for b in &boards {
-            let _ = once(&home, b, &url, &key);
+            let _ = run(&home, b, &url, key.as_deref());
         }
         std::thread::sleep(std::time::Duration::from_secs(every));
     });

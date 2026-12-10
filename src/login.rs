@@ -1,0 +1,323 @@
+use crate::error::{BoardError, Result};
+use crate::store::lock::HomeLock;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub const DEFAULT_CLOUD: &str = "https://anyboard.ocerne.org";
+
+/// Returns the login file of data root `home`, `<home>/cloud.json`, readable only by this user: {url, client_id, token_endpoint, access_token, refresh_token, expires_at (epoch seconds)}.
+fn file(home: &Path) -> PathBuf {
+    home.join("cloud.json")
+}
+
+/// Returns `bytes` as base64url without padding.
+fn b64(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Installs the TLS crypto provider of the HTTP client once per process; later calls do nothing.
+pub fn tls() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+/// Returns `n` bytes from the operating system's secure random source as base64url. Fails when that source cannot be read.
+#[allow(deprecated)]
+fn random(n: usize) -> Result<String> {
+    let mut b = vec![0u8; n];
+    rustls::crypto::ring::default_provider().secure_random.fill(&mut b).map_err(|_| BoardError::Io("no secure random source".into()))?;
+    Ok(b64(&b))
+}
+
+/// Returns a new PKCE verifier: 43 base64url characters from 32 secure random bytes. Fails when no secure random source can be read.
+pub fn verifier() -> Result<String> {
+    random(32)
+}
+
+/// Returns the PKCE S256 challenge of `verifier`: the base64url SHA-256 of its bytes, without padding.
+pub fn challenge(verifier: &str) -> String {
+    b64(&Sha256::digest(verifier.as_bytes()))
+}
+
+/// Returns `s` percent-encoded for a URL query or a form body: every byte except the unreserved `A-Z a-z 0-9 - . _ ~` becomes `%XX`.
+fn enc(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// Returns the pairs of query string `q` decoded: `+` is a space and `%XX` a byte, read as UTF-8 with invalid bytes replaced.
+fn query(q: &str) -> Vec<(String, String)> {
+    let dec = |s: &str| {
+        let s = s.replace('+', " ");
+        let (b, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
+        while i < b.len() {
+            match (b[i], s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) {
+                (b'%', Some(v)) => {
+                    out.push(v);
+                    i += 3;
+                }
+                (c, _) => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    q.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).map(|(k, v)| (dec(k), dec(v))).collect()
+}
+
+/// Fails with a usage error unless `url` is https, or http to a loopback host (127.0.0.1, localhost or [::1]).
+fn check_url(url: &str) -> Result<()> {
+    let loopback = url.strip_prefix("http://").map(|r| {
+        let auth = r.split(['/', '?', '#']).next().unwrap_or("");
+        let host = if auth.starts_with('[') { auth.split(']').next().map(|h| format!("{h}]")).unwrap_or_default() } else { auth.split(':').next().unwrap_or("").to_string() };
+        ["127.0.0.1", "localhost", "[::1]"].contains(&host.as_str())
+    });
+    if url.starts_with("https://") || loopback == Some(true) {
+        Ok(())
+    } else {
+        Err(BoardError::Usage(format!("{url}: the Cloud must be https (http only on 127.0.0.1)")))
+    }
+}
+
+/// Returns `e` as a `cloud: …` error.
+fn fail(e: impl std::fmt::Display) -> BoardError {
+    BoardError::Io(format!("cloud: {e}"))
+}
+
+/// Reads the JSON body of a Cloud answer.
+fn body(mut r: ureq::http::Response<ureq::Body>) -> Result<Value> {
+    r.body_mut().read_json().map_err(fail)
+}
+
+/// Posts form `f` to token endpoint `at` and returns the JSON answer; a refusal by the Cloud is `Err((Some(status), message))`, a failure to reach it `Err((None, message))`.
+fn token_call(at: &str, f: &[(&str, &str)]) -> std::result::Result<Value, (Option<u16>, String)> {
+    tls();
+    let form: String = f.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&");
+    match ureq::post(at).header("Content-Type", "application/x-www-form-urlencoded").send(form) {
+        Ok(r) => body(r).map_err(|e| (None, e.message())),
+        Err(ureq::Error::StatusCode(s)) => Err((Some(s), format!("http status: {s}"))),
+        Err(e) => Err((None, e.to_string())),
+    }
+}
+
+/// Returns the epoch in whole seconds.
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// Writes login `v` to `<home>/cloud.json` through a temporary file that is made private (mode 0600 on Unix; on Windows inheritance is removed and only this user gets access) before the tokens go into it, then renamed over the old file. Fails when the file cannot be written or made private.
+fn save(home: &Path, v: &Value) -> Result<()> {
+    std::fs::create_dir_all(home)?;
+    let tmp = home.join("cloud.json.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    drop(o.open(&tmp)?);
+    restrict(&tmp)?;
+    std::fs::write(&tmp, v.to_string())?;
+    std::fs::rename(&tmp, file(home))?;
+    Ok(())
+}
+
+/// Removes inherited access from file `p` and gives full control to the signed-in Windows user alone, with `icacls`. Fails when `icacls` cannot run or refuses.
+#[cfg(windows)]
+fn restrict(p: &Path) -> Result<()> {
+    let user = std::env::var("USERNAME").map_err(|_| BoardError::Io("USERNAME is not set: cannot make cloud.json private".into()))?;
+    let user = match std::env::var("USERDOMAIN") {
+        Ok(d) if !d.is_empty() => format!("{d}\\{user}"),
+        _ => user,
+    };
+    let ok = std::process::Command::new("icacls")
+        .arg(p)
+        .args(["/inheritance:r", "/grant:r", &format!("{user}:F")])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok {
+        Ok(())
+    } else {
+        Err(BoardError::Io(format!("icacls could not make {} private", p.display())))
+    }
+}
+
+/// Does nothing: on Unix the file is created with mode 0600.
+#[cfg(not(windows))]
+fn restrict(_: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Returns the saved login of data root `home`, None when there is none. Fails when the file cannot be read or is not JSON.
+pub fn saved(home: &Path) -> Result<Option<Value>> {
+    match std::fs::read(file(home)) {
+        Ok(b) => serde_json::from_slice(&b).map(Some).map_err(|e| BoardError::Io(format!("{}: {e}", file(home).display()))),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Removes the saved login and returns the Cloud it was for, None when there was none. The Cloud still honours the refresh token until it expires or is revoked in the account page.
+pub fn logout(home: &Path) -> Result<Option<String>> {
+    let Some(v) = saved(home)? else { return Ok(None) };
+    std::fs::remove_file(file(home))?;
+    Ok(Some(v["url"].as_str().unwrap_or_default().to_string()))
+}
+
+/// Returns `url` without trailing slashes.
+fn base(url: &str) -> &str {
+    url.trim_end_matches('/')
+}
+
+/// Builds the login from token answer `t` of the Cloud at `url` and saves it; fails with `cloud: …` when the answer lacks the access or refresh token.
+fn keep(home: &Path, url: &str, client_id: &str, token_endpoint: &str, t: &Value) -> Result<Value> {
+    let (Some(access), Some(refresh)) = (t["access_token"].as_str(), t["refresh_token"].as_str()) else { return Err(fail("the token answer has no access_token or refresh_token")) };
+    let v = json!({
+        "url": base(url), "client_id": client_id, "token_endpoint": token_endpoint,
+        "access_token": access, "refresh_token": refresh, "expires_at": now() + t["expires_in"].as_i64().unwrap_or(3600),
+    });
+    save(home, &v)?;
+    Ok(v)
+}
+
+/// Signs in to the Cloud at `url`: reads its OAuth metadata (`/.well-known/oauth-authorization-server`), registers devboard as a public client whose redirect is `http://127.0.0.1:<free port>/callback`, and calls `open` with `http://127.0.0.1:<port>/`, which sends the browser on to the Cloud's consent page with a PKCE S256 challenge and a random state. Waits up to five minutes for the redirect back, trades its code (with the verifier and the same redirect) for the tokens and saves them in `<home>/cloud.json`, readable only by this user. Fails with a usage error when `url` or an endpoint is not https (http only to a loopback host), when the redirect carries another state, an `error` or no code, or when nobody answers in time; with `cloud: …` when the Cloud cannot be reached or refuses. A failed login keeps the login saved before it.
+pub fn login(home: &Path, url: &str, open: &dyn Fn(&str)) -> Result<()> {
+    tls();
+    let url = base(url);
+    check_url(url)?;
+    let meta = ureq::get(&format!("{url}/.well-known/oauth-authorization-server")).call().map_err(fail).and_then(body)?;
+    let end = |k: &str| -> Result<String> {
+        let e = meta[k].as_str().ok_or_else(|| fail(format!("the OAuth metadata has no {k}")))?;
+        check_url(e)?;
+        Ok(e.to_string())
+    };
+    let (authorize, token, register) = (end("authorization_endpoint")?, end("token_endpoint")?, end("registration_endpoint")?);
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let port = listener.local_addr()?.port();
+    let redirect = format!("http://127.0.0.1:{port}/callback");
+    let reg = ureq::post(&register).send_json(json!({"client_name": "devboard", "redirect_uris": [redirect], "token_endpoint_auth_method": "none"})).map_err(fail).and_then(body)?;
+    let client_id = reg["client_id"].as_str().ok_or_else(|| fail("the registration answer has no client_id"))?.to_string();
+    let (verifier, state) = (verifier()?, random(16)?);
+    let sep = if authorize.contains('?') { '&' } else { '?' };
+    let auth = format!(
+        "{authorize}{sep}response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state={}",
+        enc(&client_id),
+        enc(&redirect),
+        challenge(&verifier),
+        state
+    );
+    open(&format!("http://127.0.0.1:{port}/"));
+    listener.set_nonblocking(true)?;
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let code = loop {
+        match listener.accept() {
+            Ok((s, _)) => {
+                if let Some(code) = callback(s, &auth, &state)? {
+                    break code;
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                if Instant::now() > deadline {
+                    return Err(BoardError::Usage("nobody signed in within 5 minutes: run devboard login again".into()));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let t = token_call(&token, &[("grant_type", "authorization_code"), ("code", &code), ("client_id", &client_id), ("redirect_uri", &redirect), ("code_verifier", &verifier)]).map_err(|(_, m)| fail(m))?;
+    let _lock = HomeLock::acquire(home)?;
+    keep(home, url, &client_id, &token, &t).map(|_| ())
+}
+
+/// Answers one request to the loopback server: `/` redirects to consent page `auth`; `/callback` with state `state` and a `code` gets a page saying the browser can be closed and returns the code; any other path gets 404 and returns None. Fails with a usage error when the callback carries another state, an `error` (with its `error_description`) or no code.
+fn callback(mut s: TcpStream, auth: &str, state: &str) -> Result<Option<String>> {
+    s.set_nonblocking(false)?;
+    s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut req = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !req.windows(2).any(|w| w == b"\r\n") && req.len() < 16384 {
+        match s.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => req.extend_from_slice(&buf[..n]),
+        }
+    }
+    let line = String::from_utf8_lossy(&req);
+    let target = line.split_whitespace().nth(1).unwrap_or("");
+    let (path, q) = target.split_once('?').unwrap_or((target, ""));
+    let reply = |s: &mut TcpStream, status: &str, extra: &str, text: &str| {
+        let page = format!("<!doctype html><meta charset=utf-8><title>devboard</title><p style=\"font:16px system-ui;margin:3em\">{text}</p>");
+        let _ = write!(s, "HTTP/1.1 {status}\r\n{extra}Content-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+    };
+    match path {
+        "/" => {
+            reply(&mut s, "302 Found", &format!("Location: {auth}\r\n"), "Opening AnyBoard Cloud…");
+            Ok(None)
+        }
+        "/callback" => {
+            let p = query(q);
+            let get = |k: &str| p.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+            let refuse = |s: &mut TcpStream, m: String| {
+                reply(s, "400 Bad Request", "", "devboard was not signed in. Go back to the terminal.");
+                Err(BoardError::Usage(m))
+            };
+            if get("state") != Some(state) {
+                return refuse(&mut s, "the sign-in answer belongs to another login (state differs): run devboard login again".into());
+            }
+            if let Some(e) = get("error") {
+                return refuse(&mut s, format!("the Cloud did not sign in: {e} {}", get("error_description").unwrap_or("")).trim_end().to_string());
+            }
+            let Some(code) = get("code").filter(|c| !c.is_empty()) else { return refuse(&mut s, "the sign-in answer has no code: run devboard login again".into()) };
+            reply(&mut s, "200 OK", "", "devboard is signed in to AnyBoard Cloud. You can close this tab.");
+            Ok(Some(code.to_string()))
+        }
+        _ => {
+            reply(&mut s, "404 Not Found", "", "Not found.");
+            Ok(None)
+        }
+    }
+}
+
+/// Returns the saved login when it is for the Cloud at `url`; fails with a usage error when there is none or it is for another Cloud.
+fn signed_in(home: &Path, url: &str) -> Result<Value> {
+    let v = saved(home)?.ok_or_else(|| BoardError::Usage("not signed in to AnyBoard Cloud: run devboard login".into()))?;
+    let at = v["url"].as_str().unwrap_or_default();
+    if at != base(url) {
+        return Err(BoardError::Usage(format!("signed in to {at}, not {}: run devboard login --cloud {}", base(url), base(url))));
+    }
+    Ok(v)
+}
+
+/// Returns whether the access token of login `v` is good for at least another minute.
+fn fresh(v: &Value) -> bool {
+    v["expires_at"].as_i64().unwrap_or(0) > now() + 60
+}
+
+/// Returns the access token of the saved login for the Cloud at `url`. When it expires within a minute, or `renew` is set, renews it with the refresh token (which the Cloud replaces on each use, so the new pair is saved): under the data root's lock and after reading the file again, so a renewal another process made meanwhile is used instead of spending the refresh token twice. Fails with a usage error when not signed in to that Cloud or when the Cloud refuses the refresh token (expired or revoked), and with `cloud: …` when it cannot be reached; both keep the saved login.
+pub fn access(home: &Path, url: &str, renew: bool) -> Result<String> {
+    let first = signed_in(home, url)?;
+    let tok = |v: &Value| v["access_token"].as_str().unwrap_or_default().to_string();
+    if !renew && fresh(&first) {
+        return Ok(tok(&first));
+    }
+    let _lock = HomeLock::acquire(home)?;
+    let v = signed_in(home, url)?;
+    if fresh(&v) && (!renew || tok(&v) != tok(&first)) {
+        return Ok(tok(&v));
+    }
+    let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let (token, client_id) = (s("token_endpoint"), s("client_id"));
+    let t = token_call(&token, &[("grant_type", "refresh_token"), ("refresh_token", &s("refresh_token")), ("client_id", &client_id)]).map_err(|e| match e {
+        (Some(400 | 401), _) => BoardError::Usage(format!("the AnyBoard Cloud login expired or was revoked: run devboard login --cloud {}", base(url))),
+        (_, m) => fail(m),
+    })?;
+    Ok(tok(&keep(home, url, &client_id, &token, &t)?))
+}
