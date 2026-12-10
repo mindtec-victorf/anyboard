@@ -1,5 +1,10 @@
 # Changelog
 
+
+## Unreleased
+
+- The skill teaches how to connect an agent to the person's AnyBoard Cloud account (`claude mcp add --transport http anyboard https://anyboard.ocerne.org/mcp`) and how to sync a local board there.
+
 ## 1.8.0
 - **License: AGPL-3.0.** From 1.8.0 the code is AGPL-3.0-only, like AnyFeedback; 1.7.0 and earlier stay MIT, with a commercial license available; pull requests accept the CLA.
 - **`anyfeedback:` proofs read the canvas.** `verify` logs the artboard, page and file briefs and the divergences
