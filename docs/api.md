@@ -145,12 +145,17 @@ A board kept on this machine works offline and meets its copy on AnyBoard Cloud 
 export DEVBOARD_CLOUD_URL=https://<cloud> DEVBOARD_CLOUD_KEY=ab_live_…
 devboard sync --board site            # once; offline it exits 1 and keeps the work for the next run
 devboard sync --board site --every 30 # keeps going, also through the time offline
+devboard sync --board site --cloud https://<cloud> --key ab_live_…  # flags instead of the environment
+devboard sync --board site --status   # events written here that have not gone out yet, no network
 ```
 
 With `DEVBOARD_CLOUD_BOARDS=site,app` set as well, `devboard serve` and the desktop app sync those boards every
 30 seconds on their own. Each sync is one request that sends what changed here since the last sync and brings back what
-changed there since the last answer. History lines are merged without repeats; a card's fields and text follow the
-copy with the newer `updated`. A key that may only read the board brings the changes back without sending any.
+changed there since the last answer. History lines are merged without repeats. A card merges field by field: the copy with
+the newer `updated` wins, with its text; a field only the other copy changed since the last sync keeps that change; a
+field both changed to different values keeps the newer one and leaves a `conflict` event by `sync` with
+`{"fields": {"<field>": {"kept": …, "lost": …}}}`, logged once by the side that merges first. The last synced event
+numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`). A key that may only read the board brings the changes back without sending any.
 
 The server side, which AnyBoard Cloud reaches through `serve --behind`, is:
 
