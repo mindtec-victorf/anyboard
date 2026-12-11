@@ -85,6 +85,20 @@ moves the card on the page gets a warning instead of a refusal.
 7. **Hand off when you stop.** `devboard release <card> --note "done: X; next: Y; watch out for Z"`.
    The next agent reads that note in `who`/`show` and starts where you stopped.
 
+## What a card is
+
+A card is one complete package: a feature, a fix, or a bounded block of work that stands on its own.
+Its subcards are the subblocks of that package, not loose errands.
+
+- **The title carries the card, not the number.** Someone reads "Fraud checks" and knows the card; the
+  number is only a handle. Write the title so it names the whole package.
+- **A parent closes only when its package is whole** — every subcard delivered, and the feature, fix or
+  block complete and plain enough that the dev or the owner gets it at a glance.
+- **Write for whoever owns the outcome, not only the dev.** Say in plain words what the package does; a
+  dev detail belongs inside as an example, never as the whole card.
+- **The PR delivers a stable version.** A card's package ships as a PR that leaves the implementation
+  working, never half-applied.
+
 ## Who a card is for
 
 `--for` (alias `--para`) on `add`/`set` says whose move it is; `--unassign` clears it.
