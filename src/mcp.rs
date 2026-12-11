@@ -4,7 +4,7 @@ use std::io::{BufRead, Write};
 
 const GUIDE: &str = include_str!("../skills/devboard/SKILL.md");
 const PROTOCOL: &str = "2025-06-18";
-const INSTRUCTIONS: &str = "AnyBoard keeps one Kanban board per project for agents and people. Start a round with `inbox` (messages people left you) and `summary` (the cards). Write with `update` (one batch of ops, all or nothing), say you are on a card with `claim`, ask the person with `ask`. The full guide is the resource anyboard://guide.";
+const INSTRUCTIONS: &str = "AnyBoard keeps one Kanban board per project for agents and people. Start a round with `inbox` (messages people left you) and `summary` (the cards). Write with `update` (one batch of ops, all or nothing), make several calls in one with `batch`, say you are on a card with `claim`, ask the person with `ask`. The full guide is the resource anyboard://guide.";
 
 #[derive(Default)]
 pub struct Session {
@@ -20,7 +20,7 @@ pub struct Remote {
     pub talk: bool,
 }
 
-/// Checks that a remote caller may run tool `name` with arguments `a`: `create_board` only for an editor whose board list already names the new id (the gateway grants a creation that way) and without `repo` (a folder of the caller's machine), no `verify` (it runs the card's commands on the machine that serves the board), a board it may open (named in the `board` argument; `search` and `requests` need one and a search query may not name boards), and the role the tool needs. Returns the refusal message otherwise.
+/// Checks that a remote caller may run tool `name` with arguments `a`: `create_board` only for an editor whose board list already names the new id (the gateway grants a creation that way) and without `repo` (a folder of the caller's machine), no `verify` (it runs the card's commands on the machine that serves the board), a board it may open (named in the `board` argument; `search`, `requests` and `batch` need one and a search query may not name boards), and the role the tool needs. Returns the refusal message otherwise.
 fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String> {
     if name == "create_board" {
         if !(r.edit && text(a, "board").is_some_and(|b| r.boards.contains(&b))) {
@@ -38,7 +38,7 @@ fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String>
     }
     match text(a, "board") {
         Some(b) if !r.boards.contains(&b) => return Err(format!("unknown board {b}")),
-        None if matches!(name, "search" | "requests") => return Err("missing argument board".into()),
+        None if matches!(name, "search" | "requests" | "batch") => return Err("missing argument board".into()),
         _ => {}
     }
     let writes_brief = name == "brief" && (a.contains_key("set") || a.contains_key("replace"));
@@ -89,6 +89,7 @@ fn tools() -> Value {
         tool("restore", "Bring back an archived card, or an archived column with its cards.", json!({"board": board, "card": card, "column": {"type": "string", "description": "column key; give card or column"}, "by": by}), &["board"]),
         tool("import", "Import columns and cards from another tool (Unidade, Trello) into an existing board in one checked batch; nothing is written when one entry is wrong. data: {columns: [{key?, title, status?, color?}], cards: [{title, content?, due?, tags?, column?, comments?: [{by?, ts?, text}], subcards?: [cards]}]}. The guide (anyboard://guide, section Importing a board) says how to read Unidade or Trello and build it.", json!({"board": board, "data": {"type": "object", "properties": {"columns": {"type": "array", "items": {"type": "object"}}, "cards": {"type": "array", "items": {"type": "object"}}}}, "by": by}), &["board", "data"]),
         tool("advance", "Move a card to the next column of its column and return the condition written on that column. Check the condition (show gives it under advance) before advancing.", json!({"board": board, "card": card, "by": by}), &["board", "card"]),
+        tool("batch", "Make several calls in one, in order: each is {tool, arguments} with any other tool of this list but batch and create_board. Use it to read or write several things without one round trip each. It stops at the first call that fails and says how many did not run; the ones before stay done. board, when given, is the board of every call (required over a remote connection).", json!({"board": board, "calls": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"type": "object", "properties": {"tool": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["tool"]}}, "by": by}), &["calls"]),
         tool("create_board", "Create a board.", json!({"board": {"type": "string", "description": "new board id (letters, digits, - and _)"}, "title": {"type": "string"}, "repo": {"type": "array", "items": {"type": "string"}, "description": "folders linked to the board"}, "template": {"type": "string", "description": "board template (default: stages)"}, "by": by}), &["board", "title"]),
     ])
 }
@@ -247,15 +248,47 @@ fn command(name: &str, a: &Map<String, Value>, by: &str) -> Result<(Vec<String>,
     Ok((cmd, file))
 }
 
+/// Returns an MCP tool result holding `text`, an error when `failed`.
+fn result(text: String, failed: bool) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": failed})
+}
+
+/// Runs the `calls` of a `batch` in order, each as `call` runs it (a remote caller is checked on every one), and returns one result with each answer under `[n] <tool>`. The `board` and `by` of the batch replace those of every call. Stops at the first call that fails, saying how many did not run, with `isError` set; the calls before it stay done. Refuses `batch` and `create_board` inside, and a list that is empty or has more than 50 calls.
+fn batch(a: &Map<String, Value>, session: &Session) -> Value {
+    let calls = a.get("calls").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    if calls.is_empty() || calls.len() > 50 {
+        return result("board: calls must be a list of 1 to 50 {tool, arguments}".into(), true);
+    }
+    let mut out = String::new();
+    for (i, c) in calls.iter().enumerate() {
+        let name = c["tool"].as_str().unwrap_or("");
+        let mut args = c["arguments"].as_object().cloned().unwrap_or_default();
+        args.extend(["board", "by"].iter().filter_map(|k| Some((k.to_string(), a.get(*k)?.clone()))));
+        let r = match name {
+            "batch" | "create_board" => result(format!("board: {name} cannot run inside a batch"), true),
+            _ => call(name, &args, session),
+        };
+        out.push_str(&format!("[{}] {name}\n{}\n", i + 1, r["content"][0]["text"].as_str().unwrap_or("").trim_end()));
+        if r["isError"] == true {
+            out.push_str(&format!("stopped: {} call(s) not run\n", calls.len() - i - 1));
+            return result(out, true);
+        }
+    }
+    result(out, false)
+}
+
 /// Runs tool `name` as the matching CLI command on a thread of this process and returns its MCP result: the command's text, with `isError` set and the error line appended when the command failed. The writer is the `by` argument, else `DEVBOARD_AGENT`, else the session's client name, else `agent`. A remote caller (see `Remote`) writes as its own user whatever `by` says, sees only its boards and is refused what `allowed` refuses.
 fn call(name: &str, a: &Map<String, Value>, session: &Session) -> Value {
     if let Some(r) = &session.remote {
         if let Err(m) = allowed(name, a, r) {
             return json!({"content": [{"type": "text", "text": format!("board: {m}")}], "isError": true});
         }
-        if name == "boards" {
-            return remote_boards(r);
-        }
+    }
+    if name == "batch" {
+        return batch(a, session);
+    }
+    if let (Some(r), "boards") = (&session.remote, name) {
+        return remote_boards(r);
     }
     let by = session.remote.as_ref().map(|r| r.by.clone()).or_else(|| text(a, "by"))
         .or_else(|| std::env::var("DEVBOARD_AGENT").ok().filter(|v| !v.is_empty()))

@@ -1,6 +1,8 @@
 # Changelog
 
 ## Next
+- **`batch`: several MCP calls in one.** An agent sends a list of `{tool, arguments}` and gets every answer back
+  together, so a round of work takes fewer round trips and tokens.
 - **An agent creates boards on AnyBoard Cloud.** `create_board` over a remote MCP connection works when the gateway
   grants it for the account that is connected, as it does on your own machine.
 - **Behind AnyBoard Cloud, nothing a guest sends runs or reads files on the server.** MCP `verify`, which runs the

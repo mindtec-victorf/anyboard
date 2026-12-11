@@ -25,6 +25,7 @@ on the command line:
 | `update` | Write a batch of ops; all apply or none do |
 | `ask` · `reply` | Ask the person on a card · answer message *n* |
 | `claim` · `release` | Say you are on a card for 2 h · let it go with a note |
+| `batch` | Make several calls in one: `{board?, calls: [{tool, arguments}]}`, in order, stopping at the first that fails |
 | `create_board` | Create a board |
 
 The agent guide is the resource `anyboard://guide`. Writes are signed with the `by` argument, else
@@ -136,7 +137,7 @@ attachment is served only when its bytes are stored in the data root (a linked f
 no link to a board the guest cannot open.
 
 `/mcp` serves the gateway's agents under the same headers: tools write as `X-AnyBoard-User` whatever `by` says,
-`boards` lists only the allowed boards, `search` and `requests` need a `board`, a search query may not name boards, and
+`boards` lists only the allowed boards, `search`, `requests` and `batch` need a `board`, a search query may not name boards, and
 `create_board` works when the gateway grants it, by sending the editor role and listing the new id in
 `X-AnyBoard-Boards` (without `repo`), and `verify`, which runs the card's commands, is refused: run it on your own
 machine and let the sync carry the result. The role decides the rest: a viewer only reads, a
