@@ -137,8 +137,9 @@ no link to a board the guest cannot open.
 
 `/mcp` serves the gateway's agents under the same headers: tools write as `X-AnyBoard-User` whatever `by` says,
 `boards` lists only the allowed boards, `search` and `requests` need a `board`, a search query may not name boards, and
-`create_board` is refused (boards are created on the gateway), and so is `verify`, which runs the card's commands: run
-it on your own machine and let the sync carry the result. The role decides the rest: a viewer only reads, a
+`create_board` works when the gateway grants it, by sending the editor role and listing the new id in
+`X-AnyBoard-Boards` (without `repo`), and `verify`, which runs the card's commands, is refused: run it on your own
+machine and let the sync carry the result. The role decides the rest: a viewer only reads, a
 commenter also uses `ask` and `reply`, an editor also uses `update`, `claim`, `release`, `column` and `advance`. A
 refused call is a tool result with `isError` set. On AnyBoard Cloud an agent reaches it with its key:
 
