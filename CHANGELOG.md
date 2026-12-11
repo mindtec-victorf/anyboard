@@ -1,6 +1,13 @@
 # Changelog
 
-## Next
+## 1.9.0
+- **Sync keeps itself.** A board synced once with `devboard sync` goes on its own from then on: the app and `serve`
+  send every minute what changed (retrying 30 seconds after a failure), and without them what an agent writes goes up
+  right after the command or MCP call.
+- **`batch`: several MCP calls in one.** An agent sends a list of `{tool, arguments}` and gets every answer back
+  together, so a round of work takes fewer round trips and tokens.
+- **An agent creates boards on AnyBoard Cloud.** `create_board` over a remote MCP connection works when the gateway
+  grants it for the account that is connected, as it does on your own machine.
 - **Behind AnyBoard Cloud, nothing a guest sends runs or reads files on the server.** MCP `verify`, which runs the
   card's `check:` commands, is refused to remote callers; an attachment is served only when its bytes are stored in
   the data root; a sync push drops attachments that point to a path and links to boards the sender cannot open.

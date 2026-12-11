@@ -217,6 +217,36 @@ fn mcp_runs_as_the_guest() {
 }
 
 #[test]
+fn mcp_creates_the_board_the_gateway_listed() {
+    let s = start();
+    let new = json!({"board": "z", "title": "Z"});
+    assert!(tool(&s, "ana.claude", "viewer", "p,z", "create_board", new.clone()).0);
+    assert!(tool(&s, "ana.claude", "editor", "p,z", "create_board", json!({"board": "z", "title": "Z", "repo": ["/srv"]})).0);
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p,z", "create_board", new.clone());
+    assert!(!bad, "{out}");
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p,z", "update", json!({"board": "z", "ops": [{"op": "add", "card": "1", "title": "A"}]}));
+    assert!(!bad, "{out}");
+    assert!(tool(&s, "ana.claude", "editor", "p,z", "create_board", new).0);
+}
+
+#[test]
+fn mcp_batch_runs_calls_in_order_on_the_board_of_the_batch() {
+    let s = start();
+    let add = |card: &str, title: &str| json!({"tool": "update", "arguments": {"ops": [{"op": "add", "card": card, "title": title}]}});
+    let calls = json!([add("2", "Bravo"), {"tool": "summary", "arguments": {"board": "q"}}]);
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "batch", json!({"board": "p", "calls": calls}));
+    assert!(!bad && out.contains("[2] summary") && out.contains("Bravo"), "{out}");
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "batch", json!({"board": "p", "calls": [{"tool": "verify", "arguments": {"card": 1}}, add("3", "Charlie")]}));
+    assert!(bad && out.contains("your own machine") && out.contains("stopped: 1 call(s) not run"), "{out}");
+    assert!(!tool(&s, "ana.claude", "editor", "p", "summary", json!({"board": "p"})).1.contains("Charlie"));
+    assert!(tool(&s, "ana.claude", "viewer", "p", "batch", json!({"board": "p", "calls": [add("3", "Charlie")]})).0);
+    assert!(tool(&s, "ana.claude", "editor", "p", "batch", json!({"calls": [{"tool": "boards"}]})).0);
+    for inner in ["batch", "create_board"] {
+        assert!(tool(&s, "ana.claude", "editor", "p", "batch", json!({"board": "p", "calls": [{"tool": inner}]})).0, "{inner}");
+    }
+}
+
+#[test]
 fn mcp_runs_no_command_for_a_remote_caller() {
     let s = start();
     let marker = s._t.path().join("ran");

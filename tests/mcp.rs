@@ -64,6 +64,22 @@ fn an_agent_creates_a_board_writes_and_reads_it_back_as_the_client() {
 }
 
 #[test]
+fn one_batch_writes_and_reads_across_boards() {
+    let a = session(
+        &[&["init", "p", "--title", "P"], &["init", "q", "--title", "Q"]],
+        &[call(1, "batch", json!({"calls": [
+            {"tool": "update", "arguments": {"board": "p", "ops": [{"op": "add", "card": "1", "title": "Alpha"}]}},
+            {"tool": "update", "arguments": {"board": "q", "ops": [{"op": "add", "card": "1", "title": "Bravo"}]}},
+            {"tool": "summary", "arguments": {"board": "p"}},
+            {"tool": "summary", "arguments": {"board": "q"}},
+        ]}))],
+    );
+    assert_eq!(a[0]["result"]["isError"], false, "{a:?}");
+    let out = text(&a[0]);
+    assert!(out.contains("[4] summary") && out.contains("Alpha") && out.contains("Bravo"), "{out}");
+}
+
+#[test]
 fn errors_come_back_as_tool_errors_and_unknown_methods_as_rpc_errors() {
     let a = session(
         &[&["init", "p", "--title", "P"]],

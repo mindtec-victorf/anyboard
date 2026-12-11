@@ -296,7 +296,7 @@ pub fn serve(home: PathBuf, port: u16, open: bool, behind: Option<String>) -> Re
         }
         crate::backup::watch(home.clone());
         if behind.is_none() {
-            crate::sync::watch(home.clone(), 30);
+            crate::sync::watch(home.clone());
         }
         let app = Router::new().fallback(handle).with_state(Arc::new(App { home, port, behind }));
         axum::serve(listener, app).await?;
@@ -310,7 +310,7 @@ pub fn spawn(home: PathBuf) -> Result<u16> {
     let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
     let port = listener.local_addr()?.port();
     crate::backup::watch(home.clone());
-    crate::sync::watch(home.clone(), 30);
+    crate::sync::watch(home.clone());
     std::thread::spawn(move || {
         rt.block_on(async move {
             let app = Router::new().fallback(handle).with_state(Arc::new(App { home, port, behind: None }));
