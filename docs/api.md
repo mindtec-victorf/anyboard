@@ -179,8 +179,15 @@ refuses it; a refused refresh token asks for `devboard login` again. A key from 
 over the login, and the Cloud comes from `--cloud`, else `DEVBOARD_CLOUD_URL`, else the login. `logout` only forgets
 the login here: to end it on the Cloud as well, revoke devboard in Minha conta > Agentes conectados.
 
-With `DEVBOARD_CLOUD_BOARDS=site,app` set as well, `devboard serve` and the desktop app sync those boards every
-30 seconds on their own. Each sync is one request that sends what changed here since the last sync and brings back what
+A board that has synced once keeps syncing on its own with that same address, signed in the same way (`DEVBOARD_CLOUD_BOARDS=site,app`
+names the boards instead):
+
+- **With `devboard serve` or the desktop app running**, every minute the boards with something to send go out, and
+  every fifth minute they also bring what changed on the Cloud. A failure is retried in 30 seconds.
+- **Without them**, what an agent writes goes out right after the command or the MCP call, which also brings what
+  changed there. A failure is not retried for 30 seconds, and the next write after that carries everything.
+
+Each sync is one request that sends what changed here since the last sync and brings back what
 changed there since the last answer. History lines are merged without repeats. A card merges field by field: the copy with
 the newer `updated` wins, with its text; a field only the other copy changed since the last sync keeps that change; a
 field both changed to different values keeps the newer one and leaves a `conflict` event by `sync` with
