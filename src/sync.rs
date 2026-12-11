@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 const LIMIT: u64 = 64 << 20;
+const COOLDOWN: u64 = 30;
+const FAILED: &str = "sync.failed";
 pub const REFUSED: &str = "cloud: the Cloud refused the key (401)";
 
 /// Returns what changed on board `bid` after event `since`: {seq: the newest event number of the data root, board: the board metadata, board_events: the lines of its board-level events, cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. A board that does not exist gives {seq, cards: []}.
@@ -194,8 +196,9 @@ pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usiz
     let fail = |e: String| BoardError::Io(format!("cloud: {e}"));
     let at = format!("{}/api/sync/{bid}", url.trim_end_matches('/'));
     let auth = format!("Bearer {key}");
-    let mut resp = match ureq::post(&at).header("Authorization", &auth).header("X-Board", "1").send_json(&out) {
-        Err(ureq::Error::StatusCode(403)) => ureq::get(&format!("{at}?since={}", out["since"])).header("Authorization", &auth).call(),
+    let http: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(std::time::Duration::from_secs(5))).timeout_global(Some(std::time::Duration::from_secs(60))).build().into();
+    let mut resp = match http.post(&at).header("Authorization", &auth).header("X-Board", "1").send_json(&out) {
+        Err(ureq::Error::StatusCode(403)) => http.get(&format!("{at}?since={}", out["since"])).header("Authorization", &auth).call(),
         r => r,
     }
     .map_err(|e| match e {
@@ -226,21 +229,61 @@ pub fn run(home: &Path, bid: &str, url: &str, key: Option<&str>) -> Result<(usiz
     }
 }
 
-/// Returns the Cloud settings of data root `home`: (the address of `DEVBOARD_CLOUD_URL`, else of the `devboard login`; the agent key of `DEVBOARD_CLOUD_KEY` when set, else None to sign with the login; the boards of `DEVBOARD_CLOUD_BOARDS` split on commas). None without boards or an address.
+/// Returns the Cloud settings of data root `home`: (the address of `DEVBOARD_CLOUD_URL`, else of the `devboard login`; the agent key of `DEVBOARD_CLOUD_KEY` when set, else None to sign with the login; the boards of `DEVBOARD_CLOUD_BOARDS` split on commas, else every board that has synced from here before). None without boards or an address.
 pub fn settings(home: &Path) -> Option<(String, Option<String>, Vec<String>)> {
     let get = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    let boards: Vec<String> = get("DEVBOARD_CLOUD_BOARDS")?.split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).collect();
     let url = get("DEVBOARD_CLOUD_URL").or_else(|| crate::login::saved(home).ok().flatten().and_then(|v| v["url"].as_str().map(str::to_string)))?;
+    let boards: Vec<String> = match get("DEVBOARD_CLOUD_BOARDS") {
+        Some(list) => list.split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).collect(),
+        None => synced(home).unwrap_or_default(),
+    };
     Some((url, get("DEVBOARD_CLOUD_KEY"), boards)).filter(|s| !s.2.is_empty())
 }
 
-/// Keeps the boards of `settings` in sync from a thread of its own: one `run` per board every `every` seconds; while the Cloud cannot be reached the work waits here and goes out on the first round that reaches it. Does nothing when the settings are missing.
-pub fn watch(home: std::path::PathBuf, every: u64) {
-    let Some((url, key, boards)) = settings(&home) else { return };
-    std::thread::spawn(move || loop {
-        for b in &boards {
-            let _ = run(&home, b, &url, key.as_deref());
+/// Returns the boards of data root `home` that have synced with a Cloud at least once.
+fn synced(home: &Path) -> Result<Vec<String>> {
+    let Some(db) = Db::open_ro(home)? else { return Ok(vec![]) };
+    let mut st = db.conn.prepare("SELECT substr(key, 6, length(key) - 12) FROM meta WHERE key LIKE 'sync.%.remote' ORDER BY key").map_err(sql_err)?;
+    let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(sql_err)?;
+    rows.map(|r| r.map_err(sql_err)).collect()
+}
+
+/// Runs one round of automatic sync: `run` on each board of `settings` that has events waiting to go out, and on every one of them when `pull` is set. Stops at the first that fails and returns false; true when nothing failed or nothing is configured.
+fn round(home: &Path, pull: bool) -> bool {
+    let Some((url, key, boards)) = settings(home) else { return true };
+    boards.iter().all(|b| {
+        let waiting = || matches!(Db::open_ro(home), Ok(Some(db)) if status(&db, b).is_ok_and(|s| s.0 > 0));
+        !(pull || waiting()) || run(home, b, &url, key.as_deref()).is_ok()
+    })
+}
+
+/// Keeps the boards of `settings` in sync from a thread of its own, for the page server and the app: every minute it sends the boards with events waiting, and every fifth minute, the first included, it also asks for what changed on the Cloud. After a failure it tries again in 30 seconds; the work waits here until a round reaches the Cloud.
+pub fn watch(home: std::path::PathBuf) {
+    std::thread::spawn(move || {
+        let mut done = 0u64;
+        loop {
+            let ok = round(&home, done % 5 == 0);
+            done += u64::from(ok);
+            std::thread::sleep(std::time::Duration::from_secs(if ok { 60 } else { COOLDOWN }));
         }
-        std::thread::sleep(std::time::Duration::from_secs(every));
     });
+}
+
+/// Sends right away what was just written on a synced board, so an agent's work reaches the Cloud with no page or app running: one round that only sends (see `round`). After a failure, calls in the next 30 seconds do nothing, so working offline costs one attempt each half minute.
+pub fn nudge(home: &Path) {
+    if settings(home).is_none() {
+        return;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let Ok(Some(db)) = Db::open_ro(home) else { return };
+    if cursor(&db, FAILED).is_ok_and(|at| now - at < COOLDOWN as i64) {
+        return;
+    }
+    drop(db);
+    if !round(home, false) {
+        let _ = Db::open_rw(home).and_then(|mut db| db.write(|ctx| {
+            ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![FAILED, now.to_string()]).map_err(sql_err)?;
+            Ok(())
+        }));
+    }
 }

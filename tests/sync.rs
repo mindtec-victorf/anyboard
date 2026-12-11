@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 
@@ -155,4 +155,65 @@ fn field_conflict_keeps_the_newest_write_and_logs_it_once() {
         assert_eq!(hist.matches("\"conflict\"").count(), 1, "{name}: one conflict event: {hist}");
         assert!(hist.contains("\"lost\""), "{name}: {hist}");
     }
+}
+
+#[test]
+fn a_synced_board_goes_up_on_its_own_after_a_write_and_waits_out_a_failure() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["add", "1", "--title", "Hero", "--board", "s"]);
+    assert!(!bare(&cloud, &["boards"]).contains("Site"), "a board that never synced stays here");
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&a, &url, &["add", "2", "--title", "Rodape", "--board", "s"]);
+    assert!(bare(&cloud, &["summary", "--board", "s"]).contains("Rodape"));
+
+    let mut mcp = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .arg("mcp")
+        .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env("DEVBOARD_HOME", &a)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_CLOUD_URL", &url)
+        .env("DEVBOARD_CLOUD_KEY", "ab_live_test")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let add = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "update", "arguments": {"board": "s", "ops": [{"op": "add", "card": "3", "title": "Pelo MCP"}]}}});
+    writeln!(mcp.stdin.take().unwrap(), "{add}").unwrap();
+    assert!(mcp.wait_with_output().unwrap().status.success());
+    assert!(bare(&cloud, &["summary", "--board", "s"]).contains("Pelo MCP"));
+
+    assert!(dev(&a, "http://127.0.0.1:9", &["add", "4", "--title", "Sem rede", "--board", "s"]).status.success());
+    ok(&a, &url, &["add", "5", "--title", "Cedo demais", "--board", "s"]);
+    assert!(!bare(&cloud, &["summary", "--board", "s"]).contains("Cedo demais"));
+    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 2 events pending"));
+}
+
+#[test]
+fn the_page_server_brings_a_synced_board_up_to_date_when_it_starts() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["add", "1", "--title", "Hero", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    bare(&cloud, &["add", "2", "--title", "Da nuvem", "--board", "s"]);
+    let _local = Srv(Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(["serve", "--port", "0"])
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env("DEVBOARD_HOME", &a)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_CLOUD_URL", &url)
+        .env("DEVBOARD_CLOUD_KEY", "ab_live_test")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap());
+    let arrived = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        bare(&a, &["summary", "--board", "s"]).contains("Da nuvem")
+    });
+    assert!(arrived);
 }
