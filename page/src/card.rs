@@ -160,12 +160,19 @@ pub fn avatar(agent: Option<&str>, tip: Option<&str>) -> El {
     el("span.av").cls(kind).style(bg).a("title", &label).a("aria-label", &label).a("role", "img").c(glyph)
 }
 
-/// Returns the overlapping avatars of everyone on a card, each agent once, in this order and each drawn over the next: the agent holding it (green dot and a turning ring, "working" in its tooltip), the agent it is for, the agent asking the person a question, a bot for "any agent", and the person when the card is for them, an agent is asking them, or no agent is on it.
+/// Returns the overlapping avatars of everyone on a card, each agent once, in this order and each drawn over the next: the agent holding it (green dot and a turning ring, "working" in its tooltip; when the claim leads back to its session, class `back`, the claim as JSON in `data-claim` and "back to the session" in the tooltip, so a click on it opens that menu), the agent it is for, the agent asking the person a question, a bot for "any agent", and the person when the card is for them, an agent is asking them, or no agent is on it.
 fn people(c: &Value, asker: Option<&str>) -> El {
     let mut list: Vec<El> = Vec::new();
     let held = s(get(c, "claimed_by"), "agent");
     if !held.is_empty() {
-        list.push(el("span.held").c(avatar(Some(&held), Some(&format!("{held} · {}", t("st.working"))))));
+        let claim = get(c, "claimed_by");
+        let back = crate::session::ways(claim).is_some();
+        let mut span = el("span.held");
+        if back {
+            span = span.cls("back").data("claim", &claim.to_string());
+        }
+        let tip = if back { format!("{held} · {} · {}", t("st.working"), t("back.title")) } else { format!("{held} · {}", t("st.working")) };
+        list.push(span.c(avatar(Some(&held), Some(&tip))));
     }
     let a = s(c, "assignee");
     let named = a.strip_prefix("agent:").unwrap_or("").to_string();

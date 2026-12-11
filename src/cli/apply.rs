@@ -17,8 +17,8 @@ pub enum OpSet {
 }
 
 pub enum Op {
-    Add { card: String, title: String, fields: Map<String, Value>, md: Option<String> },
-    Set { card: String, changes: Map<String, Value>, note: Option<String> },
+    Add { card: String, title: String, fields: Map<String, Value>, md: Option<String>, no_checklist: Option<String> },
+    Set { card: String, changes: Map<String, Value>, note: Option<String>, items: Vec<String>, no_checklist: Option<String> },
     Note { card: String, text: String },
     Ask { card: String, text: String },
     Check { card: String, item: i64, done: bool },
@@ -213,6 +213,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
         return plan_page_card(k, cid, o);
     }
     let has_checklist = |md: &str| !derive::checklist(md).is_empty();
+    let no_checklist = o.get("no_checklist").and_then(Value::as_str).map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
     match kind.as_str() {
         Some("add") => {
             if known.contains_key(&cid) {
@@ -231,8 +232,11 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             if !data.get("progress").is_none_or(Value::is_null) && has_checklist(&text) {
                 return Err(BoardError::Usage("progress comes from the checklist; use check".into()));
             }
+            if set != OpSet::Page && data.get("started") == Some(&json!(true)) && !has_checklist(&text) && no_checklist.is_none() {
+                return Err(BoardError::Usage(format!("card {} has no checklist: give it items with what delivery means before you create it started (\"md\" with - [ ] items), or say why it needs none (\"no_checklist\": \"<reason>\")", crate::model::text::quoted(&cid))));
+            }
             known.insert(cid.clone(), text);
-            Ok(Op::Add { card: cid, title, fields: data, md })
+            Ok(Op::Add { card: cid, title, fields: data, md, no_checklist })
         }
         Some("set") | Some("note") | Some("check") | Some("ask") => {
             let Some(md) = known.get(&cid).cloned() else {
@@ -242,13 +246,23 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
                 Some("set") => {
                     let changes = validate_changes(o.get("changes").and_then(Value::as_object).cloned().unwrap_or_default())?;
                     let note = o.get("note").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+                    let items: Vec<String> = match o.get("items") {
+                        None | Some(Value::Null) => Vec::new(),
+                        Some(Value::Array(a)) if a.iter().all(Value::is_string) => a.iter().filter_map(Value::as_str).map(str::trim).filter(|i| !i.is_empty()).map(str::to_string).collect(),
+                        Some(_) => return Err(BoardError::Usage("items must be a list of texts".into())),
+                    };
+                    let md = derive::add_items(&md, &items);
                     if !changes.get("progress").is_none_or(Value::is_null) && has_checklist(&md) {
                         return Err(BoardError::Usage("progress comes from the checklist; use check".into()));
                     }
-                    if changes.is_empty() && note.is_none() {
-                        return Err(BoardError::Usage("set needs changes or note".into()));
+                    if set != OpSet::Page && changes.get("started") == Some(&json!(true)) && !has_checklist(&md) && no_checklist.is_none() && board.children_ids(&db.conn, &cid).map_or(true, |c| c.is_empty()) {
+                        return Err(BoardError::Usage(format!("card {} has no checklist: add items with what delivery means before you start it ({{\"op\": \"set\", \"card\": \"{cid}\", \"items\": [\"...\"]}}), or say why it needs none (\"no_checklist\": \"<reason>\")", crate::model::text::quoted(&cid))));
                     }
-                    Ok(Op::Set { card: cid, changes, note })
+                    if changes.is_empty() && note.is_none() && items.is_empty() {
+                        return Err(BoardError::Usage("set needs changes, note or items".into()));
+                    }
+                    known.insert(cid.clone(), md);
+                    Ok(Op::Set { card: cid, changes, note, items, no_checklist })
                 }
                 Some(k @ ("note" | "ask")) => {
                     let text = o.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
@@ -309,11 +323,24 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
         };
         let own = matches!((board, &target), (AnyBoard::Board(b), Some((tb, _))) if b.id == tb.id);
         match (op, target) {
-            (Op::Add { card, title, fields, md }, _) => {
-                board.writable()?.add(db, &card, &title, fields, md, by, src)?;
+            (Op::Add { card, title, fields, md, no_checklist }, _) => {
+                let started = fields.get("started") == Some(&json!(true));
+                let tb = board.writable()?;
+                tb.add(db, &card, &title, fields, md, by, src)?;
+                if let Some(r) = no_checklist.filter(|_| started) {
+                    tb.log(db, &card, "no_checklist", by, vec![("note", json!(r))])?;
+                }
             }
-            (Op::Set { changes, note, .. }, Some((tb, tc))) => {
-                tb.set(db, &tc, changes, note.as_deref(), by, None, src)?;
+            (Op::Set { changes, note, items, no_checklist, .. }, Some((tb, tc))) => {
+                if let Some(r) = no_checklist.filter(|_| changes.get("started") == Some(&json!(true))) {
+                    tb.log(db, &tc, "no_checklist", by, vec![("note", json!(r))])?;
+                }
+                if !items.is_empty() {
+                    tb.add_items(db, &tc, &items, by, src)?;
+                }
+                if !changes.is_empty() || note.is_some() {
+                    tb.set(db, &tc, changes, note.as_deref(), by, None, src)?;
+                }
             }
             (Op::Note { text, .. }, Some((tb, tc))) => {
                 tb.note(db, &tc, &text, by, src)?;

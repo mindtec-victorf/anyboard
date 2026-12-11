@@ -1,1 +1,1 @@
-{"setup":[["init","p","--title","Project","--repo","{repo}"],["add","1","--title","Login"],["add","2","--title","Deploy","--for","agent:codex"],["claim","1","--as","codex-1","--note","on it"]],"run":["claim","1","--as","claude-x"]}
+{"setup":[["init","p","--title","Project","--repo","{repo}"],["add","1","--title","Login"],["add","2","--title","Deploy","--for","agent:codex"],["claim","1","--as","codex-1","--note","on it","--sem-checklist","golden"]],"run":["claim","1","--as","claude-x","--sem-checklist","golden"]}

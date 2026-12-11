@@ -2,7 +2,7 @@ use crate::error::{BoardError, Result};
 use crate::model::ids::{check_agent, check_by, parse_ttl};
 use crate::model::text::quoted;
 use crate::model::time::{iso, now, now_ts, parse_ts, short_time};
-use crate::store::board::Board;
+use crate::store::board::{host_session, Board};
 use crate::store::db::{sql_err, Db};
 use crate::store::read::{claim_of, hand_back, messages_of};
 use serde_json::{json, Map, Value};
@@ -13,7 +13,7 @@ impl Board {
         self.meta.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or(&self.id).to_string()
     }
 
-    /// Records that `agent` works on a card for `ttl` (30m, 2h, 1d): renewing one's own claim extends it; another agent's active claim fails with `card <repr> is claimed by <agent> until <short time>[ (<note>)]; pick another card or use --force` unless `force`, which logs `forced_from`. The event carries agent, ttl, until (ISO), until_ts (epoch seconds) and, when `DEVBOARD_SESSION` is set, the agent session it came from as `session`.
+    /// Records that `agent` works on a card for `ttl` (30m, 2h, 1d): renewing one's own claim extends it; another agent's active claim fails with `card <repr> is claimed by <agent> until <short time>[ (<note>)]; pick another card or use --force` unless `force`, which logs `forced_from`. The event carries agent, ttl, until (ISO), until_ts (epoch seconds) and, when `DEVBOARD_SESSION` is set, the agent session it came from as `session` and, when the app running that session names it (see `host_session`), that name as `host`.
     #[allow(clippy::too_many_arguments)]
     pub fn claim(&self, db: &mut Db, cid: &str, agent: &str, ttl: &str, note: Option<&str>, force: bool, src: Option<&str>) -> Result<Map<String, Value>> {
         let session = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty());
@@ -35,7 +35,7 @@ impl Board {
         Ok(due)
     }
 
-    /// Writes a claim as described by `claim`, tagging the event with `session` when given.
+    /// Writes a claim as described by `claim`, tagging the event with `session` when given, and then with `host` as `claim` describes.
     #[allow(clippy::too_many_arguments)]
     fn claim_in(&self, db: &mut Db, cid: &str, agent: &str, ttl: &str, note: Option<&str>, force: bool, src: Option<&str>, session: Option<&str>) -> Result<Map<String, Value>> {
         let agent = check_agent(agent)?;
@@ -64,6 +64,9 @@ impl Board {
             fields.extend(extra);
             if let Some(s) = session {
                 fields.push(("session", json!(s)));
+                if let Some(h) = host_session() {
+                    fields.push(("host", json!(h)));
+                }
             }
             self.append_event(ctx, cid, &agent, "claim", None, note, fields, src)?;
             Ok(())
@@ -126,7 +129,7 @@ impl Board {
         self.message_n(db, cid, n)
     }
 
-    /// An agent asks the person for something: logs a message to `user` with the card's previous assignee, assigns the card to `user` (a `set` event, only when it was not already), and shows a desktop notice; fails with `request is empty` for blank text.
+    /// An agent asks the person for something: logs a message to `user` with the card's previous assignee (with the agent session it came from, see `append_event`, so that session hears about the open question), assigns the card to `user` (a `set` event, only when it was not already), and shows a desktop notice; fails with `request is empty` for blank text.
     pub fn ask(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         let text = text.trim();
@@ -254,3 +257,4 @@ impl Board {
 fn next_n(evs: &[Map<String, Value>]) -> i64 {
     1 + evs.iter().filter(|e| e.get("kind").and_then(Value::as_str) == Some("message")).filter_map(|e| e.get("n").and_then(Value::as_i64)).max().unwrap_or(0)
 }
+

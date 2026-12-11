@@ -6,7 +6,7 @@
  {"op": "add", "card": "4", "title": "Tax rules per region", "fields": {"waiting": "legal review of the new rules", "estimate": "~16h"}},
  {"op": "add", "card": "5", "title": "Mobile wallet", "fields": {"priority": 2, "estimate": "~40h", "spent": "6h", "due": "2027-01-22"}},
  {"op": "add", "card": "6", "title": "Load testing", "fields": {"estimate": "12h", "spent": "3h"}},
- {"op": "add", "card": "7", "title": "Release notes", "fields": {"started": true, "progress": 30}},
+ {"op": "add", "card": "7", "title": "Release notes", "fields": {"started": true, "progress": 30}, "no_checklist": "release notes follow the merged PRs"},
  {"op": "note", "card": "3", "text": "Hold queue shipped to staging"},
  {"op": "note", "card": "2", "text": "Design sign-off"}
 ]}

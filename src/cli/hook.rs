@@ -108,6 +108,28 @@ fn news(db: &Db, b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> crate::err
     Ok(out)
 }
 
+/// Returns {key: line} for the questions agent session `session` left the person that are still open, on every board, ordered by board and card: key `q:<board>:<card>:<n>`, line `<board>:<card>#<n> you asked the person and they have not answered yet; repeat it in the chat: <question>` (the question on one line).
+fn asked(db: &Db, session: &str) -> crate::error::Result<Vec<(String, String)>> {
+    let mut st = db
+        .conn
+        .prepare("SELECT DISTINCT board, card FROM messages WHERE to_ = 'user' AND open = 1 ORDER BY board, card")
+        .map_err(crate::store::db::sql_err)?;
+    let rows: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(crate::store::db::sql_err)?.flatten().collect();
+    let mut out = Vec::new();
+    for (bid, cid) in rows {
+        let b = Board::open(&db.conn, &db.home, &bid)?;
+        for m in messages_of(&b.events(&db.conn, &cid)?) {
+            let open = m.get("open").and_then(Value::as_bool) == Some(true) && m.get("to").and_then(Value::as_str) == Some("user");
+            if open && m.get("session").and_then(Value::as_str) == Some(session) {
+                let n = m.get("n").and_then(Value::as_i64).unwrap_or(0);
+                let text = m.get("text").map(crate::cli::fmt::plain).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+                out.push((format!("q:{bid}:{cid}:{n}"), format!("{bid}:{cid}#{n} you asked the person and they have not answered yet; repeat it in the chat: {text}")));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Returns a session id without characters outside `[A-Za-z0-9_-]`, cut to 80.
 fn clean_session(session: &str) -> String {
     session.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(80).collect()
@@ -192,7 +214,7 @@ pub fn hint(home: &Path, cwd: &Path) -> crate::error::Result<Option<String>> {
     Ok(Some(hint_line(&bid, &b.cards_with(&db.conn, false)?, cwd)))
 }
 
-/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the session's claims and SessionEnd drops them and prints nothing (see `tend`). SessionStart (and any event other than UserPromptSubmit) answers with the hint line and resets the session's seen-file to everything true now; UserPromptSubmit answers only with news not yet seen (`New on board <id> since your last turn:` and one `- <line>` each) and records them; no board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.
+/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the session's claims and SessionEnd drops them and prints nothing (see `tend`). SessionStart (and any event other than UserPromptSubmit) answers with the hint line and resets the session's seen-file to everything true now; UserPromptSubmit answers only with news not yet seen (`New on board <id> since your last turn:` and one `- <line>` each, the open questions this session asked the person on any board included, see `asked`) and records them; no board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.
 pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Result<Option<String>> {
     let payload: Value = if stdin.trim().is_empty() { json!({}) } else { serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))? };
     let event = payload.get("hook_event_name").and_then(Value::as_str).filter(|e| !e.is_empty()).unwrap_or("SessionStart").to_string();
@@ -218,7 +240,10 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
     let b = Board::open(&db.conn, &db.home, &bid)?;
     let cs = b.cards_with(&db.conn, false)?;
     let seen_path = seen_file(home, payload.get("session_id").and_then(Value::as_str).unwrap_or(""));
-    let news = news(&db, &b, &cs, &cwd)?;
+    let mut news = news(&db, &b, &cs, &cwd)?;
+    if !session.is_empty() {
+        news.extend(asked(&db, &session)?);
+    }
     let text = if event == "UserPromptSubmit" {
         let Some(path) = seen_path else { return Ok(None) };
         let mut seen = load_seen(&path);

@@ -138,3 +138,21 @@ test("a board's own columns show in its order and names, a card moved to the man
   await page.waitForSelector('#drawer.on .subs a');
   expect(await page.locator('#drawer .chip.colm select').evaluate((s) => s.selectedOptions[0].text)).toContain('After the MVP');
 });
+
+test('a person who drags a card with an open checklist item to Final touches moves it and the toast says the items are still open', async ({ open, page, base }) => {
+  await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '6', items: ['still open'] }] });
+  await open('#/b/checkout');
+  await drag(page, '.c[data-id="6"]', '.col[data-col="final"] .cards');
+  await page.waitForFunction("() => document.getElementById('toast').textContent.includes('checklist items still open')");
+  await expect.poll(async () => (await card(base, '6')).column).toBe('final');
+});
+
+test('the avatar of an agent that claimed a card from a session leads back to it: a click opens the session menu instead of the card', async ({ open, page, home }) => {
+  cli({ ...home.env, DEVBOARD_SESSION: 'e2e-session', CLAUDE_CODE_HOST_SESSION_ID: 'local_e2e' }, 'claim', '7', '--board', 'checkout', '--as', 'claude-e2e', '--sem-checklist', 'demo');
+  await open('#/b/checkout');
+  expect(await page.getAttribute('.c[data-id="7"] .held.back .av', 'title')).toContain('Back to the session');
+  await page.locator('.c[data-id="7"] .held.back').click();
+  await page.waitForSelector('.menu.sess');
+  expect(await page.innerText('.menu.sess')).toContain('Open in the Claude app');
+  await expect(page.locator('#drawer.on')).toHaveCount(0);
+});

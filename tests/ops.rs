@@ -108,7 +108,7 @@ fn ops_stale_etag_conflicts() {
 fn ops_move_claimed_needs_force() {
     let s = start();
     dev(&s.home, &["set", "2", "--board", "p", "--for", "user"]);
-    dev(&s.home, &["claim", "2", "--board", "p", "--as", "codex-1"]);
+    dev(&s.home, &["claim", "2", "--board", "p", "--as", "codex-1", "--sem-checklist", "test"]);
     let (code, body) = ops(&s, "user", json!([{"op": "move", "card": "p:2", "status": "done"}]));
     assert_eq!(code, 409, "{body}");
     assert_eq!(body["card"]["claimed_by"]["agent"], "codex-1");

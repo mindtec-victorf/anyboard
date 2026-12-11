@@ -107,6 +107,51 @@ pub fn column(card: &Map<String, Value>, prog: Option<i64>) -> &'static str {
     }
 }
 
+/// Returns card text with one `- [ ] <item>` line per item (trimmed; blank items are skipped) added to its checklist: right after the last checklist item when the text has one, else at the end of the first `## Checklist` section (any case; after a blank line when the section has other text), else in a new `## Checklist` section at the end. Keeps the BOM and writes `\r\n` line ends when the text has any; returns the text unchanged when there is no item to add.
+pub fn add_items(md: &str, items: &[String]) -> String {
+    let new: Vec<String> = items.iter().map(|i| i.trim()).filter(|i| !i.is_empty()).map(|i| format!("- [ ] {i}")).collect();
+    if new.is_empty() {
+        return md.to_string();
+    }
+    let bom = if md.starts_with(BOM) { "\u{feff}" } else { "" };
+    let nl = if md.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out: Vec<String> = lines(md).into_iter().map(str::to_string).collect();
+    let at = match checklist(md).last() {
+        Some((i, _, _)) => Some(i + 1),
+        None => out.iter().position(|l| l.trim().eq_ignore_ascii_case("## checklist")).map(|h| {
+            let mut end = out[h + 1..].iter().position(|l| l.starts_with("## ")).map_or(out.len(), |p| h + 1 + p);
+            while end > h + 1 && out[end - 1].trim().is_empty() {
+                end -= 1;
+            }
+            end
+        }),
+    };
+    match at {
+        Some(mut i) => {
+            if i > 0 && !out[i - 1].trim().is_empty() && match_item(&out[i - 1]).is_none() {
+                out.insert(i, String::new());
+                i += 1;
+            }
+            for (k, l) in new.into_iter().enumerate() {
+                out.insert(i + k, l);
+            }
+        }
+        None => {
+            while out.last().is_some_and(|l| l.trim().is_empty()) {
+                out.pop();
+            }
+            if !out.is_empty() {
+                out.push(String::new());
+            }
+            out.push("## Checklist".into());
+            out.push(String::new());
+            out.extend(new);
+            out.push(String::new());
+        }
+    }
+    format!("{bom}{}", out.join(nl))
+}
+
 /// Returns (new text, item text) with checklist item `n` (1-based) set to done or not done, keeping the BOM, the line's `\r` and everything else byte for byte; fails with `checklist has <N> item(s); got <n>` when `n` is out of range.
 pub fn toggle(md: &str, n: i64, done: bool) -> Result<(String, String)> {
     let items = checklist(md);
@@ -122,4 +167,20 @@ pub fn toggle(md: &str, n: i64, done: bool) -> Result<(String, String)> {
     let (prefix, _, rest) = match_item(body).expect("checklist line");
     raw[idx] = format!("{prefix}[{}]{rest}{cr}", if done { 'x' } else { ' ' });
     Ok((format!("{bom}{}", raw.join("\n")), text))
+}
+
+#[cfg(test)]
+mod add_items_tests {
+    use super::*;
+
+    #[test]
+    fn items_go_after_the_last_item_or_into_the_checklist_section() {
+        let items = vec!["b".to_string(), "  ".to_string(), "c".to_string()];
+        assert_eq!(add_items("# T\n\n- [x] a\n\n## Notes\n", &items), "# T\n\n- [x] a\n- [ ] b\n- [ ] c\n\n## Notes\n");
+        let tpl = "# T\n\n## Checklist\n\nAdd items here.\n\n## Decisions\n";
+        assert_eq!(add_items(tpl, &items), "# T\n\n## Checklist\n\nAdd items here.\n\n- [ ] b\n- [ ] c\n\n## Decisions\n");
+        assert_eq!(add_items("# T\r\n", &items), "# T\r\n\r\n## Checklist\r\n\r\n- [ ] b\r\n- [ ] c\r\n");
+        assert_eq!(add_items("# T\n", &["".to_string()]), "# T\n");
+        assert_eq!(checklist(&add_items(tpl, &items)).len(), 2);
+    }
 }

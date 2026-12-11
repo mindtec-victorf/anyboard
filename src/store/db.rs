@@ -3,14 +3,19 @@ use crate::store::schema;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
+/// An open devboard database. `person` says the writes come from a person on the page rather than from an agent (CLI or MCP): a person's move into Final or Done with open checklist items passes and leaves a notice in `warnings` instead of failing.
 pub struct Db {
     pub conn: Connection,
     pub home: PathBuf,
     pub shared: bool,
+    pub person: bool,
+    pub warnings: Vec<String>,
 }
 
 pub struct WriteCtx<'a> {
     pub tx: Transaction<'a>,
+    pub person: bool,
+    pub warnings: Vec<String>,
     undo: Vec<(PathBuf, Option<Vec<u8>>)>,
 }
 
@@ -39,6 +44,23 @@ fn configure(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Adds the `session` and `host` columns to a `claims` table made before schema 3; does nothing when the table is missing or already has them.
+fn add_claim_columns(conn: &Connection) -> Result<()> {
+    let cols: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('claims')")
+        .and_then(|mut st| st.query_map([], |r| r.get(0)).and_then(|rows| rows.collect()))
+        .map_err(sql_err)?;
+    if cols.is_empty() {
+        return Ok(());
+    }
+    for c in ["session", "host"] {
+        if !cols.iter().any(|x| x == c) {
+            conn.execute_batch(&format!("ALTER TABLE claims ADD COLUMN {c} TEXT")).map_err(sql_err)?;
+        }
+    }
+    Ok(())
+}
+
 impl Db {
     /// Opens the database of `home` for writing, creating the folder, the file and the schema when missing; the journal is WAL, or DELETE with the shared-home lock when the folder is on a shared filesystem (see `lock::detect_shared`) or the database is already in DELETE mode because another machine or system detected one (shared mode is sticky unless DEVBOARD_SHARED forces it).
     pub fn open_rw(home: &Path) -> Result<Db> {
@@ -53,17 +75,18 @@ impl Db {
         let mode = if shared { "PRAGMA journal_mode=DELETE" } else { "PRAGMA journal_mode=WAL" };
         conn.query_row(mode, [], |r| r.get::<_, String>(0)).map_err(sql_err)?;
         if version < schema::VERSION {
+            add_claim_columns(&conn)?;
             conn.execute_batch(schema::SQL).map_err(sql_err)?;
             conn.pragma_update(None, "user_version", schema::VERSION).map_err(sql_err)?;
         }
-        Ok(Db { conn, home: home.to_path_buf(), shared })
+        Ok(Db { conn, home: home.to_path_buf(), shared, person: false, warnings: Vec::new() })
     }
 
     /// Returns an empty in-memory database for `home`, used to read a data root that has no database yet (rollout ledgers and an empty board list still work).
     pub fn empty(home: &Path) -> Result<Db> {
         let conn = Connection::open_in_memory().map_err(sql_err)?;
         conn.execute_batch(schema::SQL).map_err(sql_err)?;
-        Ok(Db { conn, home: home.to_path_buf(), shared: false })
+        Ok(Db { conn, home: home.to_path_buf(), shared: false, person: false, warnings: Vec::new() })
     }
 
     /// Opens the database of `home` read-only; returns None when the database file does not exist yet.
@@ -75,16 +98,16 @@ impl Db {
         let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
             .map_err(sql_err)?;
         configure(&conn)?;
-        Ok(Some(Db { conn, home: home.to_path_buf(), shared: false }))
+        Ok(Some(Db { conn, home: home.to_path_buf(), shared: false, person: false, warnings: Vec::new() }))
     }
 
-    /// Runs `f` inside one `BEGIN IMMEDIATE` transaction (holding the shared-home lock first in shared mode) and commits it; when `f` or the commit fails, the transaction rolls back and every card text written through `WriteCtx::write_md` gets its previous bytes back (or is removed when it did not exist).
+    /// Runs `f` inside one `BEGIN IMMEDIATE` transaction (holding the shared-home lock first in shared mode) and commits it; when `f` or the commit fails, the transaction rolls back and every card text written through `WriteCtx::write_md` gets its previous bytes back (or is removed when it did not exist). `f` sees `person` in the context, and the notices it adds to the context's `warnings` join `self.warnings` once the transaction commits.
     pub fn write<T>(&mut self, f: impl FnOnce(&mut WriteCtx) -> Result<T>) -> Result<T> {
         let _guard = if self.shared { Some(crate::store::lock::HomeLock::acquire(&self.home)?) } else { None };
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_err)?;
-        let mut ctx = WriteCtx { tx, undo: Vec::new() };
+        let mut ctx = WriteCtx { tx, person: self.person, warnings: Vec::new(), undo: Vec::new() };
         let out = f(&mut ctx);
-        let WriteCtx { tx, undo } = ctx;
+        let WriteCtx { tx, undo, warnings, .. } = ctx;
         let result = match out {
             Ok(v) => tx.commit().map(|_| v).map_err(sql_err),
             Err(e) => {
@@ -92,6 +115,9 @@ impl Db {
                 Err(e)
             }
         };
+        if result.is_ok() {
+            self.warnings.extend(warnings);
+        }
         if result.is_err() {
             for (path, old) in undo.into_iter().rev() {
                 match old {
@@ -130,4 +156,25 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         return Err(e.into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod claim_columns_tests {
+    use super::*;
+
+    #[test]
+    fn opening_a_schema_2_database_adds_session_and_host_to_claims() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(db_path(dir.path())).unwrap();
+            conn.execute_batch("CREATE TABLE claims (board TEXT NOT NULL, card TEXT NOT NULL, agent TEXT NOT NULL, since TEXT, until TEXT, until_ts REAL NOT NULL, note TEXT, PRIMARY KEY (board, card)); INSERT INTO claims VALUES ('b','1','codex',NULL,NULL,1.0,NULL); PRAGMA user_version = 2;").unwrap();
+        }
+        let db = Db::open_rw(dir.path()).unwrap();
+        let cols: Vec<String> = db.conn.prepare("SELECT name FROM pragma_table_info('claims')").unwrap().query_map([], |r| r.get(0)).unwrap().flatten().collect();
+        assert!(cols.contains(&"session".to_string()) && cols.contains(&"host".to_string()), "{cols:?}");
+        let n: i64 = db.conn.query_row("SELECT count(*) FROM claims", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1, "old claims stay");
+        drop(db);
+        Db::open_rw(dir.path()).unwrap();
+    }
 }

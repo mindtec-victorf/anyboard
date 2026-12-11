@@ -73,7 +73,7 @@ test("on For you, reordering a column stores the person's order and leaves the s
 });
 
 test('dropping a card an agent holds on For you Done asks first; Cancel keeps it, Deliver moves it to done and ends the claim', async ({ open, page, base, home }) => {
-  cli(home.env, 'claim', '4', '--board', 'checkout', '--as', 'codex-tests');
+  cli(home.env, 'claim', '4', '--board', 'checkout', '--as', 'codex-tests', '--sem-checklist', 'demo');
   await open('#/for-you');
   const drop = async () => {
     for (let i = 0; i < 3; i++) {

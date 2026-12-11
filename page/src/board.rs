@@ -165,7 +165,16 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     let board = el("section.board#board").cls(classes.trim()).c(cols).e();
     for c in qsa(&board, ".c") {
         let (act, id) = (o.act.clone(), c.get_attribute("data-id").unwrap_or_default());
-        listen(&c, "click", false, move |_| (act.open)(id.clone()));
+        listen(&c, "click", false, move |e| {
+            let back = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|t| t.closest(".held.back").ok().flatten());
+            match back.as_ref().and_then(|b| b.get_attribute("data-claim")).and_then(|j| serde_json::from_str::<Value>(&j).ok()) {
+                Some(claim) => {
+                    e.stop_propagation();
+                    crate::session::open_menu(back.as_ref().unwrap(), &claim);
+                }
+                None => (act.open)(id.clone()),
+            }
+        });
     }
     if !ro {
         wire_drag(&board, data.clone(), o.act.clone());

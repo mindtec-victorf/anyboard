@@ -216,7 +216,7 @@ impl Board {
         Ok(())
     }
 
-    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, src (when given), and updates the message, claim and file projections from it.
+    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, the agent session, src (when given), and updates the message, claim and file projections from it. The agent session is added when an agent writes (`WriteCtx::person` false), the extra keys carry no `session` and `DEVBOARD_SESSION` is set: `session` from it, and `host` as `host_session` gives it.
     #[allow(clippy::too_many_arguments)]
     pub fn append_event(
         &self,
@@ -241,6 +241,14 @@ impl Board {
         }
         for (k, v) in extra {
             ev.insert(k.into(), v);
+        }
+        if !ctx.person && !ev.contains_key("session") {
+            if let Some(s) = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty()) {
+                ev.insert("session".into(), json!(s));
+                if let Some(h) = host_session() {
+                    ev.insert("host".into(), json!(h));
+                }
+            }
         }
         if let Some(s) = src.filter(|s| !s.is_empty()) {
             ev.insert("src".into(), json!(s));
@@ -399,7 +407,7 @@ impl Board {
                 }
                 card.insert("updated".into(), json!(now()));
                 self.store_card(ctx, &card)?;
-                self.require_proof(&ctx.tx, cid, before.as_deref())?;
+                self.require_proof(ctx, cid, before.as_deref())?;
             }
             let kind = if diff.is_empty() { "note" } else { "set" };
             self.append_event(ctx, cid, &by, kind, Some(diff.clone()), note.as_deref(), vec![], src)?;
@@ -418,7 +426,7 @@ impl Board {
         Ok(crate::store::read::state_of(&self.view(conn, cid)?).map(str::to_string))
     }
 
-    /// Returns the references of card `cid` (in card order) with no passing `verified` event logged after the card's last change, a change being its `create`, `set` or `check` event.
+    /// Returns the references of card `cid` (in card order) with no passing `verified` event logged after the card's last change, a change being its `create`, `set`, `check` or `items` event.
     pub fn unproven(&self, conn: &Connection, cid: &str) -> Result<Vec<String>> {
         let (card, _, _) = self.read_card(conn, cid)?;
         let refs: Vec<String> = card.get("refs").and_then(Value::as_array).map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -427,7 +435,7 @@ impl Board {
         }
         let last: i64 = conn
             .query_row(
-                "SELECT COALESCE(MAX(seq), 0) FROM events WHERE board = ?1 AND card = ?2 AND kind IN ('create', 'set', 'check')",
+                "SELECT COALESCE(MAX(seq), 0) FROM events WHERE board = ?1 AND card = ?2 AND kind IN ('create', 'set', 'check', 'items')",
                 params![self.id, cid],
                 |r| r.get(0),
             )
@@ -443,8 +451,9 @@ impl Board {
         Ok(refs.into_iter().filter(|r| !proven.contains(r)).collect())
     }
 
-    /// Checks card `cid`, read on `conn` after a write, when it has entered Final or Done from state `before`: fails with `card <cid> has a divergence waiting for the person: #<n> (they accept or refuse it on the card)` while one of its divergences is unanswered, and with `card <cid> needs proof before <state>: <refs> (run devboard verify <cid>)` while one of its references is unproven (see `unproven`); any other write, and a card with neither, passes.
-    fn require_proof(&self, conn: &Connection, cid: &str, before: Option<&str>) -> Result<()> {
+    /// Checks card `cid`, read in the open transaction after a write, when it has entered Final or Done from state `before`: fails with `card <cid> has a divergence waiting for the person: #<n> (they accept or refuse it on the card)` while one of its divergences is unanswered; then, for open checklist items no divergence names (see `open_items`), fails with `card <cid> has open checklist items before <state>: #<n> <item>; ... (tick each with devboard check <cid> <n>, or declare the gap with devboard diverge <cid> --item <n> "<why>")`, or, when a person writes (`WriteCtx::person`), passes and adds the notice `card <cid> is in <state> with open checklist items: #<n> <item>; ...` to the context's warnings; last, fails with `card <cid> needs proof before <state>: <refs> (run devboard verify <cid>)` while one of its references is unproven (see `unproven`). Any other write, and a card with none of these, passes.
+    fn require_proof(&self, ctx: &mut WriteCtx, cid: &str, before: Option<&str>) -> Result<()> {
+        let conn = &ctx.tx;
         let after = self.state(conn, cid)?;
         let Some(after) = after.filter(|a| (a == "final" || a == "done") && before != Some(a.as_str())) else { return Ok(()) };
         let open = self.open_divergences(conn, cid)?;
@@ -452,11 +461,37 @@ impl Board {
             let ns: Vec<String> = open.iter().map(|n| format!("#{n}")).collect();
             return Err(BoardError::Usage(format!("card {cid} has a divergence waiting for the person: {} (they accept or refuse it on the card)", ns.join(", "))));
         }
-        let missing = self.unproven(conn, cid)?;
+        let items = self.open_items(conn, cid)?;
+        if !items.is_empty() {
+            let list = items.iter().map(|(n, t)| format!("#{n} {t}")).collect::<Vec<_>>().join("; ");
+            if !ctx.person {
+                return Err(BoardError::Usage(format!(
+                    "card {cid} has open checklist items before {after}: {list} (tick each with devboard check {cid} <n>, or declare the gap with devboard diverge {cid} --item <n> \"<why>\")"
+                )));
+            }
+            ctx.warnings.push(format!("card {cid} is in {after} with open checklist items: {list}"));
+        }
+        let missing = self.unproven(&ctx.tx, cid)?;
         if missing.is_empty() {
             return Ok(());
         }
         Err(BoardError::Usage(format!("card {cid} needs proof before {after}: {} (run devboard verify {cid})", missing.join(", "))))
+    }
+
+    /// Returns the open checklist items of card `cid` as (number, text), 1-based in text order, leaving out the items a divergence names (a `diverged` event with that `item`).
+    pub fn open_items(&self, conn: &Connection, cid: &str) -> Result<Vec<(i64, String)>> {
+        let (_, md, _) = self.read_card(conn, cid)?;
+        let mut st = conn
+            .prepare("SELECT CAST(json_extract(line, '$.item') AS INTEGER) FROM events WHERE board = ?1 AND card = ?2 AND kind = 'diverged' AND json_extract(line, '$.item') IS NOT NULL")
+            .map_err(sql_err)?;
+        let excused: Vec<i64> = st.query_map(params![self.id, cid], |r| r.get::<_, i64>(0)).map_err(sql_err)?.filter_map(|n| n.ok()).collect();
+        Ok(derive::checklist(&md)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, done, text))| (i as i64 + 1, done, text))
+            .filter(|(n, done, _)| !done && !excused.contains(n))
+            .map(|(n, _, text)| (n, text))
+            .collect())
     }
 
     /// Logs a `verified` event on card `cid` with the reference `r`, whether it passed (`ok`) and the `extra` keys of the result, without changing the card; fails like `note` for a missing card.
@@ -500,6 +535,25 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
+    /// Adds checklist items to a card's text (see `derive::add_items`), updates `updated` and logs an `items` event with the note `+ <item>` per item (joined by `; `) and `items`, the list; fails with `no checklist item to add` when every item is blank and like `note` for a missing card.
+    pub fn add_items(&self, db: &mut Db, cid: &str, items: &[String], by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        let by = check_by(by)?;
+        let items: Vec<String> = items.iter().map(|i| i.trim().to_string()).filter(|i| !i.is_empty()).collect();
+        if items.is_empty() {
+            return Err(BoardError::Usage("no checklist item to add".into()));
+        }
+        db.write(|ctx| {
+            let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
+            card.insert("updated".into(), json!(now()));
+            self.store_card(ctx, &card)?;
+            self.write_card_md(ctx, cid, &derive::add_items(&md, &items))?;
+            let note = items.iter().map(|i| format!("+ {i}")).collect::<Vec<_>>().join("; ");
+            self.append_event(ctx, cid, &by, "items", None, Some(&note), vec![("items", json!(items))], src)?;
+            Ok(())
+        })?;
+        self.view(&db.conn, cid)
+    }
+
     /// Ticks (or unticks) checklist item `n` (1-based) in the card text; writes nothing when the item already has that state; otherwise updates the text and `updated` and logs a `check` event with note `[x] <item>` or `[ ] <item>`, item, done and progress [before, after].
     pub fn check(&self, db: &mut Db, cid: &str, n: i64, done: bool, by: &str, etag: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
@@ -515,7 +569,7 @@ impl Board {
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
             self.write_card_md(ctx, cid, &new_md)?;
-            self.require_proof(&ctx.tx, cid, was.as_deref())?;
+            self.require_proof(ctx, cid, was.as_deref())?;
             let after = derive::progress(&card, &new_md);
             let mark = if done { 'x' } else { ' ' };
             self.append_event(
@@ -646,7 +700,7 @@ pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value
                 _ => ts.to_string(),
             };
             conn.execute(
-                "INSERT OR REPLACE INTO claims (board, card, agent, since, until, until_ts, note) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT OR REPLACE INTO claims (board, card, agent, since, until, until_ts, note, session, host) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     board,
                     cid,
@@ -654,7 +708,9 @@ pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value
                     since,
                     ev.get("until").and_then(Value::as_str),
                     until_ts,
-                    ev.get("note").and_then(Value::as_str)
+                    ev.get("note").and_then(Value::as_str),
+                    ev.get("session").and_then(Value::as_str),
+                    ev.get("host").and_then(Value::as_str)
                 ],
             )
             .map_err(sql_err)?;
@@ -694,4 +750,21 @@ pub fn file_stamp(path: &Path) -> Option<(i64, i64)> {
         return None;
     }
     Some((ns, m.len() as i64))
+}
+
+/// Returns the id under which the app running this agent session shows it: `CLAUDE_CODE_HOST_SESSION_ID` (a `local_…` session of the Claude desktop app), else `CLAUDE_CODE_REMOTE_SESSION_ID` (a `session_…` cloud session of claude.ai/code), else None; empty values count as unset.
+pub fn host_session() -> Option<String> {
+    ["CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+}
+
+/// Returns the way back to the agent session that wrote `ev` (an event, a message or an answer), or None when it names no session: `claude://code/continue?session=<host>` for a `local_…` host (the Claude desktop app), `https://claude.ai/code/<host>` for a `session_…` or `cse_…` host (claude.ai/code), else the command that resumes the session in a terminal, `codex resume <session>` when the writer (`by`, or `agent`) starts with `codex`, otherwise `claude --resume <session>`.
+pub fn back_link(ev: &Map<String, Value>) -> Option<String> {
+    let get = |k: &str| ev.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
+    let session = get("session")?;
+    match get("host") {
+        Some(h) if h.starts_with("local_") => Some(format!("claude://code/continue?session={h}")),
+        Some(h) if h.starts_with("session_") || h.starts_with("cse_") => Some(format!("https://claude.ai/code/{h}")),
+        _ if get("agent").or(get("by")).is_some_and(|a| a.starts_with("codex")) => Some(format!("codex resume {session}")),
+        _ => Some(format!("claude --resume {session}")),
+    }
 }

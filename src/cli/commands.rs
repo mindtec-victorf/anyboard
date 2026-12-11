@@ -195,6 +195,41 @@ pub fn judge_anyfeedback(res: &Value, exited_ok: bool) -> (bool, Vec<(&'static s
     (ok, vec![("approved_version", get("approved_version")), ("diff", get("diff")), ("brief", get("brief")), ("divergences", get("divergences"))])
 }
 
+/// Lets agent `agent` start work on card `cid` of `tb` (a claim, or `set --start`; `card` is the id as typed) only with a plan: passes when the card text has a checklist item, the card has subtasks, `agent` already holds its claim, or a `no_checklist` event is already in its history. Otherwise, with `reason`, logs a `no_checklist` event with the reason as its note and passes; without one, fails with `card <card> has no checklist: ...`, which shows how to write one (`devboard set <card> --item "..."`) and how to go on without (`--sem-checklist "<reason>"`).
+fn require_checklist(tb: &Board, db: &mut Db, cid: &str, card: &str, agent: &str, reason: Option<&str>) -> Result<()> {
+    let view = tb.view(&db.conn, cid)?;
+    let (_, md, _) = tb.read_card(&db.conn, cid)?;
+    let held = view.get("claimed_by").and_then(|c| c.get("agent")).and_then(Value::as_str) == Some(agent);
+    let excused = tb.events(&db.conn, cid)?.iter().any(|e| e.get("kind").and_then(Value::as_str) == Some("no_checklist"));
+    if !crate::model::derive::checklist(&md).is_empty() || held || excused || !tb.children_ids(&db.conn, cid)?.is_empty() {
+        return Ok(());
+    }
+    match reason.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => tb.log(db, cid, "no_checklist", agent, vec![("note", json!(r))]),
+        None => Err(BoardError::Usage(format!(
+            "card {card} has no checklist: before you work, write what delivery means as items, each with how to check it (a command, a screenshot or a criterion):\n  devboard set {card} --item \"login refuses a wrong password (cargo test --test login)\" --item \"...\"\nor say why this card needs none: --sem-checklist \"<reason>\""
+        ))),
+    }
+}
+
+/// Returns the line that closes the output of every question to the person (`ask`, `diverge`, an `ask` op): `Repita no chat: <question>`, the question trimmed with its line breaks as spaces, so the agent also asks it in its chat answer.
+fn repeat_line(question: &str) -> String {
+    format!("Repita no chat: {}\n", question.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Returns the checklist of card text as `checklist:` and one `  <n> [ ] <item>` line per item (`[x]` when ticked), or an empty text when there is none.
+fn checklist_text(md: &str) -> String {
+    let items = crate::model::derive::checklist(md);
+    if items.is_empty() {
+        return String::new();
+    }
+    let mut s = "checklist:\n".to_string();
+    for (i, (_, done, text)) in items.iter().enumerate() {
+        s.push_str(&format!("  {} [{}] {text}\n", i + 1, if *done { 'x' } else { ' ' }));
+    }
+    s
+}
+
 /// Returns the agent name of claim/release: `--as`, else `DEVBOARD_AGENT`; fails with `say who you are: --as <agent-name> or DEVBOARD_AGENT=<agent-name> (e.g. codex-1)`.
 fn agent_name(as_: Option<&str>) -> Result<String> {
     as_.filter(|a| !a.is_empty())
@@ -298,21 +333,34 @@ pub fn run(cli: Cli) -> Result<()> {
             let b = Board::init(&mut db, &id, &title, &repo, template.as_deref(), &ctx.cwd)?;
             out(&format!("board {} created at {}\n", b.id, ctx.home.join(&b.id).display()));
         }
-        Cmd::Add { c, card, title, md_file, f } => {
+        Cmd::Add { c, card, title, md_file, no_checklist, f } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let md = match md_file {
                 Some(p) => Some(std::fs::read_to_string(&p).map_err(|e| os_error(&e, &p))?),
                 None => None,
             };
+            let reason = no_checklist.as_deref().map(str::trim).filter(|r| !r.is_empty());
+            if f.start && reason.is_none() {
+                let text = md.clone().unwrap_or_else(|| b.writable().map(|w| w.render_template(&title)).unwrap_or_default());
+                if crate::model::derive::checklist(&text).is_empty() {
+                    return Err(BoardError::Usage(format!(
+                        "card {card} has no checklist: a card created started needs items with what delivery means, each with how to check it (a command, a screenshot or a criterion):\n  devboard add {card} --title \"...\" --start --md-file <card.md with - [ ] items>\nor say why this card needs none: --sem-checklist \"<reason>\""
+                    )));
+                }
+            }
             warn_long_brief(f.brief.as_deref());
             if f.brief.is_none() && std::env::var("DEVBOARD_SESSION").is_ok_and(|s| !s.is_empty()) {
                 warn(&format!("card {card} has no brief: add --brief with what delivery means (devboard brief {card} --set ...)"));
             }
-            let view = b.writable()?.add(&mut db, &card, &title, changes_from(None, &f, &[], &[]), md, &by_of(&c), None)?;
+            let tb = b.writable()?;
+            let view = tb.add(&mut db, &card, &title, changes_from(None, &f, &[], &[]), md, &by_of(&c), None)?;
+            if let Some(r) = reason.filter(|_| f.start) {
+                tb.log(&mut db, &card, "no_checklist", &by_of(&c), vec![("note", json!(r))])?;
+            }
             out(&format!("{}\n", line(&view)));
         }
-        Cmd::Set { c, card, title, note, f } => {
+        Cmd::Set { c, card, title, note, items, no_checklist, f } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             warn_claim(&b, &db, &card, &by_of(&c));
@@ -320,12 +368,18 @@ pub fn run(cli: Cli) -> Result<()> {
             let list = |k: &str| -> Vec<String> { cur.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect()).unwrap_or_default() };
             warn_long_brief(f.brief.as_deref());
             let ch = changes_from(title.as_deref(), &f, &list("tags"), &list("refs"));
-            if ch.is_empty() && note.as_deref().unwrap_or("").is_empty() {
+            if ch.is_empty() && note.as_deref().unwrap_or("").is_empty() && items.is_empty() {
                 return Err(BoardError::Usage("nothing to change (see devboard set --help)".into()));
             }
             let (tb, tc, linked) = b.target(&db, &card)?;
-            let work = note.is_some() || ["progress", "started", "blocked", "waiting"].iter().any(|k| ch.contains_key(*k));
-            let (view, _) = tb.set(&mut db, &tc, ch, note.as_deref(), &by_of(&c), None, None)?;
+            let mut view = if items.is_empty() { tb.view(&db.conn, &tc)? } else { tb.add_items(&mut db, &tc, &items, &by_of(&c), None)? };
+            if f.start {
+                require_checklist(&tb, &mut db, &tc, &card, &by_of(&c), no_checklist.as_deref())?;
+            }
+            let work = note.is_some() || !items.is_empty() || ["progress", "started", "blocked", "waiting"].iter().any(|k| ch.contains_key(*k));
+            if !ch.is_empty() || note.is_some() {
+                view = tb.set(&mut db, &tc, ch, note.as_deref(), &by_of(&c), None, None)?.0;
+            }
             auto_claim(&tb, &mut db, &tc, &by_of(&c), work);
             out(&format!("{}\n", line(&shown(&tb, linked, view))));
         }
@@ -466,13 +520,23 @@ pub fn run(cli: Cli) -> Result<()> {
                 None => out(&brief_chain(&tb, &db, &tc)?),
             }
         }
-        Cmd::Diverge { c, card, text } => {
+        Cmd::Diverge { c, card, text, item } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
+            let mut extra = vec![("text", json!(text.trim()))];
+            if let Some(n) = item {
+                let (_, md, _) = tb.read_card(&db.conn, &tc)?;
+                let total = crate::model::derive::checklist(&md).len();
+                if n < 1 || n as usize > total {
+                    return Err(BoardError::Usage(format!("checklist has {total} item(s); got {n}")));
+                }
+                extra.push(("item", json!(n)));
+            }
             let m = tb.ask(&mut db, &tc, &format!("Divergência: {}", text.trim()), &by_of(&c), None)?;
-            tb.log(&mut db, &tc, "diverged", &by_of(&c), vec![("n", m["n"].clone()), ("text", json!(text.trim()))])?;
-            out(&format!("{card}#{} asked the person to accept or refuse the divergence; Final and Done wait for their answer\n", plain(&m["n"])));
+            extra.insert(0, ("n", m["n"].clone()));
+            tb.log(&mut db, &tc, "diverged", &by_of(&c), extra)?;
+            out(&format!("{card}#{} asked the person to accept or refuse the divergence; Final and Done wait for their answer\n{}", plain(&m["n"]), repeat_line(&format!("Divergência: {}", text.trim()))));
         }
         Cmd::Verify { c, card } => {
             let mut db = ctx.rw()?;
@@ -531,12 +595,15 @@ pub fn run(cli: Cli) -> Result<()> {
             }
             out(&s);
         }
-        Cmd::Claim { c, card, as_, ttl, note, force } => {
+        Cmd::Claim { c, card, as_, ttl, note, force, no_checklist } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, linked) = b.target(&db, &card)?;
-            let view = shown(&tb, linked, tb.claim(&mut db, &tc, &agent_name(as_.as_deref())?, &ttl, note.as_deref(), force, None)?);
-            out(&format!("{}\n{}", line(&view), brief_chain(&tb, &db, &tc)?));
+            let agent = crate::model::ids::check_agent(&agent_name(as_.as_deref())?)?;
+            require_checklist(&tb, &mut db, &tc, &card, &agent, no_checklist.as_deref())?;
+            let view = shown(&tb, linked, tb.claim(&mut db, &tc, &agent, &ttl, note.as_deref(), force, None)?);
+            let (_, md, _) = tb.read_card(&db.conn, &tc)?;
+            out(&format!("{}\n{}{}", line(&view), brief_chain(&tb, &db, &tc)?, checklist_text(&md)));
         }
         Cmd::Release { c, card, as_, note } => {
             let mut db = ctx.rw()?;
@@ -611,7 +678,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
             let m = tb.ask(&mut db, &tc, &text, &by_of(&c), None)?;
-            out(&format!("{card}#{} asked the user; the card is assigned to user until they answer (devboard requests shows what is open)\n", plain(&m["n"])));
+            out(&format!("{card}#{} asked the user; the card is assigned to user until they answer (devboard requests shows what is open)\n{}", plain(&m["n"]), repeat_line(&text)));
         }
         Cmd::Requests { c, all } => {
             let db = ctx.ro()?;
@@ -777,8 +844,9 @@ pub fn run(cli: Cli) -> Result<()> {
                 out(&format!("ok: {} op(s) valid for board {} (dry run, nothing written)\n", ops.len(), b.id()));
                 return Ok(());
             }
+            let asked: String = ops.iter().filter_map(|o| match o { crate::cli::apply::Op::Ask { text, .. } => Some(repeat_line(text)), _ => None }).collect();
             let n = crate::cli::apply::run(&mut db, &b, ops, Some(&src), &by_of(&c))?;
-            out(&format!("applied {n} op(s) to board {} (src {src})\n", b.id()));
+            out(&format!("applied {n} op(s) to board {} (src {src})\n{asked}", b.id()));
         }
         Cmd::Migrate { c: _, dry_run } => {
             if dry_run {
@@ -1051,7 +1119,7 @@ pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>],
     s
 }
 
-/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/color/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`.
+/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/color/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`.
 pub fn show_text(d: &Map<String, Value>) -> String {
     let mut s = line(d) + "\n";
     if crate::model::text::truthy(d.get("source_board")) {
@@ -1091,7 +1159,8 @@ pub fn show_text(d: &Map<String, Value>) -> String {
         } else {
             format!("answered: {}", plain(&m["reply"]["text"]))
         };
-        s.push_str(&format!("  message #{} {}: {} [{state}]\n", plain(&m["n"]), plain(&m["by"]), plain(&m["text"])));
+        let back = m.get("back").and_then(Value::as_str).map(|b| format!(" (back: {b})")).unwrap_or_default();
+        s.push_str(&format!("  message #{} {}: {} [{state}]{back}\n", plain(&m["n"]), plain(&m["by"]), plain(&m["text"])));
     }
     let evs = d.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
     if !evs.is_empty() {

@@ -1,4 +1,4 @@
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 3;
 
 pub const SQL: &str = "
 CREATE TABLE IF NOT EXISTS boards (
@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS claims (
     until TEXT,
     until_ts REAL NOT NULL,
     note TEXT,
+    session TEXT,
+    host TEXT,
     PRIMARY KEY (board, card)
 );
 CREATE TABLE IF NOT EXISTS files (

@@ -110,7 +110,7 @@ pub fn line(c: &Map<String, Value>) -> String {
     s
 }
 
-/// Returns the one-line form of an event: the first 16 characters of its time with `T` as a space, `#<card>` when the event carries a card, who, the kind, the changes as `k: old → new` joined by `; ` and the note, joined by single spaces.
+/// Returns the one-line form of an event: the first 16 characters of its time with `T` as a space, `#<card>` when the event carries a card, who, the kind, the changes as `k: old → new` joined by `; `, the note and, when it has one, `(back: <way back to the agent session>)`, joined by single spaces.
 pub fn ev_line(e: &Map<String, Value>) -> String {
     let changes = match e.get("changes") {
         Some(Value::Object(ch)) => ch
@@ -137,6 +137,9 @@ pub fn ev_line(e: &Map<String, Value>) -> String {
     }
     if let Some(n) = e.get("note").filter(|n| truthy(Some(n))) {
         head.push(plain(n));
+    }
+    if let Some(b) = e.get("back").and_then(Value::as_str) {
+        head.push(format!("(back: {b})"));
     }
     head.join(" ")
 }

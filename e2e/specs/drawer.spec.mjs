@@ -1,4 +1,4 @@
-import { test, expect, api } from '../fixtures.mjs';
+import { test, expect, api, cli } from '../fixtures.mjs';
 
 /**
  * Returns card `id` of the checkout board as the API gives it.
@@ -145,4 +145,17 @@ test('a message with more than two answers folds its thread as "3 replies" and o
   await page.click('#send-reply');
   await page.waitForFunction(`() => document.querySelectorAll('#drawer .mw:has(.msg[data-n="1"]) .thr .rep').length === 4`);
   await expect.poll(async () => (await card(base, '5')).messages[0].replies.map((r) => r.text)).toEqual(['r0', 'r1', 'r2', 'r3']);
+});
+
+test('a question an agent session asked carries the Back to the session button on its message and its history line; the button lists the Claude app', async ({ open, page, home }) => {
+  cli({ ...home.env, DEVBOARD_SESSION: 'e2e-session', CLAUDE_CODE_HOST_SESSION_ID: 'local_e2e' }, 'ask', '5', 'Ship on Friday?', '--board', 'checkout', '--by', 'claude-main');
+  await open('#/b/checkout/c/5');
+  await page.waitForSelector('#drawer.on .msg.ask .bk');
+  await expect(page.locator('#drawer .ev .bk')).not.toHaveCount(0);
+  await page.locator('#drawer .msg.ask .bk').click();
+  await page.waitForSelector('.menu.sess');
+  expect(await page.innerText('.menu.sess')).toContain('Session in the Claude app');
+  expect(await page.innerText('.menu.sess')).toContain('Open in the Claude app');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.menu.sess', { state: 'detached' });
 });

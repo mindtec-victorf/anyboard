@@ -20,7 +20,7 @@ pub fn sort_ids(ids: &mut [String]) {
     });
 }
 
-/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee` kept when present, `replies` empty); each `reply` to it adds {ts, by, text} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread.
+/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee`, `session` and `host` kept when present, and `back`, the way back to the session that wrote it, see `board::back_link`; `replies` empty); each `reply` to it adds {ts, by, text, plus session, host and back the same way} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread.
 pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
     let mut out: Vec<(i64, Map<String, Value>)> = Vec::new();
     for ev in evs {
@@ -36,8 +36,13 @@ pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
                 m.insert("open".into(), json!(true));
                 m.insert("reply".into(), Value::Null);
                 m.insert("replies".into(), json!([]));
-                if let Some(p) = ev.get("prev_assignee") {
-                    m.insert("prev_assignee".into(), p.clone());
+                for k in ["prev_assignee", "session", "host"] {
+                    if let Some(v) = ev.get(k) {
+                        m.insert(k.into(), v.clone());
+                    }
+                }
+                if let Some(b) = crate::store::board::back_link(ev) {
+                    m.insert("back".into(), json!(b));
                 }
                 match out.iter_mut().find(|(k, _)| *k == n) {
                     Some(slot) => slot.1 = m,
@@ -52,7 +57,15 @@ pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
             Some("reply") => {
                 let Some(n) = ev.get("reply_to").and_then(Value::as_i64) else { continue };
                 if let Some((_, m)) = out.iter_mut().find(|(k, _)| *k == n) {
-                    let r = json!({"ts": ev.get("ts").cloned().unwrap_or(Value::Null), "by": ev.get("by").cloned().unwrap_or(Value::Null), "text": ev.get("note").cloned().unwrap_or(json!(""))});
+                    let mut r = json!({"ts": ev.get("ts").cloned().unwrap_or(Value::Null), "by": ev.get("by").cloned().unwrap_or(Value::Null), "text": ev.get("note").cloned().unwrap_or(json!(""))});
+                    for k in ["session", "host"] {
+                        if let Some(v) = ev.get(k) {
+                            r[k] = v.clone();
+                        }
+                    }
+                    if let Some(b) = crate::store::board::back_link(ev) {
+                        r["back"] = json!(b);
+                    }
                     if ev.get("reopen") == Some(&json!(true)) {
                         m.insert("open".into(), json!(true));
                         m.insert("to".into(), json!("agent"));
@@ -107,7 +120,7 @@ pub fn files_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
     out.into_iter().map(|(_, r)| r).collect()
 }
 
-/// Replays a card's events into its active claim {agent, since, until, note, and session when the claim came from an agent session}: a claim by the same agent before expiry keeps `since`, a release clears it, and a claim whose `until_ts` has passed counts as none.
+/// Replays a card's events into its active claim {agent, since, until, note, and session and host when the claim came from an agent session}: a claim by the same agent before expiry keeps `since`, a release clears it, and a claim whose `until_ts` has passed counts as none.
 pub fn claim_of(evs: &[Map<String, Value>]) -> Option<Map<String, Value>> {
     let mut cur: Option<(Map<String, Value>, f64)> = None;
     for ev in evs {
@@ -124,8 +137,10 @@ pub fn claim_of(evs: &[Map<String, Value>]) -> Option<Map<String, Value>> {
                 c.insert("since".into(), since);
                 c.insert("until".into(), ev.get("until").cloned().unwrap_or(Value::Null));
                 c.insert("note".into(), ev.get("note").cloned().unwrap_or(Value::Null));
-                if let Some(s) = ev.get("session") {
-                    c.insert("session".into(), s.clone());
+                for k in ["session", "host"] {
+                    if let Some(s) = ev.get(k) {
+                        c.insert(k.into(), s.clone());
+                    }
                 }
                 cur = Some((c, ev.get("until_ts").and_then(Value::as_f64).unwrap_or(0.0)));
             }
@@ -275,7 +290,7 @@ impl Board {
         Ok(lines.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v.as_object().cloned()).collect())
     }
 
-    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims, the board's columns, and per parent card its subtasks in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
+    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims ({agent, since, until, note}, plus session and host when the claim recorded them), the board's columns, and per parent card its subtasks in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
     pub fn projections(&self, conn: &Connection) -> Result<Projections> {
         let mut p = Projections {
             messages_open: HashMap::new(),
@@ -322,15 +337,26 @@ impl Board {
             p.files_count.insert(card, n);
         }
         let mut st = conn
-            .prepare_cached("SELECT card, agent, since, until, note FROM claims WHERE board = ?1 AND until_ts > ?2")
+            .prepare_cached("SELECT card, agent, since, until, note, session, host FROM claims WHERE board = ?1 AND until_ts > ?2")
             .map_err(sql_err)?;
         let rows = st
             .query_map(params![self.id, now_ts()], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, Option<String>>(4)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    json!({"agent": r.get::<_, String>(1)?, "since": r.get::<_, Option<String>>(2)?, "until": r.get::<_, Option<String>>(3)?, "note": r.get::<_, Option<String>>(4)?}),
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                ))
             })
             .map_err(sql_err)?;
-        for (card, agent, since, until, note) in rows.flatten() {
-            p.claims.insert(card, json!({"agent": agent, "since": since, "until": until, "note": note}).as_object().cloned().unwrap());
+        for (card, claim, session, host) in rows.flatten() {
+            let mut c = claim.as_object().cloned().unwrap_or_default();
+            for (k, v) in [("session", session), ("host", host)] {
+                if let Some(v) = v.filter(|v| !v.is_empty()) {
+                    c.insert(k.into(), json!(v));
+                }
+            }
+            p.claims.insert(card, c);
         }
         Ok(p)
     }
@@ -416,7 +442,7 @@ impl Board {
         Ok(out)
     }
 
-    /// Returns a card view plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|), `messages`, `files` and `worked` (the whole seconds agents spent on it, see `worked_of`).
+    /// Returns a card view plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `files` and `worked` (the whole seconds agents spent on it, see `worked_of`).
     pub fn detail(&self, conn: &Connection, cid: &str, events: i64) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
         let p = self.projections(conn)?;
@@ -431,7 +457,7 @@ impl Board {
             v.insert("advance".into(), json!({"to": l.next, "when": l.when}));
         }
         let evs = self.events(conn, cid)?;
-        let shown: Vec<Value> = tail_of(&evs, events).iter().cloned().map(Value::Object).collect();
+        let shown: Vec<Value> = tail_of(&evs, events).iter().cloned().map(|e| Value::Object(with_back(e))).collect();
         v.insert("md".into(), json!(md));
         v.insert("events".into(), Value::Array(shown));
         v.insert("messages".into(), Value::Array(messages_of(&evs).into_iter().map(Value::Object).collect()));
@@ -440,7 +466,7 @@ impl Board {
         Ok(v)
     }
 
-    /// Returns the board timeline: every event with `card` and `seq` (its index in the card's history) added, sorted newest first by (time, card id as text, seq), limited to the first `limit` (0 means all). SQLite sorts and cuts, so only the returned events are parsed.
+    /// Returns the board timeline: every event with `card`, `seq` (its index in the card's history) and, for an event an agent session wrote, `back` (see `with_back`) added, sorted newest first by (time, card id as text, seq), limited to the first `limit` (0 means all). SQLite sorts and cuts, so only the returned events are parsed.
     pub fn history(&self, conn: &Connection, limit: i64) -> Result<Vec<Map<String, Value>>> {
         let mut st = conn
             .prepare_cached(
@@ -458,7 +484,7 @@ impl Board {
                 let mut ev = serde_json::from_str::<Value>(&line).ok()?.as_object()?.clone();
                 ev.insert("card".into(), json!(card));
                 ev.insert("seq".into(), json!(n));
-                Some(ev)
+                Some(with_back(ev))
             })
             .collect();
         Ok(head_of(all, limit))
@@ -563,4 +589,12 @@ impl Board {
             None => evs.first().map(|e| (ts(e), false)),
         })
     }
+}
+
+/// Returns event `ev` with `back`, the way back to the agent session that wrote it (see `board::back_link`), added when it names a session.
+pub fn with_back(mut ev: Map<String, Value>) -> Map<String, Value> {
+    if let Some(b) = crate::store::board::back_link(&ev) {
+        ev.insert("back".into(), json!(b));
+    }
+    ev
 }
