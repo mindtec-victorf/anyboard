@@ -217,6 +217,19 @@ fn mcp_runs_as_the_guest() {
 }
 
 #[test]
+fn mcp_creates_the_board_the_gateway_listed() {
+    let s = start();
+    let new = json!({"board": "z", "title": "Z"});
+    assert!(tool(&s, "ana.claude", "viewer", "p,z", "create_board", new.clone()).0);
+    assert!(tool(&s, "ana.claude", "editor", "p,z", "create_board", json!({"board": "z", "title": "Z", "repo": ["/srv"]})).0);
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p,z", "create_board", new.clone());
+    assert!(!bad, "{out}");
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p,z", "update", json!({"board": "z", "ops": [{"op": "add", "card": "1", "title": "A"}]}));
+    assert!(!bad, "{out}");
+    assert!(tool(&s, "ana.claude", "editor", "p,z", "create_board", new).0);
+}
+
+#[test]
 fn mcp_runs_no_command_for_a_remote_caller() {
     let s = start();
     let marker = s._t.path().join("ran");

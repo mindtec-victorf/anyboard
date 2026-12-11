@@ -20,10 +20,15 @@ pub struct Remote {
     pub talk: bool,
 }
 
-/// Checks that a remote caller may run tool `name` with arguments `a`: no board creation, no `verify` (it runs the card's commands on the machine that serves the board), a board it may open (named in the `board` argument; `search` and `requests` need one and a search query may not name boards), and the role the tool needs. Returns the refusal message otherwise.
+/// Checks that a remote caller may run tool `name` with arguments `a`: `create_board` only for an editor whose board list already names the new id (the gateway grants a creation that way) and without `repo` (a folder of the caller's machine), no `verify` (it runs the card's commands on the machine that serves the board), a board it may open (named in the `board` argument; `search` and `requests` need one and a search query may not name boards), and the role the tool needs. Returns the refusal message otherwise.
 fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String> {
     if name == "create_board" {
-        return Err("create boards in AnyBoard Cloud".into());
+        if !(r.edit && text(a, "board").is_some_and(|b| r.boards.contains(&b))) {
+            return Err("this connection cannot create boards".into());
+        }
+        if a.contains_key("repo") {
+            return Err("leave repo out: it names a folder on your machine".into());
+        }
     }
     if name == "verify" {
         return Err("verify runs the card's commands, so it only works on your own machine".into());

@@ -1,6 +1,8 @@
 # Changelog
 
 ## Next
+- **An agent creates boards on AnyBoard Cloud.** `create_board` over a remote MCP connection works when the gateway
+  grants it for the account that is connected, as it does on your own machine.
 - **Behind AnyBoard Cloud, nothing a guest sends runs or reads files on the server.** MCP `verify`, which runs the
   card's `check:` commands, is refused to remote callers; an attachment is served only when its bytes are stored in
   the data root; a sync push drops attachments that point to a path and links to boards the sender cannot open.
