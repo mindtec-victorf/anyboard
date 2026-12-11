@@ -1,6 +1,10 @@
 # Changelog
 
 ## Next
+- **Behind AnyBoard Cloud, nothing a guest sends runs or reads files on the server.** MCP `verify`, which runs the
+  card's `check:` commands, is refused to remote callers; an attachment is served only when its bytes are stored in
+  the data root; a sync push drops attachments that point to a path and links to boards the sender cannot open.
+  Update any server that runs `serve --behind`.
 - **`devboard login`, `logout` and `login --status`.** Signs in to AnyBoard Cloud with your account in the browser
   (OAuth 2.1, loopback redirect, PKCE). `sync`, `serve` and the app then sign with that login when no agent key is
   given, and renew the access token on their own. See `docs/api.md`.

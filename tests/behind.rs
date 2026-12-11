@@ -217,6 +217,46 @@ fn mcp_runs_as_the_guest() {
 }
 
 #[test]
+fn mcp_runs_no_command_for_a_remote_caller() {
+    let s = start();
+    let marker = s._t.path().join("ran");
+    let ops = json!([{"op": "add", "card": "2", "title": "B", "fields": {"refs": [format!("check:mkdir {}", marker.display())]}}]);
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "update", json!({"board": "p", "ops": ops}));
+    assert!(!bad, "{out}");
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "verify", json!({"board": "p", "card": 2}));
+    assert!(bad && out.contains("your own machine"), "{out}");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn serves_only_the_files_it_stored() {
+    let s = start();
+    let secret = s._t.path().join("secret.txt");
+    std::fs::write(&secret, "server secret").unwrap();
+    dev(&s._home, &["attach", "1", secret.to_str().unwrap(), "--link", "--board", "p"]);
+    dev(&s._home, &["attach", "1", secret.to_str().unwrap(), "--board", "q"]);
+    assert_eq!(call(&s, "GET", "/api/b/p/cards/1/files/secret.txt", "ana", "editor", "p,q", None).0, 404);
+    assert_eq!(call(&s, "GET", "/api/b/q/cards/1/files/secret.txt", "ana", "editor", "p,q", None).0, 200);
+}
+
+#[test]
+fn a_sync_push_brings_no_path_and_no_link_to_a_hidden_board() {
+    let s = start();
+    let attach = |name: &str, mode: &str| json!({"ts": "2026-01-01T00:00:00-03:00", "by": "ana", "kind": "attach", "name": name, "mode": mode, "path": "/etc/hostname", "size": 1, "sha1": ""}).to_string();
+    let (_, mine) = call(&s, "GET", "/api/sync/p?since=0", "ana", "editor", "p", None);
+    let mut board = mine["board"].clone();
+    board["links"] = json!(["q:1"]);
+    let renamed = json!({"ts": "2026-01-01T00:00:01-03:00", "by": "ana", "kind": "board"}).to_string();
+    let push = json!({"since": 0, "board": board, "board_events": [renamed], "cards": [{"id": "1", "events": [attach("linked.txt", "link"), attach("../../../escaped.txt", "copy")]}]});
+    let (code, v) = call(&s, "POST", "/api/sync/p", "ana", "editor", "p", Some(push));
+    assert_eq!(code, 200, "{v}");
+    let (_, card) = call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None);
+    assert!(!card.to_string().contains("linked.txt") && !card.to_string().contains("escaped.txt"), "{card}");
+    let (_, b) = call(&s, "GET", "/api/b/p", "ana", "editor", "p", None);
+    assert!(!b.to_string().contains("q:1"), "{b}");
+}
+
+#[test]
 fn live_events_skip_other_boards() {
     let s = start();
     dev(&s._home, &["note", "1", "nota em q", "--board", "q"]);

@@ -20,10 +20,13 @@ pub struct Remote {
     pub talk: bool,
 }
 
-/// Checks that a remote caller may run tool `name` with arguments `a`: no board creation, a board it may open (named in the `board` argument; `search` and `requests` need one and a search query may not name boards), and the role the tool needs. Returns the refusal message otherwise.
+/// Checks that a remote caller may run tool `name` with arguments `a`: no board creation, no `verify` (it runs the card's commands on the machine that serves the board), a board it may open (named in the `board` argument; `search` and `requests` need one and a search query may not name boards), and the role the tool needs. Returns the refusal message otherwise.
 fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String> {
     if name == "create_board" {
         return Err("create boards in AnyBoard Cloud".into());
+    }
+    if name == "verify" {
+        return Err("verify runs the card's commands, so it only works on your own machine".into());
     }
     if name == "search" && text(a, "query").is_some_and(|q| q.contains("board:")) {
         return Err("name the board with the board argument".into());
@@ -34,7 +37,7 @@ fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String>
         _ => {}
     }
     let writes_brief = name == "brief" && (a.contains_key("set") || a.contains_key("replace"));
-    let edit = writes_brief || matches!(name, "update" | "claim" | "release" | "column" | "advance" | "archive" | "restore" | "import" | "verify");
+    let edit = writes_brief || matches!(name, "update" | "claim" | "release" | "column" | "advance" | "archive" | "restore" | "import");
     let talk = matches!(name, "ask" | "reply" | "diverge");
     if (edit && !r.edit) || (talk && !r.talk) {
         return Err("your role cannot do this on this board".into());

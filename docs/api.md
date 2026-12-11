@@ -130,12 +130,15 @@ stays out of the process list. Every request then needs these headers, set by th
 | `X-AnyBoard-Boards` | Comma list of the boards this person may open |
 
 A board outside the list answers 404, and `/api/boards`, search and `/api/events` leave it out. A viewer only reads.
-A commenter reads and leaves card messages and replies, also through `/api/ops`. An editor does everything. The
-agent terminal answers 403, because it runs on the server's machine.
+A commenter reads and leaves card messages and replies, also through `/api/ops`. An editor does everything on the
+board. Nothing a guest sends runs or reads anything else on the server's machine: the agent terminal answers 403, an
+attachment is served only when its bytes are stored in the data root (a linked file answers 404), and a sync push keeps
+no link to a board the guest cannot open.
 
 `/mcp` serves the gateway's agents under the same headers: tools write as `X-AnyBoard-User` whatever `by` says,
 `boards` lists only the allowed boards, `search` and `requests` need a `board`, a search query may not name boards, and
-`create_board` is refused (boards are created on the gateway). The role decides the rest: a viewer only reads, a
+`create_board` is refused (boards are created on the gateway), and so is `verify`, which runs the card's commands: run
+it on your own machine and let the sync carry the result. The role decides the rest: a viewer only reads, a
 commenter also uses `ask` and `reply`, an editor also uses `update`, `claim`, `release`, `column` and `advance`. A
 refused call is a tool result with `isError` set. On AnyBoard Cloud an agent reaches it with its key:
 
@@ -181,6 +184,8 @@ the newer `updated` wins, with its text; a field only the other copy changed sin
 field both changed to different values keeps the newer one and leaves a `conflict` event by `sync` with
 `{"fields": {"<field>": {"kept": …, "lost": …}}}`, logged once by the side that merges first. The last synced event
 numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`). A key that may only read the board brings the changes back without sending any.
+An attachment that links a path (`attach --link`), or whose name is not a plain file name, stays on the machine that
+wrote it.
 
 The server side, which AnyBoard Cloud reaches through `serve --behind`, is:
 
