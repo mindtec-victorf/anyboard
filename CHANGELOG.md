@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.1
+- **The color stripes reach the corners.** The line on top of a column and the stripe of a colored card are now straight
+  bands that run from edge to edge, trimmed by the rounded corners, instead of stopping short of them.
+
 ## 1.9.0
 - **Sync keeps itself.** A board synced once with `devboard sync` goes on its own from then on: the app and `serve`
   send every minute what changed (retrying 30 seconds after a failure), and without them what an agent writes goes up
