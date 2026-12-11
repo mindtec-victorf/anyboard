@@ -183,7 +183,7 @@ fn cursor(db: &Db, key: &str) -> Result<i64> {
     Ok(v.and_then(|v| v.parse().ok()).unwrap_or(0))
 }
 
-/// Syncs board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it (see `merge`) and remembers both positions: the local position moves past the merged events when nothing was written here during the request, and otherwise stays so those writes go out next time. A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received). Fails with `cloud: …` when the Cloud cannot be reached or refuses (a refused key, HTTP 401, gives exactly `REFUSED`), leaving everything to send for the next try.
+/// Syncs board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it (see `merge`) and remembers the address and both positions: the local position moves past the merged events when nothing was written here during the request, and otherwise stays so those writes go out next time. A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received). Fails with `cloud: …` when the Cloud cannot be reached or refuses (a refused key, HTTP 401, gives exactly `REFUSED`), leaving everything to send for the next try.
 pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usize)> {
     crate::login::tls();
     let mut db = Db::open_rw(home)?;
@@ -210,8 +210,9 @@ pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usiz
     let local = if before == local { after } else { local };
     let remote = back["seq"].as_i64().unwrap_or(0);
     db.write(|ctx| {
-        for (k, v) in [(&lk, local), (&rk, remote)] {
-            ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![k, v.to_string()]).map_err(sql_err)?;
+        let uk = format!("sync.{bid}.url");
+        for (k, v) in [(&lk, local.to_string()), (&rk, remote.to_string()), (&uk, url.trim_end_matches('/').to_string())] {
+            ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![k, v]).map_err(sql_err)?;
         }
         Ok(())
     })?;
@@ -229,41 +230,38 @@ pub fn run(home: &Path, bid: &str, url: &str, key: Option<&str>) -> Result<(usiz
     }
 }
 
-/// Returns the Cloud settings of data root `home`: (the address of `DEVBOARD_CLOUD_URL`, else of the `devboard login`; the agent key of `DEVBOARD_CLOUD_KEY` when set, else None to sign with the login; the boards of `DEVBOARD_CLOUD_BOARDS` split on commas, else every board that has synced from here before). None without boards or an address.
+/// Returns the Cloud settings of data root `home`: (the address of `DEVBOARD_CLOUD_URL`, else of the `devboard login`; the agent key of `DEVBOARD_CLOUD_KEY` when set, else None to sign with the login; the boards of `DEVBOARD_CLOUD_BOARDS` split on commas, else every board that has synced from here with that same address). None without boards or an address.
 pub fn settings(home: &Path) -> Option<(String, Option<String>, Vec<String>)> {
     let get = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     let url = get("DEVBOARD_CLOUD_URL").or_else(|| crate::login::saved(home).ok().flatten().and_then(|v| v["url"].as_str().map(str::to_string)))?;
     let boards: Vec<String> = match get("DEVBOARD_CLOUD_BOARDS") {
         Some(list) => list.split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).collect(),
-        None => synced(home).unwrap_or_default(),
+        None => synced(home, &url).unwrap_or_default(),
     };
     Some((url, get("DEVBOARD_CLOUD_KEY"), boards)).filter(|s| !s.2.is_empty())
 }
 
-/// Returns the boards of data root `home` that have synced with a Cloud at least once.
-fn synced(home: &Path) -> Result<Vec<String>> {
+/// Returns the boards of data root `home` whose last sync was with the Cloud at `url`.
+fn synced(home: &Path, url: &str) -> Result<Vec<String>> {
     let Some(db) = Db::open_ro(home)? else { return Ok(vec![]) };
-    let mut st = db.conn.prepare("SELECT substr(key, 6, length(key) - 12) FROM meta WHERE key LIKE 'sync.%.remote' ORDER BY key").map_err(sql_err)?;
-    let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(sql_err)?;
+    let mut st = db.conn.prepare("SELECT substr(key, 6, length(key) - 9) FROM meta WHERE key LIKE 'sync.%.url' AND value = ?1 ORDER BY key").map_err(sql_err)?;
+    let rows = st.query_map([url.trim_end_matches('/')], |r| r.get::<_, String>(0)).map_err(sql_err)?;
     rows.map(|r| r.map_err(sql_err)).collect()
 }
 
-/// Runs one round of automatic sync: `run` on each board of `settings` that has events waiting to go out, and on every one of them when `pull` is set. Stops at the first that fails and returns false; true when nothing failed or nothing is configured.
+/// Runs one round of automatic sync: `run` on each board of `settings` that has events waiting to go out, and on every one of them when `pull` is set. A board that fails does not keep the others from running. Returns false when any failed; true when none did or nothing is configured.
 fn round(home: &Path, pull: bool) -> bool {
     let Some((url, key, boards)) = settings(home) else { return true };
-    boards.iter().all(|b| {
-        let waiting = || matches!(Db::open_ro(home), Ok(Some(db)) if status(&db, b).is_ok_and(|s| s.0 > 0));
-        !(pull || waiting()) || run(home, b, &url, key.as_deref()).is_ok()
-    })
+    let waiting = |b: &str| matches!(Db::open_ro(home), Ok(Some(db)) if status(&db, b).is_ok_and(|s| s.0 > 0));
+    boards.iter().filter(|b| pull || waiting(b)).fold(true, |all, b| run(home, b, &url, key.as_deref()).is_ok() && all)
 }
 
-/// Keeps the boards of `settings` in sync from a thread of its own, for the page server and the app: every minute it sends the boards with events waiting, and every fifth minute, the first included, it also asks for what changed on the Cloud. After a failure it tries again in 30 seconds; the work waits here until a round reaches the Cloud.
+/// Keeps the boards of `settings` in sync from a thread of its own, for the page server and the app: every minute it sends the boards with events waiting, and on the first round and every fifth after it, it also asks for what changed on the Cloud. After a round with a failure it tries again in 30 seconds, asking too; the work waits here until a round reaches the Cloud.
 pub fn watch(home: std::path::PathBuf) {
     std::thread::spawn(move || {
-        let mut done = 0u64;
-        loop {
-            let ok = round(&home, done % 5 == 0);
-            done += u64::from(ok);
+        let mut ok = true;
+        for turn in 0u64.. {
+            ok = round(&home, !ok || turn % 5 == 0);
             std::thread::sleep(std::time::Duration::from_secs(if ok { 60 } else { COOLDOWN }));
         }
     });

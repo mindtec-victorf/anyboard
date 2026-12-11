@@ -179,7 +179,7 @@ refuses it; a refused refresh token asks for `devboard login` again. A key from 
 over the login, and the Cloud comes from `--cloud`, else `DEVBOARD_CLOUD_URL`, else the login. `logout` only forgets
 the login here: to end it on the Cloud as well, revoke devboard in Minha conta > Agentes conectados.
 
-A board that has synced once keeps syncing on its own, signed in the same way (`DEVBOARD_CLOUD_BOARDS=site,app`
+A board that has synced once keeps syncing on its own with that same address, signed in the same way (`DEVBOARD_CLOUD_BOARDS=site,app`
 names the boards instead):
 
 - **With `devboard serve` or the desktop app running**, every minute the boards with something to send go out, and

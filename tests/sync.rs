@@ -185,10 +185,62 @@ fn a_synced_board_goes_up_on_its_own_after_a_write_and_waits_out_a_failure() {
     assert!(mcp.wait_with_output().unwrap().status.success());
     assert!(bare(&cloud, &["summary", "--board", "s"]).contains("Pelo MCP"));
 
-    assert!(dev(&a, "http://127.0.0.1:9", &["add", "4", "--title", "Sem rede", "--board", "s"]).status.success());
+    let other = t.path().join("other");
+    let (_other, elsewhere) = serve(&other);
+    ok(&a, &elsewhere, &["add", "6", "--title", "Outro destino", "--board", "s"]);
+    assert!(!bare(&other, &["boards"]).contains("Site"), "a board goes only to the address it synced with");
+
+    add_naming(&a, "http://127.0.0.1:9", "s", "4", "Sem rede");
     ok(&a, &url, &["add", "5", "--title", "Cedo demais", "--board", "s"]);
     assert!(!bare(&cloud, &["summary", "--board", "s"]).contains("Cedo demais"));
-    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 2 events pending"));
+    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 3 events pending"));
+}
+
+/// Adds card `card` to board `s` of `home`, with the Cloud at `url` and `boards` as `DEVBOARD_CLOUD_BOARDS`, failing the test when the command fails.
+fn add_naming(home: &Path, url: &str, boards: &str, card: &str, title: &str) {
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(["add", card, "--title", title, "--board", "s"])
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_CLOUD_URL", url)
+        .env("DEVBOARD_CLOUD_KEY", "ab_live_test")
+        .env("DEVBOARD_CLOUD_BOARDS", boards)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
+fn a_board_that_fails_does_not_hold_the_others() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    bare(&a, &["init", "s", "--title", "Site"]);
+    add_naming(&a, &url, "x y,s", "1", "Depois do ruim");
+    assert!(bare(&cloud, &["summary", "--board", "s"]).contains("Depois do ruim"));
+}
+
+#[test]
+fn syncs_that_overlap_write_each_event_once() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["add", "1", "--title", "Hero", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    bare(&a, &["note", "1", "nota local", "--board", "s"]);
+    bare(&cloud, &["note", "1", "nota da nuvem", "--board", "s"]);
+    std::thread::scope(|s| {
+        for _ in 0..6 {
+            s.spawn(|| ok(&a, &url, &["sync", "--board", "s"]));
+        }
+    });
+    ok(&a, &url, &["sync", "--board", "s"]);
+    for home in [&a, &cloud] {
+        let card = bare(home, &["show", "1", "--board", "s", "--events", "0"]);
+        assert_eq!((card.matches("nota local").count(), card.matches("nota da nuvem").count()), (1, 1), "{card}");
+    }
+    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 0 events pending"));
 }
 
 #[test]
