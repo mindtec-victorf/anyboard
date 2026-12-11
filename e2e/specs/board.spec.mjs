@@ -67,6 +67,57 @@ test('a claimed card has no pill and a live green dot; a card with a request is 
   expect(await pill('6')).toBe('To do');
 });
 
+test('the line on top of a column and the stripe of a colored card are straight bands, cut by the rounded corners', async ({ open, page, base }) => {
+  await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '5', changes: { color: '#e5484d' } }] });
+  await open('#/b/checkout');
+  await page.waitForFunction(SETTLED);
+  const inspect = async (sel, prop, points) => {
+    await page.locator(sel).scrollIntoViewIfNeeded();
+    await page.waitForFunction(SETTLED);
+    const png = await page.locator(sel).screenshot();
+    const seen = await page.evaluate(async ([s, p, b64, pts]) => {
+      const el = document.querySelector(s);
+      const b = getComputedStyle(el, '::before');
+      const paint = document.createElement('canvas').getContext('2d');
+      paint.fillStyle = getComputedStyle(el).getPropertyValue(p).trim();
+      paint.fillRect(0, 0, 1, 1);
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + b64;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      const k = img.width / el.getBoundingClientRect().width;
+      const want = [...paint.getImageData(0, 0, 1, 1).data].slice(0, 3);
+      return {
+        coversW: Math.abs(parseFloat(b.width) - el.offsetWidth),
+        coversH: Math.abs(parseFloat(b.height) - el.offsetHeight),
+        borders: [b.borderTopWidth, b.borderRightWidth, b.borderBottomWidth, b.borderLeftWidth],
+        radius: b.borderRadius === getComputedStyle(el).borderRadius && b.borderRadius !== '0px',
+        size: b.backgroundSize,
+        repeat: b.backgroundRepeat,
+        painted: pts.map(([x, y]) => [...g.getImageData(Math.floor(x * k), Math.floor(y * k), 1, 1).data].slice(0, 3).every((v, i) => Math.abs(v - want[i]) <= 3)),
+      };
+    }, [sel, prop, png.toString('base64'), points]);
+    expect(seen.coversW, sel).toBeLessThanOrEqual(1);
+    expect(seen.coversH, sel).toBeLessThanOrEqual(1);
+    expect(seen.borders, sel).toEqual(['0px', '0px', '0px', '0px']);
+    expect(seen.radius, sel).toBe(true);
+    expect(seen.repeat, sel).toBe('no-repeat');
+    return seen;
+  };
+
+  const col = await inspect('.col[data-col="doing"]', '--cc', [[180, 1.5], [10, 2], [1, 1]]);
+  expect(col.size).toBe('100% 3px');
+  expect(col.painted, 'band on top, reaching the corner, trimmed by the curve').toEqual([true, true, false]);
+
+  const card = await inspect('.c.tint[data-id="5"]', '--ct', [[1.5, 70], [2, 10], [1, 1]]);
+  expect(card.size).toBe('4px 100%');
+  expect(card.painted, 'stripe on the left, reaching the corner, trimmed by the curve').toEqual([true, true, false]);
+});
+
 test('+ Add a card in In progress opens a title field; Enter creates card 8 in that column', async ({ open, page, base }) => {
   await open('#/b/checkout');
   await page.click('.col[data-col="doing"] .add');
