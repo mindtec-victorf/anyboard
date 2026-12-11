@@ -1,6 +1,6 @@
 # Changelog
 
-## Next
+## 1.9.0
 - **Sync keeps itself.** A board synced once with `devboard sync` goes on its own from then on: the app and `serve`
   send every minute what changed (retrying 30 seconds after a failure), and without them what an agent writes goes up
   right after the command or MCP call.
