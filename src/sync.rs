@@ -49,12 +49,19 @@ fn insert_new(conn: &rusqlite::Connection, bid: &str, cid: &str, line: &str) -> 
     Ok(true)
 }
 
+/// Returns whether history line `line` means the same on any machine: false for an `attach` that links a path of the sender's machine (`mode: link`) or whose name is not a plain file name.
+fn portable(line: &&str) -> bool {
+    let Ok(ev) = serde_json::from_str::<Value>(line) else { return true };
+    let plain = |n: &str| !matches!(n, "" | "." | "..") && !n.contains(['/', '\\', '\0']);
+    ev["kind"] != "attach" || (ev["mode"] != "link" && ev["name"].as_str().is_some_and(plain))
+}
+
 /// Returns the time of a card's `updated` field in seconds, 0 when missing or unreadable.
 fn updated(card: &Map<String, Value>) -> f64 {
     card.get("updated").and_then(Value::as_str).and_then(crate::model::time::parse_ts).unwrap_or(0.0)
 }
 
-/// Merges changes from another copy of board `bid` (in the shape `changes` returns) in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments), takes the board metadata when a new board event came with it, and merges each card field by field: the copy with the newer `updated` wins, the local copy on a tie, and the card text (with its checklist) comes whole from the winner, a field only the older copy changed (by the `changes` of its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change, and a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
+/// Merges changes from another copy of board `bid` (in the shape `changes` returns) in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), takes the board metadata when a new board event came with it, and merges each card field by field: the copy with the newer `updated` wins, the local copy on a tie, and the card text (with its checklist) comes whole from the winner, a field only the older copy changed (by the `changes` of its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change, and a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
 pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i64, i64)> {
     crate::model::ids::check_id("board", bid)?;
     let home = db.home.clone();
@@ -78,7 +85,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
         }
         let mut added = 0;
         let mut board_new = false;
-        for line in list(p.get("board_events")).iter().filter_map(Value::as_str) {
+        for line in list(p.get("board_events")).iter().filter_map(Value::as_str).filter(portable) {
             if insert_new(&ctx.tx, bid, "", line)? {
                 added += 1;
                 board_new = true;
@@ -94,7 +101,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             let cid = c.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
             crate::model::ids::check_id("card", &cid)?;
             let lines = list(c.get("events"));
-            let incoming: Vec<&str> = lines.iter().filter_map(Value::as_str).collect();
+            let incoming: Vec<&str> = lines.iter().filter_map(Value::as_str).filter(portable).collect();
             let mine_keys = local_changes(&ctx.tx, bid, &cid, since, &incoming)?;
             let (mut their_keys, mut logged) = (BTreeSet::new(), false);
             for line in &incoming {

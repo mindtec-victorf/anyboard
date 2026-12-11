@@ -435,7 +435,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             let bid = bid.to_string();
             let rest: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
             if rest.len() == 4 && rest[0] == "cards" && rest[2] == "files" {
-                return download(home, bid, rest[1].clone(), rest[3].clone(), headers).await;
+                return download(home, bid, rest[1].clone(), rest[3].clone(), headers, who.is_some()).await;
             }
             let limit = int_query(q, "limit", 200);
             let events = int_query(q, "events", 0);
@@ -511,8 +511,15 @@ fn is_lang(l: &str) -> bool {
         && region.is_none_or(|r| (2..=4).contains(&r.len()) && r.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
-/// Serves an attachment's bytes inline with a single byte range when asked (`bytes=a-b`, `a-`, `-z`; an empty or inverted range is 416 with `Content-Range: bytes */<size>`), text formats as UTF-8 plain text, other types by extension, every type but PDF sandboxed by CSP.
-async fn download(home: PathBuf, bid: String, cid: String, name: String, headers: HeaderMap) -> Response {
+/// Returns whether `path`, with links and `..` resolved, is a file the data root keeps for a card: `<home>/<board>/files/<card>/<name>`.
+fn stored(home: &std::path::Path, path: &std::path::Path) -> bool {
+    let (Ok(home), Ok(path)) = (home.canonicalize(), path.canonicalize()) else { return false };
+    path.strip_prefix(home).is_ok_and(|rest| rest.iter().count() == 4 && rest.iter().nth(1).is_some_and(|d| d == "files"))
+}
+
+/// Serves an attachment's bytes inline with a single byte range when asked (`bytes=a-b`, `a-`, `-z`; an empty or inverted range is 416 with `Content-Range: bytes */<size>`), text formats as UTF-8 plain text, other types by extension, every type but PDF sandboxed by CSP. With `behind` (a guest of AnyBoard Cloud), only a file stored in the data root is served (see `stored`): a linked file answers 404.
+async fn download(home: PathBuf, bid: String, cid: String, name: String, headers: HeaderMap, behind: bool) -> Response {
+    let root = home.clone();
     let found = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
         let db = ro(&home)?;
         crate::special::open(&db, &bid)?.file_path(&db, &cid, &name)
@@ -523,6 +530,9 @@ async fn download(home: PathBuf, bid: String, cid: String, name: String, headers
         Ok(Err(e)) => return error_resp(e, false),
         Err(e) => return err(500, &e.to_string()),
     };
+    if behind && !stored(&root, &path) {
+        return err(404, "not found");
+    }
     let Ok(meta) = tokio::fs::metadata(&path).await.map_err(|_| ()).and_then(|m| if m.is_file() { Ok(m) } else { Err(()) }) else {
         return err(404, &format!("attachment file is missing: {}", path.display()));
     };
@@ -623,7 +633,10 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
     }
     if p.len() == 3 && p[0] == "api" && p[1] == "sync" {
         let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_SYNC).await else { return err(413, "body too large") };
-        let Ok(body) = serde_json::from_slice::<Value>(&bytes) else { return err(400, "body is not JSON") };
+        let Ok(mut body) = serde_json::from_slice::<Value>(&bytes) else { return err(400, "body is not JSON") };
+        if let (Some(g), Some(links)) = (&who, body.pointer_mut("/board/links").and_then(Value::as_array_mut)) {
+            links.retain(|l| l.as_str().and_then(|l| l.split_once(':')).is_some_and(|(b, _)| g.sees(b)));
+        }
         let bid = p[2].clone();
         return blocking(move || {
             let mut db = Db::open_rw(&home)?;
