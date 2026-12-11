@@ -67,6 +67,28 @@ test('a claimed card has no pill and a live green dot; a card with a request is 
   expect(await pill('6')).toBe('To do');
 });
 
+test('the line on top of a column and the stripe of a colored card follow the rounded corners from edge to edge', async ({ open, page, base }) => {
+  await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '5', changes: { color: '#e5484d' } }] });
+  await open('#/b/checkout');
+  await page.waitForFunction(SETTLED);
+  const gap = (sel) => page.evaluate((s) => {
+    const el = document.querySelector(s);
+    const b = getComputedStyle(el, '::before');
+    const px = (v) => parseFloat(v);
+    return {
+      width: Math.abs(px(b.width) + px(b.borderLeftWidth) + px(b.borderRightWidth) - el.offsetWidth),
+      height: Math.abs(px(b.height) + px(b.borderTopWidth) + px(b.borderBottomWidth) - el.offsetHeight),
+      radius: b.borderRadius === getComputedStyle(el).borderRadius,
+    };
+  }, sel);
+  for (const sel of ['.col[data-col="doing"]', '.c.tint[data-id="5"]']) {
+    const g = await gap(sel);
+    expect(g.width, sel).toBeLessThanOrEqual(1);
+    expect(g.height, sel).toBeLessThanOrEqual(1);
+    expect(g.radius, sel).toBe(true);
+  }
+});
+
 test('+ Add a card in In progress opens a title field; Enter creates card 8 in that column', async ({ open, page, base }) => {
   await open('#/b/checkout');
   await page.click('.col[data-col="doing"] .add');
