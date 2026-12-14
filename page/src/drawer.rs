@@ -682,7 +682,7 @@ fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
         let n = mn.clone();
         Rc::new(move || unsay(n.clone()))
     };
-    let actions = vec![(t("drawer.reply_thread"), reply), (t("drawer.quote"), quote_it), (t("drawer.delete"), delete)];
+    let actions = vec![(t("drawer.reply_thread"), reply.clone()), (t("drawer.quote"), quote_it), (t("drawer.delete"), delete)];
     let tools = (!ro).then(|| {
         el("span.tools").c(actions.iter().zip(["button.rq", "button.q", "button.q.del"]).map(|((label, f), tag)| {
             let f = f.clone();
@@ -701,7 +701,7 @@ fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
         .c(el("div.bub")
             .c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(m, "ts")))).c(crate::session::back_button(m, &by)).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(tools))
             .c(render_md(&s(m, "text"), false))
-            .c(reactions(m, &mn, None, ro)));
+            .c(reactions(m, &mn, false, ro, reply.clone())));
     if !ro {
         msg = msg.on("contextmenu", move |e| {
             let items = actions.iter().map(|(label, f)| {
@@ -711,7 +711,7 @@ fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
             crate::menu::open(&e, items);
         });
     }
-    el("div.mw").c(msg).c(thread(m, x, open_box))
+    el("div.mw").c(msg).c(thread(m, x, open_box, reply))
 }
 
 /// Starts a reply to message `n`: on the open request it focuses the answer box under it; otherwise it opens the message's thread with a reply box at its end and focuses the box.
@@ -741,7 +741,7 @@ fn unsay(n: String) {
 }
 
 /// Returns the thread under message `m`, with `open_box` (a reply or answer box) at its end: every answer in order with its writer's avatar, time, "back to the session" button when an agent session wrote it, and markdown text. A thread of more than two answers with no box open starts folded as one line with the avatars of who answered, "N replies" and the time of the last one, and opens on click (it stays open while the card is open). Returns nothing when there are no answers and no box.
-fn thread(m: &Value, x: &St, open_box: Option<El>) -> Option<El> {
+fn thread(m: &Value, x: &St, open_box: Option<El>, reply: Rc<dyn Fn()>) -> Option<El> {
     let list: Vec<Value> = if has(m, "replies") { arr(m, "replies").to_vec() } else if has(m, "reply") { vec![field(m, "reply").clone()] } else { Vec::new() };
     if list.is_empty() && open_box.is_none() {
         return None;
@@ -768,23 +768,24 @@ fn thread(m: &Value, x: &St, open_box: Option<El>) -> Option<El> {
         .c(el("span").c(format!(" · {}", tf("drawer.last", &[("when", &ago(&last))])))));
     }
     let ro = x.o.readonly;
-    Some(el("div.thr").c(list.iter().enumerate().map(|(i, r)| {
+    Some(el("div.thr").c(list.iter().map(|r| {
         let by = s(r, "by");
-        el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(r, "ts")))).c(crate::session::back_button(r, &by))).c(render_md(&s(r, "text"), false)).c(reactions(r, &mn, Some(i + 1), ro)))
+        el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(r, "ts")))).c(crate::session::back_button(r, &by))).c(render_md(&s(r, "text"), false)).c(reactions(r, &mn, true, ro, reply.clone())))
     }).collect::<Vec<_>>()).c(open_box))
 }
 
-/// Returns the reactions of message `n`, or of its answer `r` (counted from 1), held in `v`: one chip per emoji with its count (marked when the person is among who reacted, whose names show on hover) that turns the person's reaction on or off, and a button that opens the emoji row (see `compose::emoji_menu`) to add one. Read-only shows the chips only, and nothing when there are none.
-fn reactions(v: &Value, n: &str, r: Option<usize>, ro: bool) -> Option<El> {
+/// Returns the reactions row of message `n` held in `v`, or of its answer `v` when `answer` (named by its writer and time, see `Board::react`): one chip per emoji with its count (marked when the person is among who reacted, whose names show on hover) that turns the person's reaction on or off, a button that opens the emoji row (see `compose::emoji_menu`) to add one, and Reply, which runs `reply`. Read-only shows the chips only, and nothing when there are none.
+fn reactions(v: &Value, n: &str, answer: bool, ro: bool, reply: Rc<dyn Fn()>) -> Option<El> {
     let list = arr(v, "reactions");
     if ro && list.is_empty() {
         return None;
     }
     let react: Rc<dyn Fn(String)> = {
         let n = n.to_string();
+        let (rb, rt) = if answer { (Some(s(v, "by")), Some(s(v, "ts"))) } else { (None, None) };
         Rc::new(move |emoji| {
             let num: Value = serde_json::from_str(&n).unwrap_or(Value::String(n.clone()));
-            write_later(vec![json!({"op": "react", "n": num, "r": r, "emoji": emoji})]);
+            write_later(vec![json!({"op": "react", "n": num, "reply_by": rb, "reply_ts": rt, "emoji": emoji})]);
         })
     };
     let chips: Vec<El> = list.iter().map(|x| {
@@ -808,7 +809,8 @@ fn reactions(v: &Value, n: &str, r: Option<usize>, ro: bool) -> Option<El> {
             })
             .c(crate::dom::icon("smile"))
     });
-    Some(el("div.rx").c(chips).c(add))
+    let respond = (!ro).then(|| el("button.rxr").on("click", move |_| reply()).c(crate::dom::icon("reply")).c(t("drawer.reply")));
+    Some(el("div.rx").c(chips).c(add).c(respond))
 }
 
 /// Returns the reply box of message `m`: a text area that offers mentions (see `compose::wire_mentions`), Cancel and Reply; Reply adds the text to the message's thread (an empty text only shows a notice).

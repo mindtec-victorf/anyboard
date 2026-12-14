@@ -294,8 +294,18 @@ fn reactions_and_mentions_travel_through_the_cloud() {
     assert!(post_ops(&page, "s", ops).contains("200"));
     ok(&a, &url, &["sync", "--board", "s"]);
     ok(&b, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["reply", "1", "1", "resposta de b", "--board", "s", "--by", "claude-b"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    let seen: serde_json::Value = serde_json::from_str(&ok(&a, &url, &["show", "1", "--board", "s", "--json"])).unwrap();
+    let ts = seen["messages"][0]["replies"][0]["ts"].clone();
+    let ops = serde_json::json!([{"op": "react", "card": "1", "n": 1, "reply_by": "claude-b", "reply_ts": ts, "emoji": "👀"}]);
+    assert!(post_ops(&page, "s", ops).contains("200"));
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
     let card: serde_json::Value = serde_json::from_str(&ok(&b, &url, &["show", "1", "--board", "s", "--json"])).unwrap();
     let m = &card["messages"][0];
     assert_eq!(m["text"], "@[claude-igor](agent:claude-igor) olha", "{card}");
     assert_eq!(m["reactions"], serde_json::json!([{"emoji": "🎉", "by": ["human"]}]), "{card}");
+    assert_eq!(m["replies"][0]["reactions"], serde_json::json!([{"emoji": "👀", "by": ["human"]}]), "{card}");
 }

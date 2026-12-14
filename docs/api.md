@@ -110,7 +110,8 @@ All ops apply or none do. The answer is `{applied, seq, cards: {<id>: <card>}}`;
 each to refuse writing over a newer card.
 
 The page also sends `message`, `reply`, `unsay`, `move`, `detach` and `react`. `{"op": "react", "card": "30", "n": 2,
-"emoji": "👍"}` turns the writer's reaction on message 2 on, or off when it was on (`"r": 1` aims at its first answer);
+"emoji": "👍"}` turns the writer's reaction on message 2 on, or off when it was on (`"reply_by"` and `"reply_ts"`, the `by` and `ts` of an
+answer, aim at that answer);
 the card's `messages` (and their `replies`) then list `reactions: [{emoji, by: [writers]}]`. A message or answer
 mentions someone with `@[label](user:<name>)`, `@[label](agent:<name>)` or `@[label](board:<id>)`; one an agent
 writes that mentions a person shows the person a desktop notice.

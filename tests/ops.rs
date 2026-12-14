@@ -323,20 +323,21 @@ fn ops_react_toggles_the_writers_reaction_on_a_message_or_an_answer() {
     let s = start();
     let (code, body) = ops(&s, "p", json!([{"op": "message", "card": "2", "text": "oi @[claude-igor](agent:claude-igor)"}, {"op": "reply", "card": "2", "n": 1, "text": "ok"}]));
     assert_eq!(code, 200, "{body}");
-    let (code, body) = ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "emoji": "👍"}, {"op": "react", "card": "2", "n": 1, "emoji": "🔥"}, {"op": "react", "card": "2", "n": 1, "r": 1, "emoji": "👍"}]));
+    let ts = card(&s, "2")["messages"][0]["replies"][0]["ts"].clone();
+    let (code, body) = ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "emoji": "👍"}, {"op": "react", "card": "2", "n": 1, "emoji": "🔥"}, {"op": "react", "card": "2", "n": 1, "reply_by": "human", "reply_ts": ts, "emoji": "👍"}]));
     assert_eq!(code, 200, "{body}");
     let m = &card(&s, "2")["messages"][0];
     assert_eq!(m["reactions"], json!([{"emoji": "👍", "by": ["human"]}, {"emoji": "🔥", "by": ["human"]}]), "{m}");
     assert_eq!(m["replies"][0]["reactions"], json!([{"emoji": "👍", "by": ["human"]}]), "{m}");
-    assert_eq!(ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "emoji": "👍"}, {"op": "react", "card": "2", "n": 1, "r": 1, "emoji": "👍"}])).0, 200);
+    assert_eq!(ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "emoji": "👍"}, {"op": "react", "card": "2", "n": 1, "reply_by": "human", "reply_ts": ts, "emoji": "👍"}])).0, 200);
     let m = &card(&s, "2")["messages"][0];
     assert_eq!(m["reactions"], json!([{"emoji": "🔥", "by": ["human"]}]), "{m}");
     assert!(m["replies"][0].get("reactions").is_none(), "{m}");
     let c = card(&s, "2");
-    assert!(c["events"].as_array().unwrap().iter().any(|e| e["kind"] == "react" && e["on"] == false && e["r"] == 1), "{c}");
+    assert!(c["events"].as_array().unwrap().iter().any(|e| e["kind"] == "react" && e["on"] == false && e["reply_by"] == "human" && e["reply_ts"] == ts), "{c}");
     let (code, body) = ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "emoji": "ok"}]));
     assert_eq!((code, body["error"].as_str()), (400, Some("reaction must be an emoji")));
     assert_eq!(ops(&s, "p", json!([{"op": "react", "card": "2", "n": 9, "emoji": "👍"}])).0, 404);
-    assert_eq!(ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "r": 2, "emoji": "👍"}])).0, 404);
-    assert_eq!(ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "r": "x", "emoji": "👍"}])).0, 400);
+    assert_eq!(ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "reply_by": "claude", "reply_ts": ts, "emoji": "👍"}])).0, 404);
+    assert_eq!(ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "reply_by": "human", "emoji": "👍"}])).0, 400);
 }

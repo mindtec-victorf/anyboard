@@ -137,9 +137,9 @@ impl Board {
         }
     }
 
-    /// Turns `by`'s reaction `emoji` on message `n` of a card, or on its answer `r` (counted from 1) when given, on when it was off and off when it was on: a `react` event records {n, r, emoji, on}. Fails with `reaction must be an emoji` (anything but 1 to 16 characters outside ASCII), `message <n> not found on card <repr>` or `answer <r> not found on message <n>`.
+    /// Turns `by`'s reaction `emoji` on message `n` of a card, or on its answer `reply` = (writer, time) when given, on when it was off and off when it was on: a `react` event records {n, reply_by, reply_ts, emoji, on}. An answer is named by who wrote it and when, which stays the same on every copy of the board; of two answers by the same writer in the same second, the first one gets the reaction. Fails with `reaction must be an emoji` (anything but 1 to 16 characters outside ASCII), `message <n> not found on card <repr>` or `answer by <writer> at <time> not found on message <n>`.
     #[allow(clippy::too_many_arguments)]
-    pub fn react(&self, db: &mut Db, cid: &str, n: i64, r: Option<i64>, emoji: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+    pub fn react(&self, db: &mut Db, cid: &str, n: i64, reply: Option<(&str, &str)>, emoji: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         let emoji = emoji.trim();
         if emoji.is_empty() || emoji.chars().count() > 16 || emoji.chars().any(|c| c.is_ascii() || c.is_whitespace()) {
@@ -151,17 +151,19 @@ impl Board {
             let Some(m) = msgs.iter().find(|m| m.get("n").and_then(Value::as_i64) == Some(n)) else {
                 return Err(BoardError::NotFound(format!("message {n} not found on card {}", quoted(cid))));
             };
-            let target = match r {
-                Some(r) => usize::try_from(r - 1).ok().and_then(|i| m.get("replies").and_then(Value::as_array)?.get(i).cloned()),
+            let target = match reply {
+                Some((rb, rt)) => m.get("replies").and_then(Value::as_array).and_then(|l| l.iter().find(|x| x["by"] == rb && x["ts"] == rt)).cloned(),
                 None => Some(Value::Object(m.clone())),
             };
             let Some(target) = target else {
-                return Err(BoardError::NotFound(format!("answer {} not found on message {n}", r.unwrap_or(0))));
+                let (rb, rt) = reply.unwrap_or_default();
+                return Err(BoardError::NotFound(format!("answer by {rb} at {rt} not found on message {n}")));
             };
             let had = target["reactions"].as_array().is_some_and(|l| l.iter().any(|x| x["emoji"] == emoji && x["by"].as_array().is_some_and(|w| w.iter().any(|b| *b == by.as_str()))));
             let mut fields = vec![("n", json!(n)), ("emoji", json!(emoji)), ("on", json!(!had))];
-            if let Some(r) = r {
-                fields.push(("r", json!(r)));
+            if let Some((rb, rt)) = reply {
+                fields.push(("reply_by", json!(rb)));
+                fields.push(("reply_ts", json!(rt)));
             }
             self.append_event(ctx, cid, &by, "react", None, None, fields, src)
         })?;

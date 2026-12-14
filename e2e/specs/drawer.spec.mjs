@@ -160,7 +160,7 @@ test('a question an agent session asked carries the Back to the session button o
   await page.waitForSelector('.menu.sess', { state: 'detached' });
 });
 
-test('the formatting bar writes markdown, @ offers agents and boards as chips, and a reaction toggles from the emoji row', async ({ open, page, base }) => {
+test('the formatting bar writes markdown, @ offers agents and boards as chips, and a reaction toggles from the emoji row next to Reply', async ({ open, page, base }) => {
   await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'message', card: '5', by: 'claude-main', text: 'pronto?' }, { op: 'reply', card: '5', n: 1, by: 'claude-main', text: 'sim' }] });
   await open('#/b/checkout/c/5');
   await page.waitForSelector('#drawer .compose .tb');
@@ -174,8 +174,10 @@ test('the formatting bar writes markdown, @ offers agents and boards as chips, a
   await page.click('#drawer .tb button[aria-label="Mention a person or agent"]');
   await page.keyboard.type('claude-m');
   await expect(page.locator('#mention-list button')).toHaveText([/claude-main\s*agent/]);
+  await expect(page.locator('#drawer .tb button[data-k="at"]')).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Enter');
   await expect(page.locator('#mention-list')).toHaveCount(0);
+  await expect(page.locator('#drawer .tb button[data-k="at"]')).toHaveAttribute('aria-pressed', 'false');
   await page.click('#drawer .tb button[aria-label="Mention a board"]');
   await page.keyboard.type('docs');
   await page.locator('#mention-list button', { hasText: 'Docs site refresh' }).click();
@@ -186,14 +188,16 @@ test('the formatting bar writes markdown, @ offers agents and boards as chips, a
   await expect(mine.locator('.mn.a')).toHaveText('claude-main');
   await expect(mine.locator('a.mn.q[href="#/b/docs-site"]')).toHaveText('Docs site refresh');
   const first = page.locator('#drawer .mw').first();
-  await first.locator('.msg .rxa').click({ force: true });
+  await first.locator(".msg .rxa").click();
   await page.locator('#ctx-menu.emo button', { hasText: '🎉' }).click();
   await expect(first.locator('.msg .rxe.me')).toHaveText('🎉 1');
-  await first.locator('.thr .rep .rxa').click({ force: true });
+  await first.locator(".thr .rep .rxa").click();
   await page.locator('#ctx-menu.emo button', { hasText: '👍' }).click();
   await expect(first.locator('.thr .rxe.me')).toHaveText('👍 1');
   await first.locator('.msg .rxe.me').click();
   await expect(first.locator('.msg .rxe')).toHaveCount(0);
+  await first.locator('.thr .rep .rxr', { hasText: 'Reply' }).click();
+  await first.locator('.thr #reply-box').waitFor();
   const m = (await card(base, '5')).messages[0];
   expect(m.reactions).toBeUndefined();
   expect(m.replies[0].reactions).toEqual([{ emoji: '👍', by: ['human'] }]);

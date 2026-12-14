@@ -168,12 +168,22 @@ pub fn toolbar(a: &HtmlTextAreaElement, image: Rc<dyn Fn()>) -> El {
         .c(b("link", t("rich.link"), wrap_in("[", "](https://)")))
         .c(b("img", t("rich.image"), image))
         .c(el("i"))
-        .c(b("at", t("rich.mention"), mention(None)))
-        .c(b("board", t("rich.board"), mention(Some("board"))))
+        .c(b("at", t("rich.mention"), mention(None)).data("k", "at").a("aria-pressed", "false"))
+        .c(b("board", t("rich.board"), mention(Some("board"))).data("k", "board").a("aria-pressed", "false"))
         .c(b("smile", t("rich.emoji"), emoji).a("id", "tb-emoji"))
 }
 
-/// Opens a mention list over text area `a` while an `@` is being typed (see `mention_at`): the matches among `all()` (see `matches`, limited to the kind in the area's `data-only` when the bar's board button opened it), each with its face or glyph and its kind. Arrow keys move, Enter or Tab or a click puts the mention (`mention_md`) in place of what was typed, Escape or leaving the area closes it. The list hangs from the area's parent, anchored to the area, with no overlay.
+/// Marks as pressed the mention button `k` (`at` or `board`) of the formatting bar next to text area `a`, and the other one as not; None marks neither.
+fn mark(a: &HtmlTextAreaElement, k: Option<&str>) {
+    let Some(p) = a.parent_element() else { return };
+    for b in crate::dom::qsa(&p, ".tb [data-k]") {
+        let on = b.get_attribute("data-k").as_deref() == k;
+        let _ = b.class_list().toggle_with_force("on", on);
+        let _ = b.set_attribute("aria-pressed", if on { "true" } else { "false" });
+    }
+}
+
+/// Opens a mention list over text area `a` while an `@` is being typed (see `mention_at`): the matches among `all()` (see `matches`, limited to the kind in the area's `data-only` when the bar's board button opened it), each with its face or glyph and its kind, while the bar's mention button that fits stays pressed (see `mark`). Arrow keys move, Enter or Tab or a click puts the mention (`mention_md`) in place of what was typed, Escape or leaving the area closes it. The list hangs from the area's parent, anchored to the area, with no overlay.
 pub fn wire_mentions(a: &HtmlTextAreaElement, all: Rc<dyn Fn() -> Vec<Who>>) {
     let found: Rc<RefCell<Vec<Who>>> = Rc::default();
     let cur = Rc::new(Cell::new(0usize));
@@ -185,6 +195,7 @@ pub fn wire_mentions(a: &HtmlTextAreaElement, all: Rc<dyn Fn() -> Vec<Who>>) {
                 l.remove();
             }
             a.dataset().delete("only");
+            mark(&a, None);
         })
     };
     let pick: Rc<dyn Fn(usize)> = {
@@ -235,6 +246,7 @@ pub fn wire_mentions(a: &HtmlTextAreaElement, all: Rc<dyn Fn() -> Vec<Who>>) {
             if let Some(p) = a.parent_element() {
                 let _ = p.append_child(&box_);
             }
+            mark(&a, Some(if only.as_deref() == Some("board") { "board" } else { "at" }));
         })
     };
     let d2 = draw.clone();

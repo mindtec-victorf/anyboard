@@ -26,7 +26,7 @@ pub enum Op {
     Message { card: String, text: String },
     Reply { card: String, n: i64, text: String },
     Unsay { card: String, n: i64 },
-    React { card: String, n: i64, r: Option<i64>, emoji: String },
+    React { card: String, n: i64, reply: Option<(String, String)>, emoji: String },
     Detach { card: String, name: String },
     Archive { on: bool },
     Background { value: Value },
@@ -88,7 +88,7 @@ fn guard_page(db: &Db, tb: &Board, tc: &str, o: &Map<String, Value>) -> Result<(
     Ok(())
 }
 
-/// Validates one page-only op on an existing card: move (status a base status or a column id, which the board checks; optional numeric rank, optional force), message (text), reply (integer n, text), unsay (integer n), react (integer n, emoji, optional integer r for an answer) or detach (name).
+/// Validates one page-only op on an existing card: move (status a base status or a column id, which the board checks; optional numeric rank, optional force), message (text), reply (integer n, text), unsay (integer n), react (integer n, emoji, and reply_by with reply_ts to aim at an answer) or detach (name).
 fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op> {
     Ok(match kind {
         "move" => {
@@ -119,11 +119,13 @@ fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op>
             let Some(n) = o.get("n").filter(|v| v.is_i64() || v.is_u64()).and_then(Value::as_i64) else {
                 return Err(BoardError::Usage("n must be the message number".into()));
             };
-            let r = o.get("r").filter(|v| !v.is_null());
-            if r.is_some_and(|v| !(v.is_i64() || v.is_u64())) {
-                return Err(BoardError::Usage("r must be the answer number".into()));
-            }
-            Op::React { card: cid, n, r: r.and_then(Value::as_i64), emoji: need_text(o, kind, "emoji")? }
+            let text = |k: &str| o.get(k).filter(|v| !v.is_null());
+            let reply = match (text("reply_by"), text("reply_ts")) {
+                (None, None) => None,
+                (Some(Value::String(b)), Some(Value::String(t))) => Some((b.clone(), t.clone())),
+                _ => return Err(BoardError::Usage("reply_by and reply_ts name the answer together".into())),
+            };
+            Op::React { card: cid, n, reply, emoji: need_text(o, kind, "emoji")? }
         }
         _ => Op::Detach { card: cid, name: need_text(o, kind, "name")? },
     })
@@ -377,8 +379,8 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             (Op::Unsay { n, .. }, Some((tb, tc))) => {
                 tb.unsay(db, &tc, n, by, src)?;
             }
-            (Op::React { n, r, emoji, .. }, Some((tb, tc))) => {
-                tb.react(db, &tc, n, r, &emoji, by, src)?;
+            (Op::React { n, reply, emoji, .. }, Some((tb, tc))) => {
+                tb.react(db, &tc, n, reply.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), &emoji, by, src)?;
             }
             (Op::Detach { name, .. }, Some((tb, tc))) => {
                 tb.detach(db, &tc, &name, by, src)?;

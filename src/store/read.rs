@@ -20,7 +20,7 @@ pub fn sort_ids(ids: &mut [String]) {
     });
 }
 
-/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee`, `session` and `host` kept when present, and `back`, the way back to the session that wrote it, see `board::back_link`; `replies` empty); each `reply` to it adds {ts, by, text, plus session, host and back the same way} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread. A `react` event turns its writer's reaction `emoji` on (or off, with `on` false) on message n, or on its answer `r` (counted from 1), see `react_on`.
+/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee`, `session` and `host` kept when present, and `back`, the way back to the session that wrote it, see `board::back_link`; `replies` empty); each `reply` to it adds {ts, by, text, plus session, host and back the same way} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread. A `react` event turns its writer's reaction `emoji` on (or off, with `on` false) on message n, or on its first answer written by `reply_by` at `reply_ts`, see `react_on`.
 pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
     let mut out: Vec<(i64, Map<String, Value>)> = Vec::new();
     for ev in evs {
@@ -57,9 +57,9 @@ pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
             Some("react") => {
                 let (Some(n), Some(emoji)) = (ev.get("n").and_then(Value::as_i64), ev.get("emoji").and_then(Value::as_str)) else { continue };
                 let Some((_, m)) = out.iter_mut().find(|(k, _)| *k == n) else { continue };
-                let slot = match ev.get("r").and_then(Value::as_i64) {
-                    Some(r) => usize::try_from(r - 1).ok().and_then(|i| m.get_mut("replies").and_then(Value::as_array_mut)?.get_mut(i)).and_then(Value::as_object_mut),
-                    None => Some(m),
+                let slot = match (ev.get("reply_by"), ev.get("reply_ts")) {
+                    (Some(rb), Some(rt)) => m.get_mut("replies").and_then(Value::as_array_mut).and_then(|l| l.iter_mut().find(|x| x["by"] == *rb && x["ts"] == *rt)).and_then(Value::as_object_mut),
+                    _ => Some(m),
                 };
                 if let Some(t) = slot {
                     react_on(t, emoji, ev.get("by").cloned().unwrap_or(Value::Null), ev.get("on") != Some(&json!(false)));
