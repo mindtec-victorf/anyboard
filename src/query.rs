@@ -1,7 +1,8 @@
 use crate::error::{BoardError, Result};
 use serde_json::{Map, Value};
 
-const KEYS: &str = "for, is, col, tag, p, due, claimed, parent, board, has";
+const KEYS: &str = "for, is, col, tag, p, due, claimed, parent, board, has, re";
+const RE_MAX: usize = 200;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Cmp {
@@ -12,7 +13,7 @@ enum Cmp {
     Ge,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 enum Term {
     For(String),
     Is(String),
@@ -24,6 +25,7 @@ enum Term {
     Parent(String),
     Board(String),
     Has(String),
+    Re(regex::Regex),
     Text(String),
 }
 
@@ -114,14 +116,18 @@ fn term(key: &str, v: &str) -> Result<Term> {
         "parent" => Term::Parent(v.into()),
         "board" => Term::Board(v.into()),
         "has" => match v {
-            "files" | "messages" => Term::Has(v.into()),
-            _ => return Err(bad(key, v, "files, messages")),
+            "files" | "messages" | "due" => Term::Has(v.into()),
+            _ => return Err(bad(key, v, "files, messages, due")),
         },
+        "re" if v.chars().count() > RE_MAX => return Err(BoardError::Usage(format!("regex longer than {RE_MAX} characters"))),
+        "re" => Term::Re(
+            regex::RegexBuilder::new(v).case_insensitive(true).size_limit(1 << 20).dfa_size_limit(1 << 20).build().map_err(|e| BoardError::Usage(format!("invalid regex: {e}")))?,
+        ),
         _ => return Err(BoardError::Usage(format!("unknown filter '{key}' ({KEYS})"))),
     })
 }
 
-/// Parses a query: words are ANDed, `-word` negates, `key:value` filters on for, is, col (the column or the status it stands for), tag, p, due, claimed, parent (subtasks of a card), board and has (values may be `"quoted"`), and other words are free text. Aliases: `for:me` = `for:user`; `p:high` = `p:1`, `p:medium` = `p:2`, `p:low` = `p:>=3`. Fails with `unknown filter '<key>' (...)` for an unknown key and `unknown value '<v>' for <key>: (...)` for a value a key does not take.
+/// Parses a query: words are ANDed, `-word` negates, `key:value` filters on for, is, col (the column or the status it stands for), tag, p, due, claimed, parent (subtasks of a card), board, has and re (a case-insensitive regular expression of at most 200 characters over the same texts as free words; values may be `"quoted"`), and other words are free text. Aliases: `for:me` = `for:user`; `p:high` = `p:1`, `p:medium` = `p:2`, `p:low` = `p:>=3`. Fails with `unknown filter '<key>' (...)` for an unknown key and `unknown value '<v>' for <key>: (...)` for a value a key does not take.
 pub fn parse(q: &str) -> Result<Query> {
     let mut terms = Vec::new();
     for w in words(q) {
@@ -141,17 +147,17 @@ pub fn parse(q: &str) -> Result<Query> {
 impl Query {
     /// Returns whether the query names done cards (`is:done` or `col:done`, not negated), which are otherwise left out.
     pub fn wants_done(&self) -> bool {
-        self.terms.iter().any(|(n, t)| !n && (*t == Term::Is("done".into()) || *t == Term::Col("done".into())))
+        self.terms.iter().any(|(n, t)| !n && matches!(t, Term::Is(v) | Term::Col(v) if v == "done"))
     }
 
     /// Returns whether the query names archived cards (`is:archived`, not negated), which are otherwise left out.
     pub fn wants_archived(&self) -> bool {
-        self.terms.iter().any(|(n, t)| !n && *t == Term::Is("archived".into()))
+        self.terms.iter().any(|(n, t)| !n && matches!(t, Term::Is(v) if v == "archived"))
     }
 
     /// Returns whether the query names board `id` with a `board:` term that is not negated.
     pub fn names_board(&self, id: &str) -> bool {
-        self.terms.iter().any(|(n, t)| !n && *t == Term::Board(id.into()))
+        self.terms.iter().any(|(n, t)| !n && matches!(t, Term::Board(b) if b == id))
     }
 }
 
@@ -199,7 +205,9 @@ fn holds(t: &Term, board: &str, c: &Map<String, Value>, md: &str) -> bool {
         Term::Claimed(a) => c.get("claimed_by").and_then(|v| v.get("agent")).and_then(Value::as_str) == Some(a.as_str()),
         Term::Board(b) => board == b,
         Term::Has(h) if h == "files" => num(c, "files_count") > 0,
+        Term::Has(h) if h == "due" => !text(c, "due").is_empty(),
         Term::Has(_) => num(c, "messages_open") + num(c, "requests_open") > 0,
+        Term::Re(re) => [text(c, "title"), text(c, "next"), text(c, "situation"), md].iter().any(|f| re.is_match(f)),
         Term::Text(w) => [text(c, "title"), text(c, "next"), text(c, "situation"), md].iter().any(|f| fold(f).contains(w.as_str())),
     }
 }

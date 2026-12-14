@@ -4,6 +4,7 @@ mod board;
 mod card;
 mod dom;
 mod drawer;
+mod filters;
 mod home;
 mod i18n;
 mod keys;
@@ -19,7 +20,7 @@ mod ui;
 mod val;
 
 use board::{col_name, column_cards, current_lanes, render_board, BoardAct, BoardOpts};
-use dom::{by_id, clear_timeout, css_escape, doc, el, focus, icon, listen, local_get, local_set, modal, qs, qsa, scroll_near, set_timeout, spawn, target_value, window};
+use dom::{by_id, clear_timeout, css_escape, doc, el, focus, icon, listen, local_get, local_set, modal, qs, qsa, scroll_near, set_timeout, spawn, window};
 use drawer::{close_drawer, drawer_open, open_drawer, DrawerOpts};
 use home::{load_home, render_home, HomeData, HomeOpts};
 use i18n::{t, tf};
@@ -220,7 +221,7 @@ fn draw(enter: bool) {
         spawn(async move { apply_background(&bg, &b).await });
         if view == "table" {
             let (only, sort, sel) = with(|s| (s.only.clone(), s.sort.clone(), s.sel.clone()));
-            el("div").style("height:100%").c(filter_bar()).c(render_table(&d, TableOpts {
+            el("div").style("height:100%").c(filter_bar(&d)).c(render_table(&d, TableOpts {
                 only,
                 sort,
                 selected: sel,
@@ -285,12 +286,10 @@ fn hash_or_root() -> String {
     if h.is_empty() { "#/".into() } else { h }
 }
 
-/// Returns the filter field used above the table (the board view draws its own).
-fn filter_bar() -> dom::El {
-    let (filter, err) = with(|s| (s.filter.clone(), s.filter_error.clone()));
-    el("div.filter").c(icon("filter"))
-        .c(el("input#filter").a("type", "search").a("value", &filter).a("placeholder", t("filter.placeholder")).a("aria-label", t("filter.label")).on("input", |e| on_filter(target_value(&e))))
-        .c((!err.is_empty()).then(|| el("span.err").a("role", "alert").c(err)))
+/// Returns the filter bar used above the table (the board view draws its own).
+fn filter_bar(d: &Value) -> dom::El {
+    let (filter, err, found) = with(|s| (s.filter.clone(), s.filter_error.clone(), s.only.as_ref().map(HashSet::len)));
+    filters::bar(d, &filter, &err, found, Rc::new(on_filter))
 }
 
 /// Updates the filter text and, after 150 ms without typing, filters the cards and redraws.
@@ -686,16 +685,13 @@ pub fn start() {
         keys::install_keys(keys::Keys {
             palette: Rc::new(palette),
             close: Rc::new(|| {
+                filters::close();
                 close_picker();
                 if drawer_open() {
                     go_to(&without_card());
                 }
             }),
-            filter: Rc::new(|| {
-                if let Some(f) = by_id("filter") {
-                    let _ = f.focus();
-                }
-            }),
+            filter: Rc::new(filters::open_query),
             nav: Rc::new(nav),
             open: Rc::new(|| {
                 let (sel, home) = with(|s| (s.sel.clone(), s.route.name == "home"));
