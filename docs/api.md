@@ -25,6 +25,7 @@ on the command line:
 | `update` | Write a batch of ops; all apply or none do |
 | `ask` · `reply` | Ask the person on a card · answer message *n* |
 | `claim` · `release` | Say you are on a card for 2 h · let it go with a note |
+| `bookmarks` | The board's links (addresses the team keeps on it); `add` (with `name`, `icon`, `pin`) adds one |
 | `batch` | Make several calls in one: `{board?, calls: [{tool, arguments}]}`, in order, stopping at the first that fails |
 | `create_board` | Create a board |
 
@@ -108,6 +109,15 @@ All ops apply or none do. The answer is `{applied, seq, cards: {<id>: <card>}}`;
 (`op <n>: ...`), 409 (the card changed, or an agent holds it: send `"force": true` on a `move` to
 `done`) and 405 (read-only board). The ops are those of the `update` tool, plus an optional `etag` on
 each to refuse writing over a newer card.
+
+The links of a board (team bookmarks, not the cards of other boards in `links`) are in its metadata as
+`bookmarks: [{url, name, icon, pinned}]`. `{"op": "bookmark", "url": "https://drive.google.com/...", "name": "Campaign folder", "icon": "drive", "pinned": true}`
+adds a link, or changes the one with that `url`: a blank `name` keeps the current one (the site for a new link), a missing
+`icon` keeps the current one or takes the one the site suggests (`drive`, `figma`, `globe`, `chat`, `doc` or `link`, picked
+from the domain alone, nothing is fetched), and a missing `pinned` keeps it. A pinned link is a favorite, shown on top of
+the board. `{"op": "unbookmark", "url": "..."}` removes it. Only `http://` and `https://` addresses are taken. Each write logs
+a `bookmark` or `unbookmark` board event, so the links sync with the board. On the command line: `devboard bookmarks` lists
+them and `devboard bookmarks --add <url> [--name <name>] [--icon <icon>] [--pin]` adds one.
 
 `POST /api/boards/<board>/group` (same `X-Board: 1` header) with `{"group": "Clients"}` puts the board in that group on the home
 page; `{"group": ""}` returns it to the automatic group (its repository folder).

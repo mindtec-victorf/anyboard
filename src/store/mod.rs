@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod board;
+pub mod bookmarks;
 pub mod db;
 pub mod home;
 pub mod lock;

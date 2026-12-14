@@ -317,3 +317,23 @@ fn the_page_reads_the_timeline() {
     let rows = body.as_array().unwrap();
     assert_eq!((rows.len(), rows[0]["id"].as_str(), rows[0]["end"].as_str(), rows[0]["started"].as_bool()), (1, Some("2"), Some("2026-12-24"), Some(false)));
 }
+
+#[test]
+fn ops_bookmarks_add_pin_and_remove_only_web_addresses() {
+    let s = start();
+    let (code, body) = ops(&s, "p", json!([{"op": "bookmark", "url": "https://drive.google.com/x", "name": "Pasta"}, {"op": "bookmark", "url": "https://padaria.com.br"}]));
+    assert_eq!(code, 200, "{body}");
+    let links = || req(&s, "GET", "/api/b/p", None).1["board"]["bookmarks"].clone();
+    assert_eq!(links(), json!([{"url": "https://drive.google.com/x", "name": "Pasta", "icon": "drive", "pinned": false}, {"url": "https://padaria.com.br", "name": "padaria.com.br", "icon": "globe", "pinned": false}]));
+    assert_eq!(ops(&s, "p", json!([{"op": "bookmark", "url": "https://padaria.com.br", "pinned": true, "icon": "link"}])).0, 200);
+    assert_eq!(links()[1], json!({"url": "https://padaria.com.br", "name": "padaria.com.br", "icon": "link", "pinned": true}));
+    for bad in [json!({"op": "bookmark", "url": "javascript:alert(1)"}), json!({"op": "bookmark", "url": "data:text/html,x"}), json!({"op": "bookmark", "url": "https://"}), json!({"op": "bookmark", "url": "https://a.com", "icon": "x"})] {
+        let (code, body) = ops(&s, "p", json!([bad]));
+        assert_eq!(code, 400, "{body}");
+    }
+    assert_eq!(ops(&s, "p", json!([{"op": "unbookmark", "url": "https://drive.google.com/x"}])).0, 200);
+    assert_eq!(links().as_array().unwrap().len(), 1);
+    assert_eq!(ops(&s, "user", json!([{"op": "bookmark", "url": "https://a.com"}])).0, 405);
+    let (out, code) = dev(&s.home, &["bookmarks", "--board", "p"]);
+    assert_eq!((out.as_str(), code), ("* padaria.com.br  https://padaria.com.br  [link]\n", 0));
+}

@@ -221,6 +221,25 @@ fn a_board_that_fails_does_not_hold_the_others() {
 }
 
 #[test]
+fn board_links_travel_with_the_board() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["add", "1", "--title", "Hero", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    ok(&a, &url, &["bookmarks", "--board", "s", "--add", "https://figma.com/f", "--name", "Identidade", "--pin"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    assert_eq!(ok(&b, &url, &["bookmarks", "--board", "s"]), "* Identidade  https://figma.com/f  [figma]\n");
+    ok(&b, &url, &["bookmarks", "--board", "s", "--add", "https://chat.whatsapp.com/g"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert!(ok(&a, &url, &["bookmarks", "--board", "s"]).ends_with("- chat.whatsapp.com  https://chat.whatsapp.com/g  [chat]\n"));
+}
+
+#[test]
 fn syncs_that_overlap_write_each_event_once() {
     let t = tempfile::tempdir().unwrap();
     let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));

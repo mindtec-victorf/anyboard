@@ -196,6 +196,14 @@ pub enum Cmd {
     Advance { #[command(flatten)] c: Common, card: String },
     #[command(about = "the board's columns in order: status each stands for, default, next column and condition")]
     Columns { #[command(flatten)] c: Common },
+    #[command(about = "the board's links (addresses the team keeps on the board; favorites show on top), or add one with --add")]
+    Bookmarks {
+        #[command(flatten)] c: Common,
+        #[arg(long, value_name = "URL", help = "add a link (http:// or https://); adding one the board has changes it")] add: Option<String>,
+        #[arg(long, requires = "add", help = "the name shown (default: the site)")] name: Option<String>,
+        #[arg(long, requires = "add", help = "drive, figma, globe, chat, doc or link (default: from the site)")] icon: Option<String>,
+        #[arg(long, requires = "add", help = "make it a favorite, shown on top of the board")] pin: bool,
+    },
     #[command(about = "create, change or remove a column of the board")]
     Column {
         #[command(flatten)] c: Common,

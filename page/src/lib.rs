@@ -7,6 +7,7 @@ mod drawer;
 mod home;
 mod i18n;
 mod keys;
+mod links;
 mod live;
 mod md;
 mod menu;
@@ -14,6 +15,7 @@ mod palette;
 mod picker;
 mod router;
 mod session;
+mod sites;
 mod table;
 mod ui;
 mod val;
@@ -102,7 +104,7 @@ fn without_card() -> Route {
     with(|s| Route { card: None, ..s.route.clone() })
 }
 
-/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background (on a regular board), board/table toggle, the ⌘K search, For you with its count, and the theme toggle.
+/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background and links with their favorites (on a regular board), board/table toggle, the ⌘K search, For you with its count, and the theme toggle.
 fn render_top() {
     let (route, d, rows, view) = with(|s| (s.route.clone(), s.data.clone(), s.rows.clone(), s.view.clone()));
     let fy = rows.iter().find(|r| s(r, "kind") == "user").cloned();
@@ -128,6 +130,7 @@ fn render_top() {
             });
             spawn(toggle_picker(board(), bg.clone(), done));
         }).c(icon("img")).c(t("bg.title")));
+        parts.extend(links::top(board(), get(d, "board"), Rc::new(refresh)));
     }
     if on_board {
         let btn = |id: &str, v: &'static str, label: String, ic: &str| {
