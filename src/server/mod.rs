@@ -109,9 +109,9 @@ struct Guest {
 }
 
 impl Guest {
-    /// Returns whether the guest may open board `bid`, one of the ids of its `X-AnyBoard-Boards` header.
+    /// Returns whether the guest may open board `bid`: one of the ids of its `X-AnyBoard-Boards` header, or `user`, which for a guest is built from those boards alone (see `ro_as`).
     fn sees(&self, bid: &str) -> bool {
-        self.boards.iter().any(|b| b == bid)
+        bid == crate::store::board::USER_BOARD || self.boards.iter().any(|b| b == bid)
     }
 }
 
@@ -264,6 +264,13 @@ fn ro(home: &std::path::Path) -> Result<Db> {
     }
 }
 
+/// Opens the data root like `ro`; with a guest, For you is limited to the boards it may open (see `Db::only`).
+fn ro_as(home: &std::path::Path, who: &Option<Arc<Guest>>) -> Result<Db> {
+    let mut db = ro(home)?;
+    db.only = who.as_ref().map(|g| g.boards.clone());
+    Ok(db)
+}
+
 /// Returns the value of a query parameter (percent-decoded).
 fn query(q: &str, key: &str) -> Option<String> {
     q.split('&').find_map(|kv| {
@@ -361,7 +368,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     }
 }
 
-/// Serves GET routes (see the HTTP API section of the compatibility contract). With a guest, a board it may not open answers 404, and the board list, the search and the live events leave those boards out.
+/// Serves GET routes (see the HTTP API section of the compatibility contract). With a guest, a board it may not open answers 404, the board list, the search and the live events leave those boards out, and For you (`user`) shows only cards of the boards it may open (a card of another board answers 404).
 async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: HeaderMap, who: Option<Arc<Guest>>) -> Response {
     let hidden = |bid: &str| who.as_ref().is_some_and(|g| !g.sees(bid));
     let board_of = match parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -411,7 +418,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             .await
         }
         ["api", "boards"] => blocking(move || {
-            let rows = crate::store::admin::overview(Some(&ro(&home)?))?;
+            let rows = crate::store::admin::overview(Some(&ro_as(&home, &who)?))?;
             let seen: Vec<_> = rows.into_iter().filter(|r| who.as_ref().is_none_or(|g| r.get("id").and_then(Value::as_str).is_some_and(|id| g.sees(id)))).collect();
             Ok((200, json!(seen)))
         }, false)
@@ -419,7 +426,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
         ["api", "rev"] => {
             let bid = query(q, "board").unwrap_or_default();
             blocking(move || {
-                let db = ro(&home)?;
+                let db = ro_as(&home, &who)?;
                 Ok((200, json!({"rev": crate::special::open(&db, &bid)?.rev(&db)?})))
             }, false)
             .await
@@ -435,12 +442,12 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             let bid = bid.to_string();
             let rest: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
             if rest.len() == 4 && rest[0] == "cards" && rest[2] == "files" {
-                return download(home, bid, rest[1].clone(), rest[3].clone(), headers, who.is_some()).await;
+                return download(home, bid, rest[1].clone(), rest[3].clone(), headers, who).await;
             }
             let limit = int_query(q, "limit", 200);
             let events = int_query(q, "events", 0);
             blocking(move || {
-                let db = ro(&home)?;
+                let db = ro_as(&home, &who)?;
                 let b = crate::special::open(&db, &bid)?;
                 let r: Vec<&str> = rest.iter().map(String::as_str).collect();
                 let arr = |v: Vec<Map<String, Value>>| Value::Array(v.into_iter().map(Value::Object).collect());
@@ -517,11 +524,12 @@ fn stored(home: &std::path::Path, path: &std::path::Path) -> bool {
     path.strip_prefix(home).is_ok_and(|rest| rest.iter().count() == 4 && rest.iter().nth(1).is_some_and(|d| d == "files"))
 }
 
-/// Serves an attachment's bytes inline with a single byte range when asked (`bytes=a-b`, `a-`, `-z`; an empty or inverted range is 416 with `Content-Range: bytes */<size>`), text formats as UTF-8 plain text, other types by extension, every type but PDF sandboxed by CSP. With `behind` (a guest of AnyBoard Cloud), only a file stored in the data root is served (see `stored`): a linked file answers 404.
-async fn download(home: PathBuf, bid: String, cid: String, name: String, headers: HeaderMap, behind: bool) -> Response {
+/// Serves an attachment's bytes inline with a single byte range when asked (`bytes=a-b`, `a-`, `-z`; an empty or inverted range is 416 with `Content-Range: bytes */<size>`), text formats as UTF-8 plain text, other types by extension, every type but PDF sandboxed by CSP. With a guest of AnyBoard Cloud (`who`), only a file stored in the data root is served (see `stored`): a linked file answers 404, and so does a For you card of a board the guest may not open.
+async fn download(home: PathBuf, bid: String, cid: String, name: String, headers: HeaderMap, who: Option<Arc<Guest>>) -> Response {
     let root = home.clone();
+    let behind = who.is_some();
     let found = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
-        let db = ro(&home)?;
+        let db = ro_as(&home, &who)?;
         crate::special::open(&db, &bid)?.file_path(&db, &cid, &name)
     })
     .await;
@@ -584,7 +592,7 @@ async fn download(home: PathBuf, bid: String, cid: String, name: String, headers
     b.body(Body::from_stream(stream)).expect("response")
 }
 
-/// Serves POST routes: MCP at `/mcp`, board creation (`/api/boards` with {id, title}: 201 {id}), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, and a commenter on everything but card messages and replies (also inside `/api/ops`).
+/// Serves POST routes: MCP at `/mcp`, board creation (`/api/boards` with {id, title}: 201 {id}), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, a commenter on everything but card messages and replies (also inside `/api/ops`), and anyone on For you (`user`), whose cards are written on their own board.
 async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<Guest>>) -> Response {
     let by = who.as_ref().map_or_else(|| "human".to_string(), |g| g.user.clone());
     if let Some(g) = &who {
@@ -601,7 +609,8 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
             }
         }
         let comment = matches!(p.as_slice(), ["api", "b", _, "cards", _, "message" | "reply"] | ["api", "ops"]);
-        if g.role == Role::Viewer || (g.role == Role::Commenter && !comment) {
+        let for_you = matches!(p.as_slice(), ["api", "b" | "boards" | "sync", crate::store::board::USER_BOARD, ..]);
+        if g.role == Role::Viewer || (g.role == Role::Commenter && !comment) || for_you {
             return err(403, "your role cannot do this on this board");
         }
     }
@@ -660,7 +669,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
                     let only_comments = body.get("ops").and_then(Value::as_array).is_some_and(|ops| {
                         ops.iter().all(|o| matches!(o.get("op").and_then(Value::as_str), Some("message" | "reply")))
                     });
-                    if g.role == Role::Commenter && !only_comments {
+                    if (g.role == Role::Commenter && !only_comments) || body.get("board").and_then(Value::as_str) == Some(crate::store::board::USER_BOARD) {
                         return err(403, "your role cannot do this on this board");
                     }
                     body.insert("by".into(), Value::String(by));

@@ -1,5 +1,11 @@
 # Changelog
 
+## Next
+- **For you behind AnyBoard Cloud shows only your boards.** With `serve --behind`, For you (`user`) opens for every
+  guest and is built only from the boards in `X-AnyBoard-Boards`: its cards, history, requests, change token, home row
+  and attachments. A card of another board answers 404. Guests write on the card's own board, never through For you
+  (403), and MCP opens `user` only to whoever may open every board. Update any server that runs `serve --behind`.
+
 ## 1.9.1
 - **The color stripes reach the corners.** The line on top of a column and the stripe of a colored card are now straight
   bands that run from edge to edge, trimmed by the rounded corners, instead of stopping short of them.
