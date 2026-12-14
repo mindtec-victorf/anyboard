@@ -115,6 +115,7 @@ pub struct BoardAct {
     pub move_all: Rc<dyn Fn(String, String)>,
     pub color: Rc<dyn Fn(String, String)>,
     pub filter: Rc<dyn Fn(String)>,
+    pub fold: Rc<dyn Fn(String)>,
 }
 
 pub struct BoardOpts {
@@ -123,10 +124,11 @@ pub struct BoardOpts {
     pub only: Option<HashSet<String>>,
     pub filter: String,
     pub filter_error: String,
+    pub folded: HashSet<String>,
     pub act: Rc<BoardAct>,
 }
 
-/// Renders the board view: the filter field, then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns; "+ Add a card" and the column menu (color, "Move all to…") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. Read-only boards show no drag, add or menu. A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
+/// Renders the board view: the filter field, then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns; "+ Add a card" and the column menu (color, "Move all to…", "Collapse column") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. A column whose key is in `o.folded` shows only a 52 px spine (its icon, card count and name turned sideways) and a button that expands it again; folding is private to the person (see `act.fold`) and stays a drop target. Read-only boards show no drag, add or menu. A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
 pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     let user = s(&data, "kind") == "user";
     let ro = has(&data, "readonly") && !user;
@@ -136,6 +138,13 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
             let key = lane.key.clone();
             let cs = if user && key == "done" { Vec::new() } else { column_cards(&data, &key, o.only.as_ref()) };
             let name = col_name(&key);
+            if o.folded.contains(&key) {
+                let (k, act) = (key.clone(), o.act.clone());
+                let spine = el("button.fold").a("aria-label", tf("col.expand", &[("col", &name)])).a("aria-expanded", "false")
+                    .on("click", move |_| (act.fold)(k.clone()))
+                    .c(el("span.ex").c(icon("chev"))).c(icon(icon_of(lane.status.as_deref()))).c(el("span.n2").c(cs.len())).c(el("span.vt").c(&name));
+                return el("section.col.fold").data("col", &key).a("aria-label", &name).style(format!("--cc:{}", lane_color(&lane))).c(spine);
+            }
             let menu_btn = (!ro && !user).then(|| {
                 let (k, act) = (key.clone(), o.act.clone());
                 el("button.dots").a("aria-label", tf("col.menu", &[("col", &name)])).a("aria-haspopup", "menu").on("click", move |e| menu(&e, &k, &act)).c("···")
@@ -186,7 +195,7 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     el("div").style("height:100%").c(el("div.filter").c(icon("filter")).c(input).c(err)).c(board).e()
 }
 
-/// Opens the column menu: the column color as six swatches (the current one marked; a click sets it), then "Move all to…" one entry per other column; it closes on a choice, Esc or a click elsewhere.
+/// Opens the column menu: "Collapse column" (private to the person) on top, then the column color as six swatches (the current one marked; a click sets it), then "Move all to…" one entry per other column; it closes on a choice, Esc or a click elsewhere.
 fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>) {
     e.stop_propagation();
     let Some(btn) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
@@ -230,12 +239,19 @@ fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>) {
         })
         .collect();
     let (c2, b2) = (close.clone(), btn.clone());
+    let fold = {
+        let (close, act, k) = (close.clone(), act.clone(), key.to_string());
+        el("button.fi").a("role", "menuitem").on("click", move |_| {
+            close();
+            (act.fold)(k.clone());
+        }).c(el("span.fi-i").c(icon("fold"))).c(el("span").c(el("span").c(t("col.collapse"))).c(el("small").c(t("col.collapse_hint"))))
+    };
     let menu = el("div.menu").a("role", "menu").on("keydown", move |ev| {
         if key_of(&ev) == "Escape" {
             c2();
             focus(&b2);
         }
-    }).c(el("div.mh").c(t("col.color"))).c(el("div.sws").c(swatches)).c(el("hr")).c(el("div.mh").c(t("col.move_all"))).c(items).e();
+    }).c(fold).c(el("hr")).c(el("div.mh").c(t("col.color"))).c(el("div.sws").c(swatches)).c(el("hr")).c(el("div.mh").c(t("col.move_all"))).c(items).e();
     *m.borrow_mut() = Some(menu.clone());
     let _ = head.append_child(&menu);
     if let Some(first) = q(&menu, "button") {

@@ -376,3 +376,13 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .menu button.sw{width:28px;height:28px;padding:0;border-radius:50%;border:2px solid transparent}
 .menu button.sw.on{border-color:var(--text);box-shadow:inset 0 0 0 2px var(--drawer)}
 .menu hr{border:0;border-top:1px solid var(--line);margin:6px 4px}
+.menu button.fi{display:flex;align-items:center;gap:10px}
+.menu button.fi small{display:block;color:var(--muted);font-weight:400;font-size:12px}
+.menu .fi-i{color:var(--focus);display:grid;place-items:center;flex:none}
+.col.fold{width:52px;padding:10px 0;align-items:center;overflow:hidden}
+.col.fold .fold{display:flex;flex-direction:column;align-items:center;gap:10px;width:100%;height:100%;padding:0;background:none;border:0;color:var(--text);cursor:pointer}
+.col.fold .fold:hover{background:rgba(9,30,66,.05)}
+.col.fold .ex{color:var(--muted)}
+.col.fold .ex svg{transform:rotate(-90deg)}
+.col.fold .n2{background:var(--chip);border-radius:999px;font-size:12px;font-weight:600;padding:2px 8px}
+.col.fold .vt{writing-mode:vertical-rl;transform:rotate(180deg);font-weight:600;font-size:14px;white-space:nowrap}
