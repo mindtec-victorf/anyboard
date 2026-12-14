@@ -12,25 +12,30 @@ use std::path::{Path, PathBuf};
 pub struct Ctx {
     pub home: PathBuf,
     pub cwd: PathBuf,
+    pub only: Option<Vec<String>>,
 }
 
 impl Ctx {
     /// Returns the context of this process: the data root and the current folder.
     pub fn from_env() -> Ctx {
-        Ctx { home: home(), cwd: std::env::current_dir().unwrap_or_default() }
+        Ctx { home: home(), cwd: std::env::current_dir().unwrap_or_default(), only: None }
     }
 
-    /// Opens the database read-only; a data root without a database reads as an empty one.
+    /// Opens the database read-only, limited to the boards of `only` (see `Db::only`); a data root without a database reads as an empty one.
     pub fn ro(&self) -> Result<Option<Db>> {
-        match Db::open_ro(&self.home)? {
-            Some(d) => Ok(Some(d)),
-            None => Ok(Some(Db::empty(&self.home)?)),
-        }
+        let mut db = match Db::open_ro(&self.home)? {
+            Some(d) => d,
+            None => Db::empty(&self.home)?,
+        };
+        db.only = self.only.clone();
+        Ok(Some(db))
     }
 
-    /// Opens the database for writing, creating it when missing.
+    /// Opens the database for writing, creating it when missing, limited to the boards of `only` (see `Db::only`).
     pub fn rw(&self) -> Result<Db> {
-        Db::open_rw(&self.home)
+        let mut db = Db::open_rw(&self.home)?;
+        db.only = self.only.clone();
+        Ok(db)
     }
 }
 
@@ -323,7 +328,12 @@ fn print_watching(ctx: &Ctx, watch: bool, render: impl Fn(&Db) -> Result<String>
 
 /// Runs one parsed command and prints its output.
 pub fn run(cli: Cli) -> Result<()> {
-    let ctx = Ctx::from_env();
+    run_as(cli, None)
+}
+
+/// Runs one parsed command like `run`, seeing only the boards of `only` when set: a remote MCP caller behind AnyBoard Cloud (see `Db::only`).
+pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
+    let ctx = Ctx { only, ..Ctx::from_env() };
     if !matches!(cli.cmd, Cmd::Hook { .. } | Cmd::Hint { .. } | Cmd::Migrate { .. } | Cmd::Version { .. }) {
         prepare(&ctx)?;
     }
@@ -458,7 +468,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 if let Some(col) = column.as_deref().filter(|c| !c.is_empty()) {
                     cs.retain(|c| c.get("column").and_then(Value::as_str) == Some(col) || crate::store::read::state_of(c) == Some(col));
                 }
-                Ok(if c.json { json_out(&json!({"board": b.meta(), "cards": cs})) } else { summary_text(&b, &cs) })
+                Ok(if c.json { json_out(&json!({"board": b.meta(db), "cards": cs})) } else { summary_text(&b, db, &cs) })
             };
             print_watching(&ctx, watch, render)?;
         }
@@ -492,7 +502,7 @@ pub fn run(cli: Cli) -> Result<()> {
                         crate::store::admin::set_board_brief(&mut db, &b.id(), &t, &by_of(&c))?;
                         out("board brief saved\n");
                     }
-                    None => out(&format!("{}\n", b.meta().get("brief").and_then(Value::as_str).unwrap_or("(no board brief)"))),
+                    None => out(&format!("{}\n", b.meta(&db).get("brief").and_then(Value::as_str).unwrap_or("(no board brief)"))),
                 }
                 return Ok(());
             };
@@ -635,7 +645,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Cmd::Search { c, query, deep: true } => {
             let q = crate::query::parse(&query)?;
             let db = ctx.ro()?.expect("ro always opens");
-            let hits = crate::query::search_deep(&db, &q)?;
+            let hits = crate::query::search_deep(&db, &q)?.into_iter().filter(|(b, _, _)| c.board.as_deref().is_none_or(|x| x == b));
             if c.json {
                 out(&json_out(&Value::Array(hits.into_iter().map(|(b, v, f)| json!({"board": b, "card": v, "found": f})).collect())));
             } else {
@@ -649,10 +659,10 @@ pub fn run(cli: Cli) -> Result<()> {
                 out(&s);
             }
         }
-        Cmd::Search { c: _, query, .. } => {
+        Cmd::Search { c, query, .. } => {
             let q = crate::query::parse(&query)?;
             let db = ctx.ro()?.expect("ro always opens");
-            let s: String = crate::query::search(&db, &q)?.iter().map(|(b, v)| format!("{b}  {}
+            let s: String = crate::query::search(&db, &q)?.iter().filter(|(b, _)| c.board.as_deref().is_none_or(|x| x == b)).map(|(b, v)| format!("{b}  {}
 ", line(v))).collect();
             out(&s);
         }
@@ -1049,8 +1059,8 @@ fn archive_part(ctx: &Ctx, c: &Common, card: Option<String>, column: Option<Stri
 }
 
 /// Returns the summary text: the header `<id> — <title> · <N> cards · avg <A> · <column> <n> ...` (plus ` · inbox <M> (devboard inbox)` when messages wait) and one line per card.
-pub fn summary_text(b: &AnyBoard, cs: &[Map<String, Value>]) -> String {
-    let meta = b.meta();
+pub fn summary_text(b: &AnyBoard, db: &Db, cs: &[Map<String, Value>]) -> String {
+    let meta = b.meta(db);
     let known: Vec<i64> = cs.iter().filter_map(|c| c.get("progress").and_then(Value::as_i64)).collect();
     let avg = if known.is_empty() {
         "—".to_string()

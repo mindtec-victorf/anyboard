@@ -53,7 +53,11 @@ fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String>
 /// Returns the `boards` tool result for a remote caller: the board rows of the data root (as `GET /api/boards` gives them, in JSON) limited to the boards it may open.
 fn remote_boards(r: &Remote) -> Value {
     let home = crate::store::db::home();
-    match crate::store::db::Db::open_ro(&home).and_then(|db| crate::store::admin::overview(db.as_ref())) {
+    let opened = crate::store::db::Db::open_ro(&home).map(|db| db.map(|mut db| {
+        db.only = Some(r.boards.clone());
+        db
+    }));
+    match opened.and_then(|db| crate::store::admin::overview(db.as_ref())) {
         Ok(rows) => {
             let seen: Vec<Value> = rows.into_iter().filter(|x| x.get("id").and_then(Value::as_str).is_some_and(|id| r.boards.iter().any(|b| b == id))).map(Value::Object).collect();
             json!({"content": [{"type": "text", "text": Value::Array(seen).to_string()}], "isError": false})
@@ -277,7 +281,7 @@ fn batch(a: &Map<String, Value>, session: &Session) -> Value {
     result(out, false)
 }
 
-/// Runs tool `name` as the matching CLI command on a thread of this process and returns its MCP result: the command's text, with `isError` set and the error line appended when the command failed. The writer is the `by` argument, else `DEVBOARD_AGENT`, else the session's client name, else `agent`. A remote caller (see `Remote`) writes as its own user whatever `by` says, sees only its boards and is refused what `allowed` refuses.
+/// Runs tool `name` as the matching CLI command on a thread of this process and returns its MCP result: the command's text, with `isError` set and the error line appended when the command failed. The writer is the `by` argument, else `DEVBOARD_AGENT`, else the session's client name, else `agent`. A remote caller (see `Remote`) writes as its own user whatever `by` says, sees only its boards (the command runs with `Db::only`, so searches and linked cards of other boards stay out too) and is refused what `allowed` refuses.
 fn call(name: &str, a: &Map<String, Value>, session: &Session) -> Value {
     if let Some(r) = &session.remote {
         if let Err(m) = allowed(name, a, r) {
@@ -294,11 +298,12 @@ fn call(name: &str, a: &Map<String, Value>, session: &Session) -> Value {
         .or_else(|| std::env::var("DEVBOARD_AGENT").ok().filter(|v| !v.is_empty()))
         .or_else(|| session.by.clone())
         .unwrap_or_else(|| "agent".into());
+    let only = session.remote.as_ref().map(|r| r.boards.clone());
     let (r, mut out) = match command(name, a, &by) {
         Ok((cmd, file)) => {
             let ran = std::thread::Builder::new()
                 .stack_size(32 << 20)
-                .spawn(move || fmt::capture(|| args::parse_from(&cmd).and_then(commands::run)))
+                .spawn(move || fmt::capture(|| args::parse_from(&cmd).and_then(|c| commands::run_as(c, only))))
                 .map_err(|e| e.to_string())
                 .and_then(|t| t.join().map_err(|_| "the command crashed".to_string()))
                 .unwrap_or_else(|m| (Err(crate::error::BoardError::Io(m)), String::new()));

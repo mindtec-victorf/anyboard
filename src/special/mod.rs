@@ -36,6 +36,11 @@ pub fn links(b: &Board) -> Vec<String> {
     b.meta.get("links").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
 
+/// Returns the linked refs a reader of the board sees: all of them, or with `db.only` (a guest of AnyBoard Cloud) only those of the boards it may open.
+pub fn visible(db: &Db, b: &Board) -> Vec<String> {
+    links(b).into_iter().filter(|r| db.only.as_ref().is_none_or(|o| r.split_once(':').is_some_and(|(bid, _)| o.iter().any(|x| x == bid)))).collect()
+}
+
 /// Returns a source card view as shown on a delivery board: id `<board>:<card>`, source_board, source_id, source_title and a null rank; messages and files (objects without a column) are returned unchanged.
 pub fn link_view(src: &Board, mut c: Map<String, Value>) -> Map<String, Value> {
     if !c.contains_key("column") {
@@ -61,9 +66,9 @@ fn missing(r: &str) -> Map<String, Value> {
     .unwrap_or_default()
 }
 
-/// Returns where a card id of a regular board lives: None for its own cards, or the source board and card for a `<board>:<card>` id listed in its links; an id with `:` that is not linked fails with `card <repr> is not linked on board <repr>`.
+/// Returns where a card id of a regular board lives: None for its own cards, or the source board and card for a `<board>:<card>` id listed in its links (see `visible`); an id with `:` that is not linked, or whose board `db.only` leaves out, fails with `card <repr> is not linked on board <repr>`.
 pub fn route(db: &Db, b: &Board, cid: &str) -> Result<Option<(Board, String)>> {
-    let refs = links(b);
+    let refs = visible(db, b);
     if refs.is_empty() {
         return Ok(None);
     }
@@ -146,13 +151,16 @@ impl AnyBoard {
         }
     }
 
-    /// Returns the board metadata as the page and listings show it: archived columns are left out of `lanes`.
-    pub fn meta(&self) -> Map<String, Value> {
+    /// Returns the board metadata as the page and listings show it: archived columns are left out of `lanes`, and `links` holds only the links `visible` returns.
+    pub fn meta(&self, db: &Db) -> Map<String, Value> {
         match self {
             AnyBoard::Board(b) => {
                 let mut m = b.meta.clone();
                 if let Some(ls) = m.get_mut("lanes").and_then(Value::as_array_mut) {
                     ls.retain(|l| l.get("archived").and_then(Value::as_bool) != Some(true));
+                }
+                if m.contains_key("links") {
+                    m.insert("links".into(), json!(visible(db, b)));
                 }
                 m
             }
@@ -196,7 +204,7 @@ impl AnyBoard {
     /// Returns every card view like `cards`, skipping the etag of own cards when `with_etag` is false (text output never shows it).
     pub fn cards_with(&self, db: &Db, with_etag: bool) -> Result<Vec<Map<String, Value>>> {
         match self {
-            AnyBoard::Board(b) if !with_etag && links(b).is_empty() => b.cards_with(&db.conn, false),
+            AnyBoard::Board(b) if !with_etag && visible(db, b).is_empty() => b.cards_with(&db.conn, false),
             _ => self.cards(db),
         }
     }
@@ -206,7 +214,7 @@ impl AnyBoard {
         match self {
             AnyBoard::Board(b) => {
                 let mut out = b.cards(&db.conn)?;
-                for r in links(b) {
+                for r in visible(db, b) {
                     match route(db, b, &r)? {
                         Some((src, card)) if live(db, &r) => out.push(link_view(&src, src.view(&db.conn, &card)?)),
                         _ => out.push(missing(&r)),
@@ -219,12 +227,12 @@ impl AnyBoard {
         }
     }
 
-    /// Returns the card ids of the board, linked cards included only while their source exists.
+    /// Returns the card ids of the board, linked cards (see `visible`) included only while their source exists.
     pub fn card_ids(&self, db: &Db) -> Result<Vec<String>> {
         match self {
             AnyBoard::Board(b) => {
                 let mut ids = b.card_ids(&db.conn)?;
-                ids.extend(links(b).into_iter().filter(|r| live(db, r)));
+                ids.extend(visible(db, b).into_iter().filter(|r| live(db, r)));
                 Ok(ids)
             }
             AnyBoard::User => Ok(userboard::cards(db)?.into_iter().filter_map(|c| c.get("id").and_then(Value::as_str).map(str::to_string)).collect()),
@@ -262,11 +270,11 @@ impl AnyBoard {
         }
     }
 
-    /// Returns the board timeline newest first, linked cards included with `<board>:<card>` ids, cut like `[:limit]` (0 = all).
+    /// Returns the board timeline newest first, linked cards (see `visible`) included with `<board>:<card>` ids, cut like `[:limit]` (0 = all).
     pub fn history(&self, db: &Db, limit: i64) -> Result<Vec<Map<String, Value>>> {
         match self {
             AnyBoard::Board(b) => {
-                if links(b).is_empty() {
+                if visible(db, b).is_empty() {
                     return b.history(&db.conn, limit);
                 }
                 let mut evs: Vec<(f64, String, i64, Map<String, Value>)> = b
@@ -274,7 +282,7 @@ impl AnyBoard {
                     .into_iter()
                     .map(|e| (ts_of(&e), e["card"].as_str().unwrap_or("").to_string(), e["seq"].as_i64().unwrap_or(0), e))
                     .collect();
-                for r in links(b).into_iter().filter(|r| live(db, r)) {
+                for r in visible(db, b).into_iter().filter(|r| live(db, r)) {
                     let Some((src, card)) = route(db, b, &r)? else { continue };
                     for (i, mut ev) in src.events(&db.conn, &card)?.into_iter().enumerate() {
                         ev.insert("card".into(), json!(r));
@@ -326,13 +334,13 @@ impl AnyBoard {
         }
     }
 
-    /// Returns the open messages addressed to `to` (`agent` or `user`), linked cards included; the user board has requests only, rollouts have none.
+    /// Returns the open messages addressed to `to` (`agent` or `user`), linked cards (see `visible`) included; the user board has requests only, rollouts have none.
     pub fn inbox(&self, db: &Db, to: &str) -> Result<Vec<Map<String, Value>>> {
         match self {
             AnyBoard::Board(b) => {
                 let mut msgs = b.inbox(&db.conn, to)?;
-                if !links(b).is_empty() {
-                    for r in links(b).into_iter().filter(|r| live(db, r)) {
+                if !visible(db, b).is_empty() {
+                    for r in visible(db, b).into_iter().filter(|r| live(db, r)) {
                         let Some((src, card)) = route(db, b, &r)? else { continue };
                         for mut m in src.inbox(&db.conn, to)?.into_iter().filter(|m| m.get("card").and_then(Value::as_str) == Some(card.as_str())) {
                             m.insert("card".into(), json!(r));
@@ -350,12 +358,12 @@ impl AnyBoard {
         }
     }
 
-    /// Returns the active claims, linked cards included with `<board>:<card>` ids; none on the user and rollout boards.
+    /// Returns the active claims, linked cards (see `visible`) included with `<board>:<card>` ids; none on the user and rollout boards.
     pub fn claims(&self, db: &Db) -> Result<Vec<Map<String, Value>>> {
         match self {
             AnyBoard::Board(b) => {
                 let mut out = b.claims(&db.conn)?;
-                for r in links(b).into_iter().filter(|r| live(db, r)) {
+                for r in visible(db, b).into_iter().filter(|r| live(db, r)) {
                     let Some((src, card)) = route(db, b, &r)? else { continue };
                     for mut c in src.claims(&db.conn)?.into_iter().filter(|c| c.get("card").and_then(Value::as_str) == Some(card.as_str())) {
                         c.insert("card".into(), json!(r));
@@ -398,12 +406,12 @@ impl AnyBoard {
         }
     }
 
-    /// Returns the board's change token; for a board with links it also follows the source boards (`-` for a gone source).
+    /// Returns the board's change token; for a board with links it also follows the source boards of the links `visible` returns (`-` for a gone source).
     pub fn rev(&self, db: &Db) -> Result<String> {
         match self {
             AnyBoard::Board(b) => {
                 let own = b.rev(&db.conn)?;
-                let refs = links(b);
+                let refs = visible(db, b);
                 if refs.is_empty() {
                     return Ok(own);
                 }

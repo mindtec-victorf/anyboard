@@ -148,6 +148,12 @@ refused call is a tool result with `isError` set. On AnyBoard Cloud an agent rea
 claude mcp add --transport http anyboard https://<cloud>/mcp --header "Authorization: Bearer ab_live_…"
 ```
 
+A board that shows cards of other boards (`devboard link-card`) shows a guest only the linked cards of the boards in
+`X-AnyBoard-Boards`, in the page and in `/mcp` alike: the others are left out of its cards, `links`, counts, history,
+inbox, requests, claims, Timeline and change token, and a write or read of one of them through the board fails (4xx,
+nothing written). Search, in `/api/search` and in the `search` tool, only looks at the boards of the list, and the
+`board` argument of the `search` tool keeps the results on that board.
+
 ## Sync with AnyBoard Cloud
 
 A board kept on this machine works offline and meets its copy on AnyBoard Cloud when the connection is back.

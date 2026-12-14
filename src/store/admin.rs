@@ -112,7 +112,7 @@ pub fn overview(db: Option<&Db>) -> Result<Vec<Map<String, Value>>> {
                 continue;
             }
         };
-        let meta = b.meta();
+        let meta = b.meta(d);
         let meta = &meta;
         let cols: Vec<String> = crate::model::lanes::keys(meta);
         let repos: Vec<String> = meta.get("repos").and_then(Value::as_array).map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default();
