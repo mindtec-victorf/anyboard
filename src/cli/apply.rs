@@ -22,6 +22,8 @@ pub enum Op {
     Note { card: String, text: String },
     Ask { card: String, text: String },
     Check { card: String, item: i64, done: bool },
+    Relate { card: String, to: String, on: bool },
+    Text { card: String, md: String },
     Move { card: String, status: String, rank: Option<Value>, force: bool },
     Message { card: String, text: String },
     Reply { card: String, n: i64, text: String },
@@ -37,7 +39,7 @@ impl Op {
     /// Returns the card id the op writes on, or None for board-level ops.
     pub fn card(&self) -> Option<&str> {
         match self {
-            Op::Add { card, .. } | Op::Set { card, .. } | Op::Note { card, .. } | Op::Ask { card, .. } | Op::Check { card, .. } => Some(card),
+            Op::Add { card, .. } | Op::Set { card, .. } | Op::Note { card, .. } | Op::Ask { card, .. } | Op::Check { card, .. } | Op::Relate { card, .. } | Op::Text { card, .. } => Some(card),
             Op::Move { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Detach { card, .. } => Some(card),
             Op::Archive { .. } | Op::Background { .. } | Op::Column { .. } | Op::UserOrder { .. } => None,
         }
@@ -238,7 +240,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             known.insert(cid.clone(), text);
             Ok(Op::Add { card: cid, title, fields: data, md, no_checklist })
         }
-        Some("set") | Some("note") | Some("check") | Some("ask") => {
+        Some("set") | Some("note") | Some("check") | Some("ask") | Some("relate") | Some("unrelate") | Some("text") => {
             let Some(md) = known.get(&cid).cloned() else {
                 return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
             };
@@ -264,6 +266,18 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
                     known.insert(cid.clone(), md);
                     Ok(Op::Set { card: cid, changes, note, items, no_checklist })
                 }
+                Some(k @ ("relate" | "unrelate")) => {
+                    let to = crate::special::parse_ref(&need_text(o, k, "to")?)?;
+                    if to == cid || to == format!("{}:{cid}", board.id) {
+                        return Err(BoardError::Usage("a card cannot be related to itself".into()));
+                    }
+                    Ok(Op::Relate { card: cid, to, on: k == "relate" })
+                }
+                Some("text") => {
+                    let Some(md) = o.get("md").and_then(Value::as_str) else { return Err(BoardError::Usage("text needs md".into())) };
+                    known.insert(cid.clone(), md.to_string());
+                    Ok(Op::Text { card: cid, md: md.to_string() })
+                }
                 Some(k @ ("note" | "ask")) => {
                     let text = o.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
                     let Some(text) = text else { return Err(BoardError::Usage(format!("{k} needs text"))) };
@@ -282,7 +296,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             }
         }
         _ if set == OpSet::Page => Err(BoardError::Usage(format!(
-            "unknown op {} (add, set, note, check, ask, move, message, reply, unsay, detach, archive, unarchive, background, column)",
+            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, message, reply, unsay, detach, archive, unarchive, background, column)",
             json_text(&kind)
         ))),
         _ => Err(BoardError::Usage(format!("unknown op {} (add, set, note, check, ask)", json_text(&kind)))),
@@ -350,6 +364,12 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             }
             (Op::Check { item, done, .. }, Some((tb, tc))) => {
                 tb.check(db, &tc, item, done, by, None, src)?;
+            }
+            (Op::Relate { to, on, .. }, Some((tb, tc))) => {
+                tb.relate(db, &tc, &to, on, by, src)?;
+            }
+            (Op::Text { md, .. }, Some((tb, tc))) => {
+                tb.rewrite(db, &tc, &md, by, src)?;
             }
             (Op::Move { status, rank, force, .. }, Some((tb, tc))) => {
                 if force {

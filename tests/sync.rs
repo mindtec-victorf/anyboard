@@ -269,3 +269,42 @@ fn the_page_server_brings_a_synced_board_up_to_date_when_it_starts() {
     });
     assert!(arrived);
 }
+
+#[test]
+fn relations_and_text_edits_travel_both_ways() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    for (board, card, title) in [("s", "1", "Hero"), ("t", "3", "Banner")] {
+        ok(&a, &url, &["init", board, "--title", board]);
+        ok(&a, &url, &["add", card, "--title", title, "--board", board]);
+    }
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["relate", "1", "t/3", "--board", "s"]);
+    let f = t.path().join("ops.json");
+    std::fs::write(&f, r#"{"board": "s", "ops": [{"op": "text", "card": "1", "md": "versao 2\n"}]}"#).unwrap();
+    at(&a, &url, "2026-01-01T10:01:00+00:00", &["apply", f.to_str().unwrap()]);
+    for home in [&a, &b] {
+        for board in ["s", "t"] {
+            ok(home, &url, &["sync", "--board", board]);
+        }
+    }
+    let show = |home: &Path| -> serde_json::Value { serde_json::from_str(&ok(home, &url, &["show", "1", "--board", "s", "--events", "0", "--json"])).unwrap() };
+    let got = show(&b);
+    assert_eq!(got["related"], serde_json::json!(["t:3"]));
+    assert_eq!(got["related_cards"][0]["title"], "Banner");
+    assert_eq!(got["md"], "versao 2\n");
+    let text = got["events"].as_array().unwrap().iter().find(|e| e["kind"] == "text").cloned().unwrap();
+    assert_eq!(text["md"], "versao 2\n");
+    let in_t: serde_json::Value = serde_json::from_str(&ok(&b, &url, &["show", "3", "--board", "t", "--json"])).unwrap();
+    assert_eq!(in_t["related_cards"][0]["ref"], "s:1");
+
+    at(&b, &url, "2026-01-01T11:00:00+00:00", &["unrelate", "1", "t/3", "--board", "s"]);
+    std::fs::write(&f, serde_json::json!({"board": "s", "ops": [{"op": "text", "card": "1", "md": text["was"]}]}).to_string()).unwrap();
+    at(&b, &url, "2026-01-01T11:01:00+00:00", &["apply", f.to_str().unwrap()]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    let back = show(&a);
+    assert!(back["related"].is_null(), "{back}");
+    assert_eq!(back["md"], text["was"]);
+    assert_eq!(back["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "text").count(), 2);
+}

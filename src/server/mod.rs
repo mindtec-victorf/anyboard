@@ -264,6 +264,13 @@ fn ro(home: &std::path::Path) -> Result<Db> {
     }
 }
 
+/// Opens the data root like `ro`; with a guest, For you is limited to the boards it may open (see `Db::only`).
+fn ro_as(home: &std::path::Path, who: &Option<Arc<Guest>>) -> Result<Db> {
+    let mut db = ro(home)?;
+    db.only = who.as_ref().map(|g| g.boards.clone());
+    Ok(db)
+}
+
 /// Returns the value of a query parameter (percent-decoded).
 fn query(q: &str, key: &str) -> Option<String> {
     q.split('&').find_map(|kv| {
@@ -440,7 +447,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             let limit = int_query(q, "limit", 200);
             let events = int_query(q, "events", 0);
             blocking(move || {
-                let db = ro(&home)?;
+                let db = ro_as(&home, &who)?;
                 let b = crate::special::open(&db, &bid)?;
                 let r: Vec<&str> = rest.iter().map(String::as_str).collect();
                 let arr = |v: Vec<Map<String, Value>>| Value::Array(v.into_iter().map(Value::Object).collect());

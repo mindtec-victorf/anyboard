@@ -82,7 +82,7 @@ fn checklist_splits_on_newline_only() {
 
 #[test]
 fn validation_messages() {
-    let allowed = "archived, assignee, blocked, brief, color, due, estimate, next, parent, priority, progress, rank, refs, situation, spent, started, status, tags, title, waiting";
+    let allowed = "archived, assignee, blocked, brief, color, due, estimate, next, parent, priority, progress, rank, refs, related, situation, spent, started, status, tags, title, waiting";
     let cases = [
         (json!({"progress": 101}), "error: progress must be an integer 0-100 or null".to_string()),
         (json!({"progress": "50"}), "error: progress must be an integer 0-100 or null".into()),
@@ -102,6 +102,8 @@ fn validation_messages() {
         (json!({"rank": "1"}), "error: rank must be a number (the card's place in its column; lower goes first) or null".into()),
         (json!({"rank": 1e16}), "error: rank must be a number (the card's place in its column; lower goes first) or null".into()),
         (json!({"parent": true}), "error: parent must be a card id or null".into()),
+        (json!({"related": ["q"]}), "error: related must be a list of <board>:<card>".into()),
+        (json!({"related": "q:1"}), "error: related must be a list of <board>:<card>".into()),
         (json!({"parent": "M 1"}), "error: invalid card id \"M 1\": lowercase letters, digits and '-', max 41 chars".into()),
         (json!({"assignee": "igor"}), "error: assignee must be user, agent, agent:<name>, agent@<repo> or agent:<name>@<repo>".into()),
     ];
@@ -113,8 +115,8 @@ fn validation_messages() {
 
 #[test]
 fn validation_normalizes() {
-    let out = validate_changes(obj(json!({"next": "  go ", "situation": "  ", "tags": [" a", "b", "a "], "rank": 2.0, "assignee": ""}))).unwrap();
-    assert_eq!(Value::Object(out), json!({"next": "go", "situation": null, "tags": ["a", "b"], "rank": 2.0, "assignee": null}));
+    let out = validate_changes(obj(json!({"next": "  go ", "situation": "  ", "tags": [" a", "b", "a "], "rank": 2.0, "assignee": "", "related": ["q/1", " q:1", "r:2"]}))).unwrap();
+    assert_eq!(Value::Object(out), json!({"next": "go", "situation": null, "tags": ["a", "b"], "rank": 2.0, "assignee": null, "related": ["q:1", "r:2"]}));
 }
 
 #[test]

@@ -173,6 +173,55 @@ fn apply_cli_unchanged() {
 }
 
 #[test]
+fn relate_shows_on_both_cards_and_unrelate_undoes_it() {
+    let s = start();
+    dev(&s.home, &["init", "q", "--title", "Q"]);
+    dev(&s.home, &["add", "7", "--title", "Banner", "--board", "q"]);
+    let (code, body) = ops(&s, "p", json!([{"op": "relate", "card": "1", "to": "q/7"}, {"op": "relate", "card": "1", "to": "q:7"}]));
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["cards"]["1"]["related"], json!(["q:7"]));
+    let rel = &card(&s, "1")["related_cards"];
+    assert_eq!(rel, &json!([{"ref": "q:7", "dir": "out", "board": "q", "board_title": "Q", "id": "7", "title": "Banner", "column": "todo"}]));
+    let back = req(&s, "GET", "/api/b/q/cards/7", None).1;
+    assert_eq!(back["related_cards"], json!([{"ref": "p:1", "dir": "in", "board": "p", "board_title": "P", "id": "1", "title": "A", "column": "todo"}]));
+    let ev = card(&s, "1")["events"].as_array().unwrap().last().cloned().unwrap();
+    assert_eq!((ev["kind"].clone(), ev["changes"]["related"].clone()), (json!("set"), json!([null, ["q:7"]])), "{ev}");
+    assert_eq!(ops(&s, "p", json!([{"op": "relate", "card": "1", "to": "p:1"}])).1["error"], "op 1: a card cannot be related to itself");
+    assert_eq!(ops(&s, "p", json!([{"op": "relate", "card": "1", "to": "nope"}])).0, 400);
+    dev(&s.home, &["archive", "7", "--board", "q"]);
+    assert_eq!(card(&s, "1")["related_cards"][0]["ref"], "q:7");
+    assert_eq!(ops(&s, "p", json!([{"op": "unrelate", "card": "1", "to": "q/7"}])).0, 200);
+    assert!(card(&s, "1")["related_cards"].is_null());
+    let (out, code) = dev(&s.home, &["relate", "2", "q/9", "--board", "p"]);
+    assert_ne!(code, 0, "{out}");
+    let (out, code) = dev(&s.home, &["relate", "2", "q/7", "p/1", "--board", "p"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("related: q:7, p:1"), "{out}");
+    assert!(dev(&s.home, &["show", "2", "--board", "p"]).0.contains("related: q:7, p:1"));
+    assert!(dev(&s.home, &["unrelate", "2", "q/7", "--board", "p"]).0.contains("related: p:1"));
+}
+
+#[test]
+fn text_op_rewrites_the_card_text_and_keeps_the_old_one() {
+    let s = start();
+    let etag = card(&s, "1")["etag"].clone();
+    let (code, body) = ops(&s, "p", json!([{"op": "text", "card": "1", "md": "- [x] a\n- [ ] b\n", "etag": etag}]));
+    assert_eq!(code, 200, "{body}");
+    let c = card(&s, "1");
+    assert_eq!((c["md"].clone(), c["progress"].clone()), (json!("- [x] a\n- [ ] b\n"), json!(50)));
+    let ev = c["events"].as_array().unwrap().last().cloned().unwrap();
+    assert_eq!((ev["kind"].clone(), ev["md"].clone(), ev["was"].clone()), (json!("text"), json!("- [x] a\n- [ ] b\n"), json!("- [ ] a\n")), "{ev}");
+    assert_eq!(ops(&s, "p", json!([{"op": "text", "card": "1", "md": "x", "etag": etag}])).0, 409);
+    assert_eq!(ops(&s, "p", json!([{"op": "text", "card": "1"}])).1["error"], "op 1: text needs md");
+    let n = c["events"].as_array().unwrap().len();
+    assert_eq!(ops(&s, "p", json!([{"op": "text", "card": "1", "md": "- [x] a\n- [ ] b\n"}])).0, 200);
+    assert_eq!(card(&s, "1")["events"].as_array().unwrap().len(), n);
+    assert_eq!(ops(&s, "p", json!([{"op": "text", "card": "1", "md": "- [ ] a\n"}])).0, 200);
+    assert_eq!(card(&s, "1")["md"], "- [ ] a\n");
+    assert!(dev(&s.home, &["audit", "--board", "p"]).0.contains("ok: every card matches its history"));
+}
+
+#[test]
 fn search_api() {
     let s = start();
     dev(&s.home, &["set", "2", "--board", "p", "--block", "DBA"]);
