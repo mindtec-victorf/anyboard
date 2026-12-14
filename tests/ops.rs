@@ -163,6 +163,17 @@ fn ops_messages_and_archive() {
 }
 
 #[test]
+fn a_card_the_page_adds_is_for_the_person_and_a_cli_card_for_no_one() {
+    let s = start();
+    let (code, body) = ops(&s, "p", json!([{"op": "add", "card": "3", "title": "C", "fields": {"assignee": "user"}}]));
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(card(&s, "3")["assignee"], "user");
+    let (_, hist) = req(&s, "GET", "/api/b/p/history?limit=1", None);
+    assert_eq!((hist[0]["kind"].as_str(), hist[0]["by"].as_str(), hist[0]["changes"]["assignee"][1].as_str()), (Some("create"), Some("human"), Some("user")), "{hist}");
+    assert!(card(&s, "2")["assignee"].is_null());
+}
+
+#[test]
 fn apply_cli_unchanged() {
     let s = start();
     let f = s._t.path().join("ops.json");

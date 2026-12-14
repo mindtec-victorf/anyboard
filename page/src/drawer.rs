@@ -631,7 +631,7 @@ fn opening(x: &St) -> El {
         .c((!subs.is_empty() || can_add).then(|| el("div.opcl.subs").c(el("div.sh").c(t("f.subtasks")).c((!subs.is_empty()).then(|| el("span").c(sub_head)))).c(el("ul.tree").c(sub_items))))
 }
 
-/// Creates a subcard of the open card titled `title` with the next free numeric id of the board shown (an empty title only closes the box) and closes the box.
+/// Creates a subcard of the open card titled `title`, for the person who creates it, with the next free numeric id of the board shown (an empty title only closes the box) and closes the box.
 fn add_subcard(title: String) {
     upd(|s| s.adding = false);
     if title.is_empty() {
@@ -640,7 +640,7 @@ fn add_subcard(title: String) {
     let x = st();
     let next = crate::data().map(|b| arr(&b, "cards").iter().filter_map(|c| s(c, "id").parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1).unwrap_or(1);
     let parent = target(&x.board, &x.d).1;
-    write_later(vec![json!({"op": "add", "card": next.to_string(), "title": title, "fields": {"parent": parent}})]);
+    write_later(vec![json!({"op": "add", "card": next.to_string(), "title": title, "fields": {"parent": parent, "assignee": "user"}})]);
 }
 
 /// Returns the open request to the person, if any and not set aside with "Not now" in this browser session.

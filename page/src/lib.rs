@@ -379,8 +379,13 @@ fn board_actions() -> Rc<BoardAct> {
         add: Rc::new(|col, title| {
             let d = data().expect("board data");
             let n = arr(&d, "cards").iter().filter_map(|c| s(c, "id").parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1;
-            let fields = if col == "todo" { json!({}) } else { json!({"status": col}) };
-            write(board(), vec![json!({"op": "add", "card": n.to_string(), "title": title, "fields": fields})], tf("toast.added", &[("id", &n)]));
+            let fields = if col == "todo" { json!({"assignee": "user"}) } else { json!({"status": col, "assignee": "user"}) };
+            let msg = tf("toast.added", &[("id", &n)]);
+            spawn(async move {
+                if write_now(board(), vec![json!({"op": "add", "card": n.to_string(), "title": title, "fields": fields})], msg).await {
+                    open_card(n.to_string());
+                }
+            });
         }),
         color: Rc::new(|key, color| write(board(), vec![json!({"op": "column", "key": key, "color": color})], t("toast.column_color"))),
         set: Rc::new(|id, changes| {
@@ -399,18 +404,27 @@ fn board_actions() -> Rc<BoardAct> {
     })
 }
 
-/// Sends ops to board `b` and refreshes; shows `ok` on success and the server's message on failure. Returns once the ops were answered.
-async fn write_now(b: String, list: Vec<Value>, ok: String) {
-    match api::ops(&b, list).await {
-        Ok(_) => toast(&ok),
-        Err(e) => toast(&tf("toast.fail", &[("err", &e.msg())])),
-    }
+/// Sends ops to board `b` and refreshes; shows `ok` on success and the server's message on failure. Returns once the ops were answered, with whether they were written.
+async fn write_now(b: String, list: Vec<Value>, ok: String) -> bool {
+    let done = match api::ops(&b, list).await {
+        Ok(_) => {
+            toast(&ok);
+            true
+        }
+        Err(e) => {
+            toast(&tf("toast.fail", &[("err", &e.msg())]));
+            false
+        }
+    };
     refresh();
+    done
 }
 
 /// Runs `write_now` in the background.
 fn write(b: String, list: Vec<Value>, ok: String) {
-    spawn(write_now(b, list, ok));
+    spawn(async move {
+        write_now(b, list, ok).await;
+    });
 }
 
 /// Opens a card of the current board in the drawer by changing the route.

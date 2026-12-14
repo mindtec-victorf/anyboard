@@ -118,13 +118,16 @@ test('the line on top of a column and the stripe of a colored card are straight 
   expect(card.painted, 'stripe on the left, reaching the corner, trimmed by the curve').toEqual([true, true, false]);
 });
 
-test('+ Add a card in In progress opens a title field; Enter creates card 8 in that column', async ({ open, page, base }) => {
+test('+ Add a card in In progress opens a title field; Enter creates card 8 in that column, for the person, and opens it', async ({ open, page, base }) => {
   await open('#/b/checkout');
   await page.click('.col[data-col="doing"] .add');
   await page.keyboard.type('Refund flow');
   await page.keyboard.press('Enter');
   await page.waitForSelector('.col[data-col="doing"] .c[data-id="8"]');
   await expect.poll(async () => (await card(base, '8')).title).toBe('Refund flow');
+  expect((await card(base, '8')).assignee).toBe('user');
+  await expect(page.locator('#drawer h1.ttl')).toHaveText('Refund flow');
+  expect(page.url()).toContain('#/b/checkout/c/8');
 });
 
 test('the ··· menu of To do moves every card of the column to Final touches', async ({ open, page, base }) => {
