@@ -182,6 +182,50 @@ fn editor_writes_signed_with_the_user() {
 }
 
 #[test]
+fn only_an_editor_adds_a_column_from_a_template_of_a_board_it_sees() {
+    let s = start();
+    dev(&s._home, &["template", "Base", "--save", "todo", "--board", "q"]);
+    let (_, list) = call(&s, "GET", "/api/templates", "vera", "viewer", "p", None);
+    assert_eq!(list, json!([]));
+    assert_eq!(call(&s, "GET", "/api/templates", "vera", "viewer", "p,q", None).1[0]["name"], "Base");
+    let add = json!({"board": "p", "ops": [{"op": "new_column", "from": {"board": "q", "template": "Base"}}]});
+    let save = json!({"board": "p", "ops": [{"op": "save_template", "key": "todo", "name": "Mine"}]});
+    for role in ["viewer", "commenter"] {
+        assert_eq!(call(&s, "POST", "/api/ops", "vera", role, "p,q", Some(add.clone())).0, 403, "{role}");
+        assert_eq!(call(&s, "POST", "/api/ops", "vera", role, "p,q", Some(save.clone())).0, 403, "{role}");
+    }
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(add.clone())).0, 404);
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p,q", Some(add)).0, 200);
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p,q", Some(save)).0, 200);
+    let (_, b) = call(&s, "GET", "/api/b/p", "ana", "editor", "p,q", None);
+    assert_eq!(b["cards"].as_array().unwrap().len(), 2, "{b}");
+    let (bad, list) = tool(&s, "ana.claude", "viewer", "p", "column_templates", json!({}));
+    assert!(!bad && list.contains("Mine") && !list.contains("Base"), "{list}");
+    let use_q = json!({"board": "p", "name": "Base", "from": "q"});
+    assert!(tool(&s, "ana.claude", "editor", "p", "column_template", use_q.clone()).0);
+    assert!(tool(&s, "ana.claude", "commenter", "p,q", "column_template", use_q.clone()).0);
+    assert!(!tool(&s, "ana.claude", "editor", "p,q", "column_template", use_q).0);
+}
+
+#[test]
+fn a_guest_neither_sees_nor_uses_a_template_of_a_board_it_cannot_open() {
+    let s = start();
+    dev(&s._home, &["init", "hidden-q", "--title", "Hidden"]);
+    dev(&s._home, &["add", "1", "--title", "Secret", "--board", "hidden-q"]);
+    dev(&s._home, &["template", "Base", "--save", "todo", "--board", "hidden-q"]);
+    let (bad, list) = tool(&s, "ana.claude", "editor", "p", "column_templates", json!({}));
+    assert!(!bad && !list.contains("Base") && !list.contains("hidden-q"), "{list}");
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "column_template", json!({"board": "p", "name": "Base"}));
+    assert!(bad && !out.contains("hidden-q"), "{out}");
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "column_template", json!({"board": "p", "name": "Base", "from": "hidden-q"}));
+    assert!(bad && out.contains("unknown board"), "{out}");
+    let (_, b) = call(&s, "GET", "/api/b/p", "ana", "editor", "p", None);
+    assert_eq!(b["cards"].as_array().unwrap().len(), 1, "{b}");
+    let (_, list) = call(&s, "GET", "/api/templates", "ana", "editor", "p", None);
+    assert_eq!(list, json!([]));
+}
+
+#[test]
 fn refuses_what_runs_on_the_server() {
     let s = start();
     assert_eq!(call(&s, "POST", "/api/b/p/cards/1/agent", "ana", "editor", "p", Some(json!({}))).0, 403);

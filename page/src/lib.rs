@@ -15,6 +15,7 @@ mod picker;
 mod router;
 mod session;
 mod table;
+mod templates;
 mod ui;
 mod val;
 

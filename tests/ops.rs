@@ -317,3 +317,35 @@ fn the_page_reads_the_timeline() {
     let rows = body.as_array().unwrap();
     assert_eq!((rows.len(), rows[0]["id"].as_str(), rows[0]["end"].as_str(), rows[0]["started"].as_bool()), (1, Some("2"), Some("2026-12-24"), Some(false)));
 }
+
+#[test]
+fn ops_save_a_column_as_template_and_add_a_column_from_it_keeping_every_card() {
+    let s = start();
+    dev(&s.home, &["column", "rev", "--board", "p", "--title", "Revisão", "--status", "doing", "--color", "#d9534f"]);
+    dev(&s.home, &["move", "2", "rev", "--board", "p"]);
+    let (code, body) = ops(&s, "p", json!([{"op": "save_template", "key": "rev", "name": "Gravação", "content": true}]));
+    assert_eq!(code, 200, "{body}");
+    let list = req(&s, "GET", "/api/templates", None).1;
+    assert_eq!(list[0]["name"], "Gravação", "{list}");
+    assert_eq!((list[0]["board"].as_str(), list[0]["color"].as_str(), list[0]["status"].as_str()), (Some("p"), Some("#d9534f"), Some("doing")));
+    assert_eq!(list[0]["cards"][0]["title"], "B", "{list}");
+    let before: Vec<(String, String)> = req(&s, "GET", "/api/b/p", None).1["cards"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap().into(), c["column"].as_str().unwrap().into())).collect();
+    let (code, body) = ops(&s, "p", json!([{"op": "new_column", "from": {"board": "p", "template": "Gravação"}}]));
+    assert_eq!(code, 200, "{body}");
+    let (code, body) = ops(&s, "p", json!([{"op": "new_column", "title": "Vazia"}]));
+    assert_eq!(code, 200, "{body}");
+    let b = req(&s, "GET", "/api/b/p", None).1;
+    let after: Vec<(String, String)> = b["cards"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap().into(), c["column"].as_str().unwrap().into())).collect();
+    for c in &before {
+        assert!(after.contains(c), "card {c:?} kept its column: {after:?}");
+    }
+    assert_eq!(after.len(), before.len() + 1, "{after:?}");
+    assert!(after.contains(&("3".into(), "gravacao".into())), "{after:?}");
+    let keys: Vec<&str> = b["board"]["lanes"].as_array().unwrap().iter().map(|l| l["key"].as_str().unwrap()).collect();
+    assert_eq!(&keys[keys.len() - 2..], ["gravacao", "vazia"]);
+    assert_eq!(card(&s, "3")["md"], card(&s, "2")["md"]);
+    let (code, body) = ops(&s, "p", json!([{"op": "new_column", "from": {"board": "p", "template": "Nada"}}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("op 1: no template \"Nada\" on board \"p\"")));
+    let (code, body) = ops(&s, "p", json!([{"op": "new_column"}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("op 1: new_column needs title or from")));
+}

@@ -416,6 +416,11 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             Ok((200, json!(seen)))
         }, false)
         .await,
+        ["api", "templates"] => blocking(move || {
+            let sees = |b: &str| who.as_ref().is_none_or(|g| g.sees(b));
+            Ok((200, json!(crate::cli::column_templates::list(&ro(&home)?, &sees)?)))
+        }, false)
+        .await,
         ["api", "rev"] => {
             let bid = query(q, "board").unwrap_or_default();
             blocking(move || {
@@ -662,6 +667,10 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
                     });
                     if g.role == Role::Commenter && !only_comments {
                         return err(403, "your role cannot do this on this board");
+                    }
+                    let from_unseen = body.get("ops").and_then(Value::as_array).into_iter().flatten().filter_map(|o| o.pointer("/from/board").and_then(Value::as_str)).any(|b| !g.sees(b));
+                    if from_unseen {
+                        return err(404, "not found");
                     }
                     body.insert("by".into(), Value::String(by));
                 }

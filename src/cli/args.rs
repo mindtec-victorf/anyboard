@@ -213,6 +213,17 @@ pub enum Cmd {
         #[arg(long, value_name = "#RRGGBB", help = "color line on top of the column (empty = the color of its status)")] color: Option<String>,
         #[arg(long, help = "remove the column (it must be empty; a base column only when another column is default for its status)")] remove: bool,
     },
+    #[command(about = "column templates of every board: a column with its cards, saved on one board and offered on all")]
+    Templates { #[command(flatten)] c: Common },
+    #[command(about = "add a column with its cards from a column template at the end of the board (existing cards stay put), or save a column as a template with --save")]
+    Template {
+        #[command(flatten)] c: Common,
+        name: String,
+        #[arg(long, value_name = "BOARD", conflicts_with = "save", help = "board the template was saved on (default: this board, else the only board that has it)")] from: Option<String>,
+        #[arg(long, conflicts_with = "save", help = "name of the new column (default: the template's name)")] title: Option<String>,
+        #[arg(long, value_name = "COLUMN", help = "save COLUMN of this board as template NAME (replaces a template of that name on this board)")] save: Option<String>,
+        #[arg(long, requires = "save", help = "with --save: also keep each card's text and attachments")] content: bool,
+    },
     #[command(about = "messages the humans left for the agent (read at the start of a round)")]
     Inbox { #[command(flatten)] c: Common, #[arg(long)] watch: bool },
     #[command(about = "find cards across boards (for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files, plus free text)")]

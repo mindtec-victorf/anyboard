@@ -451,6 +451,27 @@ pub fn run(cli: Cli) -> Result<()> {
             let cs = tb.all_cards(&db.conn, false)?;
             out(&columns_text(&ls, &cs, c.json));
         }
+        Cmd::Templates { c } => {
+            let db = ctx.ro()?.expect("db");
+            let list = crate::cli::column_templates::list(&db, &|_| true)?;
+            out(&if c.json { json_out(&json!(list)) } else { crate::cli::column_templates::text(&list) });
+        }
+        Cmd::Template { c, name, from, title, save, content } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            if let Some(col) = save {
+                let t = crate::cli::column_templates::save(&mut db, &b, &col, &name, content, &by_of(&c))?;
+                let n = t["cards"].as_array().map_or(0, Vec::len);
+                out(&format!("saved column {col} of board {} as template {}: {n} card(s)\n", b.id(), crate::model::text::quoted(name.trim())));
+            } else {
+                let fb = match from {
+                    Some(f) => f,
+                    None => crate::cli::column_templates::owner(&db, &b.id(), &name, &|_| true)?,
+                };
+                let (key, n, files) = crate::cli::column_templates::add_column(&mut db, &b, title.as_deref(), Some((&fb, &name)), &by_of(&c))?;
+                out(&format!("added column {key} to board {} from template {} of board {fb}: {n} card(s), {files} attachment(s)\n", b.id(), crate::model::text::quoted(&name)));
+            }
+        }
         Cmd::Summary { c, column, watch } => {
             let render = |db: &Db| -> Result<String> {
                 let b = board_of(&ctx, Some(db), &c)?;

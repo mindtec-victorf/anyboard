@@ -41,8 +41,11 @@ fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String>
         None if matches!(name, "search" | "requests" | "batch") => return Err("missing argument board".into()),
         _ => {}
     }
+    if text(a, "from").is_some_and(|b| !r.boards.contains(&b)) {
+        return Err(format!("unknown board {}", text(a, "from").unwrap_or_default()));
+    }
     let writes_brief = name == "brief" && (a.contains_key("set") || a.contains_key("replace"));
-    let edit = writes_brief || matches!(name, "update" | "claim" | "release" | "column" | "advance" | "archive" | "restore" | "import");
+    let edit = writes_brief || matches!(name, "update" | "claim" | "release" | "column" | "advance" | "archive" | "restore" | "import" | "column_template");
     let talk = matches!(name, "ask" | "reply" | "diverge");
     if (edit && !r.edit) || (talk && !r.talk) {
         return Err("your role cannot do this on this board".into());
@@ -87,6 +90,8 @@ fn tools() -> Value {
         tool("column", "Create, change or remove a column. A column stands for a status (todo, blocked, doing, final, done) or for none (free). The default column of a status gets the cards of that status on their own (a rename); other columns only get cards moved there. next and when say where advance takes a card and on what condition.", json!({"board": board, "key": {"type": "string", "description": "column id (lowercase letters, digits and -)"}, "title": {"type": "string", "description": "name shown on the page; empty = the standard name"}, "status": {"type": ["string", "null"], "description": "todo, blocked, doing, final or done; null = free"}, "default": {"type": "boolean"}, "after": {"type": ["string", "null"], "description": "place after this column; null = first"}, "next": {"type": ["string", "null"], "description": "where advance takes a card; null clears"}, "when": {"type": "string", "description": "condition to advance; empty clears"}, "color": {"type": "string", "description": "#rrggbb line on top of the column; empty = the color of its status"}, "remove": {"type": "boolean"}, "by": by}), &["board", "key"]),
         tool("archive", "Archive a card, or a column with every card in it: they leave the board, summary and searches (search is:archived finds them) and keep their whole history. restore brings them back.", json!({"board": board, "card": card, "column": {"type": "string", "description": "column key; give card or column"}, "by": by}), &["board"]),
         tool("restore", "Bring back an archived card, or an archived column with its cards.", json!({"board": board, "card": card, "column": {"type": "string", "description": "column key; give card or column"}, "by": by}), &["board"]),
+        tool("column_templates", "The column templates of every board: a column with its cards, saved on one board and offered on all. Each shows its name, the board that keeps it and its card titles.", json!({}), &[]),
+        tool("column_template", "Add a column at the end of the board from a column template: a new column with one new card per template card (with text and attachments when the template kept them); existing cards stay where they are. With save, keep column `save` of the board as template `name` instead (content: also each card's text and attachments).", json!({"board": board, "name": {"type": "string", "description": "template name, as column_templates lists it"}, "from": {"type": "string", "description": "board the template was saved on (default: this board, else the only board that has it)"}, "title": {"type": "string", "description": "name of the new column (default: the template's name)"}, "save": {"type": "string", "description": "column key to save as template name"}, "content": {"type": "boolean"}, "by": by}), &["board", "name"]),
         tool("import", "Import columns and cards from another tool (Unidade, Trello) into an existing board in one checked batch; nothing is written when one entry is wrong. data: {columns: [{key?, title, status?, color?}], cards: [{title, content?, due?, tags?, column?, comments?: [{by?, ts?, text}], subcards?: [cards]}]}. The guide (anyboard://guide, section Importing a board) says how to read Unidade or Trello and build it.", json!({"board": board, "data": {"type": "object", "properties": {"columns": {"type": "array", "items": {"type": "object"}}, "cards": {"type": "array", "items": {"type": "object"}}}}, "by": by}), &["board", "data"]),
         tool("advance", "Move a card to the next column of its column and return the condition written on that column. Check the condition (show gives it under advance) before advancing.", json!({"board": board, "card": card, "by": by}), &["board", "card"]),
         tool("batch", "Make several calls in one, in order: each is {tool, arguments} with any other tool of this list but batch and create_board. Use it to read or write several things without one round trip each. It stops at the first call that fails and says how many did not run; the ones before stay done. board, when given, is the board of every call (required over a remote connection).", json!({"board": board, "calls": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"type": "object", "properties": {"tool": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["tool"]}}, "by": by}), &["calls"]),
@@ -190,6 +195,19 @@ fn command(name: &str, a: &Map<String, Value>, by: &str) -> Result<(Vec<String>,
             s(&["import", &path.to_string_lossy(), "--board", &board])
         }
         "columns" => s(&["columns", "--board", &need(a, "board")?]),
+        "column_templates" => s(&["templates"]),
+        "column_template" => {
+            let mut v = s(&["template", &need(a, "name")?, "--board", &need(a, "board")?]);
+            for k in ["from", "title", "save"] {
+                if let Some(t) = text(a, k) {
+                    v.extend([format!("--{k}"), t]);
+                }
+            }
+            if a.get("content").and_then(Value::as_bool) == Some(true) {
+                v.push("--content".into());
+            }
+            v
+        }
         "advance" => s(&["advance", &need(a, "card")?, "--board", &need(a, "board")?]),
         "archive" | "restore" => {
             let mut v = s(&[name, "--board", &need(a, "board")?]);
@@ -289,6 +307,29 @@ fn call(name: &str, a: &Map<String, Value>, session: &Session) -> Value {
     }
     if let (Some(r), "boards") = (&session.remote, name) {
         return remote_boards(r);
+    }
+    if let (Some(r), "column_template", None, None) = (&session.remote, name, text(a, "from"), text(a, "save")) {
+        let sees = |b: &str| r.boards.iter().any(|x| x == b);
+        let found = crate::store::db::Db::open_ro(&crate::store::db::home()).and_then(|db| {
+            let db = db.ok_or_else(|| crate::error::BoardError::Usage(format!("no template {}; devboard templates lists them", crate::model::text::quoted(&text(a, "name").unwrap_or_default()))))?;
+            crate::cli::column_templates::owner(&db, &text(a, "board").unwrap_or_default(), &text(a, "name").unwrap_or_default(), &sees)
+        });
+        return match found {
+            Ok(fb) => {
+                let mut a = a.clone();
+                a.insert("from".into(), json!(fb));
+                call(name, &a, session)
+            }
+            Err(e) => result(e.render(), true),
+        };
+    }
+    if let (Some(r), "column_templates") = (&session.remote, name) {
+        let home = crate::store::db::home();
+        let sees = |b: &str| r.boards.iter().any(|x| x == b);
+        return match crate::store::db::Db::open_ro(&home).and_then(|db| db.map_or(Ok(Vec::new()), |db| crate::cli::column_templates::list(&db, &sees))) {
+            Ok(list) => result(crate::cli::column_templates::text(&list), false),
+            Err(e) => result(e.render(), true),
+        };
     }
     let by = session.remote.as_ref().map(|r| r.by.clone()).or_else(|| text(a, "by"))
         .or_else(|| std::env::var("DEVBOARD_AGENT").ok().filter(|v| !v.is_empty()))

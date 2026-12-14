@@ -16,6 +16,7 @@ on the command line:
 
 | Tool | What it does |
 |---|---|
+| `column_templates` · `column_template` | List the column templates of every board · add a column with its cards from one (`save: <column>` keeps a column as one instead) |
 | `boards` | List the boards (`all: true` includes archived ones) |
 | `summary` | One line per card of a board |
 | `show` | A card in full: fields, text, messages, latest events |
@@ -80,6 +81,7 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | `GET /api/b/<board>/pending` | Blocked and waiting cards |
 | `GET /api/b/<board>/timeline` | Cards with a due date as Timeline rows: `{id, title, column, start, end, started, color}` (start: when the card started, or was created when `started` is false; end: its due date) |
 | `GET /api/b/<board>/inbox` · `/requests` · `/claims` | Messages for agents · for the person · active claims |
+| `GET /api/templates` | The column templates of every board: `[{board, name, status?, color?, content, cards: [{title, md?, card?, files?}]}]` |
 | `GET /api/search?q=<query>` | `[{board, card}]`, same query words as `search` |
 | `GET /api/rev?board=<board>` | `{rev}`, a number that changes whenever the board changes (cheap polling) |
 | `GET /api/events?since=<seq>` | Server-Sent Events: one event per change, from `since` on |
@@ -109,6 +111,14 @@ All ops apply or none do. The answer is `{applied, seq, cards: {<id>: <card>}}`;
 `done`) and 405 (read-only board). The ops are those of the `update` tool, plus an optional `etag` on
 each to refuse writing over a newer card.
 
+Two page ops work with column templates (a column with its cards, saved on one board and offered on all,
+kept under `column_templates` in the board metadata and logged as a `columns` event, so they sync like any column):
+`{"op": "save_template", "key": "<column>", "name": "<template>", "content": true}` keeps that column as the
+template (replacing one of the same name on the board): its status, color and the titles of its cards, and with
+`content` also each card's text and attachments. `{"op": "new_column", "title": "<name>", "from": {"board": "<board>",
+"template": "<template>"}}` adds a column at the end of the board with one new card per template card (next free
+numeric ids); without `from` it adds an empty free column named `title`. Existing cards and columns stay as they are.
+
 `POST /api/boards/<board>/group` (same `X-Board: 1` header) with `{"group": "Clients"}` puts the board in that group on the home
 page; `{"group": ""}` returns it to the automatic group (its repository folder).
 
@@ -130,7 +140,7 @@ stays out of the process list. Every request then needs these headers, set by th
 | `X-AnyBoard-Role` | `viewer`, `commenter` or `editor` on the board of the request (400 otherwise) |
 | `X-AnyBoard-Boards` | Comma list of the boards this person may open |
 
-A board outside the list answers 404, and `/api/boards`, search and `/api/events` leave it out. A viewer only reads.
+A board outside the list answers 404, and `/api/boards`, `/api/templates`, search and `/api/events` leave it out; a `new_column` op whose template comes from such a board also answers 404. A viewer only reads.
 A commenter reads and leaves card messages and replies, also through `/api/ops`. An editor does everything on the
 board. Nothing a guest sends runs or reads anything else on the server's machine: the agent terminal answers 403, an
 attachment is served only when its bytes are stored in the data root (a linked file answers 404), and a sync push keeps
