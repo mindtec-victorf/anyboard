@@ -3,7 +3,16 @@ name: devboard
 description: Use when a project, a multi-session task or a multi-repo rollout needs a living progress board instead of a growing PROGRESS.md, and whenever several agents (or an agent and a person) share the work — "set up a board for this project", "update the board", "mark stage N done", "what is blocked", "check my messages on the board", "who is working on what", "take card N", "attach this PRD to the card", "open the board". One local Kanban board per project (cards + checklist + append-only history + attachments + messages + agent claims) that agents update with ONE deterministic command and people drive from a localhost page. Data lives in ~/.devboard, never in a repo. Also shows rollout ledgers (STATUS.json) read-only.
 ---
 
-# devboard — the shared board for people and agents
+# AnyBoard — the shared board for people and agents
+
+**AnyBoard** is the product; `devboard` is the command. Don't have it yet? In Claude Code:
+
+```
+/plugin marketplace add mindtec-victorf/anyboard
+/plugin install devboard@devboard
+```
+
+Other CLIs (Codex, Gemini, Cursor, Copilot): `curl -fsSL https://raw.githubusercontent.com/mindtec-victorf/anyboard/main/install.sh | sh`
 
 One board per project, one card per stage, unit or deliverable. Every write — yours, another
 agent's, a person's on the page — goes through the same door: lock, validate, compare, atomic write,
