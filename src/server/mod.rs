@@ -401,12 +401,16 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
         }
         ["api", "events"] => events(home, query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()), who),
         ["api", "search"] => {
-            let text = query(q, "q").unwrap_or_default();
+            let (text, deep) = (query(q, "q").unwrap_or_default(), query(q, "deep").is_some_and(|d| d == "1"));
             blocking(move || {
                 let parsed = crate::query::parse(&text)?;
+                let sees = |b: &str| who.as_ref().is_none_or(|g| g.sees(b));
+                if deep {
+                    let found = crate::query::search_deep(&ro(&home)?, &parsed)?;
+                    return Ok((200, Value::Array(found.into_iter().filter(|(b, ..)| sees(b)).map(|(b, c, f)| json!({"board": b, "card": c, "found": f})).collect())));
+                }
                 let found = crate::query::search(&ro(&home)?, &parsed)?;
-                let seen = found.into_iter().filter(|(b, _)| who.as_ref().is_none_or(|g| g.sees(b)));
-                Ok((200, Value::Array(seen.map(|(b, c)| json!({"board": b, "card": c})).collect())))
+                Ok((200, Value::Array(found.into_iter().filter(|(b, _)| sees(b)).map(|(b, c)| json!({"board": b, "card": c})).collect())))
             }, false)
             .await
         }

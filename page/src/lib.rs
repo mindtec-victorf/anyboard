@@ -549,12 +549,16 @@ fn nav(dx: i32, dy: i32) {
             }
         }
     };
-    let id = g[ci][ri].clone();
-    upd(|s| s.sel = Some(id.clone()));
+    select(&g[ci][ri]);
+}
+
+/// Selects card `id` of the view: marks it, focuses it and scrolls it into view.
+fn select(id: &str) {
+    upd(|s| s.sel = Some(id.to_string()));
     for e in qsa(&doc().into(), ".c.sel,tr.r.sel") {
         let _ = e.class_list().remove_1("sel");
     }
-    let esc = css_escape(&id);
+    let esc = css_escape(id);
     if let Some(e) = qs(&format!(".c[data-id=\"{esc}\"],tr.r[data-id=\"{esc}\"]")) {
         let _ = e.class_list().add_1("sel");
         focus(&e);
@@ -574,37 +578,57 @@ fn nav_tiles(d: i32) {
     focus(&tiles[n]);
 }
 
-/// Opens the command palette with actions on the selected card (move to each column, assign to me, message) and on the board (archive).
+/// Opens the command palette with actions on the selected card (move to each column, assign to me, message), on the board (go to each column of the board view, archive) and on the typed text (a new card with it as title in To do, filter the board by it).
 fn palette() {
     let d = data();
     let sel = with(|s| s.sel.clone());
     let c = d.as_ref().and_then(|d| arr(d, "cards").iter().find(|x| Some(s(x, "id")) == sel).cloned());
+    let writable = !d.as_ref().is_some_and(|d| has(d, "readonly"));
     let mut actions: Vec<PalAction> = Vec::new();
-    if let Some(c) = c.filter(|_| !d.as_ref().is_some_and(|d| has(d, "readonly"))) {
+    let act = |icon: &'static str, color: String, label: String, hint: &str, run: Rc<dyn Fn()>| PalAction { icon, color, label, sub: String::new(), hint: hint.into(), run };
+    if let Some(c) = c.filter(|_| writable) {
         let shown = if has(&c, "source_id") { s(&c, "source_id") } else { s(&c, "id") };
         for (i, lane) in current_lanes().into_iter().enumerate() {
             if lane.key == s(&c, "column") {
                 continue;
             }
             let (id, key) = (s(&c, "id"), lane.key.clone());
-            actions.push(PalAction { label: tf("pal.move_to", &[("id", &shown), ("col", &col_name(&lane.key))]), hint: if i < 9 { (i + 1).to_string() } else { String::new() }, run: Rc::new(move || move_card(id.clone(), key.clone(), None)) });
+            let hint = if i < 9 { (i + 1).to_string() } else { String::new() };
+            actions.push(act("card", board::lane_color(&lane), tf("pal.move_to", &[("id", &shown), ("col", &col_name(&lane.key))]), &hint, Rc::new(move || move_card(id.clone(), key.clone(), None))));
         }
-        actions.push(PalAction { label: tf("pal.assign_me", &[("id", &shown)]), hint: "A".into(), run: Rc::new(|| assign_to(Some("user"))) });
-        actions.push(PalAction { label: tf("pal.message", &[("id", &shown)]), hint: "M".into(), run: Rc::new(message) });
+        actions.push(act("user", "#2563eb".into(), tf("pal.assign_me", &[("id", &shown)]), "A", Rc::new(|| assign_to(Some("user")))));
+        actions.push(act("bot", "#c8612b".into(), tf("pal.message", &[("id", &shown)]), "M", Rc::new(message)));
     }
-    if let Some(d) = d.as_ref().filter(|d| s(d, "kind") == "board") {
+    let on_board = d.is_some() && with(|s| s.route.name != "home");
+    if on_board && with(|s| s.view == "board") {
+        for lane in current_lanes() {
+            let key = lane.key.clone();
+            actions.push(act("cols", board::lane_color(&lane), tf("pal.go_to", &[("col", &col_name(&lane.key))]), "", Rc::new(move || go_col(&key))));
+        }
+    }
+    let regular = d.as_ref().is_some_and(|d| s(d, "kind") == "board");
+    if let Some(d) = d.as_ref().filter(|_| regular) {
         let title = Some(s(get(d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board);
-        actions.push(PalAction {
-            label: tf("pal.archive", &[("title", &title)]),
-            hint: String::new(),
-            run: Rc::new(|| {
-                spawn(async {
-                    write_now(board(), vec![json!({"op": "archive"})], t("toast.archived")).await;
-                    go("#/");
-                })
-            }),
-        });
+        actions.push(act("inbox", "#8a8f98".into(), tf("pal.archive", &[("title", &title)]), "", Rc::new(|| {
+            spawn(async {
+                write_now(board(), vec![json!({"op": "archive"})], t("toast.archived")).await;
+                go("#/");
+            })
+        })));
     }
+    let can_add = on_board && regular && writable;
+    let typed: Rc<dyn Fn(&str) -> Vec<PalAction>> = Rc::new(move |q: &str| {
+        let mut out = Vec::new();
+        if can_add {
+            let q = q.to_string();
+            out.push(PalAction { sub: tf("pal.in_col", &[("col", &col_name("todo"))]), ..act("plus", "#2563eb".into(), tf("pal.new_card", &[("q", &q)]), "", Rc::new(move || (board_actions().add)("todo".into(), q.clone()))) });
+        }
+        if on_board {
+            let q = q.to_string();
+            out.push(act("filter", "#0891b2".into(), tf("pal.filter", &[("q", &q)]), "", Rc::new(move || on_filter(q.clone()))));
+        }
+        out
+    });
     let boards: Vec<PalBoard> = with(|s| s.rows.clone())
         .iter()
         .filter(|r| !has(r, "archived") && !has(r, "error"))
@@ -617,9 +641,23 @@ fn palette() {
     spawn(open_palette(PalOpts {
         boards,
         actions,
+        typed,
         open_card: Rc::new(|b, id| go(&format!("#/b/{}/c/{}", dom::enc(&b), dom::enc(&id)))),
         open_board: Rc::new(|b| if b == "user" { go("#/for-you") } else { go(&format!("#/b/{}", dom::enc(&b))) }),
     }));
+}
+
+/// Goes to column `key` of the board view: selects its first card, or brings the column into view when it has none.
+fn go_col(key: &str) {
+    let col = format!("#board .col[data-col=\"{}\"]", css_escape(key));
+    match qs(&format!("{col} .c")).and_then(|e| e.get_attribute("data-id")) {
+        Some(id) => select(&id),
+        None => {
+            if let Some(e) = qs(&col) {
+                scroll_near(&e);
+            }
+        }
+    }
 }
 
 /// Returns where a write about card `id` of the current board goes as (board, card): the source card for For you, else the board itself.
