@@ -2,6 +2,7 @@ mod actions;
 mod api;
 mod board;
 mod card;
+mod deadlines;
 mod dom;
 mod drawer;
 mod home;
@@ -102,11 +103,11 @@ fn without_card() -> Route {
     with(|s| Route { card: None, ..s.route.clone() })
 }
 
-/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background (on a regular board), board/table toggle, the ⌘K search, For you with its count, and the theme toggle.
+/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background (on a regular board), board/table toggle, the ⌘K search, For you with its count, the theme toggle and the profile button, whose menu opens under it with My deadlines.
 fn render_top() {
     let (route, d, rows, view) = with(|s| (s.route.clone(), s.data.clone(), s.rows.clone(), s.view.clone()));
     let fy = rows.iter().find(|r| s(r, "kind") == "user").cloned();
-    let on_board = route.name != "home" && d.is_some();
+    let on_board = route.name != "home" && route.name != "deadlines" && d.is_some();
     let title = if route.name == "foryou" {
         t("home.for_you")
     } else {
@@ -144,6 +145,11 @@ fn render_top() {
         local_set("devboard.theme", if dark { "light" } else { "dark" });
         apply_theme();
     }).c(icon("sun")));
+    parts.push(el("button.me#profile").a("aria-label", t("top.profile")).a("aria-haspopup", "menu").on("click", |e| {
+        let r = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|t| t.closest(".me").ok().flatten()).map(|b| b.get_bounding_client_rect());
+        let (x, y) = r.map(|r| (r.left() as i32, r.bottom() as i32 + 6)).unwrap_or_default();
+        menu::open_at(x, y, vec![menu::icon_act("cal", t("deadlines.title"), || go("#/deadlines"))]);
+    }).c(icon("user")));
     if let Some(top) = by_id("top") {
         top.replace_children_with_node_0();
         dom::add(&top, parts.into());
@@ -212,6 +218,10 @@ fn draw(enter: bool) {
             open: Rc::new(open_tile),
             changed: Rc::new(refresh),
         })
+    } else if route.name == "deadlines" {
+        doc().set_title(&format!("{} · devboard", t("deadlines.title")));
+        spawn(async { apply_background(&Value::Null, "home").await });
+        deadlines::render(&data().expect("For you data"))
     } else {
         let d = data().expect("board data");
         let title = if route.name == "foryou" { t("home.for_you") } else { Some(s(get(&d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board) };
