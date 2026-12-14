@@ -109,6 +109,13 @@ All ops apply or none do. The answer is `{applied, seq, cards: {<id>: <card>}}`;
 `done`) and 405 (read-only board). The ops are those of the `update` tool, plus an optional `etag` on
 each to refuse writing over a newer card.
 
+A card can also be a divider or a link: `{"op": "add", "card": "31", "title": "Visual identity", "fields": {"kind": "divider"}}`
+splits its column into sections with a title and no text; `"fields": {"kind": "link", "url": "https://drive.google.com/..."}`
+opens the address (`http://`, `https://`, or a board or card of the page as `#/b/<board>` or `#/b/<board>/c/<card>`). Neither
+counts in a column's card count, in the board's counts and progress on the home page, or as a subtask. On the command line:
+`devboard add 31 --title "Visual identity" --kind divider` and `devboard add 32 --title Folder --kind link --url https://...`;
+`set --kind ""` makes it a regular card again.
+
 `POST /api/boards/<board>/group` (same `X-Board: 1` header) with `{"group": "Clients"}` puts the board in that group on the home
 page; `{"group": ""}` returns it to the automatic group (its repository folder).
 

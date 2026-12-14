@@ -5,19 +5,24 @@ use wasm_bindgen::JsCast;
 use web_sys::Element;
 
 pub enum Item {
-    Act { icon: Option<&'static str>, label: String, kbd: Option<String>, run: Rc<dyn Fn()> },
+    Act { icon: Option<&'static str>, label: String, kbd: Option<String>, hint: Option<String>, run: Rc<dyn Fn()> },
     Sub { icon: Option<&'static str>, label: String, items: Vec<Item> },
     Sep,
 }
 
 /// Returns an action item without an icon or shortcut: a choice that runs `run` and closes the menu.
 pub fn act(label: impl Into<String>, run: impl Fn() + 'static) -> Item {
-    Item::Act { icon: None, label: label.into(), kbd: None, run: Rc::new(run) }
+    Item::Act { icon: None, label: label.into(), kbd: None, hint: None, run: Rc::new(run) }
 }
 
 /// Returns an action item with a glyph (drawn without a coloured box): a choice that runs `run` and closes the menu.
 pub fn icon_act(icon: &'static str, label: impl Into<String>, run: impl Fn() + 'static) -> Item {
-    Item::Act { icon: Some(icon), label: label.into(), kbd: None, run: Rc::new(run) }
+    Item::Act { icon: Some(icon), label: label.into(), kbd: None, hint: None, run: Rc::new(run) }
+}
+
+/// Returns an action item with a glyph and a short muted line under its label; see `icon_act`.
+pub fn hint_act(icon: &'static str, label: impl Into<String>, hint: impl Into<String>, run: impl Fn() + 'static) -> Item {
+    Item::Act { icon: Some(icon), label: label.into(), kbd: None, hint: Some(hint.into()), run: Rc::new(run) }
 }
 
 type Close = Rc<dyn Fn()>;
@@ -87,16 +92,16 @@ fn build(items: Vec<Item>, close: &Close) -> El {
 fn row(it: Item, close: &Close) -> El {
     match it {
         Item::Sep => el("hr"),
-        Item::Act { icon: ic, label, kbd, run } => {
+        Item::Act { icon: ic, label, kbd, hint, run } => {
             let close = close.clone();
             let mut b = el("button.mi").a("role", "menuitem").on("click", move |_| {
                 close();
                 run();
             });
             if let Some(ic) = ic {
-                b = b.c(el("span.mi-i").c(icon(ic)));
+                b = b.c(el("span.mi-i").data("i", ic).c(icon(ic)));
             }
-            b = b.c(el("span.mi-l").c(&label));
+            b = b.c(el("span.mi-l").c(&label).c(hint.map(|h| el("small").c(h))));
             if let Some(k) = kbd {
                 b = b.c(el("span.mi-k").c(&k));
             }

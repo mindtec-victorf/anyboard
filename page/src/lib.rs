@@ -376,10 +376,12 @@ fn board_actions() -> Rc<BoardAct> {
         fold: Rc::new(|key| toggle_fold(&key)),
         move_to: Rc::new(move_card),
         order: Rc::new(|ids| write("user".into(), vec![json!({"op": "user_order", "cards": ids})], t("toast.reordered"))),
-        add: Rc::new(|col, title| {
+        add: Rc::new(|col, title, mut fields| {
             let d = data().expect("board data");
             let n = arr(&d, "cards").iter().filter_map(|c| s(c, "id").parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1;
-            let fields = if col == "todo" { json!({}) } else { json!({"status": col}) };
+            if col != "todo" {
+                fields["status"] = json!(col);
+            }
             write(board(), vec![json!({"op": "add", "card": n.to_string(), "title": title, "fields": fields})], tf("toast.added", &[("id", &n)]));
         }),
         color: Rc::new(|key, color| write(board(), vec![json!({"op": "column", "key": key, "color": color})], t("toast.column_color"))),

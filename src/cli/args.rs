@@ -75,6 +75,10 @@ pub struct Fields {
     pub no_parent: bool,
     #[arg(long, value_name = "#RRGGBB", help = "color stripe of the card on the board (empty clears)")]
     pub color: Option<String>,
+    #[arg(long, value_name = "KIND", help = "divider (a title that splits the column into sections) or link (opens --url); empty makes a regular card again")]
+    pub kind: Option<String>,
+    #[arg(long, value_name = "URL", help = "where a link card points: http(s)://... or a board or card of the page (#/b/<board>, #/b/<board>/c/<card>); empty clears")]
+    pub url: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]

@@ -78,7 +78,7 @@ pub fn set_home_group(db: &mut Db, bid: &str, group: Option<&str>, by: &str) -> 
     Ok(meta)
 }
 
-/// Returns the home-screen rows of every board: id, kind, archived, title, cards, done (cards in the last column), group (first repo), group_name, group_label (first repo with `~`; all three are the board's `home_group` when one is set), counts per column, avg progress (rounded half to even), messages_open, requests_open and updated (newest card update, else the board's creation time); a board that fails to load becomes an error row without group_label and requests_open.
+/// Returns the home-screen rows of every board (divider and link cards counted nowhere): id, kind, archived, title, cards, done (cards in the last column), group (first repo), group_name, group_label (first repo with `~`; all three are the board's `home_group` when one is set), counts per column, avg progress (rounded half to even), messages_open, requests_open and updated (newest card update, else the board's creation time); a board that fails to load becomes an error row without group_label and requests_open.
 pub fn overview(db: Option<&Db>) -> Result<Vec<Map<String, Value>>> {
     let mut out = Vec::new();
     let Some(d) = db else { return Ok(out) };
@@ -99,7 +99,7 @@ pub fn overview(db: Option<&Db>) -> Result<Vec<Map<String, Value>>> {
             Ok((b, cs))
         });
         let (b, cs) = match loaded {
-            Ok(v) => v,
+            Ok((b, cs)) => (b, cs.into_iter().filter(|c| !crate::model::text::truthy(c.get("kind"))).collect::<Vec<_>>()),
             Err(e) => {
                 for (k, v) in [
                     ("title", json!(bid)), ("cards", json!(0)), ("done", json!(0)), ("group", Value::Null), ("group_name", Value::Null),

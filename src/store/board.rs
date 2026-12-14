@@ -299,7 +299,7 @@ impl Board {
         Ok(())
     }
 
-    /// Creates a card from `fields` plus `title` (validated like `set`; `title` wins over a title in fields), with `md` as its text or the board template; refuses a progress when the text has a checklist (`progress comes from the checklist; use check`), a parent `check_parent` refuses, a status that is not a column of the board, and an existing id (`card <repr> already exists`); logs a `create` event whose changes are [null, value] for every non-empty field.
+    /// Creates a card from `fields` plus `title` (validated like `set`; `title` wins over a title in fields), with `md` as its text, else the board template (no text for a divider or link card); refuses a progress when the text has a checklist (`progress comes from the checklist; use check`), a parent `check_parent` refuses, a status that is not a column of the board, and an existing id (`card <repr> already exists`); logs a `create` event whose changes are [null, value] for every non-empty field.
     #[allow(clippy::too_many_arguments)]
     pub fn add(
         &self,
@@ -315,7 +315,7 @@ impl Board {
         let mut all = fields;
         all.insert("title".into(), json!(title));
         let data = validate_changes(all)?;
-        let text = md.unwrap_or_else(|| self.render_template(data.get("title").and_then(Value::as_str).unwrap_or("")));
+        let text = md.unwrap_or_else(|| if is_nothing(data.get("kind")) { self.render_template(data.get("title").and_then(Value::as_str).unwrap_or("")) } else { String::new() });
         if !is_nothing(data.get("progress")) && !derive::checklist(&text).is_empty() {
             return Err(BoardError::Usage("progress comes from the checklist; use check".into()));
         }

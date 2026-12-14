@@ -269,3 +269,23 @@ fn the_page_server_brings_a_synced_board_up_to_date_when_it_starts() {
     });
     assert!(arrived);
 }
+
+#[test]
+fn divider_and_link_cards_reach_the_other_machine() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["add", "1", "--title", "Identidade visual", "--kind", "divider", "--board", "s"]);
+    ok(&a, &url, &["add", "2", "--title", "Pasta", "--kind", "link", "--url", "https://drive.google.com/x", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    let one = ok(&b, &url, &["show", "1", "--board", "s", "--json"]);
+    let two = ok(&b, &url, &["show", "2", "--board", "s", "--json"]);
+    assert!(one.contains("\"kind\": \"divider\""), "{one}");
+    assert!(two.contains("\"kind\": \"link\"") && two.contains("\"url\": \"https://drive.google.com/x\""), "{two}");
+    ok(&b, &url, &["set", "2", "--url", "#/b/s/c/1", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert!(ok(&a, &url, &["show", "2", "--board", "s"]).contains("url: #/b/s/c/1"));
+}

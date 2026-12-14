@@ -290,7 +290,7 @@ impl Board {
         Ok(lines.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v.as_object().cloned()).collect())
     }
 
-    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims ({agent, since, until, note}, plus session and host when the claim recorded them), the board's columns, and per parent card its subtasks in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
+    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims ({agent, since, until, note}, plus session and host when the claim recorded them), the board's columns, and per parent card its subtasks (divider and link cards left out) in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
     pub fn projections(&self, conn: &Connection) -> Result<Projections> {
         let mut p = Projections {
             messages_open: HashMap::new(),
@@ -301,7 +301,7 @@ impl Board {
             children: HashMap::new(),
         };
         let mut st = conn
-            .prepare_cached("SELECT id, json FROM cards WHERE board = ?1 AND json_extract(json, '$.parent') IS NOT NULL")
+            .prepare_cached("SELECT id, json FROM cards WHERE board = ?1 AND json_extract(json, '$.parent') IS NOT NULL AND json_extract(json, '$.kind') IS NULL")
             .map_err(sql_err)?;
         let kids: Vec<(String, String)> = st.query_map([&self.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
         let mut tree = Tree { raw: HashMap::new(), kids_of: HashMap::new(), rows: HashMap::new() };

@@ -82,7 +82,7 @@ fn checklist_splits_on_newline_only() {
 
 #[test]
 fn validation_messages() {
-    let allowed = "archived, assignee, blocked, brief, color, due, estimate, next, parent, priority, progress, rank, refs, situation, spent, started, status, tags, title, waiting";
+    let allowed = "archived, assignee, blocked, brief, color, due, estimate, kind, next, parent, priority, progress, rank, refs, situation, spent, started, status, tags, title, url, waiting";
     let cases = [
         (json!({"progress": 101}), "error: progress must be an integer 0-100 or null".to_string()),
         (json!({"progress": "50"}), "error: progress must be an integer 0-100 or null".into()),
@@ -104,6 +104,8 @@ fn validation_messages() {
         (json!({"parent": true}), "error: parent must be a card id or null".into()),
         (json!({"parent": "M 1"}), "error: invalid card id \"M 1\": lowercase letters, digits and '-', max 41 chars".into()),
         (json!({"assignee": "igor"}), "error: assignee must be user, agent, agent:<name>, agent@<repo> or agent:<name>@<repo>".into()),
+        (json!({"kind": "section"}), "error: kind must be divider or link (empty: a regular card)".into()),
+        (json!({"url": "javascript:alert(1)"}), "error: url must start with http://, https:// or #/ (a board or card of this page; empty clears)".into()),
     ];
     for (changes, msg) in cases {
         assert_eq!(err_of(changes.clone()), msg, "{changes}");
@@ -115,6 +117,14 @@ fn validation_messages() {
 fn validation_normalizes() {
     let out = validate_changes(obj(json!({"next": "  go ", "situation": "  ", "tags": [" a", "b", "a "], "rank": 2.0, "assignee": ""}))).unwrap();
     assert_eq!(Value::Object(out), json!({"next": "go", "situation": null, "tags": ["a", "b"], "rank": 2.0, "assignee": null}));
+}
+
+#[test]
+fn kind_and_url_normalize() {
+    let out = validate_changes(obj(json!({"kind": " divider ", "url": " https://drive.google.com/x "}))).unwrap();
+    assert_eq!(Value::Object(out), json!({"kind": "divider", "url": "https://drive.google.com/x"}));
+    let out = validate_changes(obj(json!({"kind": "", "url": "#/b/p/c/2"}))).unwrap();
+    assert_eq!(Value::Object(out), json!({"kind": null, "url": "#/b/p/c/2"}));
 }
 
 #[test]

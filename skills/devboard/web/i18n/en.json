@@ -1,4 +1,13 @@
 {
+ "add.card": "Card",
+ "add.card_hint": "a task with its conversation",
+ "add.divider": "Divider",
+ "add.divider_hint": "splits the column into groups",
+ "add.divider_title": "Divider name, then Enter",
+ "add.link": "Link",
+ "add.link_hint": "opens a site or a file",
+ "add.link_name": "Name (optional), then Enter",
+ "add.link_url": "Address of the site or file",
  "agent.no_folder": "This board has no repository folder on this computer",
  "agent.opened": "Agent opened in a terminal at {dir}",
  "agent.send": "Send to an agent",
