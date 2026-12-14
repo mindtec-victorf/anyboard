@@ -192,7 +192,7 @@ async fn fetch_route() -> Result<bool, api::ApiErr> {
     Ok(changed)
 }
 
-/// Renders the current view into `#view` at once, keeping the focused field and its caret and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still).
+/// Renders the current view into `#view` at once, keeping the focused field and its caret and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still). While the data of the current route has not arrived (the route changed during a load), it draws nothing: the load of that route draws it.
 fn draw(enter: bool) {
     render_top();
     let active = doc().active_element();
@@ -200,9 +200,9 @@ fn draw(enter: bool) {
     let caret = active.as_ref().and_then(|a| a.dyn_ref::<HtmlInputElement>()).and_then(|i| i.selection_start().ok().flatten());
     let (route, view) = with(|s| (s.route.clone(), s.view.clone()));
     let node = if route.name == "home" {
+        let Some(h) = with(|s| s.home.clone()) else { return };
         doc().set_title(&format!("{} · devboard", t("home.title")));
         spawn(async { apply_background(&Value::Null, "home").await });
-        let h = with(|s| s.home.clone()).expect("home data");
         render_home(&h, HomeOpts {
             show_archived: with(|s| s.show_archived),
             toggle_archived: Rc::new(|| {
@@ -213,7 +213,7 @@ fn draw(enter: bool) {
             changed: Rc::new(refresh),
         })
     } else {
-        let d = data().expect("board data");
+        let Some(d) = data() else { return };
         let title = if route.name == "foryou" { t("home.for_you") } else { Some(s(get(&d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board) };
         doc().set_title(&format!("{title} · devboard"));
         let (bg, b) = (get(get(&d, "board"), "background").clone(), board());
