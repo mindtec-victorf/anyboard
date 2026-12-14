@@ -2,7 +2,7 @@ use crate::actions::move_card;
 use crate::api::{get, ops, send_to_agent, upload, ApiErr};
 use crate::board::{col_name, current_lanes};
 use crate::card::avatar;
-use crate::dom::{by_id, el, enc, focus, key, listen, next_frame, parse_date, prop, q, session_get, session_set, set_timeout, spawn, target_value, window, El, Kid};
+use crate::dom::{by_id, el, enc, focus, key, listen, next_frame, parse_date, prop, q, session_get, session_set, set_timeout, spawn, target_value, El, Kid};
 use crate::i18n::{t, tf};
 use crate::md::{checklist, render_md};
 use crate::ui::{ago, confirm_dialog, for_label, prio_label, toast};
@@ -291,13 +291,23 @@ fn chips() -> El {
             out = out.c(el("button.chip.ghost").on("click", move |_| edit_field(k)).c(format!("+ {}", t(&format!("f.{k}")))));
         }
     }
+    if x.edit.as_deref() == Some("color") {
+        out = out.c(color_editor(&s(&d, "color")));
+    } else if !ro {
+        let cur = s(&d, "color");
+        out = out.c(if cur.is_empty() {
+            el("button.chip.ghost").on("click", |_| edit_field("color")).c(format!("+ {}", t("card.color")))
+        } else {
+            el("button.chip").a("title", t("card.color")).on("click", |_| edit_field("color")).c(el("span.dot").style(format!("background:{cur}"))).c(el("span.cv").c(t("card.color")))
+        });
+    }
     for tag in arr(&d, "tags").iter().map(text) {
         let rest: Vec<Value> = arr(&d, "tags").iter().filter(|t2| text(t2) != tag).cloned().collect();
         out = out.c(el("span.chip.tg").a("title", &tag).c(el("span.cv").c(&tag)).c((!ro).then(|| {
             el("button.x").a("aria-label", tf("tags.remove", &[("tag", &tag)])).on("click", move |_| save("tags", Value::Array(rest.clone()))).c("×")
         })));
     }
-    if let Some(k) = x.edit.as_deref().filter(|k| !CHIPS.contains(k)) {
+    if let Some(k) = x.edit.as_deref().filter(|k| !CHIPS.contains(k) && *k != "color") {
         out = out.c(editor(k));
     }
     if !ro {
@@ -396,6 +406,47 @@ fn save(k: &str, v: Value) {
     let mut changes = Map::new();
     changes.insert(k.into(), v);
     write_later(vec![json!({"op": "set", "changes": changes, "etag": s(&st().d, "etag")})]);
+}
+
+/// Returns the card color picker shown in place of the color chip: the six board swatches (the card's current colour ringed) and a "no colour" choice; a pick saves the colour (or clears it) and leaves edit mode, while Escape or moving focus out of the picker leaves it unchanged. `edit_field` focuses the picker on open through its `color` name.
+fn color_editor(cur: &str) -> El {
+    let swatches: Vec<El> = crate::board::SWATCHES
+        .iter()
+        .map(|c| {
+            let on = cur.eq_ignore_ascii_case(c);
+            let v = c.to_string();
+            el("button.sw").cls(if on { "on" } else { "" }).a("aria-label", *c).a("aria-pressed", if on { "true" } else { "false" }).style(format!("background:{c}"))
+                .on("click", move |_| {
+                    upd(|s| s.edit = None);
+                    save("color", Value::String(v.clone()));
+                    render();
+                })
+        })
+        .collect();
+    let none = el("button.sw.none").a("aria-label", t("card.no_color")).a("title", t("card.no_color"))
+        .on("click", |_| {
+            upd(|s| s.edit = None);
+            save("color", Value::Null);
+            render();
+        })
+        .c("×");
+    el("span.chip.edit.colors").a("tabindex", "-1").a("name", "color")
+        .on("keydown", |e| {
+            if key(&e) == "Escape" {
+                e.stop_propagation();
+                upd(|s| s.edit = None);
+                render();
+            }
+        })
+        .on("focusout", |_| {
+            set_timeout(150, || {
+                if STATE.with(|s| s.borrow().as_ref().is_some_and(|x| x.edit.as_deref() == Some("color"))) {
+                    upd(|s| s.edit = None);
+                    render();
+                }
+            });
+        })
+        .c(el("span").c(t("card.color"))).c(el("span.sws").c(swatches).c(none))
 }
 
 /// Returns whether `by` is the person (`human`, `user` or `user:…`) rather than an agent.
@@ -637,7 +688,13 @@ fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
             .c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(m, "ts")))).c(crate::session::back_button(m, &by)).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(tools))
             .c(render_md(&s(m, "text"), false)));
     if !ro {
-        msg = msg.on("contextmenu", move |e| ctx_menu(&e, &actions));
+        msg = msg.on("contextmenu", move |e| {
+            let items = actions.iter().map(|(label, f)| {
+                let f = f.clone();
+                crate::menu::act(label.clone(), move || f())
+            }).collect();
+            crate::menu::open(&e, items);
+        });
     }
     el("div.mw").c(msg).c(thread(m, x, open_box))
 }
@@ -665,59 +722,6 @@ fn unsay(n: String) {
             let num: Value = serde_json::from_str(&n).unwrap_or(Value::String(n.clone()));
             write(vec![json!({"op": "unsay", "n": num})]).await;
         }
-    });
-}
-
-/// Opens a menu of `actions` at the pointer of the right click `e`; a choice runs its action, and a choice, Esc or a click elsewhere closes it.
-fn ctx_menu(e: &web_sys::Event, actions: &[(String, Rc<dyn Fn()>)]) {
-    e.prevent_default();
-    e.stop_propagation();
-    if let Some(old) = by_id("ctx-menu") {
-        old.remove();
-    }
-    let (px, py) = e.dyn_ref::<web_sys::MouseEvent>().map(|m| (m.client_x(), m.client_y())).unwrap_or_default();
-    let close_fn: Rc<RefCell<wasm_bindgen::JsValue>> = Rc::default();
-    let close: Rc<dyn Fn()> = {
-        let close_fn = close_fn.clone();
-        Rc::new(move || {
-            if let Some(x) = by_id("ctx-menu") {
-                x.remove();
-            }
-            let f = close_fn.borrow().clone();
-            let _ = window().remove_event_listener_with_callback("click", f.unchecked_ref());
-        })
-    };
-    let items: Vec<El> = actions.iter().map(|(label, f)| {
-        let (f, close) = (f.clone(), close.clone());
-        el("button").a("role", "menuitem").on("click", move |_| {
-            close();
-            f();
-        }).c(label.clone())
-    }).collect();
-    let c2 = close.clone();
-    let menu = el("div.menu#ctx-menu").a("role", "menu").style(format!("position:fixed;left:{px}px;top:{py}px;right:auto"))
-        .on("keydown", move |ev| {
-            if key(&ev) == "Escape" {
-                c2();
-            }
-        })
-        .c(items).e();
-    if let Some(body) = window().document().and_then(|d| d.body()) {
-        let _ = body.append_child(&menu);
-    }
-    let (w, h) = (window().inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(0.0), window().inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(0.0));
-    let r = menu.get_bounding_client_rect();
-    if r.right() > w {
-        let _ = menu.set_attribute("style", &format!("position:fixed;left:{}px;top:{}px;right:auto", (w - r.width() - 8.0).max(0.0), if r.bottom() > h { (h - r.height() - 8.0).max(0.0) } else { r.top() }));
-    } else if r.bottom() > h {
-        let _ = menu.set_attribute("style", &format!("position:fixed;left:{px}px;top:{}px;right:auto", (h - r.height() - 8.0).max(0.0)));
-    }
-    if let Some(first) = q(&menu, "button") {
-        focus(&first);
-    }
-    set_timeout(0, move || {
-        let c3 = close.clone();
-        *close_fn.borrow_mut() = listen(&window(), "click", false, move |_| c3());
     });
 }
 

@@ -9,6 +9,7 @@ mod i18n;
 mod keys;
 mod live;
 mod md;
+mod menu;
 mod palette;
 mod picker;
 mod router;
@@ -231,7 +232,7 @@ fn draw(enter: bool) {
             })).e()
         } else {
             let (requests, sel, only, filter, filter_error) = with(|s| (s.requests.clone(), s.sel.clone(), s.only.clone(), s.filter.clone(), s.filter_error.clone()));
-            render_board(d, BoardOpts { requests, selected: sel, only, filter, filter_error, folded: folded_cols(), act: board_actions() })
+            render_board(d, BoardOpts { requests, selected: sel, only, filter, filter_error, folded: folded_cols(), board: board(), act: board_actions() })
         }
     };
     let Some(view_el) = by_id("view") else { return };
@@ -365,7 +366,7 @@ fn toggle_fold(key: &str) {
     let mut cols: Vec<String> = set.into_iter().collect();
     cols.sort();
     local_set(&fold_key(), &cols.join(","));
-    draw(true);
+    draw(false);
 }
 
 fn board_actions() -> Rc<BoardAct> {
@@ -382,6 +383,11 @@ fn board_actions() -> Rc<BoardAct> {
             write(board(), vec![json!({"op": "add", "card": n.to_string(), "title": title, "fields": fields})], tf("toast.added", &[("id", &n)]));
         }),
         color: Rc::new(|key, color| write(board(), vec![json!({"op": "column", "key": key, "color": color})], t("toast.column_color"))),
+        set: Rc::new(|id, changes| {
+            let d = data().expect("board data");
+            let etag = arr(&d, "cards").iter().find(|c| s(c, "id") == id).map(|c| s(c, "etag")).unwrap_or_default();
+            write(board(), vec![json!({"op": "set", "card": id, "changes": changes, "etag": etag})], t("toast.saved"));
+        }),
         move_all: Rc::new(|from, to| {
             let d = data().expect("board data");
             let list: Vec<Value> = column_cards(&d, &from, None).iter().filter(|c| !has(c, "source_board")).map(|c| json!({"op": "move", "card": s(c, "id"), "status": to})).collect();

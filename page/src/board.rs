@@ -1,8 +1,8 @@
 use crate::card::{render_card, CardOpts};
-use crate::dom::{el, focus, icon, key, listen, prop, q, qsa, set_timeout, target_value, window, El};
+use crate::dom::{call, el, enc, focus, icon, key, listen, prop, q, qsa, set_timeout, target_value, window, El};
 use crate::i18n::{t, tf};
 use crate::val::{arr, get, has, n, s};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -116,6 +116,7 @@ pub struct BoardAct {
     pub color: Rc<dyn Fn(String, String)>,
     pub filter: Rc<dyn Fn(String)>,
     pub fold: Rc<dyn Fn(String)>,
+    pub set: Rc<dyn Fn(String, Value)>,
 }
 
 pub struct BoardOpts {
@@ -125,6 +126,7 @@ pub struct BoardOpts {
     pub filter: String,
     pub filter_error: String,
     pub folded: HashSet<String>,
+    pub board: String,
     pub act: Rc<BoardAct>,
 }
 
@@ -184,6 +186,10 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
                 None => (act.open)(id.clone()),
             }
         });
+        if !ro && !user {
+            let (act, id, data, bid) = (o.act.clone(), c.get_attribute("data-id").unwrap_or_default(), data.clone(), o.board.clone());
+            listen(&c, "contextmenu", false, move |e| card_menu(&e, &id, &act, &data, &bid));
+        }
     }
     if !ro {
         wire_drag(&board, data.clone(), o.act.clone());
@@ -193,6 +199,63 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
         .on("input", move |e| (act.filter)(target_value(&e)));
     let err = (!o.filter_error.is_empty()).then(|| el("span.err").a("role", "alert").c(&o.filter_error));
     el("div").style("height:100%").c(el("div.filter").c(icon("filter")).c(input).c(err)).c(board).e()
+}
+
+/// Opens the right-click menu of card `id`: Open, Move to (a flyout of the other columns), Send to the agent, Make a subcard of (a flyout of the board's other own cards), Copy link and Archive. Moving goes through `act.move_to`; the field changes (agent, subcard, archive) through `act.set`; Copy link puts the card's `#/b/<board>/c/<card>` address on the clipboard. Each entry carries a glyph without a coloured box.
+fn card_menu(e: &web_sys::Event, id: &str, act: &Rc<BoardAct>, data: &Rc<Value>, board_id: &str) {
+    use crate::menu::{act as item, icon_act, Item};
+    let cards = arr(data, "cards");
+    let col = cards.iter().find(|c| s(c, "id") == id).map(|c| s(c, "column")).unwrap_or_default();
+    let move_items: Vec<Item> = current_lanes()
+        .into_iter()
+        .filter(|l| l.key != col)
+        .map(|l| {
+            let (act, id, to) = (act.clone(), id.to_string(), l.key.clone());
+            item(col_name(&l.key), move || (act.move_to)(id.clone(), to.clone(), None))
+        })
+        .collect();
+    let parent_items: Vec<Item> = cards
+        .iter()
+        .filter(|c| s(c, "id") != id && !has(c, "source_board"))
+        .map(|c| {
+            let (act, id, p) = (act.clone(), id.to_string(), s(c, "id"));
+            item(format!("#{p} {}", s(c, "title")), move || (act.set)(id.clone(), json!({ "parent": p })))
+        })
+        .collect();
+    let items = vec![
+        icon_act("exp", t("card.open"), {
+            let (act, id) = (act.clone(), id.to_string());
+            move || (act.open)(id.clone())
+        }),
+        Item::Sub { icon: Some("board"), label: t("card.move_to"), items: move_items },
+        icon_act("bot", t("card.to_agent"), {
+            let (act, id) = (act.clone(), id.to_string());
+            move || (act.set)(id.clone(), json!({ "assignee": "agent" }))
+        }),
+        Item::Sub { icon: Some("mark"), label: t("card.make_subcard"), items: parent_items },
+        icon_act("copy", t("card.copy_link"), {
+            let (bid, id) = (board_id.to_string(), id.to_string());
+            move || copy_card_link(&bid, &id)
+        }),
+        Item::Sep,
+        icon_act("inbox", t("card.archive"), {
+            let (act, id) = (act.clone(), id.to_string());
+            move || (act.set)(id.clone(), json!({ "archived": true }))
+        }),
+    ];
+    crate::menu::open(e, items);
+}
+
+/// Puts the card's address (`<origin><path>#/b/<board>/c/<card>`) on the clipboard and says so.
+fn copy_card_link(board: &str, id: &str) {
+    let loc = window().location();
+    let base = format!("{}{}", loc.origin().unwrap_or_default(), loc.pathname().unwrap_or_default());
+    let link = format!("{base}#/b/{}/c/{}", enc(board), enc(id));
+    let clip = prop(&window().navigator(), "clipboard");
+    if !clip.is_undefined() {
+        call(&clip, "writeText", &[link.as_str().into()]);
+    }
+    crate::ui::toast(&t("card.link_copied"));
 }
 
 /// Opens the column menu: "Collapse column" (private to the person) on top, then the column color as six swatches (the current one marked; a click sets it), then "Move all to…" one entry per other column; it closes on a choice, Esc or a click elsewhere.
