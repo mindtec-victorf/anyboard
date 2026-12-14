@@ -182,6 +182,23 @@ fn editor_writes_signed_with_the_user() {
 }
 
 #[test]
+fn only_an_editor_archives_and_restores() {
+    let s = start();
+    let card = |on: bool| json!({"board": "p", "ops": [{"op": "set", "card": "1", "changes": {"archived": on}}]});
+    let col = |on: bool| json!({"board": "p", "ops": [{"op": "column", "key": "todo", "archived": on}]});
+    for role in ["viewer", "commenter"] {
+        assert_eq!(call(&s, "POST", "/api/ops", "vera", role, "p", Some(card(true))).0, 403, "{role}");
+        assert_eq!(call(&s, "POST", "/api/ops", "vera", role, "p", Some(col(false))).0, 403, "{role}");
+    }
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(card(true))).0, 200);
+    let (_, found) = call(&s, "GET", "/api/search?q=is:archived%20board:p", "vera", "viewer", "p", None);
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(call(&s, "POST", "/api/ops", "vera", "commenter", "p", Some(card(false))).0, 403);
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(card(false))).0, 200);
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(col(false))).0, 200);
+}
+
+#[test]
 fn refuses_what_runs_on_the_server() {
     let s = start();
     assert_eq!(call(&s, "POST", "/api/b/p/cards/1/agent", "ana", "editor", "p", Some(json!({}))).0, 403);

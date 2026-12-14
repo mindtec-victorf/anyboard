@@ -29,7 +29,7 @@ pub enum Op {
     Detach { card: String, name: String },
     Archive { on: bool },
     Background { value: Value },
-    Column { key: String, color: Option<String> },
+    Column { key: String, color: Option<Option<String>>, archived: Option<bool> },
     UserOrder { cards: Vec<String> },
 }
 
@@ -118,13 +118,19 @@ fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op>
     })
 }
 
-/// Validates a board-level page op: archive, unarchive, background whose value is {kind: builtin|gradient|upload, id: lowercase letters, digits and '-'}, or column {key, color: #rrggbb, or empty or null for the color of its status}; running a column op on a key the board lacks fails with `unknown column`.
+/// Validates a board-level page op: archive, unarchive, background whose value is {kind: builtin|gradient|upload, id: lowercase letters, digits and '-'}, or column {key, color: #rrggbb, or empty or null for the color of its status, archived: true/false} changing only the parts it carries; running a column op on a key the board lacks fails with `unknown column`.
 fn plan_board_op(kind: &str, o: &Map<String, Value>) -> Result<Op> {
     if kind == "column" {
         let key = need_text(o, "column", "key")?;
         check_id("column", &key)?;
-        let color = o.get("color").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty());
-        return Ok(Op::Column { key, color: color.map(|c| crate::model::card::check_color("column color", c)).transpose()? });
+        let color = o.contains_key("color").then(|| o.get("color").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty()));
+        let archived = match o.get("archived") {
+            None => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => return Err(BoardError::Usage("archived must be true/false".into())),
+        };
+        let color = color.map(|c| c.map(|c| crate::model::card::check_color("column color", c)).transpose()).transpose()?;
+        return Ok(Op::Column { key, color, archived });
     }
     if kind != "background" {
         return Ok(Op::Archive { on: kind == "archive" });
@@ -375,10 +381,10 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             (Op::Background { value }, _) => {
                 crate::store::admin::set_background(db, &board.id(), value, by)?;
             }
-            (Op::Column { key, color }, _) => {
+            (Op::Column { key, color, archived }, _) => {
                 let mut tb = board.writable()?.clone();
                 crate::model::lanes::find(&tb.lanes(), &key)?;
-                let change = crate::model::lanes::Change { title: None, status: None, default: None, next: None, when: None, after: None, color: Some(color), archived: None, remove: false };
+                let change = crate::model::lanes::Change { title: None, status: None, default: None, next: None, when: None, after: None, color, archived, remove: false };
                 tb.set_lane(db, &key, change, by)?;
             }
             (Op::UserOrder { cards }, _) => {

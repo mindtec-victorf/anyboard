@@ -309,6 +309,31 @@ fn ops_color_the_card_and_the_column() {
 }
 
 #[test]
+fn ops_archive_and_restore_a_column_and_a_card() {
+    let s = start();
+    dev(&s.home, &["column", "review", "--board", "p", "--status", "doing", "--color", "#7b61ff"]);
+    dev(&s.home, &["move", "2", "review", "--board", "p"]);
+    let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "review", "archived": true}, {"op": "set", "card": "1", "changes": {"archived": true}}]));
+    assert_eq!(code, 200, "{body}");
+    let b = req(&s, "GET", "/api/b/p", None).1;
+    assert!(b["cards"].as_array().unwrap().is_empty(), "{b}");
+    assert!(!b["board"]["lanes"].to_string().contains("review"), "{b}");
+    let a = req(&s, "GET", "/api/b/p/archived", None).1;
+    assert_eq!(a["columns"], json!([{"key": "review", "status": "doing", "color": "#7b61ff", "archived": true}]), "{a}");
+    let ids: Vec<&str> = a["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["1", "2"], "{a}");
+    let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "todo", "archived": true}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("cannot archive a base column while no other column is default for todo")));
+    let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "review", "archived": "yes"}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("op 1: archived must be true/false")));
+    let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "review", "archived": false}, {"op": "set", "card": "1", "changes": {"archived": false}}]));
+    assert_eq!(code, 200, "{body}");
+    let ids: Vec<String> = req(&s, "GET", "/api/b/p", None).1["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert_eq!(req(&s, "GET", "/api/b/p/archived", None).1, json!({"columns": [], "cards": []}));
+}
+
+#[test]
 fn the_page_reads_the_timeline() {
     let s = start();
     dev(&s.home, &["set", "2", "--due", "2026-12-24", "--board", "p"]);

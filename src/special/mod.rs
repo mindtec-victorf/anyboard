@@ -201,6 +201,14 @@ impl AnyBoard {
         }
     }
 
+    /// Returns what a regular board archived, for the page to restore: {columns: the archived columns as stored, cards: the views of its archived cards, those of archived columns included}; other boards have none.
+    pub fn archived(&self, db: &Db) -> Result<Value> {
+        let AnyBoard::Board(b) = self else { return Ok(json!({"columns": [], "cards": []})) };
+        let cols: Vec<Value> = b.meta.get("lanes").and_then(Value::as_array).into_iter().flatten().filter(|l| l.get("archived").and_then(Value::as_bool) == Some(true)).cloned().collect();
+        let cards: Vec<Map<String, Value>> = b.all_cards(&db.conn, true)?.into_iter().filter(|c| c.get("archived").is_some()).collect();
+        Ok(json!({"columns": cols, "cards": cards}))
+    }
+
     /// Returns every card view: own cards then linked cards (a gone source shows as a blocked placeholder) for a regular board; the person's cards for `user`; the units for a rollout.
     pub fn cards(&self, db: &Db) -> Result<Vec<Map<String, Value>>> {
         match self {

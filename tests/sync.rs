@@ -130,6 +130,36 @@ fn at(home: &Path, url: &str, when: &str, args: &[&str]) -> String {
 }
 
 #[test]
+fn archiving_and_restoring_a_column_and_a_card_reach_the_other_machine() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--board", "s"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "2", "--title", "Rodape", "--board", "s"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["column", "review", "--status", "doing", "--board", "s"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["move", "2", "review", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["archive", "--card", "1", "--board", "s"]);
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["archive", "--column", "review", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    let sum = ok(&b, &url, &["summary", "--board", "s"]);
+    assert!(!sum.contains("Hero") && !sum.contains("Rodape"), "{sum}");
+    assert!(ok(&b, &url, &["columns", "--board", "s"]).contains("archived"));
+
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["restore", "--card", "1", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["restore", "--column", "review", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    let sum = ok(&a, &url, &["summary", "--board", "s"]);
+    assert!(sum.contains("Hero") && sum.contains("Rodape"), "{sum}");
+    assert!(!ok(&a, &url, &["columns", "--board", "s"]).contains("archived"));
+}
+
+#[test]
 fn field_conflict_keeps_the_newest_write_and_logs_it_once() {
     let t = tempfile::tempdir().unwrap();
     let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
