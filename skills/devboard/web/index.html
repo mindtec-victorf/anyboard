@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -44,6 +44,6 @@
 <div class="picker" id="picker"></div>
 <div class="credit" id="credit"></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
-<script>(function(){var s=function(){document.body.classList.toggle('idle',document.hidden||!document.hasFocus())};addEventListener('focus',s);addEventListener('blur',s);document.addEventListener('visibilitychange',s);s()})();</script>
+<script>(function(){var b=document.body,t,IDLE_MS=4500;var win=function(){b.classList.toggle('idle',document.hidden||!document.hasFocus())};var active=function(){b.classList.remove('idle-input');clearTimeout(t);t=setTimeout(function(){b.classList.add('idle-input')},IDLE_MS)};var wake=function(){win();active()};addEventListener('focus',wake);addEventListener('blur',win);document.addEventListener('visibilitychange',wake);['mousemove','keydown','wheel','pointerdown','touchstart','scroll'].forEach(function(e){addEventListener(e,active,{passive:true,capture:true})});wake()})();</script>
 </body>
 </html>
