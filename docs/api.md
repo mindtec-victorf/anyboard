@@ -109,6 +109,12 @@ All ops apply or none do. The answer is `{applied, seq, cards: {<id>: <card>}}`;
 `done`) and 405 (read-only board). The ops are those of the `update` tool, plus an optional `etag` on
 each to refuse writing over a newer card.
 
+The page also sends `message`, `reply`, `unsay`, `move`, `detach` and `react`. `{"op": "react", "card": "30", "n": 2,
+"emoji": "👍"}` turns the writer's reaction on message 2 on, or off when it was on (`"r": 1` aims at its first answer);
+the card's `messages` (and their `replies`) then list `reactions: [{emoji, by: [writers]}]`. A message or answer
+mentions someone with `@[label](user:<name>)`, `@[label](agent:<name>)` or `@[label](board:<id>)`; one an agent
+writes that mentions a person shows the person a desktop notice.
+
 `POST /api/boards/<board>/group` (same `X-Board: 1` header) with `{"group": "Clients"}` puts the board in that group on the home
 page; `{"group": ""}` returns it to the automatic group (its repository folder).
 
@@ -131,7 +137,7 @@ stays out of the process list. Every request then needs these headers, set by th
 | `X-AnyBoard-Boards` | Comma list of the boards this person may open |
 
 A board outside the list answers 404, and `/api/boards`, search and `/api/events` leave it out. A viewer only reads.
-A commenter reads and leaves card messages and replies, also through `/api/ops`. An editor does everything on the
+A commenter reads and leaves card messages, replies and reactions, also through `/api/ops`. An editor does everything on the
 board. Nothing a guest sends runs or reads anything else on the server's machine: the agent terminal answers 403, an
 attachment is served only when its bytes are stored in the data root (a linked file answers 404), and a sync push keeps
 no link to a board the guest cannot open.

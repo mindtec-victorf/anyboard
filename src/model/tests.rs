@@ -2,7 +2,7 @@ use super::card::{canonical, validate_changes};
 use super::derive::{checklist, column, progress, progress_source, round_half_even, toggle};
 use super::ids::{assignee_for, check_agent, check_by, check_id, normalize_assignee, parse_ttl};
 use super::names::safe_name;
-use super::text::{io_text, json_text, plain, quoted};
+use super::text::{io_text, json_text, mentions, plain, quoted};
 use super::time::{iso, parse_ts, short_time};
 use serde_json::{json, Map, Value};
 
@@ -206,4 +206,12 @@ fn times() {
 fn canonical_order_and_drops_empty() {
     let card = obj(json!({"updated": "u", "tags": [], "title": "T", "id": "1", "blocked": null, "ação": 1, "progress": 5}));
     assert_eq!(canonical(&card), "{\n  \"id\": \"1\",\n  \"title\": \"T\",\n  \"progress\": 5,\n  \"updated\": \"u\"\n}\n");
+}
+
+#[test]
+fn mentions_name_people_agents_and_boards() {
+    let m = mentions("oi @[Ana](user:ana), @[claude-igor](agent:claude-igor) usa @[Campanha de Natal](board:natal) @[x](card:1) @[y](user: z) @[sem fim](agent:a");
+    let want: Vec<(String, String)> = [("user", "ana"), ("agent", "claude-igor"), ("board", "natal")].iter().map(|(k, i)| (k.to_string(), i.to_string())).collect();
+    assert_eq!(m, want);
+    assert!(mentions("e-mail a@b.c e @[só texto]").is_empty());
 }

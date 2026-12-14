@@ -269,3 +269,33 @@ fn the_page_server_brings_a_synced_board_up_to_date_when_it_starts() {
     });
     assert!(arrived);
 }
+
+/// Posts a batch of page ops for board `board` to the server at `url` and returns the HTTP status line.
+fn post_ops(url: &str, board: &str, ops: serde_json::Value) -> String {
+    let addr = url.trim_start_matches("http://");
+    let body = serde_json::json!({"board": board, "ops": ops}).to_string();
+    let mut c = std::net::TcpStream::connect(addr).unwrap();
+    write!(c, "POST /api/ops HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nX-Board: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut line = String::new();
+    BufReader::new(c).read_line(&mut line).unwrap();
+    line
+}
+
+#[test]
+fn reactions_and_mentions_travel_through_the_cloud() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["add", "1", "--title", "Hero", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    let (_page, page) = serve(&a);
+    let ops = serde_json::json!([{"op": "message", "card": "1", "text": "@[claude-igor](agent:claude-igor) olha"}, {"op": "react", "card": "1", "n": 1, "emoji": "🎉"}]);
+    assert!(post_ops(&page, "s", ops).contains("200"));
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    let card: serde_json::Value = serde_json::from_str(&ok(&b, &url, &["show", "1", "--board", "s", "--json"])).unwrap();
+    let m = &card["messages"][0];
+    assert_eq!(m["text"], "@[claude-igor](agent:claude-igor) olha", "{card}");
+    assert_eq!(m["reactions"], serde_json::json!([{"emoji": "🎉", "by": ["human"]}]), "{card}");
+}

@@ -158,12 +158,15 @@ fn viewer_reads_and_never_writes() {
 }
 
 #[test]
-fn commenter_only_leaves_messages_and_replies() {
+fn commenter_only_leaves_messages_replies_and_reactions() {
     let s = start();
     let (code, m) = call(&s, "POST", "/api/b/p/cards/1/message", "carla", "commenter", "p", Some(json!({"text": "olha isso"})));
     assert_eq!((code, m["by"].as_str()), (201, Some("carla")));
     let (code, r) = call(&s, "POST", "/api/b/p/cards/1/reply", "carla", "commenter", "p", Some(json!({"n": 1, "text": "feito"})));
     assert_eq!(code, 200, "{r}");
+    let (code, r) = call(&s, "POST", "/api/ops", "carla", "commenter", "p", Some(json!({"board": "p", "ops": [{"op": "react", "card": "1", "n": 1, "emoji": "👍"}]})));
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(call(&s, "GET", "/api/b/p/cards/1", "carla", "commenter", "p", None).1["messages"][0]["reactions"], json!([{"emoji": "👍", "by": ["carla"]}]));
     let e = etag(&s, "p");
     assert_eq!(call(&s, "POST", "/api/b/p/cards/1/move", "carla", "commenter", "p", Some(json!({"etag": e, "status": "doing"}))).0, 403);
     assert_eq!(call(&s, "POST", "/api/b/p/cards", "carla", "commenter", "p", Some(json!({"id": "2", "title": "B"}))).0, 403);

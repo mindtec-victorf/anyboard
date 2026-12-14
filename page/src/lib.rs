@@ -2,6 +2,7 @@ mod actions;
 mod api;
 mod board;
 mod card;
+mod compose;
 mod dom;
 mod drawer;
 mod home;
@@ -81,6 +82,11 @@ fn board() -> String {
 /// Returns the current board payload, when a board is shown.
 pub(crate) fn data() -> Option<Rc<Value>> {
     with(|s| s.data.clone())
+}
+
+/// Returns the boards of the home as the last `/api/boards` answer listed them.
+pub(crate) fn rows() -> Vec<Value> {
+    with(|s| s.rows.clone())
 }
 
 /// Returns whether the current board takes no writes (a read-only board other than For you).
