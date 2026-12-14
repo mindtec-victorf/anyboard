@@ -6,6 +6,7 @@ mod dom;
 mod drawer;
 mod home;
 mod i18n;
+mod import;
 mod keys;
 mod live;
 mod md;
@@ -81,6 +82,11 @@ fn board() -> String {
 /// Returns the current board payload, when a board is shown.
 pub(crate) fn data() -> Option<Rc<Value>> {
     with(|s| s.data.clone())
+}
+
+/// Returns the board list of the last load (`/api/boards`).
+pub(crate) fn rows() -> Vec<Value> {
+    with(|s| s.rows.clone())
 }
 
 /// Returns whether the current board takes no writes (a read-only board other than For you).

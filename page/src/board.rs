@@ -338,16 +338,17 @@ fn key_of(e: &web_sys::Event) -> String {
     key(e)
 }
 
-/// Opens the "Add" dropdown under button `btn` of column `col`: Card, Divider and Link, each a glyph without a box and a short line saying what it is; the choice opens `add_form` for that kind in place of the button.
+/// Opens the "Add" dropdown under button `btn` of column `col`: Card, Divider and Link, each a glyph without a box and a short line saying what it is (the choice opens `add_form` for that kind in place of the button), then "Import from another board" (see `import::item`).
 fn add_menu(btn: &Element, col: &str, act: &Rc<BoardAct>) {
     use crate::menu::hint_act;
-    let items = [("card", "", "add.card", "add.card_hint"), ("split", "divider", "add.divider", "add.divider_hint"), ("chain", "link", "add.link", "add.link_hint")]
+    let mut items: Vec<_> = [("card", "", "add.card", "add.card_hint"), ("split", "divider", "add.divider", "add.divider_hint"), ("chain", "link", "add.link", "add.link_hint")]
         .into_iter()
         .map(|(ic, kind, label, hint)| {
             let (b, k, act) = (btn.clone(), col.to_string(), act.clone());
             hint_act(ic, t(label), t(hint), move || add_form(&b, &k, &act, kind))
         })
         .collect();
+    items.extend([crate::menu::Item::Sep, crate::import::item()]);
     let r = btn.get_bounding_client_rect();
     crate::menu::open_at(r.left() as i32, r.bottom() as i32 + 4, items);
     if let Some(m) = crate::dom::by_id("ctx-menu") {
