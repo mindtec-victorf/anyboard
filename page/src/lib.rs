@@ -15,6 +15,7 @@ mod picker;
 mod router;
 mod session;
 mod table;
+mod timeline;
 mod ui;
 mod val;
 
@@ -31,6 +32,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use table::{render_table, TableOpts};
+use timeline::{render_timeline, TimelineOpts};
 use ui::toast;
 use val::{arr, get, has, s};
 use wasm_bindgen::prelude::*;
@@ -102,7 +104,7 @@ fn without_card() -> Route {
     with(|s| Route { card: None, ..s.route.clone() })
 }
 
-/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background (on a regular board), board/table toggle, the ⌘K search, For you with its count, and the theme toggle.
+/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background (on a regular board), board/table/timeline toggle, the ⌘K search, For you with its count, and the theme toggle.
 fn render_top() {
     let (route, d, rows, view) = with(|s| (s.route.clone(), s.data.clone(), s.rows.clone(), s.view.clone()));
     let fy = rows.iter().find(|r| s(r, "kind") == "user").cloned();
@@ -134,7 +136,7 @@ fn render_top() {
             let on = view == v;
             el("button").a("id", id).cls(if on { "on" } else { "" }).a("aria-pressed", if on { "true" } else { "false" }).a("aria-label", label).on("click", move |_| set_view(v)).c(icon(ic))
         };
-        parts.push(el("div.icons").a("role", "group").a("aria-label", t("top.view")).c(btn("tb-board", "board", t("tab.board"), "board")).c(btn("tb-table", "table", t("tab.table"), "table")));
+        parts.push(el("div.icons").a("role", "group").a("aria-label", t("top.view")).c(btn("tb-board", "board", t("tab.board"), "board")).c(btn("tb-table", "table", t("tab.table"), "table")).c(btn("tb-timeline", "timeline", t("tab.timeline"), "timeline")));
     }
     parts.push(el("button.search").on("click", |_| palette()).a("aria-label", t("pal.label")).c(icon("search")).c(t("top.search")).c(el("kbd").c(if mac { "⌘K" } else { "Ctrl K" })));
     let n = fy.as_ref().and_then(|f| val::n(f, "cards")).filter(|n| *n != 0.0);
@@ -150,7 +152,7 @@ fn render_top() {
     }
 }
 
-/// Switches between board and table, remembering the choice.
+/// Switches between board, table and timeline, remembering the choice.
 fn set_view(v: &str) {
     if with(|s| s.view == v) {
         return;
@@ -230,6 +232,9 @@ fn draw(enter: bool) {
                 }),
                 open: Rc::new(open_card),
             })).e()
+        } else if view == "timeline" {
+            let (only, sel) = with(|s| (s.only.clone(), s.sel.clone()));
+            el("div").style("height:100%").c(filter_bar()).c(render_timeline(&d, TimelineOpts { only, selected: sel, open: Rc::new(open_card), redraw: Rc::new(|| draw(false)) })).e()
         } else {
             let (requests, sel, only, filter, filter_error) = with(|s| (s.requests.clone(), s.sel.clone(), s.only.clone(), s.filter.clone(), s.filter_error.clone()));
             render_board(d, BoardOpts { requests, selected: sel, only, filter, filter_error, folded: folded_cols(), board: board(), act: board_actions() })
@@ -238,7 +243,7 @@ fn draw(enter: bool) {
     let Some(view_el) = by_id("view") else { return };
     let mut scrolls: Vec<(String, Option<String>, i32, i32)> = Vec::new();
     if !enter {
-        for e in qsa(&view_el, "#board, #table, .home, .col[data-col] .cards") {
+        for e in qsa(&view_el, "#board, #table, #timeline, .home, .col[data-col] .cards") {
             let k = if e.id().is_empty() { e.class_name() } else { e.id() };
             let col = e.closest(".col").ok().flatten().and_then(|c| c.get_attribute("data-col"));
             scrolls.push((k, col, e.scroll_left(), e.scroll_top()));
@@ -509,12 +514,12 @@ fn refresh() {
     upd(|s| s.refresh_timer = id);
 }
 
-/// Returns the focusable cards of the current view, as columns of ids (the table is one column).
+/// Returns the focusable cards of the current view, as columns of ids (the table and the timeline are one column).
 fn grid() -> Vec<Vec<String>> {
     let (view, home) = with(|s| (s.view.clone(), s.route.name == "home"));
     let ids = |root: &JsValue, sel: &str| qsa(root, sel).iter().map(|e| e.get_attribute("data-id").unwrap_or_default()).collect::<Vec<_>>();
-    if view == "table" || home {
-        return vec![ids(&doc().into(), "#table tr.r")];
+    if view != "board" || home {
+        return vec![ids(&doc().into(), "#table tr.r, #timeline .r")];
     }
     qsa(&doc().into(), "#board .col").iter().map(|c| ids(c, ".c")).collect()
 }
@@ -673,7 +678,7 @@ fn message() {
 /// Starts the page: theme, language, keyboard, live updates and the first route.
 #[wasm_bindgen(start)]
 pub fn start() {
-    upd(|s| s.view = if local_get("devboard.view").as_deref() == Some("table") { "table".into() } else { "board".into() });
+    upd(|s| s.view = match local_get("devboard.view").as_deref() { Some(v @ ("table" | "timeline")) => v.into(), _ => "board".into() });
     apply_theme();
     if let Ok(Some(m)) = window().match_media("(prefers-color-scheme: dark)") {
         listen(&m, "change", false, |_| apply_theme());
