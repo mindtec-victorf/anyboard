@@ -25,6 +25,7 @@ on the command line:
 | `update` | Write a batch of ops; all apply or none do |
 | `ask` · `reply` | Ask the person on a card · answer message *n* |
 | `claim` · `release` | Say you are on a card for 2 h · let it go with a note |
+| `tags` · `tag` | The board's tags with their colors · set the color of one (`color` empty: the automatic one) |
 | `batch` | Make several calls in one: `{board?, calls: [{tool, arguments}]}`, in order, stopping at the first that fails |
 | `create_board` | Create a board |
 
@@ -84,6 +85,12 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | `GET /api/rev?board=<board>` | `{rev}`, a number that changes whenever the board changes (cheap polling) |
 | `GET /api/events?since=<seq>` | Server-Sent Events: one event per change, from `since` on |
 
+The board metadata (`board` in `GET /api/b/<board>`) carries `tag_colors`, `{"<tag>": "#rrggbb"}`: the color chosen
+for each tag on that board, which the page uses for the tag's pill. A tag left out has its automatic color, one of the
+six board colors picked by its name: the FNV-1a hash (32 bits) of its UTF-8 bytes modulo 6, in the order `#e0a526`,
+`#d9534f`, `#7b61ff`, `#2f9e8f`, `#3aa55d`, `#8a8f98`. The CLI shows them with `devboard tags` and sets one with
+`devboard tag <tag> --color '#rrggbb'` (an empty color goes back to the automatic one); MCP has the tools `tags` and `tag`.
+
 An event, message or answer an agent wrote from an agent session carries `session`, `host` (the app's id of it, when
 known) and `back`, the way back to that session: `claude://code/continue?session=<host>` (Claude desktop app),
 `https://claude.ai/code/<host>` (claude.ai/code) or the command that resumes it in a terminal
@@ -108,6 +115,10 @@ All ops apply or none do. The answer is `{applied, seq, cards: {<id>: <card>}}`;
 (`op <n>: ...`), 409 (the card changed, or an agent holds it: send `"force": true` on a `move` to
 `done`) and 405 (read-only board). The ops are those of the `update` tool, plus an optional `etag` on
 each to refuse writing over a newer card.
+
+The page also sends the board op `{"op": "tag_color", "tag": "bug", "color": "#d9534f"}` (an empty or null color
+goes back to the automatic one). It writes `tag_colors` and logs a `tag_color` board event `{tag, color}`, so the sync
+carries it like any other board change.
 
 `POST /api/boards/<board>/group` (same `X-Board: 1` header) with `{"group": "Clients"}` puts the board in that group on the home
 page; `{"group": ""}` returns it to the automatic group (its repository folder).

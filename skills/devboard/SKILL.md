@@ -210,6 +210,7 @@ devboard release 6 --note "baseline in the card; next: cache on, same script (sc
 | `search --deep <words>` | also looks in messages and replies, events and attachment names; each card says where it was found (title, content, message, event, file) |
 | `archive --card <card>` · `archive --column <key>` · `restore --card <card>` / `--column <key>` · `search is:archived` | archive a card, or a column with its cards: they leave the board, summary and searches and keep their history · bring them back · find them |
 | `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --color #RRGGBB --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
+| `tags` · `tag <tag> --color #RRGGBB` | the board's tags with their colors · set a tag's color (empty: the automatic one, from its name); give cards tags with `set --tag/--untag` |
 | `claim <card> [--as NAME --ttl 2h --note T --force --sem-checklist WHY]` · `release <card> [--note T]` · `who` | agent claims (refused on a card without checklist unless `--sem-checklist`) |
 | `diverge <card> "<item>: <why>" [--item N]` | declare a gap with the brief; with `--item`, Final and Done accept item N open once the person answers |
 | `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |

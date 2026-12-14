@@ -182,6 +182,22 @@ fn editor_writes_signed_with_the_user() {
 }
 
 #[test]
+fn only_an_editor_changes_a_tag_color() {
+    let s = start();
+    let op = json!({"board": "p", "ops": [{"op": "tag_color", "tag": "bug", "color": "#7b61ff"}]});
+    assert_eq!(call(&s, "POST", "/api/ops", "vera", "viewer", "p", Some(op.clone())).0, 403);
+    assert_eq!(call(&s, "POST", "/api/ops", "carla", "commenter", "p", Some(op.clone())).0, 403);
+    assert!(call(&s, "GET", "/api/b/p", "ana", "editor", "p", None).1["board"].get("tag_colors").is_none());
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(op)).0, 200);
+    let (_, b) = call(&s, "GET", "/api/b/p", "carla", "commenter", "p", None);
+    assert_eq!(b["board"]["tag_colors"], json!({"bug": "#7b61ff"}));
+    let (bad, _) = tool(&s, "carla.claude", "commenter", "p", "tag", json!({"board": "p", "tag": "bug", "color": ""}));
+    assert!(bad);
+    let (bad, text) = tool(&s, "carla.claude", "commenter", "p", "tags", json!({"board": "p"}));
+    assert!(!bad && text.contains("bug #7b61ff"), "{text}");
+}
+
+#[test]
 fn refuses_what_runs_on_the_server() {
     let s = start();
     assert_eq!(call(&s, "POST", "/api/b/p/cards/1/agent", "ana", "editor", "p", Some(json!({}))).0, 403);

@@ -269,3 +269,26 @@ fn the_page_server_brings_a_synced_board_up_to_date_when_it_starts() {
     });
     assert!(arrived);
 }
+
+#[test]
+fn a_tag_color_goes_through_the_cloud_with_the_board() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["add", "1", "--title", "Hero", "--tag", "bug", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    assert!(ok(&b, &url, &["tags", "--board", "s"]).contains("bug #d9534f auto (1 cards)"));
+
+    ok(&a, &url, &["tag", "bug", "--color", "#7B61FF", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    let tags: serde_json::Value = serde_json::from_str(&ok(&b, &url, &["tags", "--board", "s", "--json"])).unwrap();
+    assert_eq!(tags, serde_json::json!([{"tag": "bug", "color": "#7b61ff", "chosen": true, "cards": 1}]));
+
+    ok(&b, &url, &["tag", "bug", "--color", "", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert!(ok(&a, &url, &["tags", "--board", "s"]).contains("bug #d9534f auto"));
+}

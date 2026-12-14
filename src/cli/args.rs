@@ -213,6 +213,14 @@ pub enum Cmd {
         #[arg(long, value_name = "#RRGGBB", help = "color line on top of the column (empty = the color of its status)")] color: Option<String>,
         #[arg(long, help = "remove the column (it must be empty; a base column only when another column is default for its status)")] remove: bool,
     },
+    #[command(about = "the board's tags with their color (chosen, or auto: derived from the name) and how many cards carry each")]
+    Tags { #[command(flatten)] c: Common },
+    #[command(about = "set the color of a tag on the board")]
+    Tag {
+        #[command(flatten)] c: Common,
+        tag: String,
+        #[arg(long, value_name = "#RRGGBB", help = "color of the tag's pill (empty = the automatic color, derived from the name)")] color: String,
+    },
     #[command(about = "messages the humans left for the agent (read at the start of a round)")]
     Inbox { #[command(flatten)] c: Common, #[arg(long)] watch: bool },
     #[command(about = "find cards across boards (for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files, plus free text)")]

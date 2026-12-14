@@ -16,7 +16,7 @@ use web_sys::{Blob, DragEvent, Element, File, HtmlInputElement, HtmlTextAreaElem
 
 const SHOWN: usize = 40;
 const CHIPS: [&str; 6] = ["priority", "due", "estimate", "spent", "blocked", "waiting"];
-const MORE: [&str; 8] = ["title", "next", "situation", "tags", "estimate", "spent", "blocked", "waiting"];
+const MORE: [&str; 7] = ["title", "next", "situation", "estimate", "spent", "blocked", "waiting"];
 
 pub struct DrawerOpts {
     pub on_close: Rc<dyn Fn()>,
@@ -221,7 +221,7 @@ fn span_text(secs: f64) -> String {
     }
 }
 
-/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card followed, when its claim leads back to the agent session, by a "Back to the session" button that opens that menu (see `session::open_menu`), one chip per filled field (click to edit), Spent as the typed time plus the time agents spent on the card in their sessions once that is a minute or more (the tooltip splits the two; a click edits the typed part), `+ Priority` and `+ Due` when empty, one chip per tag with × to take it off, and a More menu for the other fields (Tags adds one); the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
+/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card followed, when its claim leads back to the agent session, by a "Back to the session" button that opens that menu (see `session::open_menu`), one chip per filled field (click to edit), Spent as the typed time plus the time agents spent on the card in their sessions once that is a minute or more (the tooltip splits the two; a click edits the typed part), `+ Priority` and `+ Due` when empty, one chip per tag in its color with × to take it off, `+ Tags` that opens the tag field (see `tags_editor`), and a More menu for the other fields; the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
 fn chips() -> El {
     let x = st();
     let d = x.d.clone();
@@ -303,11 +303,16 @@ fn chips() -> El {
     }
     for tag in arr(&d, "tags").iter().map(text) {
         let rest: Vec<Value> = arr(&d, "tags").iter().filter(|t2| text(t2) != tag).cloned().collect();
-        out = out.c(el("span.chip.tg").a("title", &tag).c(el("span.cv").c(&tag)).c((!ro).then(|| {
+        out = out.c(el("span.chip.tg").a("title", &tag).style(crate::tags::style(&tag)).c(el("span.cv").c(&tag)).c((!ro).then(|| {
             el("button.x").a("aria-label", tf("tags.remove", &[("tag", &tag)])).on("click", move |_| save("tags", Value::Array(rest.clone()))).c("×")
         })));
     }
-    if let Some(k) = x.edit.as_deref().filter(|k| !CHIPS.contains(k) && *k != "color") {
+    if x.edit.as_deref() == Some("tags") {
+        out = out.c(tags_editor(&d));
+    } else if !ro {
+        out = out.c(el("button.chip.ghost#add-tag").on("click", |_| edit_field("tags")).c(format!("+ {}", t("f.tags"))));
+    }
+    if let Some(k) = x.edit.as_deref().filter(|k| !CHIPS.contains(k) && !["color", "tags"].contains(k)) {
         out = out.c(editor(k));
     }
     if !ro {
@@ -331,7 +336,7 @@ fn edit_field(k: &'static str) {
     }
 }
 
-/// Returns the input chip for field `k`: a select of the three priorities (high, medium, low; a priority of 3 or more shows as low) or none, a date for due, an empty text for tags whose Enter adds the tag to the card (an empty or repeated tag changes nothing), text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels.
+/// Returns the input chip for field `k`: a select of the three priorities (high, medium, low; a priority of 3 or more shows as low) or none, a date for due, text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels.
 fn editor(k: &str) -> El {
     let x = st();
     let cur = field(&x.d, k).clone();
@@ -340,14 +345,7 @@ fn editor(k: &str) -> El {
         let (cur, k) = (cur.clone(), key_s.clone());
         Rc::new(move |v: String| {
             upd(|s| s.edit = None);
-            let val = if k == "tags" {
-                let mut list: Vec<Value> = match &cur { Value::Array(a) => a.clone(), _ => Vec::new() };
-                if v.is_empty() || list.iter().any(|x| text(x) == v) {
-                    return render();
-                }
-                list.push(Value::String(v));
-                return save("tags", Value::Array(list));
-            } else if v.is_empty() {
+            let val = if v.is_empty() {
                 Value::Null
             } else if k == "priority" {
                 v.parse::<f64>().map(crate::val::num).unwrap_or(Value::Null)
@@ -372,8 +370,7 @@ fn editor(k: &str) -> El {
     }
     let ty = match k { "due" => "date", _ => "text" };
     let d1 = done.clone();
-    let shown = if k == "tags" { String::new() } else { text(&cur) };
-    let mut input = el("input").a("name", k).a("value", shown).a("aria-label", t(&format!("f.{k}"))).a("type", ty)
+    let mut input = el("input").a("name", k).a("value", text(&cur)).a("aria-label", t(&format!("f.{k}"))).a("type", ty)
         .on("keydown", move |e| match key(&e).as_str() {
             "Enter" => d1(target_value(&e).trim().to_string()),
             "Escape" => {
@@ -399,6 +396,26 @@ fn editor(k: &str) -> El {
         });
     });
     el("span.chip.edit").c(el("span").c(t(&format!("f.{k}")))).c(input)
+}
+
+/// Returns the tag field of the open card (see `tags::editor`): a picked tag is put on the card, or taken off when the card carries it, with the card's etag, and the field stays open for the next one; a new color goes to the board through the `tag_color` op of the card's write target; closing leaves edit mode while the card is open and still editing its tags.
+fn tags_editor(d: &Value) -> El {
+    let on: Vec<String> = arr(d, "tags").iter().map(text).collect();
+    let list = on.clone();
+    crate::tags::editor(
+        &on,
+        Rc::new(move |tag| {
+            let next: Vec<Value> = if list.contains(&tag) { list.iter().filter(|x| **x != tag).cloned().map(Value::String).collect() } else { list.iter().cloned().chain([tag]).map(Value::String).collect() };
+            save("tags", Value::Array(next));
+        }),
+        Rc::new(|tag, color| write_later(vec![json!({"op": "tag_color", "tag": tag, "color": color})])),
+        Rc::new(|| {
+            if STATE.with(|s| s.borrow().as_ref().is_some_and(|x| x.edit.as_deref() == Some("tags"))) {
+                upd(|s| s.edit = None);
+                render();
+            }
+        }),
+    )
 }
 
 /// Writes field `k` of the open card with the card's etag.
