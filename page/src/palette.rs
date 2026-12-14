@@ -89,6 +89,20 @@ fn place(p: &str) -> (&'static str, &'static str, String) {
     }
 }
 
+/// Returns who left a deep search hit and what they did, as the item says it ("Ana commented", "claude-igor changed the Next field", "Bia noted"): only for a message or an event that carries `by`.
+fn who(f: &Value) -> Option<String> {
+    let by = s(f, "by");
+    if by.is_empty() {
+        return None;
+    }
+    Some(match (s(f, "in").as_str(), s(f, "field")) {
+        ("message", _) => tf("pal.by_commented", &[("by", &by)]),
+        ("event", field) if !field.is_empty() => tf("pal.by_changed", &[("by", &by), ("field", &t(&format!("f.{field}")).to_lowercase())]),
+        ("event", _) => tf("pal.by_noted", &[("by", &by)]),
+        _ => return None,
+    })
+}
+
 /// Draws the result groups (label, items, whether to highlight `n` in them), skipping empty groups; each item shows its glyph in its color (no box), its label over its muted second line, and its hint on the right (a key, or in the deep search a type pill in the item's color). When nothing is listed it says so: the first group's label in the deep search, else "Nothing found". Drops a selection past the end.
 fn draw(p: &Rc<Pal>, groups: Vec<(String, Vec<PalAction>, bool)>, n: &str, deep: bool) {
     let items: Vec<PalAction> = groups.iter().flat_map(|g| g.1.clone()).collect();
@@ -180,7 +194,7 @@ async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAc
     draw(&p, vec![(t("pal.actions"), acts, false), (cards_label, cards, true), (t("pal.boards"), boards, true)], &needle(&q), false);
 }
 
-/// Runs the deep search of the field's text (see `deep_search`) and lists one item per place each card was found (leaving out places whose excerpt holds the whole title, which only repeat it), the first one selected: the card's `#id` and title over the column (found in the title) or the excerpt (quoted for a message or an event), with the type of the place as a pill; the heading counts results and cards. A newer search drops its answer.
+/// Runs the deep search of the field's text (see `deep_search`) and lists one item per place each card was found, named by who left it when known (see `who`) (leaving out places whose excerpt holds the whole title, which only repeat it), the first one selected: the card's `#id` and title over the column (found in the title) or the excerpt (quoted for a message or an event), with the type of the place as a pill; the heading counts results and cards, in the singular for one. A newer search drops its answer.
 async fn deep(p: Rc<Pal>, o: Rc<PalOpts>, close: Close) {
     let q = p.input.value().trim().to_string();
     p.seq.set(p.seq.get() + 1);
@@ -204,10 +218,11 @@ async fn deep(p: Rc<Pal>, o: Rc<PalOpts>, close: Close) {
                         _ => s(f, "text"),
                     };
                     let (oc, b, cid) = (o.open_card.clone(), board.clone(), id.clone());
-                    PalAction { icon: ic, color: color.into(), label: format!("#{id} {title}"), sub, hint: ty, run: wrap(&close, Rc::new(move || oc(b.clone(), cid.clone()))) }
+                    PalAction { icon: ic, color: color.into(), label: who(f).map_or_else(|| format!("#{id} {title}"), |w| format!("#{id} · {w}")), sub, hint: ty, run: wrap(&close, Rc::new(move || oc(b.clone(), cid.clone()))) }
                 }).collect::<Vec<_>>()
             }).collect();
-            (tf("pal.deep_head", &[("n", &rows.len()), ("m", &found.len())]), rows)
+            let count = |n: usize, one: &str, many: &str| if n == 1 { t(one) } else { tf(many, &[("n", &n)]) };
+            (tf("pal.deep_head", &[("results", &count(rows.len(), "pal.result_one", "pal.results")), ("cards", &count(found.len(), "pal.card_one", "pal.cards_n"))]), rows)
         }
         Err(e) => (format!("{} — {}", t("pal.deep"), e.msg()), Vec::new()),
     };

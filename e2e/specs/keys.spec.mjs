@@ -57,8 +57,9 @@ test('Ctrl K opens a panel under the search field without darkening the page; En
   await page.keyboard.press('Enter');
   const hit = page.locator('.pal .it', { hasText: 'Which domain should the passkey use?' });
   await hit.waitFor();
-  await expect(page.locator('.pal .g').first()).toHaveText('Deep search · 1 results in 1 cards');
+  await expect(page.locator('.pal .g').first()).toHaveText('Deep search · 1 result in 1 card');
   await expect(hit.locator('.ty')).toHaveText('comment');
+  await expect(hit).toContainText('#4 · claude-main commented');
   await expect(hit).toHaveClass(/\bon\b/);
   await page.keyboard.press('Enter');
   await page.waitForFunction("() => location.hash === '#/b/checkout/c/4'");

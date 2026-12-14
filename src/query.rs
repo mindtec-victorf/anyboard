@@ -246,36 +246,40 @@ fn excerpt(text: &str, word: &str) -> String {
     format!("{}{mid}{}", if from > 0 { "…" } else { "" }, if to < chars.len() { "…" } else { "" })
 }
 
-/// Returns the searchable texts of a card detail (see `Board::detail`) as (place, text): `title`; `content` for the card text, next and situation; `message` for each message and each reply in its thread; `event` for the note and the changed values of every event that is not a message, reply or claim; `file` for each attachment name.
-fn places(d: &Map<String, Value>) -> Vec<(&'static str, String)> {
+/// Returns the searchable texts of a card detail (see `Board::detail`) as (place, text, who wrote it and which field changed): `title`; `content` for the card text, next and situation; `message` for each message and each reply in its thread, with its `by`; `event` for the note and the changed values of every event that is not a message, reply or claim, with its `by` and, for a changed value, the `field`; `file` for each attachment name. The third part is a JSON object holding only what is known.
+fn places(d: &Map<String, Value>) -> Vec<(&'static str, String, Value)> {
     let s = |v: &Value| v.as_str().map(str::to_string).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() });
-    let mut out = vec![("title", s(d.get("title").unwrap_or(&Value::Null)))];
+    let by = |v: &Value| v.get("by").and_then(Value::as_str).map_or_else(|| serde_json::json!({}), |b| serde_json::json!({"by": b}));
+    let none = || serde_json::json!({});
+    let mut out = vec![("title", s(d.get("title").unwrap_or(&Value::Null)), none())];
     for k in ["md", "next", "situation"] {
-        out.push(("content", s(d.get(k).unwrap_or(&Value::Null))));
+        out.push(("content", s(d.get(k).unwrap_or(&Value::Null)), none()));
     }
     for m in d.get("messages").and_then(Value::as_array).into_iter().flatten() {
-        out.push(("message", s(&m["text"])));
+        out.push(("message", s(&m["text"]), by(m)));
         for r in m.get("replies").and_then(Value::as_array).into_iter().flatten() {
-            out.push(("message", s(&r["text"])));
+            out.push(("message", s(&r["text"]), by(r)));
         }
     }
     for e in d.get("events").and_then(Value::as_array).into_iter().flatten() {
         if matches!(e.get("kind").and_then(Value::as_str), Some("message" | "reply" | "claim" | "release")) {
             continue;
         }
-        out.push(("event", s(e.get("note").unwrap_or(&Value::Null))));
-        for pair in e.get("changes").and_then(Value::as_object).into_iter().flat_map(|c| c.values()) {
-            out.push(("event", pair.as_array().map(|p| p.iter().map(s).collect::<Vec<_>>().join(" → ")).unwrap_or_default()));
+        out.push(("event", s(e.get("note").unwrap_or(&Value::Null)), by(e)));
+        for (field, pair) in e.get("changes").and_then(Value::as_object).into_iter().flatten() {
+            let mut who = by(e);
+            who["field"] = Value::String(field.clone());
+            out.push(("event", pair.as_array().map(|p| p.iter().map(s).collect::<Vec<_>>().join(" → ")).unwrap_or_default(), who));
         }
     }
     for f in d.get("files").and_then(Value::as_array).into_iter().flatten() {
-        out.push(("file", s(&f["name"])));
+        out.push(("file", s(&f["name"]), none()));
     }
-    out.retain(|(_, t)| !t.is_empty());
+    out.retain(|(_, t, _)| !t.is_empty());
     out
 }
 
-/// Returns the deep search: like `search`, but the free-text words (not negated) may be found in the title, the card text, next and situation, the messages and their replies, the events and the attachment names; every word must be found somewhere. Each hit is (board id, card view, where it was found as [{in: title|content|message|event|file, text: excerpt}], one entry per place in that order, from the first text of that place holding a word).
+/// Returns the deep search: like `search`, but the free-text words (not negated) may be found in the title, the card text, next and situation, the messages and their replies, the events and the attachment names; every word must be found somewhere. Each hit is (board id, card view, where it was found as [{in: title|content|message|event|file, text: excerpt, by?, field?}], one entry per place in that order, from the first text of that place holding a word; `by` is who wrote that message or event, `field` the card field an event changed).
 pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>, Vec<Value>)>> {
     let words: Vec<String> = q.terms.iter().filter_map(|(n, t)| match t { Term::Text(w) if !n => Some(w.clone()), _ => None }).collect();
     let rest = Query { terms: q.terms.iter().filter(|(n, t)| *n || !matches!(t, Term::Text(_))).cloned().collect() };
@@ -285,14 +289,16 @@ pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, 
         let Ok(b) = crate::store::board::Board::open(&db.conn, &db.home, &bid) else { continue };
         let d = b.detail(&db.conn, &cid, 0)?;
         let texts = places(&d);
-        if !words.iter().all(|w| texts.iter().any(|(_, t)| fold(t).contains(w.as_str()))) {
+        if !words.iter().all(|w| texts.iter().any(|(_, t, _)| fold(t).contains(w.as_str()))) {
             continue;
         }
         let mut found: Vec<Value> = Vec::new();
         for place in ["title", "content", "message", "event", "file"] {
-            let hit = texts.iter().filter(|(p, _)| *p == place).find_map(|(_, t)| words.iter().find(|w| fold(t).contains(w.as_str())).map(|w| excerpt(t, w)));
-            if let Some(text) = hit {
-                found.push(serde_json::json!({"in": place, "text": text}));
+            let hit = texts.iter().filter(|(p, ..)| *p == place).find_map(|(_, t, who)| words.iter().find(|w| fold(t).contains(w.as_str())).map(|w| (excerpt(t, w), who)));
+            if let Some((text, who)) = hit {
+                let mut f = serde_json::json!({"in": place, "text": text});
+                f.as_object_mut().expect("object").extend(who.as_object().cloned().unwrap_or_default());
+                found.push(f);
             }
         }
         out.push((bid, c, found));

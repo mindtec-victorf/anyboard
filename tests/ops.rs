@@ -187,14 +187,17 @@ fn search_api() {
 #[test]
 fn deep_search_api() {
     let s = start();
-    dev(&s.home, &["note", "2", "--board", "p", "falta a foto do panetone trufado"]);
+    dev(&s.home, &["note", "2", "--board", "p", "--by", "claude-igor", "falta a foto do panetone trufado"]);
+    dev(&s.home, &["set", "2", "--board", "p", "--by", "ana", "--next", "provar o bolo"]);
     assert_eq!(req(&s, "GET", "/api/search?q=panetone", None).1, json!([]));
     let (code, body) = req(&s, "GET", "/api/search?q=panetone&deep=1", None);
     assert_eq!(code, 200, "{body}");
     let hits = body.as_array().unwrap();
     assert_eq!(hits.len(), 1, "{body}");
     assert_eq!((hits[0]["board"].as_str(), hits[0]["card"]["id"].as_str()), (Some("p"), Some("2")));
-    assert_eq!(hits[0]["found"], json!([{"in": "event", "text": "falta a foto do panetone trufado"}]));
+    assert_eq!(hits[0]["found"], json!([{"in": "event", "text": "falta a foto do panetone trufado", "by": "claude-igor"}]));
+    let (_, body) = req(&s, "GET", "/api/search?q=bolo&deep=1", None);
+    assert_eq!(body[0]["found"][1], json!({"in": "event", "text": "→ provar o bolo", "by": "ana", "field": "next"}));
     let (code, body) = req(&s, "GET", "/api/search?q=foo%3Abar&deep=1", None);
     assert_eq!(code, 400, "{body}");
 }
