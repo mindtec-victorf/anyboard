@@ -231,7 +231,7 @@ fn draw(enter: bool) {
             })).e()
         } else {
             let (requests, sel, only, filter, filter_error) = with(|s| (s.requests.clone(), s.sel.clone(), s.only.clone(), s.filter.clone(), s.filter_error.clone()));
-            render_board(d, BoardOpts { requests, selected: sel, only, filter, filter_error, act: board_actions() })
+            render_board(d, BoardOpts { requests, selected: sel, only, filter, filter_error, folded: folded_cols(), act: board_actions() })
         }
     };
     let Some(view_el) = by_id("view") else { return };
@@ -346,10 +346,33 @@ fn move_card(id: String, col: String, rank: Option<f64>) {
 }
 
 /// Returns the write actions of the board view.
+/// Returns the `localStorage` key that holds which columns the person folded on the current board.
+fn fold_key() -> String {
+    format!("devboard.fold.{}", board())
+}
+
+/// Returns the keys of the columns the person folded on the current board.
+fn folded_cols() -> HashSet<String> {
+    local_get(&fold_key()).into_iter().flat_map(|v| v.split(',').filter(|c| !c.is_empty()).map(String::from).collect::<Vec<_>>()).collect()
+}
+
+/// Folds or unfolds a column for the person only and redraws, saving the set of folded columns in `localStorage` under `fold_key` and never writing to the board.
+fn toggle_fold(key: &str) {
+    let mut set = folded_cols();
+    if !set.remove(key) {
+        set.insert(key.to_string());
+    }
+    let mut cols: Vec<String> = set.into_iter().collect();
+    cols.sort();
+    local_set(&fold_key(), &cols.join(","));
+    draw(true);
+}
+
 fn board_actions() -> Rc<BoardAct> {
     Rc::new(BoardAct {
         open: Rc::new(open_card),
         filter: Rc::new(on_filter),
+        fold: Rc::new(|key| toggle_fold(&key)),
         move_to: Rc::new(move_card),
         order: Rc::new(|ids| write("user".into(), vec![json!({"op": "user_order", "cards": ids})], t("toast.reordered"))),
         add: Rc::new(|col, title| {
