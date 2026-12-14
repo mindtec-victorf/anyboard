@@ -1,3 +1,4 @@
+mod cloud;
 pub mod live;
 mod ops;
 
@@ -320,9 +321,15 @@ pub fn spawn(home: PathBuf) -> Result<u16> {
     Ok(port)
 }
 
-/// Opens a URL in the default browser without waiting (xdg-open, open, or cmd start).
+/// Opens a URL in the browser without waiting: the command of `BROWSER` (split on whitespace, the URL added last) when set, else the default browser (xdg-open, open, or cmd start).
 pub fn open_browser(url: &str) {
-    let mut c = if cfg!(windows) {
+    let browser = std::env::var("BROWSER").unwrap_or_default();
+    let mut words = browser.split_whitespace();
+    let mut c = if let Some(first) = words.next() {
+        let mut c = std::process::Command::new(first);
+        c.args(words).arg(url);
+        c
+    } else if cfg!(windows) {
         let mut c = std::process::Command::new("cmd");
         c.args(["/c", "start", "", url]);
         c
@@ -395,6 +402,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
     let p: Vec<&str> = parts.iter().map(String::as_str).collect();
     match p.as_slice() {
         ["api", "config"] => json_resp(200, &config(&home)),
+        ["api", "cloud"] if who.is_none() => blocking(move || cloud::status(&home), false).await,
         ["api", "sync", bid] => {
             let (bid, since) = (bid.to_string(), query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0));
             blocking(move || Ok((200, crate::sync::changes(&ro(&home)?, &bid, since)?)), false).await
@@ -584,7 +592,7 @@ async fn download(home: PathBuf, bid: String, cid: String, name: String, headers
     b.body(Body::from_stream(stream)).expect("response")
 }
 
-/// Serves POST routes: MCP at `/mcp`, board creation (`/api/boards` with {id, title}: 201 {id}), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, and a commenter on everything but card messages and replies (also inside `/api/ops`).
+/// Serves POST routes: MCP at `/mcp`, the Cloud sign-in of this machine (`/api/cloud/...`, see `cloud::post`; 404 behind AnyBoard Cloud), board creation (`/api/boards` with {id, title}: 201 {id}), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, and a commenter on everything but card messages and replies (also inside `/api/ops`).
 async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<Guest>>) -> Response {
     let by = who.as_ref().map_or_else(|| "human".to_string(), |g| g.user.clone());
     if let Some(g) = &who {
@@ -645,6 +653,19 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
             Ok((200, crate::sync::changes(&db, &bid, since)?))
         }, true)
         .await;
+    }
+    if p.len() > 2 && p[0] == "api" && p[1] == "cloud" {
+        if who.is_some() {
+            return err(404, "not found");
+        }
+        let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_BODY).await else { return err(400, "body is not JSON") };
+        let body = match serde_json::from_slice::<Value>(if bytes.is_empty() { b"{}" } else { &bytes }) {
+            Ok(Value::Object(o)) => o,
+            Ok(_) => return err(400, "body must be an object"),
+            Err(_) => return err(400, "body is not JSON"),
+        };
+        let rest = p[2..].to_vec();
+        return blocking(move || cloud::post(home, &rest, body), true).await;
     }
     if p == ["api", "ops"] {
         if n as usize > MAX_BODY {

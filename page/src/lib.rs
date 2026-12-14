@@ -2,6 +2,7 @@ mod actions;
 mod api;
 mod board;
 mod card;
+mod cloud;
 mod dom;
 mod drawer;
 mod home;
@@ -102,7 +103,7 @@ fn without_card() -> Route {
     with(|s| Route { card: None, ..s.route.clone() })
 }
 
-/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background (on a regular board), board/table toggle, the ⌘K search, For you with its count, and the theme toggle.
+/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background (on a regular board), board/table toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, For you with its count, the theme toggle and the gear of the Cloud settings.
 fn render_top() {
     let (route, d, rows, view) = with(|s| (s.route.clone(), s.data.clone(), s.rows.clone(), s.view.clone()));
     let fy = rows.iter().find(|r| s(r, "kind") == "user").cloned();
@@ -136,6 +137,7 @@ fn render_top() {
         };
         parts.push(el("div.icons").a("role", "group").a("aria-label", t("top.view")).c(btn("tb-board", "board", t("tab.board"), "board")).c(btn("tb-table", "table", t("tab.table"), "table")));
     }
+    parts.extend(cloud::indicator());
     parts.push(el("button.search").on("click", |_| palette()).a("aria-label", t("pal.label")).c(icon("search")).c(t("top.search")).c(el("kbd").c(if mac { "⌘K" } else { "Ctrl K" })));
     let n = fy.as_ref().and_then(|f| val::n(f, "cards")).filter(|n| *n != 0.0);
     parts.push(el("button.pill.foryou-pill").on("click", |_| go("#/for-you")).c(icon("inbox")).c(t("home.for_you")).c(n.map(|n| el("b").c(val::num_text(n)))));
@@ -144,6 +146,7 @@ fn render_top() {
         local_set("devboard.theme", if dark { "light" } else { "dark" });
         apply_theme();
     }).c(icon("sun")));
+    parts.push(cloud::gear());
     if let Some(top) = by_id("top") {
         top.replace_children_with_node_0();
         dom::add(&top, parts.into());
@@ -687,6 +690,7 @@ pub fn start() {
             palette: Rc::new(palette),
             close: Rc::new(|| {
                 close_picker();
+                cloud::close();
                 if drawer_open() {
                     go_to(&without_card());
                 }
@@ -715,6 +719,7 @@ pub fn start() {
             foryou: Rc::new(|| go("#/for-you")),
             help: Rc::new(|| spawn(keys::show_help())),
         });
+        cloud::install();
         live::subscribe(Rc::new(refresh), Rc::new(|| with(|s| s.route.board.clone())));
         on_route(|r| spawn(show(r)));
     });

@@ -94,3 +94,8 @@ pub async fn search(q: &str) -> Result<Vec<Value>, ApiErr> {
     let v = get(&format!("/api/search?q={}", enc(q))).await?;
     Ok(v.as_array().cloned().unwrap_or_default())
 }
+
+/// Runs a Cloud action of this machine through `POST /api/cloud/<action>` (`login`, `logout`, `sync` or `boards/<id>` with `{on}`) and returns the Cloud status (see `GET /api/cloud`); a board that cannot sync is an error with `body.error`.
+pub async fn cloud(action: &str, body: &Value) -> Result<Value, ApiErr> {
+    post(&format!("/api/cloud/{action}"), body).await
+}
