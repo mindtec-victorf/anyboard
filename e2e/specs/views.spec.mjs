@@ -32,6 +32,22 @@ test('the table sorts by a header ascending, then descending, and the view survi
   await page.waitForSelector('#table tr.r');
 });
 
+test('the timeline draws a card from (due − estimate) to its due date, and a click on its row opens the card', async ({ open, page, home }) => {
+  const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  cli(home.env, 'set', '6', '--board', 'checkout', '--due', day(3), '--estimate', '2d');
+  await open('#/b/checkout');
+  await page.click('#tb-timeline');
+  await page.waitForFunction(SETTLED);
+  const bar = page.locator('#timeline .ln[data-id="6"] .b');
+  await expect(bar).toHaveAttribute('title', `${day(2)} → ${day(3)} · estimate 2d`);
+  expect(await bar.evaluate((b) => b.style.gridColumn)).toBe('9 / 11');
+  expect(await page.locator('#timeline .hd .td').innerText()).toBe(String(new Date().getDate()));
+  await page.locator('#timeline .ln[data-id="6"]').click();
+  await page.waitForSelector('#drawer.on');
+  await page.reload();
+  await page.waitForSelector('#timeline .ln');
+});
+
 test('home shows For you first, a group per repository folder, and the archived board only after Show archived', async ({ open, page }) => {
   await open('#/');
   const tiles = await page.locator('.tile').evaluateAll((els) => els.map((e) => e.dataset.board));
