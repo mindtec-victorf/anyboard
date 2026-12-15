@@ -399,6 +399,7 @@
  "pal.result_one": "1 result",
  "pal.results": "{n} results",
  "pal.try": "try: for:me · is:blocked · p:high",
+ "panel.back": "Back",
  "pending.empty": "Nothing blocked or waiting.",
  "pending.title": "Pending",
  "prio.high": "High",

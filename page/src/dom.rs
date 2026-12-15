@@ -329,6 +329,20 @@ pub fn icon(name: &str) -> Element {
     s
 }
 
+/// Returns the 24x24 logo of an agent's brand as an `<svg>` with one `<path d=path>` and `aria-hidden`; `fill` is a CSS colour for the path, and `None` leaves it in the text colour.
+pub fn brand_icon(path: &str, fill: Option<&str>) -> Element {
+    let s = svg("svg");
+    let _ = s.set_attribute("viewBox", "0 0 24 24");
+    let _ = s.set_attribute("aria-hidden", "true");
+    let p = svg("path");
+    let _ = p.set_attribute("d", path);
+    if let Some(f) = fill {
+        let _ = p.set_attribute("fill", f);
+    }
+    let _ = s.append_child(&p);
+    s
+}
+
 /// Creates an SVG element.
 pub fn svg(tag: &str) -> Element {
     doc().create_element_ns(Some("http://www.w3.org/2000/svg"), tag).expect("svg")

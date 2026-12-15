@@ -18,6 +18,7 @@ mod live;
 mod md;
 mod menu;
 mod palette;
+mod panel;
 mod picker;
 mod router;
 mod session;
