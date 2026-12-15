@@ -1,6 +1,6 @@
 # Changelog
 
-## Next
+## 1.11.0
 - **Deleted messages and removed files come back.** A card's drawer gains an Archived tab, shown while it holds
   something: each deleted message (with its thread) and each removed attachment, with Restore. The page sends the new
   `resay` and `reattach` ops; `detach` now keeps a copied file in `<board>/archived-files/<card>` instead of deleting it.

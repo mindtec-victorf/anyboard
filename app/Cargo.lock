@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "devboard"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -931,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "devboard-app"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "devboard",
  "tauri",
