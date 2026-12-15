@@ -20,7 +20,7 @@ pub struct Remote {
     pub talk: bool,
 }
 
-/// Checks that a remote caller may run tool `name` with arguments `a`: `create_board` only for an editor whose board list already names the new id (the gateway grants a creation that way) and without `repo` (a folder of the caller's machine), no `verify` (it runs the card's commands on the machine that serves the board), a board it may open (named in the `board` argument; `search`, `requests` and `batch` need one and a search query may not name boards), and the role the tool needs. Returns the refusal message otherwise.
+/// Checks that a remote caller may run tool `name` with arguments `a`: `create_board` only for an editor whose board list already names the new id (the gateway grants a creation that way) and without `repo` (a folder of the caller's machine), no `verify` (it runs the card's commands on the machine that serves the board), a board it may open (named in the `board` argument; `search`, `requests` and `batch` need one and a search query may not name boards; For you, `user`, only when it may open every board For you reads, see `whole`), and the role the tool needs. Returns the refusal message otherwise.
 fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String> {
     if name == "create_board" {
         if !(r.edit && text(a, "board").is_some_and(|b| r.boards.contains(&b))) {
@@ -37,7 +37,7 @@ fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String>
         return Err("name the board with the board argument".into());
     }
     match text(a, "board") {
-        Some(b) if !r.boards.contains(&b) => return Err(format!("unknown board {b}")),
+        Some(b) if !r.boards.contains(&b) || (b == crate::store::board::USER_BOARD && !whole(r)) => return Err(format!("unknown board {b}")),
         None if matches!(name, "search" | "requests" | "batch") => return Err("missing argument board".into()),
         _ => {}
     }
@@ -50,7 +50,14 @@ fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String>
     Ok(())
 }
 
-/// Returns the `boards` tool result for a remote caller: the board rows of the data root (as `GET /api/boards` gives them, in JSON) limited to the boards it may open.
+/// Returns whether a remote caller may open every board For you reads (see `userboard::sources`); false when the data root cannot be read.
+fn whole(r: &Remote) -> bool {
+    let home = crate::store::db::home();
+    let all = crate::store::db::Db::open_ro(&home).and_then(|db| db.map(|db| crate::special::userboard::sources(&db)).transpose());
+    all.is_ok_and(|s| s.unwrap_or_default().iter().all(|b| r.boards.contains(&b.id)))
+}
+
+/// Returns the `boards` tool result for a remote caller: the board rows of the data root (as `GET /api/boards` gives them, in JSON) limited to the boards it may open, For you counting only their cards.
 fn remote_boards(r: &Remote) -> Value {
     let home = crate::store::db::home();
     let opened = crate::store::db::Db::open_ro(&home).map(|db| db.map(|mut db| {

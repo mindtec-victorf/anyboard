@@ -300,6 +300,23 @@ fn archive_route() {
 }
 
 #[test]
+fn local_for_you_reads_every_board_and_takes_its_order() {
+    let s = start(|home| {
+        dev(home, &["set", "1", "--for", "user", "--board", "p"]);
+        dev(home, &["init", "q", "--title", "Q"]);
+        dev(home, &["add", "1", "--title", "B", "--for", "user", "--board", "q"]);
+    });
+    let ids = |v: Value| v["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let mut seen = ids(req(&s, "GET", "/api/b/user", None, false).json());
+    seen.sort();
+    assert_eq!(seen, vec!["p:1", "q:1"]);
+    assert_eq!(req(&s, "GET", "/api/b/user/cards/q:1", None, false).json()["source_board"], "q");
+    let r = req(&s, "POST", "/api/ops", Some(json!({"board": "user", "ops": [{"op": "user_order", "cards": ["q:1", "p:1"]}]})), true);
+    assert_eq!(r.status, 200);
+    assert_eq!(ids(req(&s, "GET", "/api/b/user", None, false).json()), vec!["q:1", "p:1"]);
+}
+
+#[test]
 fn claims_requests_reply_rank_and_user_board() {
     let s = start(|home| {
         let st = Command::new(env!("CARGO_BIN_EXE_devboard")).args(["claim", "1", "--board", "p", "--as", "codex-1", "--note", "tests"]).env("DEVBOARD_HOME", home).status().unwrap();

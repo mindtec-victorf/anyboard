@@ -109,9 +109,9 @@ struct Guest {
 }
 
 impl Guest {
-    /// Returns whether the guest may open board `bid`, one of the ids of its `X-AnyBoard-Boards` header.
+    /// Returns whether the guest may open board `bid`: one of the ids of its `X-AnyBoard-Boards` header, or `user`, which for a guest is built from those boards alone (see `ro_as`).
     fn sees(&self, bid: &str) -> bool {
-        self.boards.iter().any(|b| b == bid)
+        bid == crate::store::board::USER_BOARD || self.boards.iter().any(|b| b == bid)
     }
 }
 
@@ -368,7 +368,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     }
 }
 
-/// Serves GET routes (see the HTTP API section of the compatibility contract). With a guest, a board it may not open answers 404, and the board list, the search and the live events leave those boards out.
+/// Serves GET routes (see the HTTP API section of the compatibility contract). With a guest, a board it may not open answers 404, the board list, the search and the live events leave those boards out, and For you (`user`) shows only cards of the boards it may open (a card of another board answers 404).
 async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: HeaderMap, who: Option<Arc<Guest>>) -> Response {
     let hidden = |bid: &str| who.as_ref().is_some_and(|g| !g.sees(bid));
     let board_of = match parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -592,7 +592,7 @@ async fn download(home: PathBuf, bid: String, cid: String, name: String, headers
     b.body(Body::from_stream(stream)).expect("response")
 }
 
-/// Serves POST routes: MCP at `/mcp`, board creation (`/api/boards` with {id, title}: 201 {id}), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, and a commenter on everything but card messages and replies (also inside `/api/ops`).
+/// Serves POST routes: MCP at `/mcp`, board creation (`/api/boards` with {id, title}: 201 {id}), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, a commenter on everything but card messages and replies (also inside `/api/ops`), and anyone on For you (`user`), whose cards are written on their own board.
 async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<Guest>>) -> Response {
     let by = who.as_ref().map_or_else(|| "human".to_string(), |g| g.user.clone());
     if let Some(g) = &who {
@@ -609,7 +609,8 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
             }
         }
         let comment = matches!(p.as_slice(), ["api", "b", _, "cards", _, "message" | "reply"] | ["api", "ops"]);
-        if g.role == Role::Viewer || (g.role == Role::Commenter && !comment) {
+        let for_you = matches!(p.as_slice(), ["api", "b" | "boards" | "sync", crate::store::board::USER_BOARD, ..]);
+        if g.role == Role::Viewer || (g.role == Role::Commenter && !comment) || for_you {
             return err(403, "your role cannot do this on this board");
         }
     }
@@ -670,7 +671,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
                     let only_comments = body.get("ops").and_then(Value::as_array).is_some_and(|ops| {
                         ops.iter().all(|o| matches!(o.get("op").and_then(Value::as_str), Some("message" | "reply")))
                     });
-                    if g.role == Role::Commenter && !only_comments {
+                    if (g.role == Role::Commenter && !only_comments) || body.get("board").and_then(Value::as_str) == Some(crate::store::board::USER_BOARD) {
                         return err(403, "your role cannot do this on this board");
                     }
                     body.insert("by".into(), Value::String(by));

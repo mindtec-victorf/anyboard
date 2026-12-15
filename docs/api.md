@@ -130,14 +130,16 @@ stays out of the process list. Every request then needs these headers, set by th
 | `X-AnyBoard-Role` | `viewer`, `commenter` or `editor` on the board of the request (400 otherwise) |
 | `X-AnyBoard-Boards` | Comma list of the boards this person may open |
 
-A board outside the list answers 404, and `/api/boards`, search and `/api/events` leave it out. A viewer only reads.
+A board outside the list answers 404, and `/api/boards`, search and `/api/events` leave it out. For you (`user`) is
+open to every guest and built only from the boards of the list; a For you card of another board answers 404, and a
+guest writes on the card's own board, never through `user` (403). A viewer only reads.
 A commenter reads and leaves card messages and replies, also through `/api/ops`. An editor does everything on the
 board. Nothing a guest sends runs or reads anything else on the server's machine: the agent terminal answers 403, an
 attachment is served only when its bytes are stored in the data root (a linked file answers 404), and a sync push keeps
 no link to a board the guest cannot open.
 
 `/mcp` serves the gateway's agents under the same headers: tools write as `X-AnyBoard-User` whatever `by` says,
-`boards` lists only the allowed boards, `search`, `requests` and `batch` need a `board`, a search query may not name boards, and
+`boards` lists only the allowed boards, `user` opens only for whoever may open every board, `search`, `requests` and `batch` need a `board`, a search query may not name boards, and
 `create_board` works when the gateway grants it, by sending the editor role and listing the new id in
 `X-AnyBoard-Boards` (without `repo`), and `verify`, which runs the card's commands, is refused: run it on your own
 machine and let the sync carry the result. The role decides the rest: a viewer only reads, a

@@ -141,10 +141,100 @@ fn shows_only_the_listed_boards() {
     assert_eq!(call(&s, "GET", "/api/b/q", "ana", "editor", "p", None).0, 404);
     assert_eq!(call(&s, "GET", "/api/b/q/cards/1", "ana", "editor", "p", None).0, 404);
     assert_eq!(call(&s, "GET", "/api/rev?board=q", "ana", "editor", "p", None).0, 404);
-    assert_eq!(call(&s, "GET", "/api/b/user", "ana", "editor", "p", None).0, 404);
     let (_, found) = call(&s, "GET", "/api/search?q=A", "ana", "editor", "p", None);
     assert!(found.as_array().unwrap().iter().all(|f| f["board"] == "p"), "{found}");
     assert_eq!(call(&s, "POST", "/api/b/q/cards/1/message", "ana", "editor", "p", Some(json!({"text": "oi"}))).0, 404);
+}
+
+/// Puts card 1 of p and of q on For you: both are for the person, q:1 also carries an open request and a stored attachment.
+fn for_you(s: &Srv) {
+    for b in ["p", "q"] {
+        dev(&s._home, &["set", "1", "--for", "user", "--board", b]);
+    }
+    dev(&s._home, &["ask", "1", "segredo de q?", "--board", "q", "--by", "codex"]);
+    let f = s._t.path().join("q.txt");
+    std::fs::write(&f, "so de q").unwrap();
+    dev(&s._home, &["attach", "1", f.to_str().unwrap(), "--board", "q"]);
+}
+
+/// Returns the card ids of a JSON list (or of its `cards`), each under `key`.
+fn ids(v: &Value, key: &str) -> Vec<String> {
+    v.get("cards").unwrap_or(v).as_array().unwrap().iter().filter_map(|c| c[key].as_str().map(str::to_string)).collect()
+}
+
+#[test]
+fn for_you_shows_a_member_only_the_boards_it_may_open() {
+    let s = start();
+    for_you(&s);
+    for boards in ["p", "p,user"] {
+        let get = |path: &str| call(&s, "GET", path, "ana", "editor", boards, None);
+        let (code, b) = get("/api/b/user");
+        assert_eq!((code, ids(&b, "id")), (200, vec!["p:1".to_string()]), "{boards}");
+        assert_eq!(get("/api/b/user/requests").1, json!([]), "{boards}");
+        assert!(ids(&get("/api/b/user/history?limit=0").1, "card").iter().all(|c| c == "p:1"), "{boards}");
+        assert!(ids(&get("/api/b/user/pending").1, "id").iter().all(|c| c == "p:1"), "{boards}");
+        for path in ["/api/b/user/cards/q:1", "/api/b/user/cards/q%3A1", "/api/b/user/cards/q:1/files/q.txt", "/api/b/user/cards/zz:1"] {
+            let (code, v) = get(path);
+            assert_eq!(code, 404, "{boards} {path}");
+            assert!(!v.to_string().contains("segredo"), "{v}");
+        }
+        assert_eq!(get("/api/b/user/cards/p:1").0, 200);
+        let (_, rows) = get("/api/boards");
+        let row = rows.as_array().unwrap().iter().find(|r| r["id"] == "user").cloned().unwrap();
+        assert_eq!((row["cards"].as_i64(), row["requests_open"].as_i64()), (Some(1), Some(0)), "{row}");
+    }
+    let rev = || call(&s, "GET", "/api/rev?board=user", "ana", "viewer", "p", None).1["rev"].clone();
+    let before = rev();
+    dev(&s._home, &["note", "1", "so em q", "--board", "q"]);
+    assert_eq!(rev(), before);
+    dev(&s._home, &["note", "1", "em p", "--board", "p"]);
+    assert_ne!(rev(), before);
+}
+
+#[test]
+fn for_you_still_shows_the_owner_every_board() {
+    let s = start();
+    for_you(&s);
+    let get = |path: &str| call(&s, "GET", path, "dona", "viewer", "p,q,user", None);
+    let mut seen = ids(&get("/api/b/user").1, "id");
+    seen.sort();
+    assert_eq!(seen, vec!["p:1", "q:1"]);
+    assert_eq!(ids(&get("/api/b/user/requests").1, "card"), vec!["q:1"]);
+    assert_eq!(get("/api/b/user/cards/q:1").1["source_board"], "q");
+    assert_eq!(get("/api/b/user/cards/q:1/files/q.txt").0, 200);
+}
+
+#[test]
+fn for_you_takes_no_writes_from_a_guest() {
+    let s = start();
+    for_you(&s);
+    for card in ["p:1", "q:1"] {
+        let e = call(&s, "GET", &format!("/api/b/{}/cards/1", &card[..1]), "dona", "editor", "p,q", None).1["etag"].clone();
+        let op = json!({"board": "user", "ops": [{"op": "move", "card": card, "status": "doing", "etag": e}]});
+        assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p,user", Some(op)).0, 403, "{card}");
+    }
+    let order = json!({"board": "user", "ops": [{"op": "user_order", "cards": ["p:1"]}]});
+    assert_eq!(call(&s, "POST", "/api/ops", "dona", "editor", "p,q,user", Some(order)).0, 403);
+    for path in ["/api/boards/user/archive", "/api/boards/user/group", "/api/b/user/cards/q:1/message"] {
+        assert_eq!(call(&s, "POST", path, "ana", "editor", "p,user", Some(json!({"archived": true, "group": "x", "text": "oi"}))).0, 403, "{path}");
+    }
+    assert_eq!(call(&s, "GET", "/api/b/q/cards/1", "dona", "editor", "p,q", None).1["column"], "todo");
+}
+
+#[test]
+fn mcp_opens_for_you_only_for_who_sees_every_board() {
+    let s = start();
+    for_you(&s);
+    let (bad, out) = tool(&s, "ana.claude", "viewer", "p,user", "summary", json!({"board": "user"}));
+    assert!(bad && out.contains("unknown board user") && !out.contains("q:1"), "{out}");
+    let (bad, out) = tool(&s, "ana.claude", "viewer", "p,user", "show", json!({"board": "user", "card": "q:1"}));
+    assert!(bad && !out.contains("segredo"), "{out}");
+    let (_, list) = tool(&s, "ana.claude", "viewer", "p,user", "boards", json!({}));
+    let rows: Value = serde_json::from_str(&list).unwrap();
+    let row = rows.as_array().unwrap().iter().find(|r| r["id"] == "user").cloned().unwrap();
+    assert_eq!((row["cards"].as_i64(), row["requests_open"].as_i64()), (Some(1), Some(0)), "{row}");
+    let (bad, out) = tool(&s, "dona.claude", "viewer", "p,q,user", "summary", json!({"board": "user"}));
+    assert!(!bad && out.contains("q:1") && out.contains("p:1"), "{out}");
 }
 
 #[test]

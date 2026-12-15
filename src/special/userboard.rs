@@ -21,12 +21,12 @@ pub fn meta() -> Map<String, Value> {
     json!({"id": USER_BOARD, "title": TITLE, "repos": [], "columns": cols}).as_object().cloned().unwrap_or_default()
 }
 
-/// Returns the regular, non-archived boards the automatic board reads from (boards that fail to open are skipped).
+/// Returns the regular, non-archived boards the automatic board reads from, only those of `db.only` when set (boards that fail to open are skipped).
 pub fn sources(db: &Db) -> Result<Vec<Board>> {
     let hidden = archived(Some(db))?;
     Ok(list_boards(Some(db))?
         .into_iter()
-        .filter(|(b, k)| k == "board" && !hidden.contains(b) && b != USER_BOARD)
+        .filter(|(b, k)| k == "board" && !hidden.contains(b) && b != USER_BOARD && sees(db, b))
         .filter_map(|(b, _)| Board::open(&db.conn, &db.home, &b).ok())
         .collect())
 }
@@ -45,11 +45,19 @@ pub fn wrap(b: &Board, mut c: Map<String, Value>) -> Map<String, Value> {
     c
 }
 
-/// Splits a `<board>:<card>` id into its source board and card id; fails with `card <repr> not found in 'user' (ids look like <board>:<card>)` for an id without `:`.
+/// Returns whether board `bid` may feed the automatic board: always, unless `db.only` leaves it out.
+fn sees(db: &Db, bid: &str) -> bool {
+    db.only.as_ref().is_none_or(|o| o.iter().any(|b| b == bid))
+}
+
+/// Splits a `<board>:<card>` id into its source board and card id; fails with `card <repr> not found in 'user' (ids look like <board>:<card>)` for an id without `:`, and with `card <repr> not found in 'user'` for a board `db.only` leaves out.
 pub fn split(db: &Db, cid: &str) -> Result<(Board, String)> {
     let Some((bid, card)) = cid.split_once(':') else {
         return Err(BoardError::NotFound(format!("card {} not found in 'user' (ids look like <board>:<card>)", quoted(cid))));
     };
+    if !sees(db, bid) {
+        return Err(BoardError::NotFound(format!("card {} not found in 'user'", quoted(cid))));
+    }
     Ok((Board::open(&db.conn, &db.home, bid)?, card.to_string()))
 }
 
@@ -109,7 +117,7 @@ pub fn history(db: &Db, limit: i64) -> Result<Vec<Map<String, Value>>> {
     Ok(head_of(evs.into_iter().map(|e| e.3).collect(), limit))
 }
 
-/// Returns the open requests to the person across all source boards, card ids written `<board>:<card>`, oldest first by (time, card, number).
+/// Returns the open requests to the person across the source boards (see `sources`), card ids written `<board>:<card>`, oldest first by (time, card, number).
 pub fn requests(db: &Db) -> Result<Vec<Map<String, Value>>> {
     let mut out: Vec<(f64, String, i64, Map<String, Value>)> = Vec::new();
     for b in sources(db)? {
