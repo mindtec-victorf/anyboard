@@ -171,7 +171,7 @@ fn render_top() {
     }).c(icon("sun")));
     parts.push(cloud::gear());
     parts.push(el("button.me#profile").a("aria-label", t("top.profile")).a("aria-haspopup", "menu").on("click", |e| {
-        let r = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|t| t.closest(".me").ok().flatten()).map(|b| b.get_bounding_client_rect());
+        let r = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|t| t.closest("#profile").ok().flatten()).map(|b| b.get_bounding_client_rect());
         let (x, y) = r.map(|r| (r.left() as i32, r.bottom() as i32 + 6)).unwrap_or_default();
         menu::open_at(x, y, vec![menu::icon_act("cal", t("deadlines.title"), || go("#/deadlines"))]);
     }).c(icon("user")));

@@ -428,7 +428,7 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .tile.fy::after{background:none}
 .tile.arch{filter:grayscale(.7)}
 .showarch{margin-top:22px;color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.6);font-weight:500}
-.me{width:34px;height:34px;border-radius:50%;background:#6940a5;color:#fff;display:grid;place-items:center;box-shadow:var(--sh)}
+#profile{width:34px;height:34px;border-radius:50%;background:#6940a5;color:#fff;display:grid;place-items:center;box-shadow:var(--sh)}
 .dl{background:var(--card);color:var(--text);border-radius:14px;padding:20px 24px;box-shadow:var(--sh)}
 .dl-h{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 .dl-h h2{margin:0;font-size:16px;font-weight:700}
