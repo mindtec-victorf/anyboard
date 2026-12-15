@@ -1,0 +1,235 @@
+use crate::actions::move_card;
+use crate::api::{get, ops, send_to_agent, upload, ApiErr};
+use crate::board::{col_name, current_lanes};
+use crate::card::avatar;
+use crate::dom::{by_id, el, enc, focus, key, listen, next_frame, parse_date, prop, q, session_get, session_set, set_timeout, spawn, target_value, El, Kid};
+use crate::i18n::{t, tf};
+use crate::md::{checklist, render_md};
+use crate::ui::{ago, confirm_dialog, for_label, prio_label, toast};
+use crate::val::{arr, get as field, has, n, num_text, s, text};
+use serde_json::{json, Map, Value};
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+use wasm_bindgen::JsCast;
+use web_sys::{Blob, DragEvent, Element, File, HtmlInputElement, HtmlTextAreaElement};
+
+const SHOWN: usize = 40;
+
+mod files;
+mod head;
+mod opening;
+mod talk;
+
+use files::*;
+use head::*;
+use opening::*;
+use talk::*;
+
+pub struct DrawerOpts {
+    pub on_close: Rc<dyn Fn()>,
+    pub on_changed: Rc<dyn Fn()>,
+    pub readonly: bool,
+    pub tab: Option<String>,
+    pub compose: bool,
+}
+
+#[derive(Clone)]
+struct St {
+    board: String,
+    card: String,
+    d: Rc<Value>,
+    o: Rc<DrawerOpts>,
+    tab: String,
+    all: bool,
+    full: bool,
+    edit: Option<String>,
+    quote: Option<(String, String)>,
+    threads: HashSet<String>,
+    replying: Option<String>,
+    seen: Option<usize>,
+    adding: bool,
+    writing: bool,
+    linking: bool,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<St>> = const { RefCell::new(None) };
+}
+
+/// Returns a copy of the open card's drawer state; panics when no card is open.
+fn st() -> St {
+    STATE.with(|s| s.borrow().clone()).expect("drawer state")
+}
+
+/// Changes the open card's drawer state, when a card is open.
+fn upd(f: impl FnOnce(&mut St)) {
+    STATE.with(|s| {
+        if let Some(x) = s.borrow_mut().as_mut() {
+            f(x)
+        }
+    });
+}
+
+/// Returns where writes about the open card go as (board, card): its source board and id for For you and linked cards, else the board and card shown.
+fn target(board: &str, d: &Value) -> (String, String) {
+    if has(d, "source_board") { (s(d, "source_board"), s(d, "source_id")) } else { (board.to_string(), s(d, "id")) }
+}
+
+/// Opens (or refreshes) the drawer for a card of a board (`user` for For you), closing any open side panel (see `panel::close_all`), on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the description editor, the card search of Links, the quote, the open threads, the reply box and the count of items already seen.
+pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), ApiErr> {
+    let prev = STATE.with(|s| s.borrow().clone()).filter(|p| p.board == board && p.card == card);
+    let d = get(&format!("/api/b/{}/cards/{}?events=0", enc(board), enc(card))).await?;
+    let compose = o.compose;
+    let tab = o.tab.clone().or_else(|| prev.as_ref().map(|p| p.tab.clone())).unwrap_or_else(|| "conversation".into());
+    let next = St {
+        board: board.into(),
+        card: card.into(),
+        d: Rc::new(d),
+        o: Rc::new(o),
+        tab,
+        all: prev.as_ref().is_some_and(|p| p.all),
+        full: prev.as_ref().is_some_and(|p| p.full),
+        edit: prev.as_ref().and_then(|p| p.edit.clone()),
+        quote: prev.as_ref().and_then(|p| p.quote.clone()),
+        threads: prev.as_ref().map(|p| p.threads.clone()).unwrap_or_default(),
+        replying: prev.as_ref().and_then(|p| p.replying.clone()),
+        seen: prev.as_ref().and_then(|p| p.seen),
+        adding: prev.as_ref().is_some_and(|p| p.adding),
+        writing: prev.as_ref().is_some_and(|p| p.writing),
+        linking: prev.as_ref().is_some_and(|p| p.linking),
+    };
+    STATE.with(|s| *s.borrow_mut() = Some(next));
+    crate::panel::close_all();
+    let Some(drawer) = by_id("drawer") else { return Ok(()) };
+    let top = if prev.is_some() { q(&drawer, ".db").map(|db| db.scroll_top()).unwrap_or(0) } else { 0 };
+    render();
+    let _ = drawer.class_list().add_1("on");
+    if let Some(db) = q(&drawer, ".db") {
+        db.set_scroll_top(top);
+    }
+    if compose {
+        if let Some(c) = q(&drawer, "#compose") {
+            focus(&c);
+        }
+    }
+    Ok(())
+}
+
+/// Closes the drawer without changing the route.
+pub fn close_drawer() {
+    STATE.with(|s| *s.borrow_mut() = None);
+    if let Some(d) = by_id("drawer") {
+        let _ = d.class_list().remove_2("on", "wide");
+    }
+}
+
+/// Closes the drawer and leaves the card through its `on_close`, when a card is open.
+pub fn leave() {
+    let Some(x) = STATE.with(|s| s.borrow().clone()) else { return };
+    close_drawer();
+    (x.o.on_close)();
+}
+
+/// Returns whether the drawer shows a card.
+pub fn drawer_open() -> bool {
+    STATE.with(|s| s.borrow().is_some())
+}
+
+/// Sends ops about the open card to its write target (each op without a `card` gets the open card's); a conflict reloads the card with a notice, other failures show the server's message. Returns whether the write went through.
+async fn write(list: Vec<Value>) -> bool {
+    let x = st();
+    let (b, c) = target(&x.board, &x.d);
+    let list = list.into_iter().map(|mut op| {
+        if op.get("card").is_none() {
+            op["card"] = json!(c);
+        }
+        op
+    });
+    match ops(&b, list.collect()).await {
+        Ok(_) => {
+            (x.o.on_changed)();
+            true
+        }
+        Err(e) if e.status == 409 => {
+            toast(&t("drawer.stale"));
+            (x.o.on_changed)();
+            false
+        }
+        Err(e) => {
+            toast(&tf("toast.fail", &[("err", &e.msg())]));
+            false
+        }
+    }
+}
+
+/// Runs `write` in the background.
+fn write_later(list: Vec<Value>) {
+    spawn(async move {
+        write(list).await;
+    });
+}
+
+/// Moves the open card to a column of its source board, asking before delivering a card an agent holds.
+async fn move_to(status: String) {
+    let x = st();
+    let (b, c) = target(&x.board, &x.d);
+    if let Err(e) = move_card(&b, &c, &status, None).await {
+        toast(&if e.status == 409 { t("drawer.stale") } else { tf("toast.fail", &[("err", &e.msg())]) });
+    }
+    (x.o.on_changed)();
+}
+
+/// Opens a terminal with the agent on the open card (its source board and id) and says where, or why it could not.
+async fn to_agent() {
+    let x = st();
+    let (b, c) = target(&x.board, &x.d);
+    match send_to_agent(&b, &c).await {
+        Ok(r) => toast(&tf("agent.opened", &[("dir", &s(&r, "dir"))])),
+        Err(e) => toast(&if e.status == 409 { t("agent.no_folder") } else { tf("toast.fail", &[("err", &e.msg())]) }),
+    }
+}
+
+/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent, full width, close), the field chips, the next step, the Conversation and Files tabs, and the open tab, keeping what was being written in the message box of the same card.
+fn render() {
+    let x = st();
+    let d = x.d.clone();
+    let Some(drawer) = by_id("drawer") else { return };
+    let count = |k: &str| arr(&d, k).len();
+    let kept = count("unsaid") + count("detached");
+    let mut tabs = vec![("conversation", t("tab.conversation"), count("messages")), ("files", t("tab.files"), count("files"))];
+    if kept > 0 || x.tab == "archived" {
+        tabs.push(("archived", t("arch.title"), kept));
+    }
+    let bar = crate::panel::bar(crate::panel::Head {
+        icon: None,
+        title: s(&d, "title"),
+        back: None,
+        actions: (!x.o.readonly).then(|| el("button.ib#to-agent").a("aria-label", t("agent.send")).a("title", t("agent.send")).on("click", |_| spawn(to_agent())).c(crate::dom::icon("bot"))).into_iter().collect(),
+        on_close: x.o.on_close.clone(),
+    });
+    let next = (has(&d, "next") || has(&d, "situation")).then(|| {
+        el("div.next").c(crate::dom::icon("play")).c(el("div")
+            .c(el("b").c(t("f.next")).c(": "))
+            .c(if has(&d, "next") { s(&d, "next") } else { "—".into() })
+            .c(has(&d, "situation").then(|| el("div.now").c(tf("drawer.now", &[("text", &s(&d, "situation"))])))))
+    });
+    let tabs = tabs.into_iter().map(|(key, label, count)| crate::panel::Tab { key, label, count }).collect();
+    let tab_row = crate::panel::tabs(tabs, &x.tab, Rc::new(|k| {
+        upd(|s| s.tab = k.into());
+        render();
+    }));
+    let head = el("div.dh").c(bar).c(chips()).c(next).c(tab_row);
+    let body: Kid = match x.tab.as_str() {
+        "files" => el("div.db").a("role", "tabpanel").c(files()).into(),
+        "archived" => el("div.db.arl").a("role", "tabpanel").c(archived()).into(),
+        _ => conversation().into(),
+    };
+    let here = format!("{}/{}", x.board, x.card);
+    let draft = by_id("compose").filter(|c| c.get_attribute("data-card").as_deref() == Some(here.as_str())).map(|c| c.unchecked_into::<HtmlTextAreaElement>().value());
+    drawer.replace_children_with_node_0();
+    crate::dom::add(&drawer, Kid::List(vec![head.into(), body]));
+    if let (Some(d), Some(c)) = (draft, by_id("compose")) {
+        c.unchecked_into::<HtmlTextAreaElement>().set_value(&d);
+    }
+}
