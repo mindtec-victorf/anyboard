@@ -870,27 +870,22 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 842, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_ac5c3f3a13e2e360___convert__closures_____invoke___wasm_bindgen_ac5c3f3a13e2e360___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_ac5c3f3a13e2e360___JsError___true_);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 12, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_ac5c3f3a13e2e360___convert__closures_____invoke___web_sys_f42ac4acfe52e386___features__gen_Event__Event______true_);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 11, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_ac5c3f3a13e2e360___convert__closures_____invoke_______true_);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0) {
-            // Cast intrinsic for `F64 -> Externref`.
             const ret = arg0;
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
-            // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
             return ret;
         },
@@ -946,7 +941,6 @@ const CLOSURE_DTORS = (typeof FinalizationRegistry === 'undefined')
 
 function debugString(val) {
     switch (typeof val) {
-        // primitive types
         case 'number':
         case 'boolean':
         case 'undefined':
@@ -967,38 +961,28 @@ function debugString(val) {
             if (val === null) {
                 return 'null';
             }
-            // objects
             if (Array.isArray(val)) {
                 return '[' + Array.from(val, debugString).join(', ') + ']';
             }
-            // errors
             if (val instanceof Error) {
                 return `${val.name}: ${val.message}\n${val.stack}`;
             }
 
             const toStringOutput = toString.call(val);
-            // Test for built-in
             const className = /\[object ([^\]]+)\]/.exec(toStringOutput)?.[1];
 
-            // Failed to match the standard '[object ClassName]'
             if (className === undefined) {
                 return toStringOutput;
             }
             if (className === 'Object') {
-                // we're a user defined class or Object
-                // JSON.stringify avoids problems with cycles, and is generally much
-                // easier than looping through ownProperties of `val`.
                 try {
                     return 'Object(' + JSON.stringify(val) + ')';
                 } catch (_) {
                     return 'Object';
                 }
             }
-            // TODO we could test for more things here, like `Set`s and `Map`s.
             return className;
         }
-        // Per MDN: 'This list of values is exhaustive.'
-        // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/typeof#description
     }
 }
 
@@ -1040,9 +1024,6 @@ function makeMutClosure(arg0, arg1, f) {
     const state = { a: arg0, b: arg1, cnt: 1 };
     const real = (...args) => {
 
-        // First up with a closure we increment the internal reference
-        // count. This ensures that the Rust closure environment won't
-        // be deallocated while we're invoking it.
         state.cnt++;
         const a = state.a;
         state.a = 0;
