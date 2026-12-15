@@ -427,7 +427,7 @@
  "tpl.save": "Salvar uma coluna deste quadro como modelo",
  "tpl.save_btn": "Salvar modelo",
  "tpl.saved": "Modelo {name} salvo. Ele aparece em todos os quadros.",
- "tpl.title": "Nova coluna a partir de um modelo do espaço",
+ "tpl.title": "Nova coluna a partir de um modelo seu",
  "ui.cancel": "Cancelar",
  "ui.close": "Fechar",
  "ui.save": "Salvar",

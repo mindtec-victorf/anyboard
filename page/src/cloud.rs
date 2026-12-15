@@ -322,9 +322,9 @@ fn board_line(b: &Value) -> String {
     }
 }
 
-/// Returns the icon box of a section head, the only place an icon keeps a coloured background.
+/// Returns the section icon (`.sec-i`, the only icon with a box) of a settings section head: glyph `name` in white on `color`.
 fn head_icon(name: &str, color: &str) -> El {
-    el("span.cb").style(format!("background:{color}")).c(icon(name))
+    el("span.sec-i").style(format!("background:{color};color:#fff")).c(icon(name))
 }
 
 /// Returns the dropdown of the indicator: the sync state (offline, only how many changes wait), each synced board with its changes waiting, "Try now" and the way to the Cloud settings.
