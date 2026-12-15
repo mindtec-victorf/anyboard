@@ -173,7 +173,7 @@ fn render_top() {
     parts.push(cloud::gear());
     parts.push(el("button.me#profile").a("aria-label", t("top.profile")).a("aria-haspopup", "menu").on("click", |e| {
         if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
-            menu::open_under_end(&b, vec![menu::icon_act("cal", t("deadlines.title"), || go("#/deadlines"))]);
+            menu::open_under_end(&b, cloud::profile_items(menu::icon_act("cal", t("deadlines.title"), || go("#/deadlines"))));
         }
     }).c(icon("user")));
     if let Some(top) = by_id("top") {
@@ -648,7 +648,7 @@ fn palette() {
     let c = d.as_ref().and_then(|d| arr(d, "cards").iter().find(|x| Some(s(x, "id")) == sel).cloned());
     let writable = !d.as_ref().is_some_and(|d| has(d, "readonly"));
     let mut actions: Vec<PalAction> = Vec::new();
-    let act = |icon: &'static str, color: String, label: String, hint: &str, run: Rc<dyn Fn()>| PalAction { icon, color, label, sub: String::new(), hint: hint.into(), run };
+    let act = |icon: &'static str, color: String, label: String, hint: &str, run: Rc<dyn Fn()>| PalAction { icon, color, label, sub: String::new(), dot: String::new(), hint: hint.into(), run };
     if let Some(c) = c.filter(|_| writable) {
         let shown = if has(&c, "source_id") { s(&c, "source_id") } else { s(&c, "id") };
         for (i, lane) in current_lanes().into_iter().enumerate() {
@@ -684,7 +684,7 @@ fn palette() {
         let mut out = Vec::new();
         if can_add {
             let q = q.to_string();
-            out.push(PalAction { sub: tf("pal.in_col", &[("col", &col_name("todo"))]), ..act("plus", "#2563eb".into(), tf("pal.new_card", &[("q", &q)]), "", Rc::new(move || (board_actions().add)("todo".into(), q.clone(), json!({})))) });
+            out.push(PalAction { sub: tf("pal.in_col", &[("col", &col_name("todo"))]), ..act("plus", "#2563eb".into(), tf("pal.new_card", &[("q", &q)]), "Alt N", Rc::new(move || (board_actions().add)("todo".into(), q.clone(), json!({})))) });
         }
         if on_board {
             let q = q.to_string();

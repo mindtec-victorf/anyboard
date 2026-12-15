@@ -1,6 +1,7 @@
 use crate::api;
 use crate::dom::{by_id, el, focus, icon, q, set_timeout, spawn, window, El};
 use crate::i18n::{t, tf};
+use crate::menu::{self, Item};
 use crate::ui::toast;
 use crate::val::{arr, has, n, s};
 use serde_json::{json, Value};
@@ -116,6 +117,29 @@ pub fn indicator() -> Option<El> {
         e.stop_propagation();
         toggle("pop");
     }).c(icon(ic)).c(label).c(badge))
+}
+
+/// Returns the items of the avatar menu: with the Cloud connected, the person's name and email on top (the Cloud address when the status carries no name), then My account and Notices (each opens the Cloud in a new tab), `deadlines` and Sign out (which disconnects); not connected, `deadlines` alone.
+pub fn profile_items(deadlines: Item) -> Vec<Item> {
+    let c = status();
+    if !has(&c, "signed") {
+        return vec![deadlines];
+    }
+    let url = s(&c, "cloud");
+    let name = Some(s(&c, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| host(&url));
+    let who = el("div.mwho").c(el("span.mav").c(name.chars().take(2).collect::<String>().to_uppercase())).c(el("div").c(el("b").c(name)).c(el("small").c(s(&c, "email"))));
+    let open = |u: String| move || {
+        let _ = window().open_with_url_and_target(&u, "_blank");
+    };
+    vec![
+        Item::Raw(who),
+        Item::Sep,
+        menu::icon_act("user", t("avatar.account"), open(url.clone())),
+        deadlines,
+        menu::icon_act("bell", t("avatar.notices"), open(url)),
+        Item::Sep,
+        menu::icon_act("logout", t("avatar.sign_out"), || act("logout".into(), json!({}))),
+    ]
 }
 
 /// Returns the gear of the top bar that opens the settings with the Cloud (see `settings`).

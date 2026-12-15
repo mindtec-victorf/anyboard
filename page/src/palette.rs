@@ -1,6 +1,6 @@
 use crate::api::{deep_search, search};
 use crate::board::{col_name, current_lanes, lane_color, Lane};
-use crate::dom::{clear_timeout, el, focus, icon, key, listen, modal, qs, qsa, scroll_near, set_timeout, spawn, window, Close, Kid};
+use crate::dom::{clear_timeout, el, focus, icon, key, listen, modal, prop, qs, qsa, scroll_near, set_timeout, spawn, window, Close, Kid};
 use crate::i18n::{t, tf};
 use crate::val::{arr, get, s};
 use serde_json::Value;
@@ -21,6 +21,7 @@ pub struct PalAction {
     pub color: String,
     pub label: String,
     pub sub: String,
+    pub dot: String,
     pub hint: String,
     pub run: Rc<dyn Fn()>,
 }
@@ -78,6 +79,20 @@ fn col_color(key: &str) -> String {
     lane_color(&lane.unwrap_or(Lane { key: key.into(), status: Some(key.into()), title: None, color: None }))
 }
 
+/// Returns the line under a card found by the plain search: a dot in the color of its column, the column's name, and where `n` matched: "title" when the title holds it, else a quoted excerpt of the content around it; just the column when `n` is empty or matches neither.
+fn card_sub(card: &Value, col: &str, n: &str) -> String {
+    let (title, content) = (s(card, "title"), s(card, "content").replace('\n', " "));
+    if !n.is_empty() && title.to_lowercase().contains(n) {
+        return format!("{} · {}", col_name(col), t("pal.in_title"));
+    }
+    let low = content.to_lowercase();
+    let at = low.find(n).filter(|a| !n.is_empty() && low.len() == content.len() && content.is_char_boundary(*a) && content.is_char_boundary(a + n.len()));
+    let Some(a) = at else { return col_name(col) };
+    let start = content[..a].char_indices().rev().nth(20).map_or(0, |(i, _)| i);
+    let end = content[a + n.len()..].char_indices().nth(30).map_or(content.len(), |(i, _)| a + n.len() + i);
+    format!("{} · “{}{}{}”", col_name(col), if start > 0 { "…" } else { "" }, &content[start..end], if end < content.len() { "…" } else { "" })
+}
+
 /// Returns the glyph, color and type label of a place where the deep search found a card (`title`, `content`, `message`, `event`, `file`).
 fn place(p: &str) -> (&'static str, &'static str, String) {
     match p {
@@ -127,7 +142,7 @@ fn draw(p: &Rc<Pal>, groups: Vec<(String, Vec<PalAction>, bool)>, n: &str, deep:
                     }
                 })
                 .c(el("span.ic").style(format!("color:{}", it.color)).c(icon(it.icon)))
-                .c(el("span.tx").c(marked(&it.label, n)).c((!it.sub.is_empty()).then(|| el("small").c(marked(&it.sub, n)))))
+                .c(el("span.tx").c(marked(&it.label, n)).c((!it.sub.is_empty()).then(|| el("small").c((!it.dot.is_empty()).then(|| el("i.pdot").style(format!("background:{}", it.dot)))).c(marked(&it.sub, n)))))
                 .c(hint);
             crate::dom::add(&p.list, b.into());
             i += 1;
@@ -161,7 +176,7 @@ async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAc
         .take(6)
         .map(|b| {
             let (ob, id) = (o.open_board.clone(), b.id.clone());
-            PalAction { icon: "board", color: "#2f9e8f".into(), label: b.title.clone(), sub: b.cards.map(|n| tf("home.n_cards", &[("n", &n)])).unwrap_or_default(), hint: String::new(), run: wrap(&close, Rc::new(move || ob(id.clone()))) }
+            PalAction { icon: "board", color: "#2f9e8f".into(), label: b.title.clone(), sub: b.cards.map(|n| tf("home.n_cards", &[("n", &n)])).unwrap_or_default(), dot: String::new(), hint: String::new(), run: wrap(&close, Rc::new(move || ob(id.clone()))) }
         })
         .collect();
     let mut cards = Vec::new();
@@ -171,10 +186,9 @@ async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAc
             Ok(found) => {
                 cards = found.iter().take(12).map(|r| {
                     let (board, card) = (s(r, "board"), get(r, "card"));
-                    let title = o.boards.iter().find(|b| b.id == board).map(|b| b.title.clone()).unwrap_or_else(|| board.clone());
                     let (oc, b, id) = (o.open_card.clone(), board.clone(), s(card, "id"));
                     let col = s(card, "column");
-                    PalAction { icon: "card", color: col_color(&col), label: format!("#{} {}", s(card, "id"), s(card, "title")), sub: format!("{title} · {}", col_name(&col)), hint: String::new(), run: wrap(&close, Rc::new(move || oc(b.clone(), id.clone()))) }
+                    PalAction { icon: "card", color: col_color(&col), label: format!("#{} {}", s(card, "id"), s(card, "title")), sub: card_sub(card, &col, &needle(&q)), dot: col_color(&col), hint: String::new(), run: wrap(&close, Rc::new(move || oc(b.clone(), id.clone()))) }
                 }).collect();
             }
             Err(e) => err = Some(e.msg()),
@@ -218,7 +232,7 @@ async fn deep(p: Rc<Pal>, o: Rc<PalOpts>, close: Close) {
                         _ => s(f, "text"),
                     };
                     let (oc, b, cid) = (o.open_card.clone(), board.clone(), id.clone());
-                    PalAction { icon: ic, color: color.into(), label: who(f).map_or_else(|| format!("#{id} {title}"), |w| format!("#{id} · {w}")), sub, hint: ty, run: wrap(&close, Rc::new(move || oc(b.clone(), cid.clone()))) }
+                    PalAction { icon: ic, color: color.into(), label: who(f).map_or_else(|| format!("#{id} {title}"), |w| format!("#{id} · {w}")), sub, dot: String::new(), hint: ty, run: wrap(&close, Rc::new(move || oc(b.clone(), cid.clone()))) }
                 }).collect::<Vec<_>>()
             }).collect();
             let count = |n: usize, one: &str, many: &str| if n == 1 { t(one) } else { tf(many, &[("n", &n)]) };
@@ -231,17 +245,7 @@ async fn deep(p: Rc<Pal>, o: Rc<PalOpts>, close: Close) {
     draw(&p, vec![(head, rows, true)], &needle(&q), true);
 }
 
-/// Returns where the palette opens: under the top bar's search field, centered on it and kept inside the window, 620 px wide (at most 92 % of the window); empty when the top bar has no search field.
-fn anchor() -> String {
-    let Some(b) = qs("#top .search") else { return String::new() };
-    let r = b.get_bounding_client_rect();
-    let vw = window().inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let w = 620f64.min(vw * 0.92);
-    let left = (r.left() + r.width() / 2.0 - w / 2.0).min(vw - w - 8.0).max(8.0);
-    format!("position:fixed;top:{}px;left:{left}px;width:{w}px", r.bottom() + 6.0)
-}
-
-/// Opens the command palette as a panel anchored under the top bar's search field, without darkening the page: typing lists actions, cards and boards (see `refresh`) with nothing selected; ↑/↓ select, Enter runs the selected item or, with nothing selected, runs the deep search (see `deep`); Esc or a click outside closes.
+/// Opens the command palette centered near the top of the window over a darkened page: typing lists actions, cards and boards (see `refresh`) with nothing selected; ↑/↓ select, Enter runs the selected item or, with nothing selected, runs the deep search (see `deep`); Alt N runs the item whose hint is Alt N (the new card); Esc or a click outside closes.
 pub async fn open_palette(o: PalOpts) {
     let o = Rc::new(o);
     modal(move |close| {
@@ -273,12 +277,13 @@ pub async fn open_palette(o: PalOpts) {
                     }));
                 }
                 mark(&p2);
-            } else if k == "Enter" {
+            } else if k == "Enter" || (prop(&e, "altKey").as_bool() == Some(true) && prop(&e, "code").as_string().as_deref() == Some("KeyN")) {
                 e.prevent_default();
-                let run = p2.at.get().and_then(|i| p2.items.borrow().get(i).map(|i| i.run.clone()));
+                let alt = k != "Enter";
+                let run = if alt { p2.items.borrow().iter().find(|i| i.hint == "Alt N").map(|i| i.run.clone()) } else { p2.at.get().and_then(|i| p2.items.borrow().get(i).map(|i| i.run.clone())) };
                 match run {
                     Some(run) => run(),
-                    None if !p2.input.value().trim().is_empty() => {
+                    None if !alt && !p2.input.value().trim().is_empty() => {
                         clear_timeout(p2.timer.get());
                         spawn(deep(p2.clone(), o2.clone(), c2.clone()));
                     }
@@ -289,7 +294,7 @@ pub async fn open_palette(o: PalOpts) {
         spawn(refresh(p.clone(), o.clone(), close.clone(), actions));
         let i2 = input.clone();
         set_timeout(0, move || focus(&i2));
-        el("div.pal").a("role", "dialog").a("aria-modal", "true").a("aria-label", t("pal.label")).style(anchor())
+        el("div.pal").a("role", "dialog").a("aria-modal", "true").a("aria-label", t("pal.label"))
             .c(Element::from(input)).c(list).c(hint)
             .c(el("div.ft").c(el("span").c(t("pal.move"))).c(el("span").c(t("pal.open"))).c(el("span").c(t("pal.try"))))
             .e()
