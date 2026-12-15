@@ -133,6 +133,9 @@ fn every_op_the_update_tool_describes_applies() {
         ("note", json!({"op": "note", "card": "1", "text": "hello"})),
         ("check", json!({"op": "check", "card": "1", "item": 1})),
         ("ask", json!({"op": "ask", "card": "1", "text": "Ship it?"})),
+        ("relate", json!({"op": "relate", "card": "1", "to": "u/2"})),
+        ("unrelate", json!({"op": "unrelate", "card": "1", "to": "u/2"})),
+        ("text", json!({"op": "text", "card": "1", "md": "# One\n"})),
     ];
     let named: Vec<&str> = desc.match_indices("{op:").map(|(i, _)| desc[i + 4..].split(',').next().unwrap()).collect();
     assert_eq!(named, shapes.iter().map(|(k, _)| *k).collect::<Vec<_>>(), "{desc}");

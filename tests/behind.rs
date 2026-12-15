@@ -608,3 +608,60 @@ fn the_cloud_login_of_the_machine_is_not_served_to_guests() {
         assert_eq!(call(&s, m, path, "ana", "editor", "p,q", Some(json!({"on": true}))).0, 404, "{m} {path}");
     }
 }
+
+/// Reads `/api/events?since=0` for 1.5 s as `user` on boards `boards` and returns what came.
+fn sse(s: &Srv, boards: &str) -> String {
+    let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    let mut head = format!("GET /api/events?since=0 HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n", s.port);
+    for (k, v) in who("ana", "editor", boards) {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    c.write_all(format!("{head}\r\n").as_bytes()).unwrap();
+    c.set_read_timeout(Some(Duration::from_millis(1500))).unwrap();
+    let (mut got, mut buf) = (Vec::new(), [0u8; 4096]);
+    while let Ok(n) = c.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+    }
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+#[test]
+fn a_related_card_of_a_hidden_board_shows_nothing_of_it() {
+    let s = start();
+    let secret = s._t.path().join("q.md");
+    std::fs::write(&secret, "texto secreto de q\n").unwrap();
+    dev(&s._home, &["add", "2", "--title", "Segredo de Q", "--board", "q", "--md-file", secret.to_str().unwrap()]);
+    dev(&s._home, &["set", "2", "--next", "proximo passo secreto", "--board", "q"]);
+    dev(&s._home, &["relate", "1", "q/2", "--board", "p"]);
+    dev(&s._home, &["relate", "2", "p/1", "--board", "q"]);
+    let owner = call(&s, "GET", "/api/b/p/cards/1", "dona", "editor", "p,q", None).1;
+    assert_eq!(owner["related_cards"][0]["title"], "Segredo de Q", "{owner}");
+    assert_eq!(owner["related_cards"][1]["ref"], "q:2", "{owner}");
+
+    let (code, d) = call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None);
+    assert_eq!(code, 200);
+    assert_eq!(d["related_cards"], json!([{"ref": "q:2", "dir": "out", "hidden": true}]));
+    let e = d["etag"].as_str().unwrap().to_string();
+    let mut seen = vec![d.to_string()];
+    for path in ["/api/b/p", "/api/b/p/history?limit=0", "/api/b/p/timeline", "/api/b/p/pending", "/api/b/p/inbox", "/api/b/p/requests", "/api/b/p/claims", "/api/boards", "/api/sync/p?since=0", "/api/rev?board=p", "/api/search?q=Segredo", "/api/search?q=A", "/api/b/q/cards/2", "/api/b/user"] {
+        seen.push(call(&s, "GET", path, "ana", "editor", "p", None).1.to_string());
+    }
+    let ops = json!({"board": "p", "ops": [{"op": "relate", "card": "1", "to": "q/1"}, {"op": "text", "card": "1", "md": "novo", "etag": e}]});
+    let (code, wrote) = call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(ops));
+    assert_eq!(code, 200, "{wrote}");
+    seen.push(wrote.to_string());
+    seen.push(call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None).1.to_string());
+    for (name, args) in [("show", json!({"board": "p", "card": "1", "events": 0})), ("summary", json!({"board": "p"}))] {
+        seen.push(tool(&s, "ana.claude", "editor", "p", name, args).1);
+    }
+    for text in &seen {
+        for leak in ["Segredo", "secreto"] {
+            assert!(!text.contains(leak), "{leak} in {text}");
+        }
+    }
+    assert!(!sse(&s, "p").contains("\"board\":\"q\""));
+    assert!(sse(&s, "p,q").contains("\"board\":\"q\""));
+}

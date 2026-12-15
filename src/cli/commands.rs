@@ -326,6 +326,25 @@ fn print_watching(ctx: &Ctx, watch: bool, render: impl Fn(&Db) -> Result<String>
     }
 }
 
+/// Relates card `card` to each of `refs` (`<board>/<card>`, which must exist), or removes those relations with `on` false, and prints the card line and its related list.
+fn relate(ctx: &Ctx, c: &Common, card: &str, refs: &[String], on: bool) -> Result<()> {
+    let mut db = ctx.rw()?;
+    let b = board_of(ctx, Some(&db), c)?;
+    let (tb, tc, linked) = b.target(&db, card)?;
+    let mut view = Map::new();
+    for r in refs {
+        if on {
+            let r = crate::special::parse_ref(r)?;
+            let (rb, rc) = r.split_once(':').unwrap_or_default();
+            Board::open(&db.conn, &db.home, rb)?.read_card(&db.conn, rc)?;
+        }
+        view = tb.relate(&mut db, &tc, r, on, &by_of(c), None)?;
+    }
+    let list = view.get("related").and_then(Value::as_array).map(|a| a.iter().map(plain).collect::<Vec<_>>().join(", ")).filter(|l| !l.is_empty()).unwrap_or_else(|| "—".into());
+    out(&format!("{}\n  related: {list}\n", line(&if linked { link_view(&tb, view) } else { view })));
+    Ok(())
+}
+
 /// Runs one parsed command and prints its output.
 pub fn run(cli: Cli) -> Result<()> {
     run_as(cli, None)
@@ -827,6 +846,8 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             out(&format!("board {bid}: {n} linked card(s)\n"));
         }
+        Cmd::Relate { c, card, refs } => relate(&ctx, &c, &card, &refs, true)?,
+        Cmd::Unrelate { c, card, refs } => relate(&ctx, &c, &card, &refs, false)?,
         Cmd::LinkRollout { c: _, path } => {
             let id = crate::special::rollout::link(&ctx.home, &path, &ctx.cwd)?;
             out(&format!("linked as {id}\n"));
@@ -1129,7 +1150,7 @@ pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>],
     s
 }
 
-/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/color/kind/url/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`.
+/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/related/color/kind/url/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`.
 pub fn show_text(d: &Map<String, Value>) -> String {
     let mut s = line(d) + "\n";
     if crate::model::text::truthy(d.get("source_board")) {
@@ -1140,7 +1161,7 @@ pub fn show_text(d: &Map<String, Value>) -> String {
             d.get("source_title").map(plain).unwrap_or_default()
         ));
     }
-    for key in ["situation", "estimate", "spent", "due", "tags", "color", "kind", "url", "updated", "etag"] {
+    for key in ["situation", "estimate", "spent", "due", "tags", "related", "color", "kind", "url", "updated", "etag"] {
         if crate::model::text::truthy(d.get(key)) {
             s.push_str(&format!("  {key}: {}\n", fmt_value(&d[key])));
         }

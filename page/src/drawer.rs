@@ -41,6 +41,8 @@ struct St {
     replying: Option<String>,
     seen: Option<usize>,
     adding: bool,
+    writing: bool,
+    linking: bool,
 }
 
 thread_local! {
@@ -66,7 +68,7 @@ fn target(board: &str, d: &Value) -> (String, String) {
     if has(d, "source_board") { (s(d, "source_board"), s(d, "source_id")) } else { (board.to_string(), s(d, "id")) }
 }
 
-/// Opens (or refreshes) the drawer for a card of a board (`user` for For you) on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the quote, the open threads, the reply box and the count of items already seen.
+/// Opens (or refreshes) the drawer for a card of a board (`user` for For you) on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the description editor, the card search of Links, the quote, the open threads, the reply box and the count of items already seen.
 pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), ApiErr> {
     let prev = STATE.with(|s| s.borrow().clone()).filter(|p| p.board == board && p.card == card);
     let d = get(&format!("/api/b/{}/cards/{}?events=0", enc(board), enc(card))).await?;
@@ -86,6 +88,8 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
         replying: prev.as_ref().and_then(|p| p.replying.clone()),
         seen: prev.as_ref().and_then(|p| p.seen),
         adding: prev.as_ref().is_some_and(|p| p.adding),
+        writing: prev.as_ref().is_some_and(|p| p.writing),
+        linking: prev.as_ref().is_some_and(|p| p.linking),
     };
     STATE.with(|s| *s.borrow_mut() = Some(next));
     let Some(drawer) = by_id("drawer") else { return Ok(()) };
@@ -518,13 +522,22 @@ fn conversation() -> Element {
     let req = if x.o.readonly { None } else { open_request(&x) };
     let mut list: Vec<El> = Vec::new();
     let mut day = String::new();
+    let versions: Vec<&Value> = arr(&x.d, "events").iter().filter(|e| s(e, "kind") == "text").collect();
     for (at, is_msg, v) in shown {
         let dd = day_of(*at);
         if dd != day {
             day = dd.clone();
             list.push(el("div.day").c(dd));
         }
-        list.push(if *is_msg { bubble(v, req.as_ref(), &x) } else { line(v) });
+        list.push(if *is_msg {
+            bubble(v, req.as_ref(), &x)
+        } else if s(v, "kind") == "text" {
+            let n = versions.iter().position(|e| s(e, "ts") == s(v, "ts") && s(e, "md") == s(v, "md")).unwrap_or(0);
+            let from = if n == 0 { arr(&x.d, "events").iter().find(|e| s(e, "kind") == "create") } else { versions.get(n - 1).copied() };
+            version(v, n + 1, from, x.o.readonly)
+        } else {
+            line(v)
+        });
     }
     let fresh = total as i64 - seen as i64;
     let db = el("div.db.conv").a("role", "tabpanel").e();
@@ -628,12 +641,24 @@ fn opening(x: &St) -> El {
     }
     let children_done = subs.iter().filter(|k| s(k, "column") == "done").count();
     let sub_head = format!("{} · {}%", tf("drawer.of", &[("done", &children_done), ("total", &subs.len())]), n(&d, "progress").map(num_text).unwrap_or_else(|| "0".into()));
+    let edited = arr(&d, "events").iter().rev().find(|e| s(e, "kind") == "text").map(|e| el("span.edited").c(tf("drawer.edited", &[("who", &who(&s(e, "by"))), ("when", &ago(&s(e, "ts")))])));
+    let pen = (!ro && !x.writing).then(|| el("button.pen#edit-text").on("click", |_| {
+        upd(|s| s.writing = true);
+        render();
+        if let Some(a) = by_id("text-box") {
+            let _ = a.focus();
+        }
+    }).c(crate::dom::icon("pen")).c(t("drawer.edit_text")));
     let meta = match &created {
         Some(c) => el("div.m").c(face(&s(c, "by"))).c(el("b").c(who(&s(c, "by")))).c(tf("drawer.created", &[("when", &ago(&s(c, "ts")))])),
         None => el("div.m"),
     }
-    .c(el("span.pin").c(t("drawer.description")));
-    let text_part: Kid = if has_text {
+    .c(el("span.pin").c(t("drawer.description")))
+    .c(edited)
+    .c(pen);
+    let text_part: Kid = if x.writing && !ro {
+        text_box(&md, &etag).into()
+    } else if has_text {
         Kid::List(vec![body.into(), more.into()])
     } else if items.is_empty() {
         el("p.muted").c(t("drawer.no_description")).into()
@@ -642,7 +667,184 @@ fn opening(x: &St) -> El {
     };
     el("div.op").c(meta).c(text_part)
         .c((!items.is_empty()).then(|| el("div.opcl").c(el("div.sh").c(t("f.checklist")).c(el("span").c(tf("drawer.of", &[("done", &done), ("total", &items.len())])))).c(el("ul.cl").c(checks))))
+        .c(relations(x))
         .c((!subs.is_empty() || can_add).then(|| el("div.opcl.subs").c(el("div.sh").c(t("f.subtasks")).c((!subs.is_empty()).then(|| el("span").c(sub_head)))).c(el("ul.tree").c(sub_items))))
+}
+
+/// Returns the description editor: a text area with the card text, Cancel and Save; Save replaces the text (op `text`, with the card's etag) and closes the editor.
+fn text_box(md: &str, etag: &str) -> El {
+    let area: HtmlTextAreaElement = el("textarea#text-box").a("aria-label", t("drawer.edit_text")).e().unchecked_into();
+    area.set_value(md);
+    let (a2, et) = (area.clone(), etag.to_string());
+    el("div.qa").c(Element::from(area)).c(el("div.acts")
+        .c(el("button.btn.g").on("click", |_| {
+            upd(|s| s.writing = false);
+            render();
+        }).c(t("drawer.cancel")))
+        .c(el("button.btn#save-text").on("click", move |_| {
+            let (md, et) = (a2.value(), et.clone());
+            spawn(async move {
+                if write(vec![json!({"op": "text", "md": md, "etag": et})]).await {
+                    upd(|s| s.writing = false);
+                    render();
+                }
+            });
+        }).c(t("drawer.save"))))
+}
+
+/// Returns the Links section of the first post, in the look of the checklist: its count and "+ Link" (which opens a card search under it, see `link_search`), then the cards this one links to (→, with × to remove the link) and the cards that link to it (←), each as `#id title` opening that card, with its board and column; a card the person may not see shows only "Card you cannot open", a removed one says it is gone. Nothing on a read-only card without links.
+fn relations(x: &St) -> Option<El> {
+    let ro = x.o.readonly;
+    let list = arr(&x.d, "related_cards");
+    if list.is_empty() && ro {
+        return None;
+    }
+    let rows: Vec<El> = list
+        .iter()
+        .map(|r| {
+            let out = s(r, "dir") == "out";
+            let rf = s(r, "ref");
+            let body: Kid = if has(r, "hidden") {
+                el("span.muted").c(t("drawer.link_hidden")).into()
+            } else if has(r, "missing") {
+                el("span.muted").c(tf("drawer.link_missing", &[("ref", &rf)])).into()
+            } else {
+                let col = s(r, "column");
+                let col = if crate::board::COLUMNS.contains(&col.as_str()) { t(&format!("col.{col}")) } else { col };
+                Kid::List(vec![
+                    el("a").a("href", format!("#/b/{}/c/{}", enc(&s(r, "board")), enc(&s(r, "id")))).c(format!("#{} {}", s(r, "id"), s(r, "title"))).into(),
+                    el("span.q").c(format!("{} · {col}", s(r, "board_title"))).into(),
+                ])
+            };
+            let rm = (out && !ro).then(|| el("button.x").a("aria-label", t("drawer.unlink")).a("title", t("drawer.unlink")).on("click", move |_| write_later(vec![json!({"op": "unrelate", "to": rf})]))
+                .c(crate::dom::icon("x")));
+            el("li").c(el("span.d").c(if out { "→" } else { "←" })).c(el("span.ri").cls(if out { "out" } else { "in" }).c(crate::dom::icon("ref"))).c(body).c(rm)
+        })
+        .collect();
+    let add = (!ro).then(|| el("button.lk#link-add").on("click", |_| {
+        upd(|s| s.linking = !s.linking);
+        render();
+        if let Some(i) = by_id("link-q") {
+            let _ = i.focus();
+        }
+    }).c(format!("+ {}", t("drawer.link_add"))));
+    let count = (!list.is_empty()).then(|| format!("{} · ", list.len()));
+    Some(el("div.opcl.vin").c(el("div.sh").c(t("drawer.links")).c(el("span").c(count).c(add))).c((x.linking && !ro).then(|| link_search(x))).c(el("ul").c(rows)))
+}
+
+/// Returns the card search of Links: a field whose text searches cards across boards (the query language of search) and a dropdown under it with up to 8 of them, leaving out the open card and the cards it already links to; a pick links the open card to it and closes the search, Enter picks the first, Escape or leaving the field closes it.
+fn link_search(x: &St) -> El {
+    let (b, c) = target(&x.board, &x.d);
+    let skip: Vec<String> = arr(&x.d, "related_cards").iter().filter(|r| s(r, "dir") == "out").map(|r| s(r, "ref")).chain([format!("{b}:{c}")]).collect();
+    let res = el("div.menu.vres").a("role", "listbox").e();
+    let close = || {
+        upd(|s| s.linking = false);
+        render();
+    };
+    let pick = |to: String| {
+        upd(|s| s.linking = false);
+        write_later(vec![json!({"op": "relate", "to": to})]);
+    };
+    let r2 = res.clone();
+    let input = el("input#link-q").a("aria-label", t("drawer.link_search")).a("placeholder", t("drawer.link_search")).a("autocomplete", "off")
+        .on("input", move |e| {
+            let (q, res, skip) = (target_value(&e).trim().to_string(), r2.clone(), skip.clone());
+            let inp = e.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok());
+            spawn(async move {
+                let found = if q.is_empty() { Vec::new() } else { crate::api::search(&q).await.unwrap_or_default() };
+                if inp.is_some_and(|f| f.value().trim() != q) {
+                    return;
+                }
+                let rows: Vec<El> = found
+                    .iter()
+                    .map(|f| (s(f, "board"), field(&f, "card").clone()))
+                    .filter(|(b, cd)| !skip.contains(&format!("{b}:{}", s(cd, "id"))))
+                    .take(8)
+                    .map(|(b, cd)| {
+                        let to = format!("{b}:{}", s(&cd, "id"));
+                        el("button.mi").a("role", "option").data("ref", &to).on("mousedown", |e| e.prevent_default()).on("click", move |_| pick(to.clone()))
+                            .c(el("span.mi-l").c(format!("#{} {}", s(&cd, "id"), s(&cd, "title")))).c(el("span.mi-k").c(b))
+                    })
+                    .collect();
+                res.replace_children_with_node_0();
+                let empty = rows.is_empty() && !q.is_empty();
+                crate::dom::add(&res, Kid::List(vec![rows.into(), empty.then(|| el("div.mh").c(t("drawer.link_none"))).into()]));
+            });
+        })
+        .on("keydown", move |e| match key(&e).as_str() {
+            "Escape" => {
+                e.stop_propagation();
+                close();
+            }
+            "Enter" => {
+                if let Some(first) = crate::dom::qs("#drawer .vres button") {
+                    pick(first.get_attribute("data-ref").unwrap_or_default());
+                }
+            }
+            _ => {}
+        })
+        .on("blur", |_| {
+            set_timeout(150, || {
+                if STATE.with(|s| s.borrow().as_ref().is_some_and(|x| x.linking)) {
+                    upd(|s| s.linking = false);
+                    render();
+                }
+            });
+        });
+    el("div.vpick").c(input).c(El(res))
+}
+
+/// Returns a description edit as two items: the version it replaced (number `n`, with who wrote it and when, from `from`: the edit before it or the card's creation), whose right click offers Set as description (writes that text back as a new edit) and Copy text, both also on hover; then who edited and when, with the lines it took out and the lines it added.
+fn version(e: &Value, n: usize, from: Option<&Value>, ro: bool) -> El {
+    let was = s(e, "was");
+    let set: Rc<dyn Fn()> = {
+        let was = was.clone();
+        Rc::new(move || write_later(vec![json!({"op": "text", "md": was, "etag": s(&st().d, "etag")})]))
+    };
+    let copy: Rc<dyn Fn()> = {
+        let was = was.clone();
+        Rc::new(move || {
+            let clip = prop(&crate::dom::window().navigator(), "clipboard");
+            if !clip.is_undefined() {
+                crate::dom::call(&clip, "writeText", &[was.as_str().into()]);
+            }
+            toast(&t("welcome.copied"));
+        })
+    };
+    let mut actions = vec![("copy", t("drawer.copy_text"), copy)];
+    if !ro {
+        actions.insert(0, ("type", t("drawer.set_text"), set));
+    }
+    let tools = el("span.tools").c(actions.iter().map(|(_, label, f)| {
+        let f = f.clone();
+        el("button.q").a("title", label.clone()).on("click", move |_| f()).c(label.clone())
+    }).collect::<Vec<_>>());
+    let menu: Vec<(&'static str, String, Rc<dyn Fn()>)> = actions.clone();
+    let old = el("div.vold").c(render_md(&was, true)).on("contextmenu", move |ev| {
+        let items = menu.iter().map(|(ic, label, f)| {
+            let f = f.clone();
+            crate::menu::icon_act(ic, label.clone(), move || f())
+        }).collect();
+        crate::menu::open(&ev, items);
+    });
+    let by0 = from.map(|f| s(f, "by")).unwrap_or_default();
+    let when0 = from.map(|f| ago(&s(f, "ts"))).unwrap_or_default();
+    let head = el("div.m").c(el("b").c(who(&by0))).c(format!(" · {when0} · {}", tf("drawer.version", &[("n", &n)]))).c(tools);
+    let by = s(e, "by");
+    let edit = el("div.m").c(el("b").c(who(&by))).c(format!(" {} · {}", t("ev.text"), ago(&s(e, "ts")))).c(crate::session::back_button(e, &by));
+    el("div.ver")
+        .c(el("div.vr").c(face(&by0)).c(el("div").c(head).c(old)))
+        .c(el("div.vr").c(face(&by)).c(el("div").c(edit).c(text_diff(&was, &s(e, "md")))))
+}
+
+/// Returns the lines of `was` that `now` no longer has (struck out) followed by the lines `now` added, blank lines left out and each shown without its heading, list or quote mark.
+fn text_diff(was: &str, now: &str) -> El {
+    let lines = |t: &str| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let (a, b) = (lines(was), lines(now));
+    let shown = |l: &str| l.trim_start_matches(['#', '-', '*', '>']).trim().to_string();
+    let gone = a.iter().filter(|l| !b.contains(l)).map(|l| el("div.del").c(el("b").c("−")).c(el("s").c(shown(l))));
+    let new = b.iter().filter(|l| !a.contains(l)).map(|l| el("div.add").c(el("b").c("+")).c(shown(l)));
+    el("div.vdiff").c(gone.chain(new).collect::<Vec<_>>())
 }
 
 /// Creates a subcard of the open card titled `title` with the next free numeric id of the board shown (an empty title only closes the box) and closes the box.
@@ -1154,6 +1356,7 @@ fn describe(e: &Value) -> String {
         "note" => s(e, "note"),
         "unsay" => tf("ev.unsay", &[("n", &s(e, "n"))]),
         "no_checklist" => tf("ev.no_checklist", &[("why", &s(e, "note"))]),
+        "text" => t("ev.text"),
         _ => {
             if let Some(st) = ch.get("status") {
                 return tf("ev.moved", &[("col", &col_name(&st.get(1).map(text).unwrap_or_default()))]);

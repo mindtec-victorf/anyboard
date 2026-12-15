@@ -125,6 +125,20 @@ counts in a column's card count, in the board's counts and progress on the home 
 `devboard add 31 --title "Visual identity" --kind divider` and `devboard add 32 --title Folder --kind link --url https://...`;
 `set --kind ""` makes it a regular card again.
 
+Two kinds of ops change a card beyond its fields:
+
+- `{"op": "relate", "card": "30", "to": "site/12"}` relates card 30 to card 12 of board `site` (any board, `<board>/<card>`
+  or `<board>:<card>`); `{"op": "unrelate", "card": "30", "to": "site/12"}` removes it. The card keeps the list in its
+  `related` field (`["site:12"]`), written as a `set` event, so it syncs like any field. On the command line:
+  `devboard relate 30 site/12 --board anyboard` and `devboard unrelate 30 site/12 --board anyboard`.
+- `{"op": "text", "card": "30", "md": "# Weekly report\n..."}` replaces the card text (`cards/<id>.md`) and logs a `text`
+  event carrying the new text as `md` and the replaced one as `was`. Writing an older `was` back is how the page sets a
+  previous version as the description.
+
+`GET /api/b/<board>/cards/<card>` then adds `related_cards`, when there are any: first the cards this one names
+(`dir: "out"`), then the cards that name it (`dir: "in"`), each as `{ref, dir, board, board_title, id, title, column}`;
+a named card that is gone is `{ref, dir, missing: true}`.
+
 `POST /api/boards/<board>/group` (same `X-Board: 1` header) with `{"group": "Clients"}` puts the board in that group on the home
 page; `{"group": ""}` returns it to the automatic group (its repository folder).
 
@@ -152,7 +166,8 @@ guest writes on the card's own board, never through `user` (403). A viewer only 
 A commenter reads and leaves card messages, replies and reactions, also through `/api/ops`. An editor does everything on the
 board. Nothing a guest sends runs or reads anything else on the server's machine: the agent terminal answers 403, an
 attachment is served only when its bytes are stored in the data root (a linked file answers 404), and a sync push keeps
-no link to a board the guest cannot open.
+no link to a board the guest cannot open. In `related_cards`, a card of a board outside the list is only
+`{ref, dir: "out", hidden: true}` (no title, column or text), and a card of such a board that names this one is left out.
 
 `/mcp` serves the gateway's agents under the same headers: tools write as `X-AnyBoard-User` whatever `by` says,
 `boards` lists only the allowed boards, `user` opens only for whoever may open every board, `search`, `requests` and `batch` need a `board`, a search query may not name boards, and

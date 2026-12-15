@@ -242,6 +242,10 @@ pub enum Cmd {
     LinkCard { #[command(flatten)] c: Common, #[arg(required = true, value_name = "BOARD/CARD")] refs: Vec<String> },
     #[command(name = "unlink-card", about = "stop showing a linked card (the source card stays)")]
     UnlinkCard { #[command(flatten)] c: Common, #[arg(required = true, value_name = "BOARD/CARD")] refs: Vec<String> },
+    #[command(about = "relate a card to cards of any board; the page shows the relation on both cards")]
+    Relate { #[command(flatten)] c: Common, card: String, #[arg(required = true, value_name = "BOARD/CARD")] refs: Vec<String> },
+    #[command(about = "remove a relation from a card")]
+    Unrelate { #[command(flatten)] c: Common, card: String, #[arg(required = true, value_name = "BOARD/CARD")] refs: Vec<String> },
     #[command(name = "link-rollout", about = "show a STATUS.json outside the rollout folders ($DEVBOARD_ROLLOUTS)")]
     LinkRollout { #[command(flatten)] c: Common, path: String },
     #[command(about = "import a devboard 0.x data folder into the database (runs on its own when needed)")]

@@ -4,8 +4,8 @@ use crate::model::ids::normalize_assignee;
 use chrono::NaiveDate;
 use serde_json::{Map, Value};
 
-pub const FIELD_ORDER: [&str; 24] = [
-    "id", "title", "parent", "status", "started", "progress", "blocked", "waiting", "assignee", "priority", "rank", "tags", "refs", "color", "kind", "url", "archived",
+pub const FIELD_ORDER: [&str; 25] = [
+    "id", "title", "parent", "status", "started", "progress", "blocked", "waiting", "assignee", "priority", "rank", "tags", "refs", "related", "color", "kind", "url", "archived",
     "estimate", "spent", "due", "situation", "next", "brief", "updated",
 ];
 pub const TEXT_FIELDS: [&str; 8] = ["title", "blocked", "waiting", "estimate", "spent", "situation", "next", "brief"];
@@ -60,7 +60,7 @@ fn int_at_least(v: &Value, low: i64) -> bool {
     }
 }
 
-/// Validates and normalises card changes in their given order, failing on the first problem: unknown fields, text fields that are not text (text is stripped and empty becomes null; title may not be empty), status that is not null or a valid id (whether the board has that column is checked by the board), parent that is not null, empty (null) or a valid card id, non-bool started, an archived that is not true/false (false is stored as null), progress outside 0–100, priority below 1, tags that are not non-empty texts (stripped and de-duplicated in order), rank that is not a finite number within 1e15, a color that is not `#rrggbb` (lowercased; empty is null), a kind that is not `divider` or `link` (empty is null, a regular card), a url that does not start with `http://`, `https://` or `#/` (empty is null), an invalid assignee (normalised, repos resolved against the process directory) and due dates that are not real YYYY-MM-DD dates; every message matches devboard 0.7 word for word.
+/// Validates and normalises card changes in their given order, failing on the first problem: unknown fields, text fields that are not text (text is stripped and empty becomes null; title may not be empty), status that is not null or a valid id (whether the board has that column is checked by the board), parent that is not null, empty (null) or a valid card id, non-bool started, an archived that is not true/false (false is stored as null), progress outside 0–100, priority below 1, tags that are not non-empty texts (stripped and de-duplicated in order), related that is not a list of `<board>:<card>` (or `<board>/<card>`) refs (stored as `<board>:<card>`, de-duplicated in order), rank that is not a finite number within 1e15, a color that is not `#rrggbb` (lowercased; empty is null), a kind that is not `divider` or `link` (empty is null, a regular card), a url that does not start with `http://`, `https://` or `#/` (empty is null), an invalid assignee (normalised, repos resolved against the process directory) and due dates that are not real YYYY-MM-DD dates; every message matches devboard 0.7 word for word.
 pub fn validate_changes(changes: Map<String, Value>) -> Result<Map<String, Value>> {
     let cwd = std::env::current_dir().unwrap_or_default();
     let err = |m: String| Err(BoardError::Usage(m));
@@ -164,6 +164,17 @@ pub fn validate_changes(changes: Map<String, Value>) -> Result<Map<String, Value
                         let s = r.as_str().map(str::trim).filter(|s| crate::model::card::is_ref(s)).ok_or_else(bad)?;
                         if !seen.iter().any(|x| x == s) {
                             seen.push(s.to_string());
+                        }
+                    }
+                    Value::Array(seen.into_iter().map(Value::String).collect())
+                }
+                "related" => {
+                    let bad = || BoardError::Usage("related must be a list of <board>:<card>".into());
+                    let mut seen: Vec<String> = Vec::new();
+                    for r in v.as_array().ok_or_else(bad)? {
+                        let r = crate::special::parse_ref(r.as_str().ok_or_else(bad)?.trim()).map_err(|_| bad())?;
+                        if !seen.contains(&r) {
+                            seen.push(r);
                         }
                     }
                     Value::Array(seen.into_iter().map(Value::String).collect())
