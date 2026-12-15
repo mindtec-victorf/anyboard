@@ -452,6 +452,8 @@
  "tab.pending": "Pendências",
  "tab.table": "Tabela",
  "tab.timeline": "Timeline",
+ "tbl.card": "Card",
+ "tbl.column": "Coluna",
  "tags.color": "Cor de {tag}",
  "tags.auto": "Cor automática (pelo nome)",
  "tags.create": "Criar “{tag}”",

@@ -714,3 +714,12 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .mi-i,.fi-i,.lk-i,.pal .ic{background:none;border-radius:0}
 .sec-i{display:inline-grid;place-items:center;flex:none;width:28px;height:28px;border-radius:8px;background:var(--chip);color:var(--text)}
 .sec-i svg{width:16px;height:16px}
+
+.tablewrap:not(.tl){background:var(--card);backdrop-filter:none;border:1px solid var(--line);padding:0}
+.tablewrap:not(.tl) th{position:sticky;top:0;z-index:1;background:var(--card)}
+.tablewrap:not(.tl) th button{padding:11px 14px}
+.tablewrap:not(.tl) td{background:var(--card);padding:10px 14px}
+.cardcell .num{display:inline-block;min-width:30px;color:var(--muted)}
+.colbadge{display:inline-flex;align-items:center;font-size:12px;font-weight:600;color:#fff;border-radius:999px;padding:1px 10px;white-space:nowrap}
+.tl .b{opacity:1}
+

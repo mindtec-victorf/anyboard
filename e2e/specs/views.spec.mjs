@@ -15,13 +15,13 @@ const ids = (page, sel) => page.locator(sel).evaluateAll((els) => els.map((e) =>
  * @param {import('@playwright/test').Page} page
  * @returns {Promise<string[]>}
  */
-const dues = async (page) => (await page.locator('#table tr.r td:nth-child(6)').allInnerTexts()).filter((d) => d !== '—');
+const dues = (page) => page.locator('#table tr.r td:nth-child(4) span[title]').evaluateAll((els) => els.map((e) => e.title));
 
 test('the table sorts by a header ascending, then descending, and the view survives a reload', async ({ open, page }) => {
   await open('#/b/checkout');
   await page.click('#tb-table');
   await page.waitForSelector('#table tr.r');
-  expect((await page.locator('#table th').allInnerTexts()).slice(0, 3)).toEqual(['#', 'Title', 'Status']);
+  expect((await page.locator('#table th').allInnerTexts()).slice(0, 5)).toEqual(['Card', 'Column', 'Priority', 'Due', 'Held by']);
   await page.locator('#table th button', { hasText: 'Due' }).click();
   let due = await dues(page);
   expect(due).toEqual([...due].sort());
