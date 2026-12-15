@@ -1,17 +1,41 @@
 # Changelog
 
-## Next
+## 1.10.0
+- **Connect to the Cloud from the app, no terminal.** The gear at the top right opens the Cloud settings: **Conectar ao
+  Cloud** signs in with the same browser flow and the same login as `devboard login`, a switch per board puts it in the
+  automatic sync, and **Desconectar** forgets the login. An indicator next to the search says whether everything went
+  out (Synced, Syncing, Offline with the changes waiting) and tries again on request. `BROWSER`, when set, now picks the
+  browser that `login`, `serve --open` and the app open. See `docs/api.md`.
+- **Timeline.** A third view next to Board and Table: 21 days from five days before today, one row per card with a due
+  date, the bar running from due date minus estimate to the due date, colored by state.
+- **Comments with rich text, mentions and reactions.** A formatting bar in the message box (bold, italic, strike, code,
+  lists, link, image, mention, board, emoji), `@[label](user|agent|board:id)` mentions that notify a person when an
+  agent writes them, and emoji reactions on messages and replies (`react` event, synced like any history line).
+- **Ctrl K does more.** The palette opens under the search bar, offers New card, Filter the board and Go to column for
+  what you type, and Enter with nothing selected runs a deep search through comments, events and attachments, saying
+  who wrote what it found.
+- **Filters for people.** The board and table filter becomes a Filters panel with clickable due date, owner, tag,
+  priority and state, a regex field and the query in CLI syntax. The query language gains `re:<regex>` and `has:due`.
+- **Card links across boards and an editable description.** `related` (`<board>:<card>`) with `relate`/`unrelate` in
+  the CLI, page and MCP; the description can be edited, and an older version set back.
+- **More on the board.** Colored, editable tags; divider and link cards (`--kind divider|link`, `--url`); card color in
+  the drawer; a right-click menu on cards; collapse a column (only for you); archive and restore columns, with an
+  Archived panel; board Links with team favorites on top (`bookmarks`); column templates that create a column with its
+  cards (`templates`, `template`); import from another board in the Add menu, with a ready prompt for other tools; My
+  deadlines in the profile menu. A card created on the page is for you and opens in the drawer.
+- **The app idles cheaply.** Animations pause when the window is out of focus or nobody touches it for a few seconds,
+  cutting the CPU of an idle app from about 140% of a core to a few percent.
+- **The page no longer breaks** when a shortcut changes the route while the previous one is still loading (`g u`, then
+  `g h`).
+- **Behind AnyBoard Cloud, links and search show only the guest's boards.** Linked cards of a board the guest cannot
+  open, MCP `search` and the deep search no longer reach other boards; `devboard search` honours `--board`. Update any
+  server that runs `serve --behind`.
 - **The skill connects an agent to the person's AnyBoard Cloud account.** It shows `claude mcp add --transport http
   anyboard https://anyboard.ocerne.org/mcp` and how to send a local board there with `devboard login` and `devboard sync`.
 - **For you behind AnyBoard Cloud shows only your boards.** With `serve --behind`, For you (`user`) opens for every
   guest and is built only from the boards in `X-AnyBoard-Boards`: its cards, history, requests, change token, home row
   and attachments. A card of another board answers 404. Guests write on the card's own board, never through For you
   (403), and MCP opens `user` only to whoever may open every board. Update any server that runs `serve --behind`.
-- **Connect to the Cloud from the app, no terminal.** The gear at the top right opens the Cloud settings: **Conectar ao
-  Cloud** signs in with the same browser flow and the same login as `devboard login`, a switch per board puts it in the
-  automatic sync, and **Desconectar** forgets the login. An indicator next to the search says whether everything went
-  out (Synced, Syncing, Offline with the changes waiting) and tries again on request. `BROWSER`, when set, now picks the
-  browser that `login`, `serve --open` and the app open. See `docs/api.md`.
 
 ## 1.9.1
 - **The color stripes reach the corners.** The line on top of a column and the stripe of a colored card are now straight
