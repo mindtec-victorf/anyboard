@@ -574,5 +574,18 @@
  "cloud.board_at": "sincronizado às {time}",
  "cloud.board_local": "só neste computador",
  "cloud.no_boards": "Nenhum quadro neste computador ainda.",
- "cloud.failed": "Não conectou: {err}"
+ "cloud.failed": "Não conectou: {err}",
+ "ajustes.general": "Geral",
+ "ajustes.look": "Aparência",
+ "ajustes.cloud": "Nuvem",
+ "ajustes.agents": "Agentes",
+ "ajustes.lang": "Idioma",
+ "ajustes.lang_hint": "Muda com a variável DEVBOARD_LANG ao iniciar o devboard.",
+ "ajustes.data": "Pasta dos dados",
+ "ajustes.theme": "Tema",
+ "ajustes.light": "Claro",
+ "ajustes.dark": "Escuro",
+ "ajustes.system": "Do sistema",
+ "ajustes.key": "Chave da pessoa ou do agente",
+ "ajustes.no_key": "Sem chave: o app entra com o login do navegador"
 }

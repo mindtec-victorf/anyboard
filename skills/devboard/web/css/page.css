@@ -501,7 +501,6 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .pq{display:flex;gap:6px;margin-bottom:10px}
 .pq input{flex:1;border:1px solid var(--line);border-radius:8px;padding:6px 9px;background:var(--card)}
 .pill.gear{padding:0 10px}
-.pill.gear.on{background:#1d2125;color:#fff}
 .pill.sy{font-weight:600}
 .pill.sy.ok{color:#16a34a}
 .pill.sy.ing{color:#2563eb}
@@ -516,30 +515,26 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .cloudp .it{display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)}
 .cloudp .it small{margin-left:auto}
 .cloudp .ac{display:flex;align-items:center;gap:12px;margin-top:12px}
-.cloudp .lk{color:#2563eb;font-weight:600}
-.cp-h{display:flex;align-items:center;margin-bottom:10px}
-.cp-h h4{margin:0;font-size:15px;font-weight:600;flex:1}
-.cp-h .x{width:28px;height:28px;border-radius:6px;display:grid;place-items:center;color:var(--muted)}
-.cp-h .x:hover{background:var(--hover)}
-.cloudp .stt{display:flex;align-items:center;gap:12px;border:2px solid var(--line);border-radius:10px;padding:12px 14px}
-.cloudp .stt.off{border-color:#e0a526}
-.cloudp .stt .btn{margin-left:auto;white-space:nowrap}
-.cloudp .hd{display:flex;align-items:center;gap:10px;font-weight:600;font-size:14px;margin:18px 0 8px}
-.cloudp .fld{display:flex;align-items:center;gap:8px;margin-left:36px;border:1px solid var(--line);border-radius:8px;padding:0 6px 0 12px;min-height:38px}
-.cloudp .fld .v{flex:1;font-family:ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
-.cloudp .fld button{border-radius:6px;padding:5px 10px;font-size:12.5px;font-weight:600;background:var(--chip)}
-.cloudp .who{flex:1;display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#16a34a;font-weight:600}
-.cloudp .go{margin:12px 0 0 36px}
-.cloudp .hint{margin:8px 0 0 36px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
-.cloudp .hint.err{color:#b42318}
-[data-theme=dark] .cloudp .hint.err{color:#fda29b}
-.cloudp .bd{display:flex;align-items:center;gap:12px;padding:9px 0 9px 36px;border-bottom:1px solid var(--line)}
-.cloudp .bd span{flex:1}
-.cloudp .tg{width:34px;height:20px;border-radius:999px;background:#b8bec8;position:relative;flex:none}
-.cloudp .tg::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .15s ease}
-.cloudp .tg.on{background:#16a34a}
-.cloudp .tg.on::after{left:17px}
-.cloudp .tg:disabled{opacity:.6}
+.cloudp .cl-lk{color:#2563eb;font-weight:600}
+#settings .stt{display:flex;align-items:center;gap:12px;border:2px solid var(--line);border-radius:10px;padding:12px 14px}
+#settings .stt.off{border-color:#e0a526}
+#settings .stt .btn{margin-left:auto;white-space:nowrap}
+#settings .hd{display:flex;align-items:center;gap:10px;font-weight:600;font-size:14px;margin:18px 0 8px}
+#settings .fld{display:flex;align-items:center;gap:8px;margin-left:36px;border:1px solid var(--line);border-radius:8px;padding:0 6px 0 12px;min-height:38px}
+#settings .fld .v{flex:1;font-family:ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+#settings .fld button{border-radius:6px;padding:5px 10px;font-size:12.5px;font-weight:600;background:var(--chip)}
+#settings .who{flex:1;display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#16a34a;font-weight:600}
+#settings .go{margin:12px 0 0 36px}
+#settings .hint{margin:8px 0 0 36px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+#settings .hint.err{color:#b42318}
+[data-theme=dark] #settings .hint.err{color:#fda29b}
+#settings .bd{display:flex;align-items:center;gap:12px;padding:9px 0 9px 36px;border-bottom:1px solid var(--line)}
+#settings .bd span{flex:1}
+#settings .tg{width:34px;height:20px;border-radius:999px;background:#b8bec8;position:relative;flex:none}
+#settings .tg::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .15s ease}
+#settings .tg.on{background:#16a34a}
+#settings .tg.on::after{left:17px}
+#settings .tg:disabled{opacity:.6}
 .veil{position:fixed;inset:0;background:rgba(9,30,66,.4);display:flex;z-index:20;justify-content:center;align-items:flex-start;padding-top:12vh;opacity:0;pointer-events:none;visibility:hidden;transition:opacity .16s ease,visibility 0s .16s}
 .veil.on{opacity:1;pointer-events:auto;visibility:visible;transition:opacity .16s ease}
 .pal,.dialog{width:min(620px,92vw);background:var(--drawer);border-radius:14px;box-shadow:0 30px 80px rgba(0,0,0,.45);overflow:hidden;transform:translateY(-8px) scale(.97);transition:transform .2s var(--ease)}
@@ -714,3 +709,21 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .mi-i,.fi-i,.lk-i,.pal .ic{background:none;border-radius:0}
 .sec-i{display:inline-grid;place-items:center;flex:none;width:28px;height:28px;border-radius:8px;background:var(--chip);color:var(--text)}
 .sec-i svg{width:16px;height:16px}
+
+#settings .sets{font-size:13.5px;padding-bottom:40px}
+#settings .cb{width:26px;height:26px;border-radius:7px;display:inline-grid;place-items:center;color:#fff;flex:none}
+#settings .cb svg{width:16px;height:16px;stroke-width:2}
+#settings small{display:block;color:var(--muted);font-size:12px;font-weight:400}
+#settings .stt b{display:block}
+#settings .fld .v.none{font-family:inherit;color:var(--muted)}
+#settings .fld button{display:inline-flex;align-items:center;gap:6px}
+#settings .acct{display:flex;align-items:center;gap:12px;margin:8px 0 0 36px}
+#settings .acct .who{flex:none;margin:0}
+#settings .acct .cl-lk{margin-left:auto;color:#2563eb;font-weight:600;font-size:12.5px}
+#settings .bd>svg{width:18px;height:18px;color:#2563eb}
+#settings .seg{display:inline-flex;gap:2px;margin-left:36px;padding:3px;border-radius:8px;background:var(--chip)}
+#settings .seg button{padding:5px 14px;border-radius:6px;font-size:12.5px;font-weight:600;color:var(--muted)}
+#settings .seg button.on{background:var(--card);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+body:has(#settings.on) #cloud-gear{background:#1d2125;color:#fff}
+#settings .fld+.fld{margin-top:6px}
+[data-theme=dark] #settings .bd>svg{color:#60a5fa}

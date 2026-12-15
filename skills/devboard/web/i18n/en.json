@@ -574,5 +574,18 @@
  "cloud.board_at": "synced at {time}",
  "cloud.board_local": "only on this computer",
  "cloud.no_boards": "No boards on this computer yet.",
- "cloud.failed": "Not connected: {err}"
+ "cloud.failed": "Not connected: {err}",
+ "ajustes.general": "General",
+ "ajustes.look": "Appearance",
+ "ajustes.cloud": "Cloud",
+ "ajustes.agents": "Agents",
+ "ajustes.lang": "Language",
+ "ajustes.lang_hint": "Set it with DEVBOARD_LANG when devboard starts.",
+ "ajustes.data": "Data folder",
+ "ajustes.theme": "Theme",
+ "ajustes.light": "Light",
+ "ajustes.dark": "Dark",
+ "ajustes.system": "System",
+ "ajustes.key": "Person or agent key",
+ "ajustes.no_key": "No key: the app signs in with the browser login"
 }
