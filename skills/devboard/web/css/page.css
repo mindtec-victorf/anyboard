@@ -714,3 +714,30 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .mi-i,.fi-i,.lk-i,.pal .ic{background:none;border-radius:0}
 .sec-i{display:inline-grid;place-items:center;flex:none;width:28px;height:28px;border-radius:8px;background:var(--chip);color:var(--text)}
 .sec-i svg{width:16px;height:16px}
+
+#import .im-g{display:grid;place-items:center}#import .dbar .pico svg{width:20px;height:20px}
+#import .im-to,#import .im-find{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 0 12px;font-size:13px;color:var(--muted)}
+#import .im-dest{color:var(--text)}
+#import .im-q{flex:1;display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:8px;padding:6px 10px;color:var(--muted)}
+#import .im-q:focus-within{border-color:var(--focus);box-shadow:inset 0 0 0 1px var(--focus)}
+#import .im-q svg{width:14px;height:14px;flex:none}
+#import .im-q input{flex:1;min-width:0;border:0;outline:0;background:none;font:inherit;color:var(--text)}
+#import .db{padding:4px 22px 16px;font-size:13.5px}
+#import .im-all,#import .im-r{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line);cursor:pointer}
+#import .im-all{padding:6px 0 8px;font-weight:600;font-size:12px;color:var(--muted)}
+#import .im-r{padding:9px 0}
+#import .im-ls input[type=checkbox]{width:18px;height:18px;margin:0;flex:none;accent-color:#2563eb;cursor:pointer}
+#import .im-r .num{color:var(--muted);font-size:12px;width:28px;flex:none}
+#import .im-r .t{flex:1;min-width:0}
+#import .im-r .t small{display:block;color:var(--muted);font-size:12px}
+#import .im-cc{margin-left:auto;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;color:#fff;flex:none}
+#import .im-ft{flex:1;display:flex;align-items:center;gap:14px}
+#import .im-sw{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
+#import .im-sw small{display:block;color:var(--muted);font-size:12px}
+#import .tg{width:34px;height:20px;border-radius:999px;background:#b8bec8;position:relative;flex:none}
+#import .tg::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .15s ease}
+#import .tg.on{background:#16a34a}#import .tg.on::after{left:17px}
+#import .im-go{margin-left:auto;font-weight:600;padding:9px 16px}#import .im-go[disabled]{opacity:.5;cursor:default}
+.im-ghost{border:2px dashed #c8612b;border-radius:10px;padding:12px;margin-bottom:8px;color:#c8612b;font-weight:600;font-size:13px;display:flex;align-items:center;gap:8px;background:color-mix(in srgb,var(--card) 70%,transparent)}
+.im-ghost svg{width:16px;height:16px;flex:none}
+body:not(:has(#import.on)) .im-ghost{display:none}
