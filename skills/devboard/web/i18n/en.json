@@ -574,5 +574,13 @@
  "cloud.board_at": "synced at {time}",
  "cloud.board_local": "only on this computer",
  "cloud.no_boards": "No boards on this computer yet.",
- "cloud.failed": "Not connected: {err}"
+ "cloud.failed": "Not connected: {err}",
+ "arquivos.attached": "Attached",
+ "arquivos.sent": "Sent in the conversation",
+ "arquivos.archived": "Archived",
+ "arquivos.in_msg": "{who}, in a comment · {ago}",
+ "arquivos.k_kid": "subcard",
+ "arquivos.k_msg": "comment",
+ "arquivos.k_file": "attachment",
+ "arquivos.kid_gone": "archived {ago}"
 }

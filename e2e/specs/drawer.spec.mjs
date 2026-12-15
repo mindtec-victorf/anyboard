@@ -15,8 +15,8 @@ test('card 3 opens on Conversation with the description post; Files shows the at
   await expect(page.locator('#drawer .db .op')).toHaveCount(1);
   expect(await page.locator('#drawer .ev').count()).toBeGreaterThanOrEqual(1);
   await page.click('#drawer .tabs button[data-tab="files"]');
-  await page.waitForSelector('#drawer .file');
-  expect(await page.innerText('#drawer .files')).toContain('fraud-checks-prd.md');
+  await page.waitForSelector('#drawer .fr');
+  expect(await page.innerText('#drawer .fs')).toContain('fraud-checks-prd.md');
   await page.keyboard.press('Escape');
   await page.waitForFunction("() => location.hash === '#/b/checkout'");
   await page.waitForSelector('#drawer:not(.on)', { state: 'attached' });
