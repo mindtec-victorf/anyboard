@@ -118,13 +118,43 @@ test('the line on top of a column and the stripe of a colored card are straight 
   expect(card.painted, 'stripe on the left, reaching the corner, trimmed by the curve').toEqual([true, true, false]);
 });
 
-test('+ Add a card in In progress opens a title field; Enter creates card 8 in that column', async ({ open, page, base }) => {
+test('+ Add a card in In progress opens the Add menu; Card opens a title field; Enter creates card 8 in that column', async ({ open, page, base }) => {
   await open('#/b/checkout');
   await page.click('.col[data-col="doing"] .add');
+  await page.locator('#ctx-menu.addm button', { hasText: 'Card' }).click();
   await page.keyboard.type('Refund flow');
   await page.keyboard.press('Enter');
   await page.waitForSelector('.col[data-col="doing"] .c[data-id="8"]');
   await expect.poll(async () => (await card(base, '8')).title).toBe('Refund flow');
+});
+
+test('the Add menu, anchored under + Add a card, adds a divider and a link to To do; neither counts in the column, and a click on the link opens its address', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  const count = () => page.locator('.col[data-col="todo"] .ch .n').textContent();
+  const before = await count();
+  await page.click('.col[data-col="todo"] .add');
+  const menu = page.locator('#ctx-menu.addm');
+  const [btn, box] = [await page.locator('.col[data-col="todo"] .add').boundingBox(), await menu.boundingBox()];
+  expect(Math.abs(box.x - btn.x) < 2 && box.y >= btn.y + btn.height, 'the menu opens under its button').toBe(true);
+  await expect(menu.locator('.mi-l')).toHaveText(['Carda task with its conversation', 'Dividersplits the column into groups', 'Linkopens a site or a file']);
+  await menu.locator('button', { hasText: 'Divider' }).click();
+  await page.keyboard.type('Visual identity');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.col[data-col="todo"] .c.cdiv[data-id="8"]');
+  await page.click('.col[data-col="todo"] .add');
+  await page.locator('#ctx-menu.addm button', { hasText: 'Link' }).click();
+  await page.keyboard.type('drive.google.com/campaign');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('Campaign folder');
+  await page.keyboard.press('Enter');
+  const link = page.locator('.col[data-col="todo"] .c.clink[data-id="9"]');
+  await expect(link).toContainText('Campaign folderdrive.google.com');
+  expect([(await card(base, '8')).kind, (await card(base, '9')).kind, (await card(base, '9')).url]).toEqual(['divider', 'link', 'https://drive.google.com/campaign']);
+  expect(await count()).toBe(before);
+  await page.context().route('https://drive.google.com/**', (r) => r.fulfill({ body: 'ok' }));
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), link.click()]);
+  await expect.poll(() => tab.url()).toBe('https://drive.google.com/campaign');
+  await tab.close();
 });
 
 test('the ··· menu of To do moves every card of the column to Final touches', async ({ open, page, base }) => {

@@ -139,6 +139,18 @@ body:is(.idle,.idle-input) .dots i.live::after,body:is(.idle,.idle-input) .held:
 .menu .mi-l{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .menu .mi-k{color:var(--muted);font-size:12px;flex:none}
 .menu .mi-c{color:var(--muted);display:grid;place-items:center;flex:none;transform:rotate(-90deg)}
+.menu .mi-l small{display:block;color:var(--muted);font-size:11px}
+.menu .mi-i[data-i=card]{color:#2563eb}.menu .mi-i[data-i=split]{color:#7b61ff}.menu .mi-i[data-i=chain]{color:#0891b2}
+#ctx-menu.addm{width:240px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 2px 6px rgba(9,30,66,.08);font-size:13px}
+#ctx-menu.addm button:focus{background:var(--hover)}
+.c.cdiv{display:flex;align-items:center;gap:8px;background:none;box-shadow:none;padding:6px 2px 10px;color:var(--ct,#7b61ff);font-size:12px;font-weight:700}
+.c.cdiv::after{content:"";flex:1;border-top:2px solid currentColor;opacity:.25}
+.c.cdiv:hover{box-shadow:none;transform:none}
+.c.clink{display:flex;align-items:center;gap:10px;padding:10px 12px;margin-bottom:8px;border-radius:12px;font-size:13px}
+.c.clink>svg{width:16px;height:16px;margin:0 5px;color:#0891b2}
+.c.clink .lkt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.c.clink small{display:block;color:var(--muted);font-size:12px}
+.c.clink .go{color:var(--muted);display:grid}
 .menu .sub{position:relative}
 .menu .sub>.fly{position:absolute;left:100%;right:auto;top:-6px;margin-left:2px;display:none}
 .menu.lf .sub>.fly{left:auto;right:100%;margin-left:0;margin-right:2px}

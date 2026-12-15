@@ -4,8 +4,8 @@ use crate::model::ids::normalize_assignee;
 use chrono::NaiveDate;
 use serde_json::{Map, Value};
 
-pub const FIELD_ORDER: [&str; 22] = [
-    "id", "title", "parent", "status", "started", "progress", "blocked", "waiting", "assignee", "priority", "rank", "tags", "refs", "color", "archived",
+pub const FIELD_ORDER: [&str; 24] = [
+    "id", "title", "parent", "status", "started", "progress", "blocked", "waiting", "assignee", "priority", "rank", "tags", "refs", "color", "kind", "url", "archived",
     "estimate", "spent", "due", "situation", "next", "brief", "updated",
 ];
 pub const TEXT_FIELDS: [&str; 8] = ["title", "blocked", "waiting", "estimate", "spent", "situation", "next", "brief"];
@@ -60,7 +60,7 @@ fn int_at_least(v: &Value, low: i64) -> bool {
     }
 }
 
-/// Validates and normalises card changes in their given order, failing on the first problem: unknown fields, text fields that are not text (text is stripped and empty becomes null; title may not be empty), status that is not null or a valid id (whether the board has that column is checked by the board), parent that is not null, empty (null) or a valid card id, non-bool started, an archived that is not true/false (false is stored as null), progress outside 0–100, priority below 1, tags that are not non-empty texts (stripped and de-duplicated in order), rank that is not a finite number within 1e15, a color that is not `#rrggbb` (lowercased; empty is null), an invalid assignee (normalised, repos resolved against the process directory) and due dates that are not real YYYY-MM-DD dates; every message matches devboard 0.7 word for word.
+/// Validates and normalises card changes in their given order, failing on the first problem: unknown fields, text fields that are not text (text is stripped and empty becomes null; title may not be empty), status that is not null or a valid id (whether the board has that column is checked by the board), parent that is not null, empty (null) or a valid card id, non-bool started, an archived that is not true/false (false is stored as null), progress outside 0–100, priority below 1, tags that are not non-empty texts (stripped and de-duplicated in order), rank that is not a finite number within 1e15, a color that is not `#rrggbb` (lowercased; empty is null), a kind that is not `divider` or `link` (empty is null, a regular card), a url that does not start with `http://`, `https://` or `#/` (empty is null), an invalid assignee (normalised, repos resolved against the process directory) and due dates that are not real YYYY-MM-DD dates; every message matches devboard 0.7 word for word.
 pub fn validate_changes(changes: Map<String, Value>) -> Result<Map<String, Value>> {
     let cwd = std::env::current_dir().unwrap_or_default();
     let err = |m: String| Err(BoardError::Usage(m));
@@ -108,6 +108,18 @@ pub fn validate_changes(changes: Map<String, Value>) -> Result<Map<String, Value
                     Value::String(s) if s.trim().is_empty() => Value::Null,
                     Value::String(s) => Value::String(check_color("color", s)?),
                     _ => return err("color must be a color #rrggbb (empty clears)".into()),
+                },
+                "kind" => match &v {
+                    Value::Null => Value::Null,
+                    Value::String(s) if s.trim().is_empty() => Value::Null,
+                    Value::String(s) if matches!(s.trim(), "divider" | "link") => Value::String(s.trim().to_string()),
+                    _ => return err("kind must be divider or link (empty: a regular card)".into()),
+                },
+                "url" => match &v {
+                    Value::Null => Value::Null,
+                    Value::String(s) if s.trim().is_empty() => Value::Null,
+                    Value::String(s) if ["http://", "https://", "#/"].iter().any(|p| s.trim().starts_with(p)) => Value::String(s.trim().to_string()),
+                    _ => return err("url must start with http://, https:// or #/ (a board or card of this page; empty clears)".into()),
                 },
                 "archived" => match &v {
                     Value::Bool(true) => v,

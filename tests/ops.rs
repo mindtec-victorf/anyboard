@@ -359,3 +359,25 @@ fn ops_react_toggles_the_writers_reaction_on_a_message_or_an_answer() {
     assert_eq!(ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "reply_by": "claude", "reply_ts": ts, "emoji": "👍"}])).0, 404);
     assert_eq!(ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "reply_by": "human", "emoji": "👍"}])).0, 400);
 }
+
+#[test]
+fn divider_and_link_cards_stay_out_of_counts_and_progress() {
+    let s = start();
+    let (code, body) = ops(&s, "p", json!([
+        {"op": "add", "card": "3", "title": "Identidade visual", "fields": {"kind": "divider"}},
+        {"op": "add", "card": "4", "title": "Pasta", "fields": {"kind": "link", "url": "https://drive.google.com/x", "status": "doing"}},
+    ]));
+    assert_eq!(code, 200, "{body}");
+    assert_eq!((card(&s, "3")["kind"].as_str(), card(&s, "3")["md"].as_str()), (Some("divider"), Some("")));
+    assert_eq!((card(&s, "4")["url"].as_str(), card(&s, "4")["column"].as_str()), (Some("https://drive.google.com/x"), Some("doing")));
+    let (_, boards) = req(&s, "GET", "/api/boards", None);
+    let row = boards.as_array().unwrap().iter().find(|b| b["id"] == "p").unwrap().clone();
+    assert_eq!((row["cards"].as_i64(), row["counts"]["todo"].as_i64(), row["counts"]["doing"].as_i64(), row["avg"].as_i64()), (Some(2), Some(2), Some(0), Some(0)), "{row}");
+    assert_eq!(ops(&s, "p", json!([{"op": "set", "card": "3", "changes": {"parent": "2"}}])).0, 200);
+    assert!(card(&s, "2").get("children").is_none(), "{}", card(&s, "2"));
+    let (code, body) = ops(&s, "p", json!([{"op": "add", "card": "5", "title": "X", "fields": {"kind": "folder"}}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("op 1: kind must be divider or link (empty: a regular card)")));
+    let (out, code) = dev(&s.home, &["add", "6", "--title", "Y", "--kind", "link", "--url", "ftp://x", "--board", "p"]);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("url must start with http://, https:// or #/"), "{out}");
+}

@@ -111,7 +111,7 @@ pub struct BoardAct {
     pub open: Rc<dyn Fn(String)>,
     pub move_to: Rc<dyn Fn(String, String, Option<f64>)>,
     pub order: Rc<dyn Fn(Vec<String>)>,
-    pub add: Rc<dyn Fn(String, String)>,
+    pub add: Rc<dyn Fn(String, String, Value)>,
     pub move_all: Rc<dyn Fn(String, String)>,
     pub color: Rc<dyn Fn(String, String)>,
     pub filter: Rc<dyn Fn(String)>,
@@ -130,7 +130,7 @@ pub struct BoardOpts {
     pub act: Rc<BoardAct>,
 }
 
-/// Renders the board view: the filter field, then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns; "+ Add a card" and the column menu (color, "Move all to…", "Collapse column") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. A column whose key is in `o.folded` shows only a 52 px spine (its icon, card count and name turned sideways) and a button that expands it again; folding is private to the person (see `act.fold`) and stays a drop target. Read-only boards show no drag, add or menu. A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
+/// Renders the board view: the filter field, then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns, and a click opens a card in the drawer or a link card's address (a `#/` address in this page, any other in a new tab); the count beside a column's name leaves divider and link cards out; "+ Add a card" (a dropdown of Card, Divider and Link, see `add_menu`) and the column menu (color, "Move all to…", "Collapse column") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. A column whose key is in `o.folded` shows only a 52 px spine (its icon, card count and name turned sideways) and a button that expands it again; folding is private to the person (see `act.fold`) and stays a drop target. Read-only boards show no drag, add or menu. A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
 pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     let user = s(&data, "kind") == "user";
     let ro = has(&data, "readonly") && !user;
@@ -140,23 +140,24 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
             let key = lane.key.clone();
             let cs = if user && key == "done" { Vec::new() } else { column_cards(&data, &key, o.only.as_ref()) };
             let name = col_name(&key);
+            let count = cs.iter().filter(|c| !has(c, "kind")).count();
             if o.folded.contains(&key) {
                 let (k, act) = (key.clone(), o.act.clone());
                 let spine = el("button.fold").a("aria-label", tf("col.expand", &[("col", &name)])).a("aria-expanded", "false")
                     .on("click", move |_| (act.fold)(k.clone()))
-                    .c(el("span.ex").c(icon("chev"))).c(icon(icon_of(lane.status.as_deref()))).c(el("span.n2").c(cs.len())).c(el("span.vt").c(&name));
+                    .c(el("span.ex").c(icon("chev"))).c(icon(icon_of(lane.status.as_deref()))).c(el("span.n2").c(count)).c(el("span.vt").c(&name));
                 return el("section.col.fold").data("col", &key).a("aria-label", &name).style(format!("--cc:{}", lane_color(&lane))).c(spine);
             }
             let menu_btn = (!ro && !user).then(|| {
                 let (k, act) = (key.clone(), o.act.clone());
                 el("button.dots").a("aria-label", tf("col.menu", &[("col", &name)])).a("aria-haspopup", "menu").on("click", move |e| menu(&e, &k, &act)).c("···")
             });
-            let head = el("div.ch").c(el("span.cdot")).c(icon(icon_of(lane.status.as_deref()))).c(&name).c(el("span.n").c(cs.len())).c(menu_btn);
+            let head = el("div.ch").c(el("span.cdot")).c(icon(icon_of(lane.status.as_deref()))).c(&name).c(el("span.n").c(count)).c(menu_btn);
             let add = (!ro && !user).then(|| {
                 let (k, act) = (key.clone(), o.act.clone());
-                el("button.add").on("click", move |e| {
+                el("button.add").a("aria-haspopup", "menu").on("click", move |e| {
                     if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
-                        add_form(&b, &k, &act);
+                        add_menu(&b, &k, &act);
                     }
                 }).c(t("col.add"))
             });
@@ -175,7 +176,7 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     let classes = [if user { "foryou" } else { "" }, if big { "big" } else { "" }].join(" ");
     let board = el("section.board#board").cls(classes.trim()).c(cols).e();
     for c in qsa(&board, ".c") {
-        let (act, id) = (o.act.clone(), c.get_attribute("data-id").unwrap_or_default());
+        let (act, id, url) = (o.act.clone(), c.get_attribute("data-id").unwrap_or_default(), c.get_attribute("data-url").filter(|u| !u.is_empty()));
         listen(&c, "click", false, move |e| {
             let back = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|t| t.closest(".held.back").ok().flatten());
             match back.as_ref().and_then(|b| b.get_attribute("data-claim")).and_then(|j| serde_json::from_str::<Value>(&j).ok()) {
@@ -183,7 +184,13 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
                     e.stop_propagation();
                     crate::session::open_menu(back.as_ref().unwrap(), &claim);
                 }
-                None => (act.open)(id.clone()),
+                None => match &url {
+                    Some(u) if u.starts_with('#') => crate::router::go(u),
+                    Some(u) => {
+                        let _ = window().open_with_url_and_target_and_features(u, "_blank", "noopener");
+                    }
+                    None => (act.open)(id.clone()),
+                },
             }
         });
         if !ro && !user {
@@ -331,36 +338,73 @@ fn key_of(e: &web_sys::Event) -> String {
     key(e)
 }
 
-/// Replaces "+ Add a card" with a title field: Enter adds the card to the column, Esc or leaving it empty cancels.
-fn add_form(btn: &Element, col: &str, act: &Rc<BoardAct>) {
-    let input: HtmlInputElement = el("input").a("aria-label", t("col.add_title")).a("placeholder", t("col.add_title")).e().unchecked_into();
-    let form = el("div.addf").c(Element::from(input.clone())).e();
+/// Opens the "Add" dropdown under button `btn` of column `col`: Card, Divider and Link, each a glyph without a box and a short line saying what it is; the choice opens `add_form` for that kind in place of the button.
+fn add_menu(btn: &Element, col: &str, act: &Rc<BoardAct>) {
+    use crate::menu::hint_act;
+    let items = [("card", "", "add.card", "add.card_hint"), ("split", "divider", "add.divider", "add.divider_hint"), ("chain", "link", "add.link", "add.link_hint")]
+        .into_iter()
+        .map(|(ic, kind, label, hint)| {
+            let (b, k, act) = (btn.clone(), col.to_string(), act.clone());
+            hint_act(ic, t(label), t(hint), move || add_form(&b, &k, &act, kind))
+        })
+        .collect();
+    let r = btn.get_bounding_client_rect();
+    crate::menu::open_at(r.left() as i32, r.bottom() as i32 + 4, items);
+    if let Some(m) = crate::dom::by_id("ctx-menu") {
+        let _ = m.class_list().add_1("addm");
+    }
+}
+
+/// Replaces "+ Add a card" with an inline form for a card of `kind` in column `col`: one title field for a card ("") or a divider, or an address field and an optional name for a link (an address without a scheme gets `https://`; with no name the title is its host). Enter adds it through `act.add`; Esc, or leaving the form with every field empty, brings the button back.
+fn add_form(btn: &Element, col: &str, act: &Rc<BoardAct>, kind: &'static str) {
+    let keys: &[&str] = match kind {
+        "divider" => &["add.divider_title"],
+        "link" => &["add.link_url", "add.link_name"],
+        _ => &["col.add_title"],
+    };
+    let inputs: Vec<HtmlInputElement> = keys.iter().map(|k| el("input").a("aria-label", t(k)).a("placeholder", t(k)).e().unchecked_into()).collect();
+    let form = el("div.addf").c(inputs.iter().map(|i| Element::from(i.clone())).collect::<Vec<_>>()).e();
     let back: Rc<dyn Fn()> = {
         let (form, btn) = (form.clone(), btn.clone());
         Rc::new(move || {
             let _ = form.replace_with_with_node_1(&btn);
         })
     };
-    let (b1, i1, act, k) = (back.clone(), input.clone(), act.clone(), col.to_string());
-    listen(&input, "keydown", false, move |e| {
-        let kk = key(&e);
-        if kk == "Escape" {
-            e.stop_propagation();
-            b1();
-        }
-        let v = i1.value();
-        if kk == "Enter" && !v.trim().is_empty() {
-            (act.add)(k.clone(), v.trim().to_string());
-        }
-    });
-    let i2 = input.clone();
-    listen(&input, "blur", false, move |_| {
-        if i2.value().trim().is_empty() {
-            back();
-        }
-    });
+    for input in &inputs {
+        let (b1, all, act, k) = (back.clone(), inputs.clone(), act.clone(), col.to_string());
+        listen(input, "keydown", false, move |e| {
+            let kk = key(&e);
+            if kk == "Escape" {
+                e.stop_propagation();
+                b1();
+            }
+            let v: Vec<String> = all.iter().map(|i| i.value().trim().to_string()).collect();
+            if kk != "Enter" || v[0].is_empty() {
+                return;
+            }
+            let (title, fields) = match kind {
+                "link" => {
+                    let url = if v[0].contains("://") || v[0].starts_with("#/") { v[0].clone() } else { format!("https://{}", v[0]) };
+                    (if v[1].is_empty() { crate::card::host(&url) } else { v[1].clone() }, json!({"kind": "link", "url": url}))
+                }
+                "divider" => (v[0].clone(), json!({"kind": "divider"})),
+                _ => (v[0].clone(), json!({})),
+            };
+            (act.add)(k.clone(), title, fields);
+        });
+        let (b2, all, form) = (back.clone(), inputs.clone(), form.clone());
+        listen(input, "blur", false, move |_| {
+            let (b3, all, form) = (b2.clone(), all.clone(), form.clone());
+            set_timeout(0, move || {
+                let inside = crate::dom::doc().active_element().is_some_and(|a| form.contains(Some(&a)));
+                if !inside && all.iter().all(|i| i.value().trim().is_empty()) {
+                    b3();
+                }
+            });
+        });
+    }
     let _ = btn.replace_with_with_node_1(&form);
-    let _ = input.focus();
+    let _ = inputs[0].focus();
 }
 
 /// Returns where a drop lands in a column: the index before the first card (other than the dragged one) whose middle is below the pointer.

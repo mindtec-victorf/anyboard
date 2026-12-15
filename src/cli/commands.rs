@@ -114,7 +114,7 @@ fn changes_from(title: Option<&str>, f: &Fields, current_tags: &[String], curren
     if f.no_parent {
         ch.insert("parent".into(), Value::Null);
     }
-    for (k, v) in [("estimate", &f.estimate), ("spent", &f.spent), ("due", &f.due), ("situation", &f.situation), ("next", &f.next), ("color", &f.color), ("brief", &f.brief)] {
+    for (k, v) in [("estimate", &f.estimate), ("spent", &f.spent), ("due", &f.due), ("situation", &f.situation), ("next", &f.next), ("color", &f.color), ("kind", &f.kind), ("url", &f.url), ("brief", &f.brief)] {
         if let Some(v) = v {
             ch.insert(k.into(), json!(v));
         }
@@ -1129,7 +1129,7 @@ pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>],
     s
 }
 
-/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/color/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`.
+/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/color/kind/url/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`.
 pub fn show_text(d: &Map<String, Value>) -> String {
     let mut s = line(d) + "\n";
     if crate::model::text::truthy(d.get("source_board")) {
@@ -1140,7 +1140,7 @@ pub fn show_text(d: &Map<String, Value>) -> String {
             d.get("source_title").map(plain).unwrap_or_default()
         ));
     }
-    for key in ["situation", "estimate", "spent", "due", "tags", "color", "updated", "etag"] {
+    for key in ["situation", "estimate", "spent", "due", "tags", "color", "kind", "url", "updated", "etag"] {
         if crate::model::text::truthy(d.get(key)) {
             s.push_str(&format!("  {key}: {}\n", fmt_value(&d[key])));
         }
