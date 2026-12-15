@@ -5,7 +5,47 @@ pub(super) fn files_of(list: &wasm_bindgen::JsValue) -> Vec<File> {
     js_sys::Array::from(list).iter().filter_map(|f| f.dyn_into::<File>().ok()).collect()
 }
 
-/// Renders the Files tab: previews of every attachment (images as pictures, others by extension) with a remove button that asks first, plus a drop zone and picker that upload to the card.
+thread_local! {
+    static KIDS: RefCell<(String, Vec<Value>)> = const { RefCell::new((String::new(), Vec::new())) };
+}
+
+/// Returns the archived subcards of the open card (cards of its board archived with it as `parent`). They come from `GET /api/b/<board>/archived`, fetched once per load of the card: the first call after a load returns an empty list, starts the fetch and redraws the drawer when it lands.
+pub(super) fn kept_kids() -> Vec<Value> {
+    let x = st();
+    let (b, c) = target(&x.board, &x.d);
+    let ptr = Rc::as_ptr(&x.d) as usize;
+    let key = format!("{b}/{c}/{ptr}");
+    if KIDS.with(|k| k.borrow().0 == key) {
+        return KIDS.with(|k| k.borrow().1.clone());
+    }
+    KIDS.with(|k| *k.borrow_mut() = (key.clone(), Vec::new()));
+    spawn(async move {
+        let v = get(&format!("/api/b/{}/archived", enc(&b))).await.unwrap_or(Value::Null);
+        let kids: Vec<Value> = arr(&v, "cards").iter().filter(|k| s(k, "parent") == c).cloned().collect();
+        if kids.is_empty() || KIDS.with(|k| k.borrow().0 != key) {
+            return;
+        }
+        KIDS.with(|k| k.borrow_mut().1 = kids);
+        if STATE.with(|s| s.borrow().as_ref().is_some_and(|x| Rc::as_ptr(&x.d) as usize == ptr)) {
+            render();
+        }
+    });
+    Vec::new()
+}
+
+/// Returns the glyph kind of a file name by its extension: `img`, `pdf`, `doc`, `sheet` or `file`.
+fn kind_of(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().filter(|_| name.contains('.')).unwrap_or("").to_lowercase();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif" => "img",
+        "pdf" => "pdf",
+        "doc" | "docx" | "odt" | "md" | "txt" | "rtf" => "doc",
+        "xls" | "xlsx" | "csv" | "ods" => "sheet",
+        _ => "file",
+    }
+}
+
+/// Renders the Files tab as a list with three sections: "Attached" (files put on the card, name, author · size · when, with a remove button that asks first), "Sent in the conversation" (files whose name a message or reply mentions, as a thumbnail for pictures, with who sent it and when) and "Archived" (archived subcards, deleted comments and removed attachments, each with Restore on a writable card: `set` with `archived: false`, `resay` or `reattach`). Sections with nothing in them are left out and a card with nothing says so; a writable card also gets a drop zone and picker that upload to the card.
 pub(super) fn files() -> Vec<El> {
     let x = st();
     let d = x.d.clone();
@@ -29,37 +69,85 @@ pub(super) fn files() -> Vec<El> {
         })
     };
     let ro = x.o.readonly;
-    let grid: Vec<El> = arr(&d, "files")
+    let said: Vec<(String, String, String)> = arr(&d, "messages")
         .iter()
-        .map(|f| {
-            let name = s(f, "name");
-            let ext = name.rsplit('.').next().filter(|_| name.contains('.')).unwrap_or("").to_lowercase();
-            let image = ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif"].contains(&ext.as_str());
-            let pv = if image {
-                el("div.pv").style(format!("background-image:url(\"{}\")", url(&name)))
-            } else {
-                el("div.pv").c(name.rsplit('.').next().unwrap_or("").to_uppercase().chars().take(4).collect::<String>())
-            };
-            let size_txt = size(n(f, "size").unwrap_or(0.0));
-            let src = if s(f, "mode") == "link" { t("file.link") } else { s(f, "by") };
-            let rm = (!ro).then(|| {
-                let nm = name.clone();
-                el("button.rm").a("aria-label", tf("file.remove_aria", &[("name", &name)])).on("click", move |_| {
-                    let nm = nm.clone();
-                    spawn(async move {
-                        if confirm_dialog(&t("file.remove"), &tf("confirm.remove", &[("name", &nm)]), &t("file.remove")).await {
-                            write(vec![json!({"op": "detach", "name": nm})]).await;
-                        }
-                    });
-                }).c(crate::dom::icon("x"))
-            });
-            el("div.file").c(el("a").a("href", url(&name)).a("target", "_blank").a("rel", "noopener").style("color:inherit;text-decoration:none")
-                .c(pv).c(el("div.nm").c(&name).c(el("small").c(format!("{size_txt} · {src}"))))).c(rm)
-        })
+        .flat_map(|m| std::iter::once(m).chain(arr(m, "replies").iter()))
+        .map(|m| (s(m, "text"), s(m, "by"), s(m, "ts")))
         .collect();
-    let section = el("div.sec").c(if grid.is_empty() { Kid::from(el("p.muted").c(t("drawer.no_files"))) } else { el("div.files").c(grid).into() });
+    let sent_by = |name: &str| said.iter().find(|(t, _, _)| t.contains(name) || t.contains(&enc(name))).map(|(_, by, ts)| (by.clone(), ts.clone()));
+    let glyph = |name: &str| el("span.gi").a("data-k", kind_of(name)).c(crate::dom::icon(if kind_of(name) == "img" { "img" } else { "file" }));
+    let row = |lead: El, name: String, meta: String, tail: Option<El>, href: Option<String>| {
+        let body = el("div.fm").c(el("span.fn").c(name)).c(el("small").c(meta));
+        let main = match href {
+            Some(h) => el("a.fb").a("href", h).a("target", "_blank").a("rel", "noopener").c(lead).c(body),
+            None => el("div.fb").c(lead).c(body),
+        };
+        el("div.fr").c(main).c(tail)
+    };
+    let sect = |icon: &str, label: String, rows: Vec<El>| el("div.fs").c(el("div.fh").c(crate::dom::icon(icon)).c(label)).c(rows);
+    let (mut attached, mut sent) = (Vec::new(), Vec::new());
+    for f in arr(&d, "files") {
+        let name = s(f, "name");
+        if let Some((by, ts)) = sent_by(&name) {
+            let lead = if kind_of(&name) == "img" { el("span.gi.th").style(format!("background-image:url(\"{}\")", url(&name))) } else { glyph(&name) };
+            sent.push(row(lead, name.clone(), tf("arquivos.in_msg", &[("who", &who(&by)), ("ago", &ago(&ts))]), None, Some(url(&name))));
+            continue;
+        }
+        let rm = (!ro).then(|| {
+            let nm = name.clone();
+            el("button.rm").a("aria-label", tf("file.remove_aria", &[("name", &name)])).a("title", t("file.remove")).on("click", move |_| {
+                let nm = nm.clone();
+                spawn(async move {
+                    if confirm_dialog(&t("file.remove"), &tf("confirm.remove", &[("name", &nm)]), &t("file.remove")).await {
+                        write(vec![json!({"op": "detach", "name": nm})]).await;
+                    }
+                });
+            }).c(crate::dom::icon("x"))
+        });
+        let src = if s(f, "mode") == "link" { t("file.link") } else { who(&s(f, "by")) };
+        attached.push(row(glyph(&name), name.clone(), format!("{src} · {} · {}", size(n(f, "size").unwrap_or(0.0)), ago(&s(f, "ts"))), rm, Some(url(&name))));
+    }
+    let restore = |op: Value, what: String| {
+        (!ro).then(|| {
+            el("button.rs").on("click", move |_| {
+                let (op, what) = (op.clone(), what.clone());
+                spawn(async move {
+                    if write(vec![op]).await {
+                        toast(&tf("arch.restored_card", &[("what", &what)]));
+                    }
+                });
+            }).c(t("arch.restore"))
+        })
+    };
+    let gone = |v: &Value, k: &str| tf("arch.gone", &[("who", &who(&s(&v[k], "by"))), ("ago", &ago(&s(&v[k], "ts")))]);
+    let mut kept = Vec::new();
+    for k in kept_kids() {
+        let id = s(&k, "id");
+        let lead = el("span.gi.mute").c(crate::dom::icon("list"));
+        let meta = format!("{} · {}", t("arquivos.k_kid"), tf("arquivos.kid_gone", &[("ago", &ago(&s(&k, "updated")))]));
+        kept.push(row(lead, format!("#{id} {}", s(&k, "title")), meta, restore(json!({"op": "set", "card": id, "changes": {"archived": false}, "etag": s(&k, "etag")}), format!("#{id}")), None));
+    }
+    for m in arr(&d, "unsaid") {
+        let what = tf("arch.message", &[("n", &s(m, "n"))]);
+        let meta = format!("{} · {}", t("arquivos.k_msg"), gone(m, "unsaid"));
+        kept.push(row(el("span.gi.mute").c(crate::dom::icon("msg")), s(m, "text"), meta, restore(json!({"op": "resay", "n": m.get("n").cloned().unwrap_or(Value::Null)}), what), None));
+    }
+    for f in arr(&d, "detached") {
+        let name = s(f, "name");
+        let meta = format!("{} · {}", t("arquivos.k_file"), gone(f, "detached"));
+        kept.push(row(el("span.gi.mute").c(crate::dom::icon("file")), name.clone(), meta, restore(json!({"op": "reattach", "name": name}), name.clone()), None));
+    }
+    let mut sections = Vec::new();
+    for (icon, label, rows) in [("file", t("arquivos.attached"), attached), ("chat", t("arquivos.sent"), sent), ("archive", t("arquivos.archived"), kept)] {
+        if !rows.is_empty() {
+            sections.push(sect(icon, label, rows));
+        }
+    }
+    if sections.is_empty() {
+        sections.push(el("p.muted").c(t("drawer.no_files")));
+    }
     if ro {
-        return vec![section];
+        return sections;
     }
     let u1 = up.clone();
     let pick: HtmlInputElement = el("input").a("type", "file").flag("multiple", true).flag("hidden", true)
@@ -89,52 +177,11 @@ pub(super) fn files() -> Vec<El> {
         el("button.a").style("color:var(--focus);font-weight:500").on("click", move |_| p2.click()).c(t("files.pick")).into(),
         Element::from(pick).into(),
     ]));
-    vec![section, El(zone)]
-}
-
-/// Returns the Archived tab of the card: its deleted messages (number, author, text, who deleted it and when) and its detached files that can come back (name, size, who removed it and when), each with Restore on a writable card; a restore sends `resay` or `reattach` and says so. Says so when nothing is archived.
-pub(super) fn archived() -> Vec<El> {
-    let x = st();
-    let ro = x.o.readonly;
-    let restore = |op: Value, what: String| {
-        (!ro).then(|| {
-            el("button").on("click", move |_| {
-                let (op, what) = (op.clone(), what.clone());
-                spawn(async move {
-                    if write(vec![op]).await {
-                        toast(&tf("arch.restored_card", &[("what", &what)]));
-                    }
-                });
-            }).c(t("arch.restore"))
-        })
-    };
-    let gone = |v: &Value, k: &str| tf("arch.gone", &[("who", &who(&s(&v[k], "by"))), ("ago", &ago(&s(&v[k], "ts")))]);
-    let mut out = Vec::new();
-    let msgs = arr(&x.d, "unsaid");
-    if !msgs.is_empty() {
-        out.push(el("div.sh").c(t("arch.messages")));
-        for m in msgs {
-            let n = s(m, "n");
-            let what = tf("arch.message", &[("n", &n)]);
-            out.push(el("div.r").c(el("span.ri").c(crate::dom::icon("msg")))
-                .c(el("div").c(el("span").c(format!("#{n} {} · {}", who(&s(m, "by")), s(m, "text")))).c(el("small").c(gone(m, "unsaid"))))
-                .c(restore(json!({"op": "resay", "n": m.get("n").cloned().unwrap_or(Value::Null)}), what)));
-        }
+    {
+        let mut out = sections;
+        out.push(El(zone));
+        out
     }
-    let gone_files = arr(&x.d, "detached");
-    if !gone_files.is_empty() {
-        out.push(el("div.sh").c(t("arch.files")));
-        for f in gone_files {
-            let name = s(f, "name");
-            out.push(el("div.r").c(el("span.ri").c(crate::dom::icon("clip")))
-                .c(el("div").c(el("span").c(&name)).c(el("small").c(format!("{} · {}", size(n(f, "size").unwrap_or(0.0)), gone(f, "detached")))))
-                .c(restore(json!({"op": "reattach", "name": name}), name.clone())));
-        }
-    }
-    if out.is_empty() {
-        out.push(el("p.muted").c(t("arch.card_empty")));
-    }
-    out
 }
 
 /// Describes one history event in words: claims and releases (forced or not), attachments, notes, deleted messages, work started without a checklist and why, moves to a column, and the names of the fields an update changed, with its note.
