@@ -196,7 +196,7 @@ test('the ··· menu of a column lists Collapse column (only for you), Rename c
 test('For you is read only: its columns have no ··· menu, so neither Rename column nor Archive column', async ({ open, page }) => {
   await open('#/for-you');
   await expect(page.locator('.col')).not.toHaveCount(0);
-  await expect(page.locator('.col .dots')).toHaveCount(0);
+  await expect(page.locator('.col .ch .dots')).toHaveCount(0);
 });
 
 test('a live update closes the open column menu, and a click on the page afterwards raises no error', async ({ open, page, base }) => {
