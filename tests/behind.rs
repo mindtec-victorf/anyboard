@@ -282,8 +282,9 @@ fn editor_writes_signed_with_the_user() {
     let s = start();
     let e = etag(&s, "p");
     assert_eq!(call(&s, "POST", "/api/b/p/cards/1/move", "ana", "editor", "p", Some(json!({"etag": e, "status": "doing"}))).0, 200);
-    let (code, _) = call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(json!({"board": "p", "by": "someone-else", "ops": [{"op": "add", "card": "2", "title": "B"}]})));
+    let (code, _) = call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(json!({"board": "p", "by": "someone-else", "ops": [{"op": "add", "card": "2", "title": "B", "fields": {"assignee": "user"}}]})));
     assert_eq!(code, 200);
+    assert_eq!(call(&s, "GET", "/api/b/p/cards/2", "ana", "editor", "p", None).1["assignee"], "user");
     let (_, hist) = call(&s, "GET", "/api/b/p/history?limit=2", "ana", "editor", "p", None);
     let by: Vec<&str> = hist.as_array().unwrap().iter().filter_map(|h| h["by"].as_str()).collect();
     assert_eq!(by, vec!["ana", "ana"], "{hist}");
