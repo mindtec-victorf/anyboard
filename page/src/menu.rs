@@ -83,11 +83,11 @@ pub fn open_under(anchor: &Element, items: Vec<Item>) {
     settle(&m, r.left(), r.bottom() + 4.0);
 }
 
-/// Opens a menu of `items` under `anchor`, its right edge on the anchor's (for a button at the end of a row); see `open_under`.
+/// Opens a menu of `items` under `anchor`, its right edge on the anchor's (for a button at the end of a row), but never less than 8 px from the window's left edge; see `open_under`.
 pub fn open_under_end(anchor: &Element, items: Vec<Item>) {
     let r = anchor.get_bounding_client_rect();
     let m = show(items, Some(anchor.clone()));
-    settle(&m, r.right() - m.get_bounding_client_rect().width(), r.bottom() + 4.0);
+    settle(&m, (r.right() - m.get_bounding_client_rect().width()).max(8.0), r.bottom() + 4.0);
 }
 
 /// Returns the menu open now (`#ctx-menu`), to add a class that sizes it; None when no menu is open.
@@ -198,7 +198,6 @@ fn show(items: Vec<Item>, back: Option<Element>) -> Element {
 
 /// Places menu `m` at viewport point (`x`, `y`) inside the window, sends its flyouts left when it sits in the right half, and focuses its first button.
 fn settle(m: &Element, x: f64, y: f64) {
-    let x = x.max(8.0);
     place(m, x, y);
     clamp(m, x, y);
     if m.get_bounding_client_rect().left() > vw() / 2.0 {
