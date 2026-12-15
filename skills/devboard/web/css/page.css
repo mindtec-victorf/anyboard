@@ -765,3 +765,15 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .menu .mwho small{display:block;color:var(--muted);font-size:12px}
 .menu .mi-i[data-i=user]{color:#7b61ff}.menu .mi-i[data-i=bell]{color:#e0a526}.menu .mi-i[data-i=logout]{color:#d9534f}.menu .mi-i[data-i=cal]{color:#2563eb}
 .dl-s .dl-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;vertical-align:middle}
+
+.c .cover{height:84px;margin:-12px -12px 10px;border-radius:10px 10px 0 0;background:var(--chip) center/cover}
+.dbar .cvr,.dbar .more{order:1}
+.dbar>button:last-of-type{order:2}
+.dbar .more{font-size:16px;font-weight:700;line-height:1}
+.dbar{position:relative}
+.dbar .cbar{position:absolute;left:0;top:0;bottom:0;width:5px}
+.dbar.cov{height:150px;align-items:flex-start;padding-top:12px;border-bottom:0;background:var(--cover) center 40%/cover;color:#fff}
+.dbar.cov::before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.05),rgba(0,0,0,.55));pointer-events:none}
+.dbar.cov>:not(.cbar){position:relative}
+.dbar.cov .ttl{align-self:flex-end;margin-bottom:16px;font-size:20px;color:#fff;white-space:normal}
+.dbar.cov .ib{color:#fff;background:rgba(0,0,0,.28);border-radius:8px;margin-left:4px}

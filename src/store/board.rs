@@ -299,7 +299,7 @@ impl Board {
         Ok(())
     }
 
-    /// Creates a card from `fields` plus `title` (validated like `set`; `title` wins over a title in fields), with `md` as its text, else the board template (no text for a divider or link card); refuses a progress when the text has a checklist (`progress comes from the checklist; use check`), a parent `check_parent` refuses, a status that is not a column of the board, and an existing id (`card <repr> already exists`); logs a `create` event whose changes are [null, value] for every non-empty field.
+    /// Creates a card from `fields` plus `title` (validated like `set`; `title` wins over a title in fields), with `md` as its text, else the board template (no text for a divider or link card); refuses a progress when the text has a checklist (`progress comes from the checklist; use check`), a parent `check_parent` refuses, a cover (a new card has no attachment, see `check_cover`), a status that is not a column of the board, and an existing id (`card <repr> already exists`); logs a `create` event whose changes are [null, value] for every non-empty field.
     #[allow(clippy::too_many_arguments)]
     pub fn add(
         &self,
@@ -334,6 +334,9 @@ impl Board {
                 self.check_parent(&ctx.tx, cid, p)?;
             }
             self.check_status(data.get("status"))?;
+            if let Some(c) = data.get("cover").and_then(Value::as_str) {
+                self.check_cover(&ctx.tx, cid, c)?;
+            }
             self.write_card_md(ctx, cid, &text)?;
             let mut card = Map::new();
             card.insert("id".into(), json!(cid));
@@ -357,7 +360,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses and a status that is not a column of the board, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (numbers by value; null and [] count as equal), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, or nothing at all; with `etag`, a stale etag fails with `Conflict`.
+    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses, a status that is not a column of the board and a cover `check_cover` refuses, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (numbers by value; null and [] count as equal), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, or nothing at all; with `etag`, a stale etag fails with `Conflict`.
     #[allow(clippy::too_many_arguments)]
     pub fn set(
         &self,
@@ -386,6 +389,9 @@ impl Board {
                 self.check_parent(&ctx.tx, cid, p)?;
             }
             self.check_status(changes.get("status"))?;
+            if let Some(c) = changes.get("cover").and_then(Value::as_str) {
+                self.check_cover(&ctx.tx, cid, c)?;
+            }
             let new_block = crate::model::text::truthy(changes.get("blocked")) || crate::model::text::truthy(changes.get("waiting"));
             let status = card.get("status").and_then(Value::as_str);
             if new_block && !changes.contains_key("status") && status.is_some_and(|s| s != "blocked") {

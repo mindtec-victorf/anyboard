@@ -586,5 +586,10 @@
  "arquivos.kid_gone": "arquivado {ago}",
  "avatar.account": "Minha conta",
  "avatar.notices": "Avisos",
- "avatar.sign_out": "Sair"
+ "avatar.sign_out": "Sair",
+ "capa.change": "Trocar capa",
+ "capa.add": "Pôr capa",
+ "capa.remove": "Remover capa",
+ "capa.upload": "Enviar imagem…",
+ "capa.more": "Mais"
 }

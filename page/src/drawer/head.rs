@@ -14,7 +14,7 @@ pub(super) fn span_text(secs: f64) -> String {
     }
 }
 
-/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card followed, when its claim leads back to the agent session, by a "Back to the session" button that opens that menu (see `session::open_menu`), one chip per filled field (click to edit), Spent as the typed time plus the time agents spent on the card in their sessions once that is a minute or more (the tooltip splits the two; a click edits the typed part), `+ Priority` and `+ Due` when empty, one chip per tag in its color with × to take it off, `+ Tags` that opens the tag field (see `tags_editor`), and a More menu for the other fields; the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
+/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card followed, when its claim leads back to the agent session, by a "Back to the session" button that opens that menu (see `session::open_menu`), one chip per filled field (click to edit; the card color is in the bar's ··· menu, see `bar_actions`), Spent as the typed time plus the time agents spent on the card in their sessions once that is a minute or more (the tooltip splits the two; a click edits the typed part), `+ Priority` and `+ Due` when empty, one chip per tag in its color with × to take it off, `+ Tags` that opens the tag field (see `tags_editor`), and a More menu for the other fields; the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
 pub(super) fn chips() -> El {
     let x = st();
     let d = x.d.clone();
@@ -84,16 +84,6 @@ pub(super) fn chips() -> El {
             out = out.c(el("button.chip.ghost").on("click", move |_| edit_field(k)).c(format!("+ {}", t(&format!("f.{k}")))));
         }
     }
-    if x.edit.as_deref() == Some("color") {
-        out = out.c(color_editor(&s(&d, "color")));
-    } else if !ro {
-        let cur = s(&d, "color");
-        out = out.c(if cur.is_empty() {
-            el("button.chip.ghost").on("click", |_| edit_field("color")).c(format!("+ {}", t("card.color")))
-        } else {
-            el("button.chip").a("title", t("card.color")).on("click", |_| edit_field("color")).c(el("span.dot").style(format!("background:{cur}"))).c(el("span.cv").c(t("card.color")))
-        });
-    }
     for tag in arr(&d, "tags").iter().map(text) {
         let rest: Vec<Value> = arr(&d, "tags").iter().filter(|t2| text(t2) != tag).cloned().collect();
         out = out.c(el("span.chip.tg").a("title", &tag).style(crate::tags::style(&tag)).c(el("span.cv").c(&tag)).c((!ro).then(|| {
@@ -105,7 +95,7 @@ pub(super) fn chips() -> El {
     } else if !ro {
         out = out.c(el("button.chip.ghost#add-tag").on("click", |_| edit_field("tags")).c(format!("+ {}", t("f.tags"))));
     }
-    if let Some(k) = x.edit.as_deref().filter(|k| !CHIPS.contains(k) && !["color", "tags"].contains(k)) {
+    if let Some(k) = x.edit.as_deref().filter(|k| !CHIPS.contains(k) && *k != "tags") {
         out = out.c(editor(k));
     }
     if !ro {
@@ -218,43 +208,91 @@ pub(super) fn save(k: &str, v: Value) {
     write_later(vec![json!({"op": "set", "changes": changes, "etag": s(&st().d, "etag")})]);
 }
 
-/// Returns the card color picker shown in place of the color chip: the six board swatches (the card's current colour ringed) and a "no colour" choice; a pick saves the colour (or clears it) and leaves edit mode, while Escape or moving focus out of the picker leaves it unchanged. `edit_field` focuses the picker on open through its `color` name.
-pub(super) fn color_editor(cur: &str) -> El {
-    let swatches: Vec<El> = crate::board::SWATCHES
+/// Returns the open card's cover when it is still one of its attachments, else None.
+fn cover_of(d: &Value) -> Option<String> {
+    let c = s(d, "cover");
+    (!c.is_empty() && arr(d, "files").iter().any(|f| s(f, "name") == c)).then_some(c)
+}
+
+/// Returns the drawer bar `bar` dressed for the open card: with a cover (see `cover_of`), the class `cov` and the picture behind it, the title over its bottom; with a color, a stripe of it on the left edge (`span.cbar`).
+pub(super) fn dress_bar(bar: El, board: &str, d: &Value) -> El {
+    let (b, c) = target(board, d);
+    let bar = match cover_of(d) {
+        Some(name) => bar.cls("cov").style(format!("--cover:url(\"{}\")", crate::card::file_url(&b, &c, &name))),
+        None => bar,
+    };
+    let color = s(d, "color");
+    bar.c((!color.is_empty()).then(|| el("span.cbar").style(format!("background:{color}"))))
+}
+
+/// Returns the cover choices: one entry per image attached to the open card (a pick makes it the cover) and "Upload image…", which opens the file picker, attaches the picked image and makes it the cover.
+fn cover_items() -> Vec<crate::menu::Item> {
+    let d = st().d.clone();
+    let mut items: Vec<crate::menu::Item> = arr(&d, "files")
         .iter()
-        .map(|c| {
-            let on = cur.eq_ignore_ascii_case(c);
-            let v = c.to_string();
-            el("button.sw").cls(if on { "on" } else { "" }).a("aria-label", *c).a("aria-pressed", if on { "true" } else { "false" }).style(format!("background:{c}"))
-                .on("click", move |_| {
-                    upd(|s| s.edit = None);
-                    save("color", Value::String(v.clone()));
-                    render();
-                })
+        .map(|f| s(f, "name"))
+        .filter(|n| n.rsplit_once('.').is_some_and(|(_, e)| ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif"].contains(&e.to_lowercase().as_str())))
+        .map(|n| {
+            let v = n.clone();
+            crate::menu::icon_act("img", n, move || save("cover", Value::String(v.clone())))
         })
         .collect();
-    let none = el("button.sw.none").a("aria-label", t("card.no_color")).a("title", t("card.no_color"))
-        .on("click", |_| {
-            upd(|s| s.edit = None);
-            save("color", Value::Null);
-            render();
-        })
-        .c("×");
-    el("span.chip.edit.colors").a("tabindex", "-1").a("name", "color")
-        .on("keydown", |e| {
-            if key(&e) == "Escape" {
-                e.stop_propagation();
-                upd(|s| s.edit = None);
-                render();
-            }
-        })
-        .on("focusout", |_| {
-            set_timeout(150, || {
-                if STATE.with(|s| s.borrow().as_ref().is_some_and(|x| x.edit.as_deref() == Some("color"))) {
-                    upd(|s| s.edit = None);
-                    render();
+    items.push(crate::menu::icon_act("plus", t("capa.upload"), upload_cover));
+    items
+}
+
+/// Opens the file picker for images; the picked one is attached to the open card's write target and becomes its cover.
+fn upload_cover() {
+    let x = st();
+    let (b, c) = target(&x.board, &x.d);
+    let pick: HtmlInputElement = el("input").a("type", "file").a("accept", "image/*").flag("hidden", true)
+        .on("change", move |e| {
+            let Some(f) = files_of(&prop(&e.target().map(wasm_bindgen::JsValue::from).unwrap_or_default(), "files")).into_iter().next() else { return };
+            let (b, c) = (b.clone(), c.clone());
+            spawn(async move {
+                match upload(&b, &c, f.unchecked_ref::<Blob>()).await {
+                    Ok(r) => {
+                        write(vec![json!({"op": "set", "changes": {"cover": s(&r, "name")}})]).await;
+                    }
+                    Err(e) => toast(&tf("toast.fail", &[("err", &e.msg())])),
                 }
             });
         })
-        .c(el("span").c(t("card.color"))).c(el("span.sws").c(swatches).c(none))
+        .e()
+        .unchecked_into();
+    pick.click();
+}
+
+/// Returns the buttons a writable card adds to the drawer bar (the page CSS puts them after Full width): the cover button, which opens the cover choices under it (see `cover_items`), and ···, which opens "Change cover" (or "Add cover") with the same choices, "Remove cover" when the card has a cover, then the section "Card color" with the six board swatches (a click sets the color; a click on the current one clears it). A read-only card gets none.
+pub(super) fn bar_actions() -> Vec<El> {
+    let x = st();
+    if x.o.readonly {
+        return Vec::new();
+    }
+    let has_cover = cover_of(&x.d).is_some();
+    let label = t(if has_cover { "capa.change" } else { "capa.add" });
+    let anchor = |e: &web_sys::Event| e.current_target().and_then(|t| t.dyn_into::<Element>().ok());
+    let cover = el("button.ib.cvr").a("aria-label", &label).a("title", &label).a("aria-haspopup", "menu").on("click", move |e| {
+        e.stop_propagation();
+        if let Some(b) = anchor(&e) {
+            crate::menu::open_under_end(&b, cover_items());
+        }
+    }).c(crate::dom::icon("img"));
+    let more = el("button.ib.more").a("aria-label", t("capa.more")).a("title", t("capa.more")).a("aria-haspopup", "menu").on("click", move |e| {
+        e.stop_propagation();
+        let Some(b) = anchor(&e) else { return };
+        let d = st().d.clone();
+        let cur = s(&d, "color");
+        let now = cur.clone();
+        let mut items = vec![crate::menu::Item::Sub { icon: Some("img"), label: t(if cover_of(&d).is_some() { "capa.change" } else { "capa.add" }), hint: None, items: cover_items() }];
+        if cover_of(&d).is_some() {
+            items.push(crate::menu::icon_act("x", t("capa.remove"), || save("cover", Value::Null)));
+        }
+        items.extend([crate::menu::Item::Sep, crate::menu::Item::Head(t("card.color")), crate::menu::swatches(&crate::board::SWATCHES, &cur, move |c| {
+            let same = c.eq_ignore_ascii_case(&now);
+            save("color", if same { Value::Null } else { Value::String(c) });
+        })]);
+        crate::menu::open_under_end(&b, items);
+    }).c("···");
+    vec![cover, more]
 }
