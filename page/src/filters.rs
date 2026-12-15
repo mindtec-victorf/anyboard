@@ -70,7 +70,7 @@ fn ymd(y: u32, m: i32, day: i32) -> String {
     format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
 }
 
-/// Returns the flat filters for the cards of `data`: due (from today), assignee (the named agents found on the cards), tag (the tags found), priority and state; groups with no option are left out. Each option holds the query-language words it adds.
+/// Returns the flat filters for the cards of `data`: due (from today), assignee (the named agents found on the cards), tag (the tags found) and priority; groups with no option are left out. Each option holds the query-language words it adds.
 fn groups(data: &Value) -> Vec<Group> {
     let now = js_sys::Date::new_0();
     let (y, m, d) = (now.get_full_year(), now.get_month() as i32, now.get_date() as i32);
@@ -112,12 +112,6 @@ fn groups(data: &Value) -> Vec<Group> {
             icon: "flag",
             color: "#e0a526",
             opts: vec![opt(t("prio.high"), "#d9534f", &["p:high"]), opt(t("prio.medium"), "#e0a526", &["p:medium"]), opt(t("prio.low"), "#64748b", &["p:low"])],
-        },
-        Group {
-            label: t("filter.state"),
-            icon: "lock",
-            color: "#64748b",
-            opts: vec![opt(t("st.blocked"), "#d9534f", &["is:blocked"]), opt(t("f.waiting"), "#e0a526", &["is:waiting"]), opt(t("filter.files"), "#475569", &["has:files"])],
         },
     ];
     all.into_iter().filter(|g| !g.opts.is_empty()).collect()
@@ -203,7 +197,7 @@ fn wire() {
     });
 }
 
-/// Renders the filter bar of a board or table: a "Filters" button with how many are on, the error of the last query, and its panel anchored below it (no overlay). The panel holds flat options with a coloured dot (due, assignee, tag, priority, state; see `groups`), one on per group, a regex field with how many cards matched (`found`), the query field (`#filter`) in the query language and, when a filter is set, Clear. Every option only rewrites query `q` and hands it to `set`, so the board's one filter does the work. The panel stays open across redraws until Esc or a click outside.
+/// Renders the filter bar of a board or table: a "Filters" button with how many are on, the error of the last query, and its panel anchored below it (no overlay). The panel holds flat options with a coloured dot (due, assignee, tag, priority; see `groups`), one on per group, a regex field with how many cards matched (`found`), a footer whose query field (`#filter`, in the query language) shows the hint of the other filters as its placeholder and, when a filter is set, Clear. Every option only rewrites query `q` and hands it to `set`, so the board's one filter does the work. The panel stays open across redraws until Esc or a click outside.
 pub fn bar(data: &Value, q: &str, err: &str, found: Option<usize>, set: Rc<dyn Fn(String)>) -> El {
     wire();
     QUERY.with(|c| *c.borrow_mut() = q.to_string());
@@ -248,10 +242,10 @@ pub fn bar(data: &Value, q: &str, err: &str, found: Option<usize>, set: Rc<dyn F
         let set = set.clone();
         el("button.fclear").on("click", move |_| set(String::new())).c(t("filter.clear"))
     });
-    let query = el("input#filter").a("type", "search").a("value", q).a("placeholder", t("filter.placeholder")).a("aria-label", t("filter.label")).a("spellcheck", "false")
+    let query = el("input#filter").a("type", "search").a("value", q).a("placeholder", t("filter.more")).a("aria-label", t("filter.label")).a("spellcheck", "false")
         .on("input", move |e| set(target_value(&e)));
     let panel = el("div.fpanel#fpanel").a("role", "group").a("aria-label", t("filter.label")).flag("hidden", !open)
-        .c(rows).c(rx_row).c(el("div.fq").c(el("span").c(t("filter.query"))).c(query).c(clear));
+        .c(rows).c(rx_row).c(el("div.fq").c(query).c(clear));
     let err = (!err.is_empty()).then(|| el("span.err").a("role", "alert").c(err));
     el("div.filter").c(btn).c(err).c(panel)
 }
