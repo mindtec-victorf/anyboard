@@ -11,6 +11,7 @@ thread_local! {
     static OPEN: Cell<bool> = const { Cell::new(false) };
     static WIRED: Cell<bool> = const { Cell::new(false) };
     static QUERY: RefCell<String> = const { RefCell::new(String::new()) };
+    static EXTRA: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// Returns the query as last set, which may be newer than the one the panel was drawn with.
@@ -70,7 +71,7 @@ fn ymd(y: u32, m: i32, day: i32) -> String {
     format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
 }
 
-/// Returns the flat filters for the cards of `data`: due (from today), assignee (the named agents found on the cards), tag (the tags found), priority and state; groups with no option are left out. Each option holds the query-language words it adds.
+/// Returns the flat filters for the cards of `data`: due (from today), assignee (the named agents found on the cards), tag (the tags found) and priority; groups with no option are left out. Each option holds the query-language words it adds.
 fn groups(data: &Value) -> Vec<Group> {
     let now = js_sys::Date::new_0();
     let (y, m, d) = (now.get_full_year(), now.get_month() as i32, now.get_date() as i32);
@@ -112,12 +113,6 @@ fn groups(data: &Value) -> Vec<Group> {
             icon: "flag",
             color: "#e0a526",
             opts: vec![opt(t("prio.high"), "#d9534f", &["p:high"]), opt(t("prio.medium"), "#e0a526", &["p:medium"]), opt(t("prio.low"), "#64748b", &["p:low"])],
-        },
-        Group {
-            label: t("filter.state"),
-            icon: "lock",
-            color: "#64748b",
-            opts: vec![opt(t("st.blocked"), "#d9534f", &["is:blocked"]), opt(t("f.waiting"), "#e0a526", &["is:waiting"]), opt(t("filter.files"), "#475569", &["has:files"])],
         },
     ];
     all.into_iter().filter(|g| !g.opts.is_empty()).collect()
@@ -166,6 +161,22 @@ fn count(q: &str, gs: &[Group]) -> usize {
     n + ws.len()
 }
 
+/// Returns the words of `q` that no chip of `gs` and no regex produced: the advanced terms a person types in the footer field.
+fn typed(q: &str, gs: &[Group]) -> String {
+    words(q).into_iter().filter(|w| !w.starts_with("re:") && !gs.iter().any(|g| g.opts.iter().any(|o| o.words.contains(w)))).collect::<Vec<_>>().join(" ")
+}
+
+/// Returns `q` with the words of `old` (the advanced text typed before) swapped for `new`, so the chips and the regex stay and only the typed terms change.
+fn retype(q: &str, old: &str, new: &str) -> String {
+    let mut gone = words(old);
+    let mut out: Vec<String> = words(q).into_iter().filter(|w| match gone.iter().position(|g| g == w) {
+        Some(i) => { gone.remove(i); false }
+        None => true,
+    }).collect();
+    out.extend(words(new));
+    out.join(" ")
+}
+
 /// Shows or hides the panel without a redraw.
 fn set_open(open: bool) {
     OPEN.with(|o| o.set(open));
@@ -203,7 +214,7 @@ fn wire() {
     });
 }
 
-/// Renders the filter bar of a board or table: a "Filters" button with how many are on, the error of the last query, and its panel anchored below it (no overlay). The panel holds flat options with a coloured dot (due, assignee, tag, priority, state; see `groups`), one on per group, a regex field with how many cards matched (`found`), the query field (`#filter`) in the query language and, when a filter is set, Clear. Every option only rewrites query `q` and hands it to `set`, so the board's one filter does the work. The panel stays open across redraws until Esc or a click outside.
+/// Renders the filter bar of a board or table: a "Filters" button with how many are on, the error of the last query, and its panel anchored below it (no overlay). The panel holds flat options with a coloured dot (due, assignee, tag, priority; see `groups`), one on per group, a regex field with how many cards matched (`found`), a footer field (`#filter`) for advanced query-language terms, showing the hint of the other filters as its placeholder; it holds only what was typed, and the chips and the regex stay in the query beside it (clear by turning the chips off). Every option only rewrites query `q` and hands it to `set`, so the board's one filter does the work. The panel stays open across redraws until Esc or a click outside.
 pub fn bar(data: &Value, q: &str, err: &str, found: Option<usize>, set: Rc<dyn Fn(String)>) -> El {
     wire();
     QUERY.with(|c| *c.borrow_mut() = q.to_string());
@@ -213,6 +224,9 @@ pub fn bar(data: &Value, q: &str, err: &str, found: Option<usize>, set: Rc<dyn F
     });
     let gs = Rc::new(groups(data));
     let ws = words(q);
+    if !words(&EXTRA.with(|e| e.borrow().clone())).iter().all(|w| ws.contains(w)) {
+        EXTRA.with(|e| *e.borrow_mut() = typed(q, &gs));
+    }
     let n = count(q, &gs);
     let open = OPEN.with(Cell::get);
     let label = match n {
@@ -239,19 +253,20 @@ pub fn bar(data: &Value, q: &str, err: &str, found: Option<usize>, set: Rc<dyn F
     let rx = regex_of(q);
     let rx_row = {
         let set = set.clone();
-        let input = el("input#fre").a("type", "text").a("value", &rx).a("placeholder", "natal|panet(one)?").a("aria-label", t("filter.regex")).a("spellcheck", "false").a("maxlength", "200")
+        let input = el("input#fre").a("type", "text").a("value", &rx).a("placeholder", "/natal|panet(one)?/i").a("aria-label", t("filter.regex")).a("spellcheck", "false").a("maxlength", "200")
             .on("input", move |e| set(with_regex(&current(), &target_value(&e))));
         let hits = found.filter(|_| !rx.is_empty()).map(|k| el("small").c(if k == 1 { t("filter.one_card") } else { tf("home.n_cards", &[("n", &k)]) }));
         el("div.fg").c(el("div.gh").c(el("span.gi").style("color:#475569").c(icon("regex"))).c(t("filter.regex"))).c(el("div.rx").c(input).c(hits))
     };
-    let clear = (!q.trim().is_empty()).then(|| {
-        let set = set.clone();
-        el("button.fclear").on("click", move |_| set(String::new())).c(t("filter.clear"))
-    });
-    let query = el("input#filter").a("type", "search").a("value", q).a("placeholder", t("filter.placeholder")).a("aria-label", t("filter.label")).a("spellcheck", "false")
-        .on("input", move |e| set(target_value(&e)));
+    let extra = EXTRA.with(|e| e.borrow().clone());
+    let query = el("input#filter").a("type", "search").a("value", &extra).a("placeholder", t("filter.more")).a("aria-label", t("filter.label")).a("spellcheck", "false")
+        .on("input", move |e| {
+            let v = target_value(&e);
+            let old = EXTRA.with(|x| x.replace(v.clone()));
+            set(retype(&current(), &old, &v))
+        });
     let panel = el("div.fpanel#fpanel").a("role", "group").a("aria-label", t("filter.label")).flag("hidden", !open)
-        .c(rows).c(rx_row).c(el("div.fq").c(el("span").c(t("filter.query"))).c(query).c(clear));
+        .c(rows).c(rx_row).c(el("div.fq").c(query));
     let err = (!err.is_empty()).then(|| el("span.err").a("role", "alert").c(err));
     el("div.filter").c(btn).c(err).c(panel)
 }
@@ -272,6 +287,13 @@ mod tests {
         assert_eq!(q, "tag:x due:<2026-12-14");
         assert_eq!(toggle(&q, &g(), 0), "tag:x");
         assert_eq!(count("tag:x due:>=2026-12-14 due:<=2026-12-20 re:\"a b\"", &[g()]), 3);
+    }
+
+    #[test]
+    fn typed_terms_are_swapped_without_touching_chips() {
+        let gs = [g()];
+        assert_eq!(typed("due:<2026-12-14 foo re:\"x\" bar", &gs), "foo bar");
+        assert_eq!(retype("due:<2026-12-14 foo bar", "foo bar", "baz"), "due:<2026-12-14 baz");
     }
 
     #[test]

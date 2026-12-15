@@ -54,7 +54,6 @@ svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke
 .fpanel .fq{display:flex;align-items:center;gap:10px;margin-top:10px;color:var(--muted);font-size:12px}
 .fpanel .fq input{flex:1;min-width:0;height:30px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:none;outline:0;color:var(--text)}
 .fpanel .fq input:focus{border-color:var(--focus)}
-.fclear{color:var(--focus);font-weight:600;font-size:12px;padding:6px 4px}
 .filter .err{color:#b42318;font-size:12px}
 [data-theme=dark] .filter .err{color:#fda29b}
 .board{display:flex;gap:12px;padding:4px 12px 12px;height:calc(100% - 42px);overflow-x:auto;align-items:flex-start}
@@ -715,3 +714,10 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .mi-i,.fi-i,.lk-i,.pal .ic{background:none;border-radius:0}
 .sec-i{display:inline-grid;place-items:center;flex:none;width:28px;height:28px;border-radius:8px;background:var(--chip);color:var(--text)}
 .sec-i svg{width:16px;height:16px}
+.fbtn{box-shadow:none;backdrop-filter:none;border:1px solid var(--line)}
+.fpanel{box-shadow:0 1px 3px rgba(9,30,66,.12)}
+.fpanel .fq{margin-top:8px}
+.fpanel .fq input{border:0;border-radius:0;padding:0;height:24px;font-size:12px;color:var(--text)}
+.fpanel .fq input::placeholder{color:var(--muted);opacity:1}
+.fpanel .rx small{color:var(--focus)}
+.fpanel .fq{margin-top:4px;padding-top:2px}
