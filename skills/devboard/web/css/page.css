@@ -386,7 +386,18 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .pal .g{padding:9px 14px 3px;font-size:12px;color:var(--muted)}
 .pal .it{display:flex;gap:10px;align-items:center;padding:9px 12px;margin:0 6px;border-radius:8px;width:calc(100% - 12px);text-align:left}
 .pal .it.on{background:var(--hover)}
-.pal .it small{margin-left:auto;color:var(--muted)}
+.veil:has(>.pal){background:none;display:block;padding:0}
+.pal .ic{display:grid;place-items:center;flex:none;width:18px}
+.pal .ic svg{width:16px;height:16px;stroke-width:2}
+.pal .tx{flex:1;min-width:0}
+.pal .it small{display:block;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pal mark{background:#ffe58a;color:#1f2328;border-radius:2px}
+.pal .k{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 5px}
+.pal .ty{font-size:11px;font-weight:600;border-radius:999px;padding:1px 8px}
+.pal .deep{display:flex;gap:8px;align-items:center;padding:10px 12px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+.pal .deep[hidden]{display:none}
+.pal .deep b{color:var(--text)}
+.pal .deep svg{width:16px;height:16px}
 .pal .ft{display:flex;gap:14px;padding:10px 14px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
 .dialog{padding:20px 22px;width:min(460px,92vw)}
 .dialog.group input{width:100%;margin:12px 0 4px;border:0;border-radius:8px;padding:9px 10px;background:var(--card);box-shadow:var(--sh);outline:0;color:var(--text)}

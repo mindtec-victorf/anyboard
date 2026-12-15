@@ -238,6 +238,21 @@ fn mcp_opens_for_you_only_for_who_sees_every_board() {
 }
 
 #[test]
+fn deep_search_shows_only_the_listed_boards() {
+    let s = start();
+    dev(&s._home, &["note", "1", "--board", "p", "--by", "ana", "panetone aberto"]);
+    dev(&s._home, &["note", "1", "--board", "q", "--by", "bia", "panetone fechado"]);
+    for q in ["panetone", "panetone%20board%3Aq", "panetone%20board%3Auser", "fechado"] {
+        let (code, found) = call(&s, "GET", &format!("/api/search?q={q}&deep=1"), "ana", "editor", "p", None);
+        assert_eq!(code, 200, "{q}: {found}");
+        assert!(found.as_array().unwrap().iter().all(|f| f["board"] == "p"), "{q}: {found}");
+        assert!(!found.to_string().contains("fechado"), "{q}: {found}");
+    }
+    let (_, found) = call(&s, "GET", "/api/search?q=panetone&deep=1", "ana", "editor", "p", None);
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+}
+
+#[test]
 fn viewer_reads_and_never_writes() {
     let s = start();
     assert_eq!(call(&s, "GET", "/api/b/p", "vera", "viewer", "p", None).0, 200);

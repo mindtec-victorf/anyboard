@@ -28,15 +28,41 @@ test('j selects the first card, l the next column, Enter opens it, Esc closes it
   await expect.poll(async () => (await api(base, `/api/b/checkout/cards/${second}`))[1].column).toBe('final');
 });
 
-test('Ctrl K opens the palette; a query lists matching cards across boards and Enter opens the first', async ({ open, page }) => {
+test('Ctrl K opens the palette; a query lists matching cards across boards, ↓ selects the first and Enter opens it', async ({ open, page }) => {
   await open('#/');
   await page.keyboard.press('Control+k');
   await page.waitForSelector('.pal input');
   await page.keyboard.type('fraud');
   await page.locator('.pal .it', { hasText: 'Fraud checks' }).waitFor();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('.pal .it.on')).toContainText('Fraud checks');
   await page.keyboard.press('Enter');
   await page.waitForFunction("() => location.hash === '#/b/checkout/c/3'");
   await page.waitForSelector('#drawer.on');
+});
+
+test('Ctrl K opens a panel under the search field without darkening the page; Enter with nothing selected runs the deep search, and Enter opens the first hit', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.keyboard.press('Control+k');
+  await page.waitForSelector('.pal input');
+  const bar = await page.locator('#top .search').boundingBox();
+  const pal = await page.locator('.pal').boundingBox();
+  expect(pal.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+  expect(pal.y).toBeLessThan(bar.y + bar.height + 20);
+  expect(await page.evaluate("getComputedStyle(document.getElementById('veil')).backgroundColor")).toBe('rgba(0, 0, 0, 0)');
+  await page.keyboard.type('passkey');
+  await page.locator('.pal .it', { hasText: 'New card “passkey”' }).waitFor();
+  await expect(page.locator('.pal .deep')).toBeVisible();
+  await expect(page.locator('.pal .it.on')).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  const hit = page.locator('.pal .it', { hasText: 'Which domain should the passkey use?' });
+  await hit.waitFor();
+  await expect(page.locator('.pal .g').first()).toHaveText('Deep search · 1 result in 1 card');
+  await expect(hit.locator('.ty')).toHaveText('comment');
+  await expect(hit).toContainText('#4 · claude-main commented');
+  await expect(hit).toHaveClass(/\bon\b/);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction("() => location.hash === '#/b/checkout/c/4'");
 });
 
 test('typing j, 4 or g h in the filter field types text and moves nothing', async ({ open, page, base }) => {

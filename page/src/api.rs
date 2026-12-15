@@ -99,3 +99,9 @@ pub async fn search(q: &str) -> Result<Vec<Value>, ApiErr> {
 pub async fn cloud(action: &str, body: &Value) -> Result<Value, ApiErr> {
     post(&format!("/api/cloud/{action}"), body).await
 }
+
+/// Runs the deep search of `search --deep` through `GET /api/search?deep=1`: also messages and replies, events and attachment names. Returns `[{board, card, found}]`, `found` saying where each card was found as `[{in, text}]`; a 400 carries `body.error`.
+pub async fn deep_search(q: &str) -> Result<Vec<Value>, ApiErr> {
+    let v = get(&format!("/api/search?deep=1&q={}", enc(q))).await?;
+    Ok(v.as_array().cloned().unwrap_or_default())
+}
