@@ -1,6 +1,6 @@
 use crate::api::{deep_search, search};
 use crate::board::{col_name, current_lanes, lane_color, Lane};
-use crate::dom::{clear_timeout, el, focus, icon, key, listen, modal, prop, qs, qsa, scroll_near, set_timeout, spawn, window, Close, Kid};
+use crate::dom::{clear_timeout, el, focus, icon, key, listen, modal, prop, qsa, scroll_near, set_timeout, spawn, Close, Kid};
 use crate::i18n::{t, tf};
 use crate::val::{arr, get, s};
 use serde_json::Value;

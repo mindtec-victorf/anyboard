@@ -175,7 +175,10 @@ fn render_top() {
         if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
             menu::open_under_end(&b, cloud::profile_items(menu::icon_act("cal", t("deadlines.title"), || go("#/deadlines"))));
         }
-    }).c(icon("user")));
+    }).c(match cloud::avatar_initials() {
+        Some(i) => el("span").c(i),
+        None => el("span").c(icon("user")),
+    }));
     if let Some(top) = by_id("top") {
         top.replace_children_with_node_0();
         dom::add(&top, parts.into());

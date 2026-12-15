@@ -119,6 +119,23 @@ pub fn indicator() -> Option<El> {
     }).c(icon(ic)).c(label).c(badge))
 }
 
+/// Returns the initials of `name`: the first letter of its first and of its last word, uppercased; one letter for a one-word name.
+fn initials(name: &str) -> String {
+    let w: Vec<&str> = name.split_whitespace().collect();
+    let first = |x: &str| x.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    match w.as_slice() {
+        [] => String::new(),
+        [one] => first(one),
+        [a, .., z] => first(a) + &first(z),
+    }
+}
+
+/// Returns the initials of the person signed in to the Cloud, None when not signed in or the status carries no name.
+pub fn avatar_initials() -> Option<String> {
+    let c = status();
+    Some(initials(&s(&c, "name"))).filter(|i| has(&c, "signed") && !i.is_empty())
+}
+
 /// Returns the items of the avatar menu: with the Cloud connected, the person's name and email on top (the Cloud address when the status carries no name), then My account and Notices (each opens the Cloud in a new tab), `deadlines` and Sign out (which disconnects); not connected, `deadlines` alone.
 pub fn profile_items(deadlines: Item) -> Vec<Item> {
     let c = status();
@@ -127,7 +144,7 @@ pub fn profile_items(deadlines: Item) -> Vec<Item> {
     }
     let url = s(&c, "cloud");
     let name = Some(s(&c, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| host(&url));
-    let who = el("div.mwho").c(el("span.mav").c(name.chars().take(2).collect::<String>().to_uppercase())).c(el("div").c(el("b").c(name)).c(el("small").c(s(&c, "email"))));
+    let who = el("div.mwho").c(el("span.mav").c(initials(&name))).c(el("div").c(el("b").c(name)).c(el("small").c(s(&c, "email"))));
     let open = |u: String| move || {
         let _ = window().open_with_url_and_target(&u, "_blank");
     };
