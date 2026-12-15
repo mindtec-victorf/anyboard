@@ -366,6 +366,30 @@ fn ops_unsay_removes_a_message_and_keeps_its_number_taken() {
 }
 
 #[test]
+fn ops_resay_brings_a_deleted_message_back_with_its_thread() {
+    let s = start();
+    ops(&s, "p", json!([{"op": "message", "card": "2", "text": "one"}, {"op": "message", "card": "2", "text": "two"}, {"op": "reply", "card": "2", "n": 1, "text": "ok"}]));
+    ops(&s, "p", json!([{"op": "unsay", "card": "2", "n": 1}, {"op": "unsay", "card": "2", "n": 2}]));
+    let c = card(&s, "2");
+    assert_eq!(c["messages"], json!([]), "{c}");
+    let gone: Vec<i64> = c["unsaid"].as_array().unwrap().iter().map(|m| m["n"].as_i64().unwrap()).collect();
+    assert_eq!(gone, vec![1, 2], "{c}");
+    assert_eq!(c["unsaid"][0]["replies"][0]["text"], "ok", "{c}");
+    assert!(c["unsaid"][0]["unsaid"]["ts"].is_string(), "{c}");
+    let (code, body) = ops(&s, "p", json!([{"op": "resay", "card": "2", "n": 2}, {"op": "resay", "card": "2", "n": 1}]));
+    assert_eq!(code, 200, "{body}");
+    let c = card(&s, "2");
+    let ns: Vec<i64> = c["messages"].as_array().unwrap().iter().map(|m| m["n"].as_i64().unwrap()).collect();
+    assert_eq!(ns, vec![1, 2], "{c}");
+    assert!(c.get("unsaid").is_none(), "{c}");
+    assert!(c["messages"][0].get("unsaid").is_none(), "{c}");
+    assert_eq!(c["messages"][0]["replies"][0]["text"], "ok", "{c}");
+    assert_eq!(c["messages_open"], 2, "{c}");
+    let (code, body) = ops(&s, "p", json!([{"op": "resay", "card": "2", "n": 2}]));
+    assert_eq!(code, 404, "{body}");
+}
+
+#[test]
 fn ops_color_the_card_and_the_column() {
     let s = start();
     let (code, body) = ops(&s, "p", json!([{"op": "set", "card": "2", "changes": {"color": "#2F9E8F"}}, {"op": "column", "key": "doing", "color": "#7b61ff"}]));

@@ -451,7 +451,7 @@ fn board_actions() -> Rc<BoardAct> {
 }
 
 /// Sends ops to board `b` and refreshes; shows `ok` on success and the server's message on failure. Returns once the ops were answered, with whether they were written.
-async fn write_now(b: String, list: Vec<Value>, ok: String) -> bool {
+pub(crate) async fn write_now(b: String, list: Vec<Value>, ok: String) -> bool {
     let done = match api::ops(&b, list).await {
         Ok(_) => {
             toast(&ok);

@@ -22,7 +22,13 @@ pub fn sort_ids(ids: &mut [String]) {
 
 /// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee`, `session` and `host` kept when present, and `back`, the way back to the session that wrote it, see `board::back_link`; `replies` empty); each `reply` to it adds {ts, by, text, plus session, host and back the same way} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread. A `react` event turns its writer's reaction `emoji` on (or off, with `on` false) on message n, or on its first answer written by `reply_by` at `reply_ts`, see `react_on`.
 pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
+    said_of(evs).0
+}
+
+/// Replays a card's events like `messages_of` and returns (the messages, the deleted ones): an `unsay` moves message n, as it stood, to the deleted list with `unsaid` {ts, by} added, and a `resay` brings it back without `unsaid`, the messages kept in number order. The deleted list is in the order the messages were deleted.
+pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<String, Value>>) {
     let mut out: Vec<(i64, Map<String, Value>)> = Vec::new();
+    let mut gone: Vec<(i64, Map<String, Value>)> = Vec::new();
     for ev in evs {
         match ev.get("kind").and_then(Value::as_str) {
             Some("message") => {
@@ -50,8 +56,21 @@ pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
                 }
             }
             Some("unsay") => {
-                if let Some(n) = ev.get("n").and_then(Value::as_i64) {
-                    out.retain(|(k, _)| *k != n);
+                let Some(n) = ev.get("n").and_then(Value::as_i64) else { continue };
+                if let Some(i) = out.iter().position(|(k, _)| *k == n) {
+                    let (k, mut m) = out.remove(i);
+                    m.insert("unsaid".into(), json!({"ts": ev.get("ts").cloned().unwrap_or(Value::Null), "by": ev.get("by").cloned().unwrap_or(Value::Null)}));
+                    gone.retain(|(g, _)| *g != k);
+                    gone.push((k, m));
+                }
+            }
+            Some("resay") => {
+                let Some(n) = ev.get("n").and_then(Value::as_i64) else { continue };
+                if let Some(i) = gone.iter().position(|(k, _)| *k == n) {
+                    let (k, mut m) = gone.remove(i);
+                    m.remove("unsaid");
+                    let at = out.iter().position(|(o, _)| *o > k).unwrap_or(out.len());
+                    out.insert(at, (k, m));
                 }
             }
             Some("react") => {
@@ -94,7 +113,7 @@ pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
             _ => {}
         }
     }
-    out.into_iter().map(|(_, m)| m).collect()
+    (out.into_iter().map(|(_, m)| m).collect(), gone.into_iter().map(|(_, m)| m).collect())
 }
 
 /// Turns the reaction `emoji` of `by` on or off on a message or answer `t`: `reactions` lists {emoji, by: [writers]} in the order each emoji first came, an emoji nobody keeps leaves the list and an empty list leaves `t`.
@@ -138,7 +157,13 @@ pub fn hand_back(msg: &Map<String, Value>) -> String {
 
 /// Replays a card's events into its current attachments (the last `attach` of a name wins; `detach` removes it), each as {name, size, sha1, mode, path, ts, by}.
 pub fn files_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
+    filed_of(evs).0
+}
+
+/// Replays a card's events like `files_of` and returns (the attachments, the detached ones): a `detach` moves the record of its name to the detached list with `detached` {ts, by} added, and a later `attach` of that name takes it off the list. The detached list is in the order the files were detached.
+pub fn filed_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<String, Value>>) {
     let mut out: Vec<(String, Map<String, Value>)> = Vec::new();
+    let mut gone: Vec<(String, Map<String, Value>)> = Vec::new();
     for ev in evs {
         let name = ev.get("name").and_then(Value::as_str).unwrap_or("").to_string();
         match ev.get("kind").and_then(Value::as_str) {
@@ -147,16 +172,24 @@ pub fn files_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
                 for k in ["name", "size", "sha1", "mode", "path", "ts", "by"] {
                     rec.insert(k.into(), ev.get(k).cloned().unwrap_or(Value::Null));
                 }
+                gone.retain(|(n, _)| *n != name);
                 match out.iter_mut().find(|(n, _)| *n == name) {
                     Some(slot) => slot.1 = rec,
                     None => out.push((name, rec)),
                 }
             }
-            Some("detach") => out.retain(|(n, _)| *n != name),
+            Some("detach") => {
+                if let Some(i) = out.iter().position(|(n, _)| *n == name) {
+                    let (n, mut r) = out.remove(i);
+                    r.insert("detached".into(), json!({"ts": ev.get("ts").cloned().unwrap_or(Value::Null), "by": ev.get("by").cloned().unwrap_or(Value::Null)}));
+                    gone.retain(|(g, _)| *g != n);
+                    gone.push((n, r));
+                }
+            }
             _ => {}
         }
     }
-    out.into_iter().map(|(_, r)| r).collect()
+    (out.into_iter().map(|(_, r)| r).collect(), gone.into_iter().map(|(_, r)| r).collect())
 }
 
 /// Replays a card's events into its active claim {agent, since, until, note, and session and host when the claim came from an agent session}: a claim by the same agent before expiry keeps `since`, a release clears it, and a claim whose `until_ts` has passed counts as none.
@@ -481,7 +514,7 @@ impl Board {
         Ok(out)
     }
 
-    /// Returns a card view plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `files` and `worked` (the whole seconds agents spent on it, see `worked_of`).
+    /// Returns a card view plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `files`, `unsaid` (only when some message was deleted: the deleted messages, see `said_of`), `detached` (only when some detached file can still come back: those records, see `filed_of` and `kept`) and `worked` (the whole seconds agents spent on it, see `worked_of`).
     pub fn detail(&self, conn: &Connection, cid: &str, events: i64) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
         let p = self.projections(conn)?;
@@ -499,8 +532,17 @@ impl Board {
         let shown: Vec<Value> = tail_of(&evs, events).iter().cloned().map(|e| Value::Object(with_back(e))).collect();
         v.insert("md".into(), json!(md));
         v.insert("events".into(), Value::Array(shown));
-        v.insert("messages".into(), Value::Array(messages_of(&evs).into_iter().map(Value::Object).collect()));
-        v.insert("files".into(), Value::Array(files_of(&evs).into_iter().map(Value::Object).collect()));
+        let (said, unsaid) = said_of(&evs);
+        let (files, detached) = filed_of(&evs);
+        let detached: Vec<Map<String, Value>> = detached.into_iter().filter(|f| self.kept(cid, f)).collect();
+        v.insert("messages".into(), Value::Array(said.into_iter().map(Value::Object).collect()));
+        v.insert("files".into(), Value::Array(files.into_iter().map(Value::Object).collect()));
+        if !unsaid.is_empty() {
+            v.insert("unsaid".into(), Value::Array(unsaid.into_iter().map(Value::Object).collect()));
+        }
+        if !detached.is_empty() {
+            v.insert("detached".into(), Value::Array(detached.into_iter().map(Value::Object).collect()));
+        }
         v.insert("worked".into(), json!(worked_of(&evs, now_ts()).round() as i64));
         Ok(v)
     }

@@ -172,6 +172,13 @@ body:is(.idle,.idle-input) .dots i.live::after,body:is(.idle,.idle-input) .held:
 .imp .ip-q{flex:1;min-width:0;border:0;outline:0;background:none;font:inherit;color:var(--text)}
 .imp .ip-b.on{background:var(--chip)}.imp .ip-b[hidden]{display:none}
 .imp .ip-none{padding:6px 8px;color:var(--muted)}
+.imp .ip-pick{padding:4px 8px 6px}.imp .ip-pick[hidden]{display:none}
+.imp .ip-cl{max-height:220px;overflow:auto;margin:4px 0}
+.imp .ip-c{display:flex;align-items:center;gap:8px;padding:5px 2px;cursor:pointer}
+.imp .ip-c>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.imp .ip-c small{color:var(--muted);font-size:12px;flex:none}
+.menu button.ip-go{display:inline-flex;align-items:center;gap:7px;width:auto;margin-top:6px;background:#2563eb;color:#fff;border-radius:8px;padding:7px 12px;font-weight:500}
+.menu button.ip-go:hover:not([disabled]){background:#1d4ed8}.menu button.ip-go[disabled]{opacity:.5;cursor:default}
 .imp .ip-foot{padding:4px 8px 2px}
 .imp .ip-h{display:flex;align-items:center;gap:7px;font-weight:600}
 .imp .ip-sub{color:var(--muted);font-size:12px;margin:5px 0 8px;line-height:1.4}
@@ -634,15 +641,15 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .arch{position:fixed;z-index:15;width:400px;max-height:70vh;overflow:auto;background:var(--drawer);border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.28);padding:12px 16px;font-size:13px}
 .arch:focus{outline:0}
 .arch .ah{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;margin-bottom:4px}
-.arch .sh{font-weight:600;font-size:12px;color:var(--muted);margin:12px 0 2px}
-.arch .r{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
-.arch .r:last-child{border-bottom:0}
-.arch .r>div{flex:1;min-width:0}
-.arch .r>div>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.arch .r small{display:block;color:var(--muted);font-size:12px}
-.arch .ri{color:#94a3b8;display:grid;place-items:center;flex:none;width:26px}
-.arch .r button{flex:none;border-radius:8px;padding:5px 12px;font-weight:600;background:color-mix(in srgb,var(--focus) 14%,transparent);color:var(--focus)}
-.arch .r button:hover{background:color-mix(in srgb,var(--focus) 22%,transparent)}
+.arch .sh,.arl .sh{font-weight:600;font-size:12px;color:var(--muted);margin:12px 0 2px}
+.arch .r,.arl .r{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.arch .r:last-child,.arl .r:last-child{border-bottom:0}
+.arch .r>div,.arl .r>div{flex:1;min-width:0}
+.arch .r>div>span,.arl .r>div>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.arch .r small,.arl .r small{display:block;color:var(--muted);font-size:12px}
+.arch .ri,.arl .ri{color:#94a3b8;display:grid;place-items:center;flex:none;width:26px}
+.arch .r button,.arl .r button{flex:none;border-radius:8px;padding:5px 12px;font-weight:600;background:color-mix(in srgb,var(--focus) 14%,transparent);color:var(--focus)}
+.arch .r button:hover,.arl .r button:hover{background:color-mix(in srgb,var(--focus) 22%,transparent)}
 .arch .empty{padding:8px 0 2px}
 .fv.lbl{font-weight:600;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chip.tg .x{color:inherit;opacity:.8}.chip.tg .x:hover{background:rgba(0,0,0,.18);color:inherit;opacity:1}

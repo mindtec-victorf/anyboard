@@ -122,12 +122,18 @@ All ops apply or none do. The answer is `{applied, seq, cards: {<id>: <card>}}`;
 `done`) and 405 (read-only board). The ops are those of the `update` tool, plus an optional `etag` on
 each to refuse writing over a newer card.
 
-The page also sends `message`, `reply`, `unsay`, `move`, `detach` and `react`. `{"op": "react", "card": "30", "n": 2,
+The page also sends `message`, `reply`, `unsay`, `resay`, `move`, `detach`, `reattach` and `react`. `{"op": "react", "card": "30", "n": 2,
 "emoji": "👍"}` turns the writer's reaction on message 2 on, or off when it was on (`"reply_by"` and `"reply_ts"`, the `by` and `ts` of an
 answer, aim at that answer);
 the card's `messages` (and their `replies`) then list `reactions: [{emoji, by: [writers]}]`. A message or answer
 mentions someone with `@[label](user:<name>)`, `@[label](agent:<name>)` or `@[label](board:<id>)`; one an agent
 writes that mentions a person shows the person a desktop notice.
+
+Deleting a message (`unsay`) or detaching a file (`detach`) can be undone. The card then lists `unsaid` (the deleted
+messages as they stood, each with `unsaid: {ts, by}`) and `detached` (the detached files that can come back, each with
+`detached: {ts, by}`; a copied file's bytes are kept in `<board>/archived-files/<card>`). `{"op": "resay", "card": "30",
+"n": 2}` brings message 2 back with its thread; `{"op": "reattach", "card": "30", "name": "spec.pdf"}` brings the file back
+under its name, which must be free.
 
 A card can also be a divider or a link: `{"op": "add", "card": "31", "title": "Visual identity", "fields": {"kind": "divider"}}`
 splits its column into sections with a title and no text; `"fields": {"kind": "link", "url": "https://drive.google.com/..."}`

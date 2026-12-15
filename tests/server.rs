@@ -288,6 +288,26 @@ fn upload_range_types_and_detach() {
 }
 
 #[test]
+fn a_detached_file_is_kept_and_comes_back() {
+    let s = start(|_| {});
+    assert_eq!(upload(&s, "spec.pdf", b"pdf-bytes", true).status, 201);
+    assert_eq!(req(&s, "POST", "/api/b/p/cards/1/detach", Some(json!({"name": "spec.pdf"})), true).status, 200);
+    let c = req(&s, "GET", "/api/b/p/cards/1", None, false).json();
+    assert_eq!(c["files"], json!([]), "{c}");
+    assert_eq!((c["detached"][0]["name"].as_str(), c["detached"][0]["size"].as_i64()), (Some("spec.pdf"), Some(9)), "{c}");
+    assert!(c["detached"][0]["detached"]["ts"].is_string(), "{c}");
+    let back = |name: &str| req(&s, "POST", "/api/ops", Some(json!({"board": "p", "ops": [{"op": "reattach", "card": "1", "name": name}]})), true);
+    assert_eq!(back("spec.pdf").status, 200);
+    let r = raw(s.port, "GET", "/api/b/p/cards/1/files/spec.pdf", &[], b"", None);
+    assert_eq!((r.status, r.body.as_slice()), (200, &b"pdf-bytes"[..]));
+    let c = req(&s, "GET", "/api/b/p/cards/1", None, false).json();
+    assert!(c.get("detached").is_none(), "{c}");
+    assert_eq!(c["files"][0]["sha1"].as_str().map(str::len), Some(40), "{c}");
+    assert_eq!(back("spec.pdf").status, 400);
+    assert_eq!(back("other.pdf").status, 404);
+}
+
+#[test]
 fn archive_route() {
     let s = start(|_| {});
     assert_eq!(req(&s, "POST", "/api/boards/p/archive", Some(json!({"archived": true})), false).status, 403);

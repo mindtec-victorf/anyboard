@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test, expect, api, cli } from '../fixtures.mjs';
 
 test('the ··· menu archives the Review column with its card, right-click archives card 6, and Archived in the top bar restores both', async ({ open, page, base, home }) => {
@@ -36,4 +38,28 @@ test('the ··· menu archives the Review column with its card, right-click arch
   await expect(panel.locator('.empty')).toHaveText('Nothing archived on this board.');
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
+});
+
+test('a deleted message and a removed file of card 4 wait in its Archived tab, and Restore brings each back', async ({ open, page, base, home }) => {
+  const note = join(home.tmp, 'brief.md');
+  writeFileSync(note, '# Brief\n');
+  cli(home.env, 'attach', '4', note, '--board', 'checkout');
+  expect((await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'message', card: '4', text: 'Ship on Friday?' }] }))[0]).toBe(200);
+  const n = (await api(base, '/api/b/checkout/cards/4'))[1].messages.at(-1).n;
+  expect((await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'unsay', card: '4', n }, { op: 'detach', card: '4', name: 'brief.md' }] }))[0]).toBe(200);
+  await open('#/b/checkout/c/4');
+  await page.waitForSelector('#drawer.on');
+  await page.click('#drawer .tabs button[data-tab="archived"]');
+  const rows = page.locator('#drawer .arl .r');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText('Ship on Friday?');
+  await expect(rows.nth(1)).toContainText('brief.md');
+  await rows.first().locator('button').click();
+  await expect(page.locator('#toast')).toHaveText(`Message ${n} is back on the card`);
+  await expect(rows).toHaveCount(1);
+  await rows.first().locator('button').click();
+  await expect(page.locator('#toast')).toHaveText('brief.md is back on the card');
+  await expect(page.locator('#drawer .arl .muted')).toHaveText('Nothing archived on this card.');
+  const c = (await api(base, '/api/b/checkout/cards/4'))[1];
+  expect([c.messages.some((m) => m.n === n), c.files.map((f) => f.name)]).toEqual([true, ['brief.md']]);
 });
