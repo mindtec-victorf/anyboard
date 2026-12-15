@@ -384,7 +384,7 @@ fn settings(c: &Value) -> Vec<El> {
             .c(el("button.btn").on("click", |_| act("sync".into(), json!({}))).c(icon("sync")).c(t("cloud.retry"))));
     }
     out.extend(address);
-    out.push(el("div.hd").c(head_icon("shield", "#7b61ff")).c(t("ajustes.key")));
+    out.push(el("div.hd").c(head_icon("key", "#7b61ff")).c(t("ajustes.key")));
     let key = s(c, "key");
     out.push(el("div.fld").c(if key.is_empty() { el("span.v.none").c(t("ajustes.no_key")) } else { el("span.v").c(key) }));
     out.push(el("div.acct").c(el("span.who").c(icon("check")).c(tf("cloud.connected", &[("cloud", &host(&cloud))])))
