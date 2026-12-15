@@ -51,7 +51,7 @@ pub(super) fn day_of(ms: f64) -> String {
     f.call1(&wasm_bindgen::JsValue::NULL, &js_sys::Date::new(&ms.into())).ok().and_then(|v| v.as_string()).unwrap_or_default()
 }
 
-/// Renders the Conversation tab, which opens at the top: the description as the first post, then messages and history in time order with a line per day (the newest 40 items, "Show N earlier" for the rest), a "Jump to the end" pill with the count of items new since the card was opened while the end is out of view, and the message box with the quoted text, if any.
+/// Renders the Conversation tab, which opens at the top: the description as the first post, then messages and history in time order with a line per day (the newest 40 items, "Show N earlier" for the rest), a "Jump to the end" pill with the count of items new since the card was opened while the end is out of view (sitting above the message box, never over it), and the message box with the quoted text, if any.
 pub(super) fn conversation() -> Element {
     let x = st();
     let items = timeline(&x.d);
@@ -97,7 +97,8 @@ pub(super) fn conversation() -> Element {
         upd(|s| s.all = true);
         render();
     }).c(tf("drawer.older", &[("n", &(total - shown.len()))])));
-    let parts: Vec<Kid> = vec![opening(&x).into(), more.into(), list.into(), jump.into(), (!x.o.readonly).then(composer).into()];
+    let tail: Kid = if x.o.readonly { jump.into() } else { composer().c(jump).into() };
+    let parts: Vec<Kid> = vec![opening(&x).into(), more.into(), list.into(), tail];
     crate::dom::add(&db, Kid::List(parts));
     let db4 = db.clone();
     next_frame(move || {
