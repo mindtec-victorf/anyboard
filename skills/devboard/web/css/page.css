@@ -290,7 +290,8 @@ button.chip{max-width:320px;font:inherit;font-size:12.5px;cursor:pointer}
 .vin .x{margin-left:auto;color:var(--muted);opacity:0;display:grid;place-items:center}
 .vin li:hover .x,.vin .x:focus-visible{opacity:1}
 .vin .x svg{width:14px;height:14px}
-.vin .lk:hover{color:var(--text)}
+.vin .vlk{color:var(--muted);font-weight:400}
+.vin .vlk:hover{color:var(--text)}
 .vpick{position:relative;margin:4px 0}
 .vpick input{width:100%;border:1px solid var(--focus);border-radius:6px;padding:5px 8px;background:var(--card);color:var(--text);font:inherit;font-size:13px}
 .vpick .vres{top:calc(100% + 4px);left:0;right:auto;width:100%;z-index:6}

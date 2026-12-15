@@ -155,7 +155,7 @@ pub(super) fn relations(x: &St) -> Option<El> {
             el("li").c(el("span.d").c(if out { "→" } else { "←" })).c(el("span.ri").cls(if out { "out" } else { "in" }).c(crate::dom::icon("ref"))).c(body).c(rm)
         })
         .collect();
-    let add = (!ro).then(|| el("button.lk#link-add").on("click", |_| {
+    let add = (!ro).then(|| el("button.vlk#link-add").on("click", |_| {
         upd(|s| s.linking = !s.linking);
         render();
         if let Some(i) = by_id("link-q") {
