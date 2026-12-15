@@ -753,3 +753,4 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .menu .mi-i[data-i=exp]{color:#2563eb}.menu .mi-i[data-i=move]{color:#7b61ff}.menu .mi-i[data-i=bot]{color:#c8612b}.menu .mi-i[data-i=branch]{color:#2f9e8f}.menu .mi-i[data-i=copy]{color:#64748b}
 .col.fold::before{display:none}
 .menu.fly:has(.mi-d){font-size:13px}
+.menu button:focus-visible{outline:none}
