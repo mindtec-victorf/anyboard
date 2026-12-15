@@ -450,6 +450,8 @@
  "tab.pending": "Pending",
  "tab.table": "Table",
  "tab.timeline": "Timeline",
+ "tbl.card": "Card",
+ "tbl.column": "Column",
  "tags.color": "Color of {tag}",
  "tags.auto": "Automatic color (from the name)",
  "tags.create": "Create “{tag}”",

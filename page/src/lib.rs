@@ -269,7 +269,7 @@ fn draw(enter: bool) {
             })).e()
         } else if view == "timeline" {
             let (only, sel) = with(|s| (s.only.clone(), s.sel.clone()));
-            el("div").style("height:100%").c(filter_bar(&d)).c(render_timeline(&d, TimelineOpts { only, selected: sel, open: Rc::new(open_card), redraw: Rc::new(|| draw(false)) })).e()
+            el("div").style("height:100%").c(filter_bar(&d)).c(render_timeline(&d, TimelineOpts { only, selected: sel, open: Rc::new(open_card) })).e()
         } else {
             let (requests, sel, only, filter, filter_error) = with(|s| (s.requests.clone(), s.sel.clone(), s.only.clone(), s.filter.clone(), s.filter_error.clone()));
             render_board(d, BoardOpts { requests, selected: sel, only, filter, filter_error, folded: folded_cols(), board: board(), act: board_actions() })
