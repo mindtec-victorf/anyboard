@@ -417,3 +417,26 @@ fn relations_and_text_edits_travel_both_ways() {
     assert_eq!(back["md"], text["was"]);
     assert_eq!(back["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "text").count(), 2);
 }
+
+#[test]
+fn a_tag_color_goes_through_the_cloud_with_the_board() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["add", "1", "--title", "Hero", "--tag", "bug", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    assert!(ok(&b, &url, &["tags", "--board", "s"]).contains("bug #d9534f auto (1 cards)"));
+
+    ok(&a, &url, &["tag", "bug", "--color", "#7B61FF", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    let tags: serde_json::Value = serde_json::from_str(&ok(&b, &url, &["tags", "--board", "s", "--json"])).unwrap();
+    assert_eq!(tags, serde_json::json!([{"tag": "bug", "color": "#7b61ff", "chosen": true, "cards": 1}]));
+
+    ok(&b, &url, &["tag", "bug", "--color", "", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert!(ok(&a, &url, &["tags", "--board", "s"]).contains("bug #d9534f auto"));
+}

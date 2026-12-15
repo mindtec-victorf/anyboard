@@ -684,3 +684,19 @@ fn only_an_editor_adds_pins_or_removes_board_links() {
     let (bad, out) = tool(&s, "ana.claude", "editor", "p", "bookmarks", json!({"board": "p", "add": "https://figma.com/f", "pin": true}));
     assert!(!bad && out.contains("* figma.com  https://figma.com/f  [figma]"), "{out}");
 }
+
+#[test]
+fn only_an_editor_changes_a_tag_color() {
+    let s = start();
+    let op = json!({"board": "p", "ops": [{"op": "tag_color", "tag": "bug", "color": "#7b61ff"}]});
+    assert_eq!(call(&s, "POST", "/api/ops", "vera", "viewer", "p", Some(op.clone())).0, 403);
+    assert_eq!(call(&s, "POST", "/api/ops", "carla", "commenter", "p", Some(op.clone())).0, 403);
+    assert!(call(&s, "GET", "/api/b/p", "ana", "editor", "p", None).1["board"].get("tag_colors").is_none());
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(op)).0, 200);
+    let (_, b) = call(&s, "GET", "/api/b/p", "carla", "commenter", "p", None);
+    assert_eq!(b["board"]["tag_colors"], json!({"bug": "#7b61ff"}));
+    let (bad, _) = tool(&s, "carla.claude", "commenter", "p", "tag", json!({"board": "p", "tag": "bug", "color": ""}));
+    assert!(bad);
+    let (bad, text) = tool(&s, "carla.claude", "commenter", "p", "tags", json!({"board": "p"}));
+    assert!(!bad && text.contains("bug #7b61ff"), "{text}");
+}

@@ -497,6 +497,22 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let cs = tb.all_cards(&db.conn, false)?;
             out(&columns_text(&ls, &cs, c.json));
         }
+        Cmd::Tags { c } => {
+            let db = ctx.ro()?;
+            let b = board_of(&ctx, db.as_ref(), &c)?;
+            let tb = b.writable()?;
+            let rows = crate::store::tags::list(&tb.meta, &tb.all_cards(&db.as_ref().expect("db").conn, false)?);
+            out(&if c.json { json_out(&Value::Array(rows)) } else { crate::store::tags::text(&rows) });
+        }
+        Cmd::Tag { c, tag, color } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let tb = b.writable()?.clone();
+            let meta = crate::store::tags::set_color(&mut db, &tb.id, &tag, Some(&color), &by_of(&c))?;
+            let rows = crate::store::tags::list(&meta, &tb.all_cards(&db.conn, false)?);
+            let row = rows.into_iter().find(|r| r["tag"] == tag.trim()).unwrap_or_else(|| json!({"tag": tag.trim(), "color": crate::store::tags::auto_color(tag.trim()), "chosen": false, "cards": 0}));
+            out(&if c.json { json_out(&row) } else { crate::store::tags::text(&[row]) });
+        }
         Cmd::Summary { c, column, watch } => {
             let render = |db: &Db| -> Result<String> {
                 let b = board_of(&ctx, Some(db), &c)?;

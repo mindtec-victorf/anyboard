@@ -7,5 +7,6 @@ pub mod lock;
 pub mod read;
 pub mod schema;
 pub mod templates;
+pub mod tags;
 pub mod talk;
 pub mod files;

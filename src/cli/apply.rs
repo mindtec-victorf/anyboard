@@ -33,6 +33,7 @@ pub enum Op {
     Archive { on: bool },
     Background { value: Value },
     Column { key: String, color: Option<Option<String>>, archived: Option<bool> },
+    TagColor { tag: String, color: Option<String> },
     UserOrder { cards: Vec<String> },
     Bookmark { url: String, name: Option<String>, icon: Option<String>, pinned: Option<bool> },
     Unbookmark { url: String },
@@ -44,7 +45,7 @@ impl Op {
         match self {
             Op::Add { card, .. } | Op::Set { card, .. } | Op::Note { card, .. } | Op::Ask { card, .. } | Op::Check { card, .. } | Op::Relate { card, .. } | Op::Text { card, .. } => Some(card),
             Op::Move { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::React { card, .. } | Op::Detach { card, .. } => Some(card),
-            Op::Archive { .. } | Op::Background { .. } | Op::Column { .. } | Op::UserOrder { .. } | Op::Bookmark { .. } | Op::Unbookmark { .. } => None,
+            Op::Archive { .. } | Op::Background { .. } | Op::Column { .. } | Op::TagColor { .. } | Op::UserOrder { .. } | Op::Bookmark { .. } | Op::Unbookmark { .. } => None,
         }
     }
 }
@@ -135,7 +136,7 @@ fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op>
     })
 }
 
-/// Validates a board-level page op: archive, unarchive, background whose value is {kind: builtin|gradient|upload, id: lowercase letters, digits and '-'}, or column {key, color: #rrggbb, or empty or null for the color of its status, archived: true/false} changing only the parts it carries, bookmark {url: http or https, name?, icon?, pinned?} or unbookmark {url}; running a column op on a key the board lacks fails with `unknown column`.
+/// Validates a board-level page op: archive, unarchive, background whose value is {kind: builtin|gradient|upload, id: lowercase letters, digits and '-'}, or column {key, color: #rrggbb, or empty or null for the color of its status, archived: true/false} changing only the parts it carries, bookmark {url: http or https, name?, icon?, pinned?} unbookmark {url} or tag_color {tag, color: #rrggbb, or empty or null for the automatic color}; running a column op on a key the board lacks fails with `unknown column`.
 fn plan_board_op(kind: &str, o: &Map<String, Value>) -> Result<Op> {
     if kind == "bookmark" || kind == "unbookmark" {
         let url = crate::store::bookmarks::check_url(o.get("url").and_then(Value::as_str).unwrap_or(""))?;
@@ -162,6 +163,10 @@ fn plan_board_op(kind: &str, o: &Map<String, Value>) -> Result<Op> {
         };
         let color = color.map(|c| c.map(|c| crate::model::card::check_color("column color", c)).transpose()).transpose()?;
         return Ok(Op::Column { key, color, archived });
+    }
+    if kind == "tag_color" {
+        let color = o.get("color").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty());
+        return Ok(Op::TagColor { tag: need_text(o, kind, "tag")?, color: color.map(|c| crate::model::card::check_color("tag color", c)).transpose()? });
     }
     if kind != "background" {
         return Ok(Op::Archive { on: kind == "archive" });
@@ -210,7 +215,7 @@ pub fn load(path: &str) -> Result<(Map<String, Value>, String)> {
 /// Validates one op against the board plus the earlier ops (`known` maps card ids to their text as it will be); the card id is checked before the op kind.
 fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut HashMap<String, String>, set: OpSet) -> Result<Op> {
     let Some(o) = op.as_object() else { return Err(BoardError::Usage("must be an object".into())) };
-    if let Some(k @ ("archive" | "unarchive" | "background" | "column" | "bookmark" | "unbookmark")) = o.get("op").and_then(Value::as_str).filter(|_| set == OpSet::Page) {
+    if let Some(k @ ("archive" | "unarchive" | "background" | "column" | "bookmark" | "unbookmark" | "tag_color")) = o.get("op").and_then(Value::as_str).filter(|_| set == OpSet::Page) {
         return plan_board_op(k, o);
     }
     let cid = match o.get("card") {
@@ -331,7 +336,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             }
         }
         _ if set == OpSet::Page => Err(BoardError::Usage(format!(
-            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, message, reply, unsay, react, detach, archive, unarchive, background, column, bookmark, unbookmark)",
+            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, message, reply, unsay, react, detach, archive, unarchive, background, column, bookmark, unbookmark, tag_color)",
             json_text(&kind)
         ))),
         _ => Err(BoardError::Usage(format!("unknown op {} (add, set, note, check, ask)", json_text(&kind)))),
@@ -438,6 +443,9 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
                 crate::model::lanes::find(&tb.lanes(), &key)?;
                 let change = crate::model::lanes::Change { title: None, status: None, default: None, next: None, when: None, after: None, color, archived, remove: false };
                 tb.set_lane(db, &key, change, by)?;
+            }
+            (Op::TagColor { tag, color }, _) => {
+                crate::store::tags::set_color(db, &board.writable()?.id, &tag, color.as_deref(), by)?;
             }
             (Op::UserOrder { cards }, _) => {
                 crate::special::userboard::set_order(db, &cards, by)?;

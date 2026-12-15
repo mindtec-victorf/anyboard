@@ -23,6 +23,7 @@ mod router;
 mod session;
 mod sites;
 mod table;
+mod tags;
 mod timeline;
 mod ui;
 mod val;
