@@ -267,7 +267,7 @@ fn draw(enter: bool) {
             })).e()
         } else if view == "timeline" {
             let (only, sel) = with(|s| (s.only.clone(), s.sel.clone()));
-            el("div").style("height:100%").c(filter_bar()).c(render_timeline(&d, TimelineOpts { only, selected: sel, open: Rc::new(open_card), redraw: Rc::new(|| draw(false)) })).e()
+            el("div").style("height:100%").c(filter_bar(&d)).c(render_timeline(&d, TimelineOpts { only, selected: sel, open: Rc::new(open_card), redraw: Rc::new(|| draw(false)) })).e()
         } else {
             let (requests, sel, only, filter, filter_error) = with(|s| (s.requests.clone(), s.sel.clone(), s.only.clone(), s.filter.clone(), s.filter_error.clone()));
             render_board(d, BoardOpts { requests, selected: sel, only, filter, filter_error, folded: folded_cols(), board: board(), act: board_actions() })
@@ -681,7 +681,7 @@ fn palette() {
         let mut out = Vec::new();
         if can_add {
             let q = q.to_string();
-            out.push(PalAction { sub: tf("pal.in_col", &[("col", &col_name("todo"))]), ..act("plus", "#2563eb".into(), tf("pal.new_card", &[("q", &q)]), "", Rc::new(move || (board_actions().add)("todo".into(), q.clone()))) });
+            out.push(PalAction { sub: tf("pal.in_col", &[("col", &col_name("todo"))]), ..act("plus", "#2563eb".into(), tf("pal.new_card", &[("q", &q)]), "", Rc::new(move || (board_actions().add)("todo".into(), q.clone(), json!({})))) });
         }
         if on_board {
             let q = q.to_string();
