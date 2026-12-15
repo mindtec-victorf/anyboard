@@ -1,5 +1,5 @@
 use crate::api::ops;
-use crate::dom::{by_id, el, focus, icon, key, listen, q, set_timeout, spawn, target_value, window, El};
+use crate::dom::{by_id, el, focus, icon, key, q, spawn, target_value, El};
 use crate::i18n::{t, tf};
 use crate::sites::{host, icon_for, ICONS};
 use crate::ui::toast;
@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
-use web_sys::{Element, HtmlElement, HtmlInputElement};
+use web_sys::{Element, HtmlInputElement};
 
 const COLORS: [&str; 6] = ["#16a34a", "#7b61ff", "#2563eb", "#22a06b", "#ea580c", "#64748b"];
 
@@ -64,43 +64,12 @@ pub fn top(board: String, meta: &Value, done: Done) -> Vec<El> {
     parts
 }
 
-/// Closes the links menu.
-fn close() {
-    if let Some(m) = by_id("links-menu") {
-        m.remove();
-    }
-}
-
-/// Opens the links menu of `board` under `anchor`, fixed on the page and kept inside the window, without a veil: the links with a star that makes one a favorite, Add link (the form opens in the same menu) and Manage (a remove button on each). Esc or a click elsewhere closes it; opening it again closes it. Each change writes a `bookmark` or `unbookmark` op and calls `done`.
+/// Opens the links menu of `board` under `anchor` (see `menu::popover`, which also closes it when it is open), without a veil: the links with a star that makes one a favorite, Add link (the form opens in the same menu) and Manage (a remove button on each). Each change writes a `bookmark` or `unbookmark` op and calls `done`.
 pub fn open(anchor: &Element, board: String, list: Vec<Value>, done: Done) {
-    if by_id("links-menu").is_some() {
-        return close();
-    }
-    let Some(body) = crate::dom::doc().body() else { return };
-    let a2 = anchor.clone();
-    let menu = el("div.lk#links-menu").a("role", "dialog").a("aria-label", t("links.title")).on("click", |e| e.stop_propagation()).on("keydown", move |ev| {
-        if key(&ev) == "Escape" {
-            close();
-            focus(&a2);
-        }
-    }).e();
-    let _ = body.append_child(&menu);
+    let Some((menu, _)) = crate::menu::popover(anchor, "links-menu", &t("links.title")) else { return };
+    let _ = menu.class_list().add_1("lk");
     let st = Rc::new(RefCell::new(St { board, links: list, ..St::default() }));
     draw(&st, &done);
-    let r = anchor.get_bounding_client_rect();
-    let w = menu.dyn_ref::<HtmlElement>().map(|h| h.offset_width() as f64).unwrap_or(340.0);
-    let vw = window().inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(1440.0);
-    let left = r.left().min(vw - w - 8.0).max(8.0);
-    let _ = menu.set_attribute("style", &format!("left:{left}px;top:{}px", r.bottom() + 6.0));
-    let f: Rc<RefCell<wasm_bindgen::JsValue>> = Rc::default();
-    let f2 = f.clone();
-    set_timeout(0, move || {
-        *f2.borrow_mut() = listen(&window(), "click", false, move |_| {
-            close();
-            let h = f.borrow().clone();
-            let _ = window().remove_event_listener_with_callback("click", h.unchecked_ref());
-        });
-    });
 }
 
 /// Writes `op`, then keeps `next` as the menu's links and redraws it; a refused write says why and leaves the links as they were.

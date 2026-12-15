@@ -171,9 +171,9 @@ fn render_top() {
     }).c(icon("sun")));
     parts.push(cloud::gear());
     parts.push(el("button.me#profile").a("aria-label", t("top.profile")).a("aria-haspopup", "menu").on("click", |e| {
-        let r = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|t| t.closest("#profile").ok().flatten()).map(|b| b.get_bounding_client_rect());
-        let (x, y) = r.map(|r| (r.left() as i32, r.bottom() as i32 + 6)).unwrap_or_default();
-        menu::open_at(x, y, vec![menu::icon_act("cal", t("deadlines.title"), || go("#/deadlines"))]);
+        if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
+            menu::open_under_end(&b, vec![menu::icon_act("cal", t("deadlines.title"), || go("#/deadlines"))]);
+        }
     }).c(icon("user")));
     if let Some(top) = by_id("top") {
         top.replace_children_with_node_0();
@@ -223,8 +223,9 @@ async fn fetch_route() -> Result<bool, api::ApiErr> {
     Ok(changed)
 }
 
-/// Renders the current view into `#view` at once, keeping the focused field and its caret and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still). While the data of the current route has not arrived (the route changed during a load), it draws nothing: the load of that route draws it.
+/// Closes the open menu unless the person is working in it (see `menu::close_idle`) and renders the current view into `#view` at once, keeping the focused field and its caret and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still). While the data of the current route has not arrived (the route changed during a load), it draws nothing: the load of that route draws it.
 fn draw(enter: bool) {
+    menu::close_idle();
     render_top();
     let active = doc().active_element();
     let focus_id = active.as_ref().map(Element::id).filter(|i| !i.is_empty());
@@ -430,6 +431,7 @@ fn board_actions() -> Rc<BoardAct> {
             });
         }),
         color: Rc::new(|key, color| write(board(), vec![json!({"op": "column", "key": key, "color": color})], t("toast.column_color"))),
+        rename: Rc::new(|key, title| write(board(), vec![json!({"op": "column", "key": key, "title": title})], t("toast.column_renamed"))),
         archive: Rc::new(|key| {
             let msg = tf("toast.column_archived", &[("col", &col_name(&key))]);
             write(board(), vec![json!({"op": "column", "key": key, "archived": true})], msg);

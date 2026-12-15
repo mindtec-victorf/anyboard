@@ -1,12 +1,10 @@
-use crate::dom::{call, el, focus, icon, key, listen, prop, q, set_timeout, window, El};
+use crate::dom::{call, el, icon, prop, window, El};
 use crate::i18n::t;
 use crate::ui::toast;
 use crate::val::s;
 use serde_json::Value;
-use std::cell::RefCell;
-use std::rc::Rc;
 use wasm_bindgen::JsCast;
-use web_sys::{Element, HtmlElement};
+use web_sys::Element;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Go {
@@ -53,74 +51,27 @@ pub fn back_button(src: &Value, by: &str) -> Option<El> {
     }).c(icon("back")))
 }
 
-/// Opens the "back to the session" menu of a claim under `anchor`, fixed on the page body and kept inside the window: a heading with where the session runs, then one item per way back (see `ways`); a copy item shows its command under it. Choosing an item opens its link in a new window, or copies its command and says so; the menu closes on a choice, Esc (focus returns to `anchor`) or a click elsewhere, and opening it again replaces the old one. Does nothing for a claim without a session.
+/// Opens the "back to the session" menu of a claim under `anchor` (see `menu::open_under`): a heading with where the session runs, then one item per way back (see `ways`); a copy item shows its command under it. Choosing an item opens its link in a new window, or copies its command and says so. Does nothing for a claim without a session.
 pub fn open_menu(anchor: &Element, claim: &Value) {
-    let Some((place, items)) = ways(claim) else { return };
-    let Some(body) = crate::dom::doc().body() else { return };
-    let body: Element = body.into();
-    if let Some(old) = q(&body, ".menu.sess") {
-        old.remove();
-    }
-    let m: Rc<RefCell<Option<Element>>> = Rc::default();
-    let close_fn: Rc<RefCell<wasm_bindgen::JsValue>> = Rc::default();
-    let close: Rc<dyn Fn()> = {
-        let (m, close_fn) = (m.clone(), close_fn.clone());
-        Rc::new(move || {
-            if let Some(x) = m.borrow().as_ref() {
-                x.remove();
+    use crate::menu::{hint_act, icon_act, Item};
+    let Some((place, ways)) = ways(claim) else { return };
+    let mut items = vec![Item::Head(t(place))];
+    items.extend(ways.into_iter().map(|(label, ic, go)| match go {
+        Go::Open(url) => icon_act(ic, t(label), move || {
+            let _ = window().open_with_url_and_target(&url, "_blank");
+        }),
+        Go::Copy(text) => hint_act(ic, t(label), text.clone(), move || {
+            let clip = prop(&window().navigator(), "clipboard");
+            if !clip.is_undefined() {
+                call(&clip, "writeText", &[text.as_str().into()]);
             }
-            let f = close_fn.borrow().clone();
-            let _ = window().remove_event_listener_with_callback("click", f.unchecked_ref());
-        })
-    };
-    let rows: Vec<El> = items
-        .into_iter()
-        .map(|(label, ic, go)| {
-            let close = close.clone();
-            let cmd = match &go {
-                Go::Copy(c) => Some(el("code").c(c)),
-                Go::Open(_) => None,
-            };
-            let item = el("button").a("role", "menuitem").on("click", move |e| {
-                e.stop_propagation();
-                close();
-                match &go {
-                    Go::Open(url) => {
-                        let _ = window().open_with_url_and_target(url, "_blank");
-                    }
-                    Go::Copy(text) => {
-                        let clip = prop(&window().navigator(), "clipboard");
-                        if !clip.is_undefined() {
-                            call(&clip, "writeText", &[text.as_str().into()]);
-                        }
-                        toast(&t("back.copied"));
-                    }
-                }
-            }).c(icon(ic)).c(t(label));
-            el("div").c(item).c(cmd)
-        })
-        .collect();
-    let (c2, a2) = (close.clone(), anchor.clone());
-    let menu = el("div.menu.sess").a("role", "menu").on("click", |e| e.stop_propagation()).on("keydown", move |ev| {
-        if key(&ev) == "Escape" {
-            c2();
-            focus(&a2);
-        }
-    }).c(el("div.mh").c(t(place))).c(rows).e();
-    *m.borrow_mut() = Some(menu.clone());
-    let _ = body.append_child(&menu);
-    let r = anchor.get_bounding_client_rect();
-    let w = menu.dyn_ref::<HtmlElement>().map(|h| h.offset_width() as f64).unwrap_or(260.0);
-    let vw = window().inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(1440.0);
-    let left = r.left().min(vw - w - 8.0).max(8.0);
-    let _ = menu.set_attribute("style", &format!("position:fixed;left:{left}px;top:{}px;right:auto", r.bottom() + 6.0));
-    if let Some(first) = q(&menu, "button") {
-        focus(&first);
+            toast(&t("back.copied"));
+        }),
+    }));
+    crate::menu::open_under(anchor, items);
+    if let Some(m) = crate::menu::current() {
+        let _ = m.class_list().add_1("sess");
     }
-    set_timeout(0, move || {
-        let c3 = close.clone();
-        *close_fn.borrow_mut() = listen(&window(), "click", false, move |_| c3());
-    });
 }
 
 #[cfg(test)]
