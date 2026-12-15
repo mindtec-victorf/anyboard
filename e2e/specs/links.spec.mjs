@@ -64,6 +64,10 @@ test('Links opens under its button; a link is added with the icon of its site, p
   await expect(page.locator('#toast')).toContainText('http://');
   await page.fill('#lk-url', 'https://www.figma.com/file/brand');
   await expect(menu.locator('.pick.on')).toHaveAttribute('data-icon', 'figma');
+  const [pri, alt, form] = await Promise.all([menu.locator('.ft .pri').boundingBox(), menu.locator('.ft .alt').boundingBox(), menu.boundingBox()]);
+  expect(pri.width).toBeLessThan(form.width / 2);
+  expect(alt.width).toBeLessThan(pri.width + 40);
+  expect(alt.height).toBeLessThan(pri.height);
   await page.fill('#lk-name', 'Brand · Figma');
   await page.keyboard.press('Enter');
   const row = menu.locator('.it', { hasText: 'Brand · Figma' });
