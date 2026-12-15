@@ -1,5 +1,5 @@
 use crate::card::{render_card, CardOpts};
-use crate::dom::{call, el, enc, focus, icon, key, listen, prop, q, qsa, set_timeout, window, El};
+use crate::dom::{call, el, enc, focus, icon, key, listen, prop, qsa, set_timeout, window, El};
 use crate::i18n::{t, tf};
 use crate::val::{arr, get, has, n, s};
 use serde_json::{json, Value};
@@ -118,6 +118,7 @@ pub struct BoardAct {
     pub fold: Rc<dyn Fn(String)>,
     pub set: Rc<dyn Fn(String, Value)>,
     pub archive: Rc<dyn Fn(String)>,
+    pub rename: Rc<dyn Fn(String, String)>,
 }
 
 pub struct BoardOpts {
@@ -153,7 +154,7 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
                 let (k, act, n) = (key.clone(), o.act.clone(), archivable(&data, &key).then_some(cs.len()));
                 el("button.dots").a("aria-label", tf("col.menu", &[("col", &name)])).a("aria-haspopup", "menu").on("click", move |e| menu(&e, &k, &act, n)).c("···")
             });
-            let head = el("div.ch").c(el("span.cdot")).c(icon(icon_of(lane.status.as_deref()))).c(&name).c(el("span.n").c(count)).c(menu_btn);
+            let head = el("div.ch").c(el("span.cdot")).c(icon(icon_of(lane.status.as_deref()))).c(el("span.cn").c(&name)).c(el("span.n").c(count)).c(menu_btn);
             let add = (!ro && !user).then(|| {
                 let (k, act) = (key.clone(), o.act.clone());
                 el("button.add").a("aria-haspopup", "menu").on("click", move |e| {
@@ -232,12 +233,12 @@ fn card_menu(e: &web_sys::Event, id: &str, act: &Rc<BoardAct>, data: &Rc<Value>,
             let (act, id) = (act.clone(), id.to_string());
             move || (act.open)(id.clone())
         }),
-        Item::Sub { icon: Some("board"), label: t("card.move_to"), items: move_items },
+        Item::Sub { icon: Some("board"), label: t("card.move_to"), hint: None, items: move_items },
         icon_act("bot", t("card.to_agent"), {
             let (act, id) = (act.clone(), id.to_string());
             move || (act.set)(id.clone(), json!({ "assignee": "agent" }))
         }),
-        Item::Sub { icon: Some("mark"), label: t("card.make_subcard"), items: parent_items },
+        Item::Sub { icon: Some("mark"), label: t("card.make_subcard"), hint: None, items: parent_items },
         icon_act("copy", t("card.copy_link"), {
             let (bid, id) = (board_id.to_string(), id.to_string());
             move || copy_card_link(&bid, &id)
@@ -268,79 +269,67 @@ fn archivable(data: &Value, key: &str) -> bool {
     !COLUMNS.contains(&key) || arr(get(data, "board"), "lanes").iter().any(|l| has(l, "default") && s(l, "status") == key)
 }
 
-/// Opens the column menu: "Collapse column" (private to the person) and, when `archive` holds the column's card count, "Archive column" (it leaves the board with its cards) on top, then the column color as six swatches (the current one marked; a click sets it), then "Move all to…" one entry per other column; it closes on a choice, Esc or a click elsewhere.
+/// Opens the column menu under its ··· button (see `menu::open_under_end`): "Collapse column" with "only for you" under it (private to the person), "Rename column" (see `rename`) and, when `archive` holds the column's card count, "Archive column" with a line saying it leaves the board with its cards; then the section "Column color" with the six swatches (the current one marked; a click sets it); then the section "Move all to…" with one entry per other column, led by its color.
 fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>, archive: Option<usize>) {
+    use crate::menu::{dot_act, hint_act, icon_act, swatches, Item};
     e.stop_propagation();
     let Some(btn) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
-    let Some(head) = btn.parent_element() else { return };
-    if let Some(old) = q(&head, ".menu") {
-        old.remove();
-    }
-    let m: Rc<RefCell<Option<Element>>> = Rc::default();
-    let close_fn: Rc<RefCell<wasm_bindgen::JsValue>> = Rc::default();
-    let close: Rc<dyn Fn()> = {
-        let (m, close_fn) = (m.clone(), close_fn.clone());
-        Rc::new(move || {
-            if let Some(x) = m.borrow().as_ref() {
-                x.remove();
-            }
-            let f = close_fn.borrow().clone();
-            let _ = window().remove_event_listener_with_callback("click", f.unchecked_ref());
-        })
+    let on = |f: Rc<dyn Fn(String)>| {
+        let k = key.to_string();
+        move || f(k.clone())
     };
-    let items: Vec<El> = current_lanes()
-        .into_iter()
-        .filter(|c| c.key != key)
-        .map(|c| {
-            let (close, act, from, to) = (close.clone(), act.clone(), key.to_string(), c.key.clone());
-            el("button").a("role", "menuitem").on("click", move |_| {
-                close();
-                (act.move_all)(from.clone(), to.clone());
-            }).c(col_name(&c.key))
-        })
-        .collect();
+    let (a1, k1) = (act.clone(), key.to_string());
+    let mut items = vec![hint_act("fold", t("col.collapse"), t("col.collapse_hint"), on(act.fold.clone())), icon_act("type", t("col.rename"), move || rename(&k1, &a1))];
+    if let Some(n) = archive {
+        items.push(hint_act("archive", t("col.archive"), tf("col.archive_hint", &[("n", &n)]), on(act.archive.clone())));
+    }
     let now = current_lanes().iter().find(|l| l.key == key).map(lane_color).unwrap_or_default();
-    let swatches: Vec<El> = SWATCHES
-        .iter()
-        .map(|c| {
-            let (close, act, k, v) = (close.clone(), act.clone(), key.to_string(), c.to_string());
-            el("button.sw").cls(if now == *c { "on" } else { "" }).a("role", "menuitemradio").a("aria-checked", if now == *c { "true" } else { "false" }).a("aria-label", *c).style(format!("background:{c}"))
-                .on("click", move |_| {
-                    close();
-                    (act.color)(k.clone(), v.clone());
-                })
-        })
-        .collect();
-    let (c2, b2) = (close.clone(), btn.clone());
-    let fold = {
-        let (close, act, k) = (close.clone(), act.clone(), key.to_string());
-        el("button.fi").a("role", "menuitem").on("click", move |_| {
-            close();
-            (act.fold)(k.clone());
-        }).c(el("span.fi-i").c(icon("fold"))).c(el("span").c(el("span").c(t("col.collapse"))).c(el("small").c(t("col.collapse_hint"))))
-    };
-    let arch = archive.map(|n| {
-        let (close, act, k) = (close.clone(), act.clone(), key.to_string());
-        el("button.fi").a("role", "menuitem").on("click", move |_| {
-            close();
-            (act.archive)(k.clone());
-        }).c(el("span.fi-i").c(icon("archive"))).c(el("span").c(el("span").c(t("col.archive"))).c(el("small").c(tf("col.archive_hint", &[("n", &n)]))))
-    });
-    let menu = el("div.menu").a("role", "menu").on("keydown", move |ev| {
-        if key_of(&ev) == "Escape" {
-            c2();
-            focus(&b2);
-        }
-    }).c(fold).c(arch).c(el("hr")).c(el("div.mh").c(t("col.color"))).c(el("div.sws").c(swatches)).c(el("hr")).c(el("div.mh").c(t("col.move_all"))).c(items).e();
-    *m.borrow_mut() = Some(menu.clone());
-    let _ = head.append_child(&menu);
-    if let Some(first) = q(&menu, "button") {
-        focus(&first);
+    let (a2, k2) = (act.clone(), key.to_string());
+    items.extend([Item::Sep, Item::Head(t("col.color")), swatches(&SWATCHES, &now, move |c| (a2.color)(k2.clone(), c)), Item::Sep, Item::Head(t("col.move_all"))]);
+    items.extend(current_lanes().into_iter().filter(|l| l.key != key).map(|l| {
+        let (act, from, to) = (act.clone(), key.to_string(), l.key.clone());
+        dot_act(lane_color(&l), col_name(&l.key), move || (act.move_all)(from.clone(), to.clone()))
+    }));
+    crate::menu::open_under_end(&btn, items);
+    if let Some(m) = crate::menu::current() {
+        let _ = m.class_list().add_1("colm");
     }
-    set_timeout(0, move || {
-        let c3 = close.clone();
-        *close_fn.borrow_mut() = listen(&window(), "click", false, move |_| c3());
+}
+
+/// Turns the name in the head of column `key` into a field holding it: Enter or leaving the field saves a changed, non-empty name through `act.rename` (shown at once), Esc puts the name back unchanged.
+fn rename(key: &str, act: &Rc<BoardAct>) {
+    let Some(name) = crate::dom::doc().query_selector(&format!(".col[data-col=\"{key}\"] .ch .cn")).ok().flatten() else { return };
+    let old = name.text_content().unwrap_or_default();
+    let input: HtmlInputElement = el("input.cn-in").a("aria-label", t("col.rename")).e().unchecked_into();
+    input.set_value(&old);
+    let done = Rc::new(std::cell::Cell::new(false));
+    let finish: Rc<dyn Fn(bool)> = {
+        let (input, name, act, key) = (input.clone(), name.clone(), act.clone(), key.to_string());
+        Rc::new(move |save| {
+            if done.replace(true) {
+                return;
+            }
+            let v = input.value().trim().to_string();
+            let _ = input.replace_with_with_node_1(&name);
+            if save && !v.is_empty() && v != old {
+                name.set_text_content(Some(&v));
+                (act.rename)(key.clone(), v);
+            }
+        })
+    };
+    let f1 = finish.clone();
+    listen(&input, "keydown", false, move |e| match key_of(&e).as_str() {
+        "Enter" => f1(true),
+        "Escape" => {
+            e.stop_propagation();
+            f1(false);
+        }
+        _ => {}
     });
+    listen(&input, "blur", false, move |_| finish(true));
+    let _ = name.replace_with_with_node_1(&input);
+    focus(&input);
+    input.select();
 }
 
 /// Returns the key of a keyboard event.
@@ -359,9 +348,8 @@ fn add_menu(btn: &Element, col: &str, act: &Rc<BoardAct>) {
         })
         .collect();
     items.extend([crate::menu::Item::Sep, crate::import::item()]);
-    let r = btn.get_bounding_client_rect();
-    crate::menu::open_at(r.left() as i32, r.bottom() as i32 + 4, items);
-    if let Some(m) = crate::dom::by_id("ctx-menu") {
+    crate::menu::open_under(btn, items);
+    if let Some(m) = crate::menu::current() {
         let _ = m.class_list().add_1("addm");
     }
 }

@@ -34,7 +34,7 @@ pub enum Op {
     Reattach { card: String, name: String },
     Archive { on: bool },
     Background { value: Value },
-    Column { key: String, color: Option<Option<String>>, archived: Option<bool> },
+    Column { key: String, title: Option<Option<String>>, color: Option<Option<String>>, archived: Option<bool> },
     TagColor { tag: String, color: Option<String> },
     UserOrder { cards: Vec<String> },
     Bookmark { url: String, name: Option<String>, icon: Option<String>, pinned: Option<bool> },
@@ -148,7 +148,7 @@ fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op>
     })
 }
 
-/// Validates a board-level page op: archive, unarchive, background whose value is {kind: builtin|gradient|upload, id: lowercase letters, digits and '-'}, or column {key, color: #rrggbb, or empty or null for the color of its status, archived: true/false} changing only the parts it carries, bookmark {url: http or https, name?, icon?, pinned?} unbookmark {url} or tag_color {tag, color: #rrggbb, or empty or null for the automatic color}; running a column op on a key the board lacks fails with `unknown column`.
+/// Validates a board-level page op: archive, unarchive, background whose value is {kind: builtin|gradient|upload, id: lowercase letters, digits and '-'}, or column {key, title: the name shown, or empty or null for the standard name, color: #rrggbb, or empty or null for the color of its status, archived: true/false} changing only the parts it carries, bookmark {url: http or https, name?, icon?, pinned?} unbookmark {url} or tag_color {tag, color: #rrggbb, or empty or null for the automatic color}; running a column op on a key the board lacks fails with `unknown column`.
 fn plan_board_op(kind: &str, o: &Map<String, Value>) -> Result<Op> {
     if kind == "bookmark" || kind == "unbookmark" {
         let url = crate::store::bookmarks::check_url(o.get("url").and_then(Value::as_str).unwrap_or(""))?;
@@ -168,13 +168,14 @@ fn plan_board_op(kind: &str, o: &Map<String, Value>) -> Result<Op> {
         let key = need_text(o, "column", "key")?;
         check_id("column", &key)?;
         let color = o.contains_key("color").then(|| o.get("color").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty()));
+        let title = o.contains_key("title").then(|| o.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string));
         let archived = match o.get("archived") {
             None => None,
             Some(Value::Bool(b)) => Some(*b),
             Some(_) => return Err(BoardError::Usage("archived must be true/false".into())),
         };
         let color = color.map(|c| c.map(|c| crate::model::card::check_color("column color", c)).transpose()).transpose()?;
-        return Ok(Op::Column { key, color, archived });
+        return Ok(Op::Column { key, title, color, archived });
     }
     if kind == "tag_color" {
         let color = o.get("color").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty());
@@ -486,10 +487,10 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             (Op::Background { value }, _) => {
                 crate::store::admin::set_background(db, &board.id(), value, by)?;
             }
-            (Op::Column { key, color, archived }, _) => {
+            (Op::Column { key, title, color, archived }, _) => {
                 let mut tb = board.writable()?.clone();
                 crate::model::lanes::find(&tb.lanes(), &key)?;
-                let change = crate::model::lanes::Change { title: None, status: None, default: None, next: None, when: None, after: None, color, archived, remove: false };
+                let change = crate::model::lanes::Change { title, status: None, default: None, next: None, when: None, after: None, color, archived, remove: false };
                 tb.set_lane(db, &key, change, by)?;
             }
             (Op::TagColor { tag, color }, _) => {

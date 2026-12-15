@@ -6,7 +6,7 @@ test('Import from another board, in the Add menu, lists the other boards over a 
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await open('#/b/checkout');
   await page.click('.col[data-col="todo"] .add');
-  await page.click('#ctx-menu.addm .imps > .mi');
+  await page.click('#ctx-menu.addm .sub > .mi');
   const fly = page.locator('#ctx-menu .imp');
   await expect(fly).toBeVisible();
   await expect(fly.locator('.ip-b .mi-l')).toHaveText([/^Docs site refresh/]);
@@ -39,7 +39,7 @@ test('picking a board in Import from another board lists its cards; checking two
   const [, before] = await api(base, '/api/b/checkout');
   await open('#/b/checkout');
   await page.click('.col[data-col="todo"] .add');
-  await page.click('#ctx-menu.addm .imps > .mi');
+  await page.click('#ctx-menu.addm .sub > .mi');
   const fly = page.locator('#ctx-menu .imp');
   await fly.locator('.ip-b').click();
   const picks = fly.locator('.ip-c');

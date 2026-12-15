@@ -9,7 +9,7 @@ use wasm_bindgen::JsCast;
 
 const GLYPHS: [&str; 6] = ["#d9534f", "#db2777", "#7b61ff", "#16a34a", "#64748b", "#2563eb"];
 
-/// Returns the "Import from another board" entry of the Add menu: a row (glyph, label, a short line and a chevron) whose flyout lists the person's other boards, last changed first (title, when it changed, card count), under a search field, then "From another tool?" with a ready prompt in a box and a Copy prompt button. The prompt names the current board (title and id), gives the `import` batch format and tells the agent to show the person what will come in and wait for an OK before it writes. Choosing a board of the list shows its cards to pick (see `pick`) and rewrites the prompt to bring chosen cards from that board through an agent. Clicks inside the flyout keep the menu open; Copy prompt puts the box's text on the clipboard and says so.
+/// Returns the "Import from another board" entry of the Add menu: a `menu::Item::Sub` (glyph, label, a short line and a chevron) whose flyout lists the person's other boards, last changed first (title, when it changed, card count), under a search field, then "From another tool?" with a ready prompt in a box and a Copy prompt button. The prompt names the current board (title and id), gives the `import` batch format and tells the agent to show the person what will come in and wait for an OK before it writes. Choosing a board of the list shows its cards to pick (see `pick`) and rewrites the prompt to bring chosen cards from that board through an agent. Clicks inside the flyout keep the menu open; Copy prompt puts the box's text on the clipboard and says so.
 pub fn item() -> Item {
     let d = crate::data().map(|d| get(&d, "board").clone()).unwrap_or_default();
     let (id, title) = (s(&d, "id"), s(&d, "title"));
@@ -64,24 +64,14 @@ pub fn item() -> Item {
         }
         toast(&t("import.copied"));
     });
-    let fly = el("div.menu.fly.imp")
-        .a("role", "group")
-        .a("aria-label", t("import.item"))
-        .on("click", |e| e.stop_propagation())
+    let body = el("div.imp")
         .c(el("div.mh").c(t("import.from")))
         .c(el("label.ip-s").c(icon("search")).c(Element::from(search)))
         .c(if rows.is_empty() { el("div.ip-none").c(t("import.none")) } else { el("div.ip-l").c(rows) })
         .c(picker)
         .c(el("hr"))
         .c(el("div.ip-foot").c(el("div.ip-h").c(icon("msg")).c(head)).c(sub).c(prompt).c(copy.c(icon("copy")).c(t("import.copy"))));
-    let row = el("button.mi.has-sub")
-        .a("role", "menuitem")
-        .a("aria-haspopup", "true")
-        .on("click", |e| e.stop_propagation())
-        .c(el("span.mi-i").data("i", "import").c(icon("import")))
-        .c(el("span.mi-l").c(t("import.item")).c(el("small").c(t("import.item_hint"))))
-        .c(el("span.mi-c").c(icon("chev")));
-    Item::Raw(el("div.sub.imps").c(row).c(fly))
+    Item::Sub { icon: Some("import"), label: t("import.item"), hint: Some(t("import.item_hint")), items: vec![Item::Raw(body)] }
 }
 
 /// Fills `area` with the cards of board `from_id` (titled `from`) as read from the server, so only a board the person may open answers: one checkbox per card (title and column) and a "Bring N cards" button, off while none is checked. The button adds copies of the checked cards to board `to` in one batch, in list order with the next free ids: title, text, due date, tags and color, the column when `to` has a column of that key (else To do), the person as assignee for a regular card; subcards come as cards of their own and the source board stays as it was. It says how many came in, or why nothing did.

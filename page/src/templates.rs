@@ -1,6 +1,6 @@
 use crate::api::{get, ops};
 use crate::board::{col_name, current_lanes};
-use crate::dom::{by_id, el, focus, icon, key, listen, q, set_timeout, spawn, window, El};
+use crate::dom::{el, focus, icon, key, listen, q, spawn, El};
 use crate::i18n::{t, tf};
 use crate::ui::toast;
 use crate::val::{arr, s};
@@ -20,46 +20,11 @@ pub fn add_tile(board: String) -> El {
     }).c(icon("plus")).c(t("tpl.add_column"))
 }
 
-/// Opens, or closes when it is open, the panel anchored under `anchor` that adds a column to board `board`: the column templates of every board (a click adds a column with its cards at the end), "Save a column of this board as a template" and "Empty column". Esc or a click outside closes it.
+/// Opens, or closes when it is open, the panel anchored under `anchor` that adds a column to board `board`: the column templates of every board (a click adds a column with its cards at the end), "Save a column of this board as a template" and "Empty column" (see `menu::popover`).
 fn toggle(anchor: &Element, board: String) {
-    if let Some(old) = by_id("tpl") {
-        old.remove();
-        return;
-    }
-    let r = anchor.get_bounding_client_rect();
-    let width = window().inner_width().ok().and_then(|w| w.as_f64()).unwrap_or(1440.0);
-    let left = r.left().min(width - 432.0).max(8.0);
-    let close_fn: Rc<RefCell<(wasm_bindgen::JsValue, wasm_bindgen::JsValue)>> = Rc::default();
-    let close: Rc<dyn Fn()> = {
-        let close_fn = close_fn.clone();
-        Rc::new(move || {
-            if let Some(p) = by_id("tpl") {
-                p.remove();
-            }
-            let (click, keys) = close_fn.borrow().clone();
-            let _ = window().remove_event_listener_with_callback("click", click.unchecked_ref());
-            let _ = window().remove_event_listener_with_callback("keydown", keys.unchecked_ref());
-        })
-    };
-    let panel = el("div.tpl#tpl").a("role", "dialog").a("aria-label", t("tpl.title")).a("tabindex", "-1")
-        .style(format!("left:{left}px;top:{}px", r.bottom() + 8.0))
-        .on("click", |e| e.stop_propagation())
-        .e();
-    if let Some(body) = window().document().and_then(|d| d.body()) {
-        let _ = body.append_child(&panel);
-    }
-    load(panel, board, close.clone());
-    let (a2, c4) = (anchor.clone(), close.clone());
-    close_fn.borrow_mut().1 = listen(&window(), "keydown", false, move |e| {
-        if key(&e) == "Escape" {
-            c4();
-            focus(&a2);
-        }
-    });
-    set_timeout(0, move || {
-        let c3 = close.clone();
-        close_fn.borrow_mut().0 = listen(&window(), "click", false, move |_| c3());
-    });
+    let Some((panel, close)) = crate::menu::popover(anchor, "tpl", &t("tpl.title")) else { return };
+    let _ = panel.class_list().add_1("tpl");
+    load(panel, board, close);
 }
 
 /// Reads `GET /api/templates` and shows the list in `panel`.

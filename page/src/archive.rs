@@ -1,52 +1,18 @@
 use crate::api::{get, ops};
 use crate::board::COLUMNS;
-use crate::dom::{by_id, el, enc, focus, icon, key, listen, set_timeout, spawn, window, El};
+use crate::dom::{el, enc, focus, icon, spawn, El};
 use crate::i18n::{t, tf};
 use crate::ui::{ago, toast};
 use crate::val::{arr, s};
 use serde_json::{json, Value};
-use std::cell::RefCell;
 use std::rc::Rc;
-use wasm_bindgen::JsCast;
 use web_sys::Element;
 
-/// Opens, or closes when it is open, the panel of what board `board` archived, anchored under `anchor`: the archived columns (with how many cards each holds) and the archived cards outside them, each with a Restore button; a restore writes through the page ops, says so, calls `done` and reloads the panel. Esc or a click outside closes it.
+/// Opens, or closes when it is open, the panel of what board `board` archived, anchored under `anchor` (see `menu::popover`): the archived columns (with how many cards each holds) and the archived cards outside them, each with a Restore button; a restore writes through the page ops, says so, calls `done` and reloads the panel.
 pub fn toggle(anchor: &Element, board: String, done: Rc<dyn Fn()>) {
-    if let Some(old) = by_id("arch") {
-        old.remove();
-        return;
-    }
-    let r = anchor.get_bounding_client_rect();
-    let close_fn: Rc<RefCell<wasm_bindgen::JsValue>> = Rc::default();
-    let close: Rc<dyn Fn()> = {
-        let close_fn = close_fn.clone();
-        Rc::new(move || {
-            if let Some(p) = by_id("arch") {
-                p.remove();
-            }
-            let f = close_fn.borrow().clone();
-            let _ = window().remove_event_listener_with_callback("click", f.unchecked_ref());
-        })
-    };
-    let (c2, a2) = (close.clone(), anchor.clone());
-    let panel = el("div.arch#arch").a("role", "dialog").a("aria-label", t("arch.title")).a("tabindex", "-1")
-        .style(format!("left:{}px;top:{}px", r.left(), r.bottom() + 8.0))
-        .on("click", |e| e.stop_propagation())
-        .on("keydown", move |e| {
-            if key(&e) == "Escape" {
-                c2();
-                focus(&a2);
-            }
-        })
-        .e();
-    if let Some(body) = window().document().and_then(|d| d.body()) {
-        let _ = body.append_child(&panel);
-    }
+    let Some((panel, _)) = crate::menu::popover(anchor, "arch", &t("arch.title")) else { return };
+    let _ = panel.class_list().add_1("arch");
     load(panel, board, done);
-    set_timeout(0, move || {
-        let c3 = close.clone();
-        *close_fn.borrow_mut() = listen(&window(), "click", false, move |_| c3());
-    });
 }
 
 /// Reads `GET /api/b/<board>/archived` and fills `panel` with it.
