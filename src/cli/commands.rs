@@ -466,7 +466,7 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let id = b.writable()?.id.clone();
             let links = match add {
                 Some(url) => crate::store::bookmarks::put(&mut db, &id, &url, name.as_deref(), icon.as_deref(), pin.then_some(true), &by_of(&c))?,
-                None => crate::store::bookmarks::list(&b.meta()),
+                None => crate::store::bookmarks::list(&b.meta(&db)),
             };
             if c.json {
                 out(&json_out(&Value::Array(links)));
