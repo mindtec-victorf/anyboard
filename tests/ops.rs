@@ -403,6 +403,10 @@ fn ops_color_the_card_and_the_column() {
     let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "nope", "color": "#000000"}]));
     assert_eq!(code, 400, "{body}");
     assert_eq!(ops(&s, "p", json!([{"op": "column", "key": "doing", "color": ""}])).0, 200);
+    assert_eq!(ops(&s, "p", json!([{"op": "column", "key": "doing", "title": " Em revisão "}])).0, 200);
+    let (out, _) = dev(&s.home, &["columns", "--board", "p", "--json"]);
+    let cols: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(cols.as_array().unwrap().iter().find(|c| c["key"] == "doing").unwrap()["title"], "Em revisão");
     let (out, _) = dev(&s.home, &["columns", "--board", "p", "--json"]);
     assert!(!out.contains("#7b61ff"));
     let (out, code) = dev(&s.home, &["set", "2", "--color", "red", "--board", "p"]);
