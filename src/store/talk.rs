@@ -254,6 +254,22 @@ impl Board {
         Ok(json!({"n": n, "deleted": true}).as_object().cloned().unwrap_or_default())
     }
 
+    /// Brings back deleted message `n` of a card with its thread, as it stood when deleted: a `resay` event {n, to, open} puts it back in the card's messages and, while still open, in the inbox or the requests. Fails with `message <n> of card <repr> was not deleted`.
+    pub fn resay(&self, db: &mut Db, cid: &str, n: i64, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        let by = check_by(by)?;
+        db.write(|ctx| {
+            self.read_card(&ctx.tx, cid)?;
+            let (_, gone) = crate::store::read::said_of(&self.events(&ctx.tx, cid)?);
+            let m = gone
+                .into_iter()
+                .find(|m| m.get("n").and_then(Value::as_i64) == Some(n))
+                .ok_or_else(|| BoardError::NotFound(format!("message {n} of card {} was not deleted", quoted(cid))))?;
+            let extra = vec![("n", json!(n)), ("to", m.get("to").cloned().unwrap_or(json!("agent"))), ("open", m.get("open").cloned().unwrap_or(json!(false)))];
+            self.append_event(ctx, cid, &by, "resay", None, None, extra, src)
+        })?;
+        self.message_n(db, cid, n)
+    }
+
     /// Returns the open messages of the board addressed to `to` (`agent` for the inbox, `user` for requests), oldest first by (time, card, number), each with `card` and `title` added.
     pub fn inbox(&self, conn: &rusqlite::Connection, to: &str) -> Result<Vec<Map<String, Value>>> {
         let mut out: Vec<(f64, String, i64, Map<String, Value>)> = Vec::new();

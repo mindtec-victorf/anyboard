@@ -707,6 +707,17 @@ pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value
                 conn.execute("DELETE FROM messages WHERE board = ?1 AND card = ?2 AND n = ?3", params![board, cid, n]).map_err(sql_err)?;
             }
         }
+        "resay" => {
+            if let Some(n) = ev.get("n").and_then(Value::as_i64) {
+                let to = ev.get("to").and_then(Value::as_str).unwrap_or("agent");
+                let open = ev.get("open").and_then(Value::as_bool).unwrap_or(false);
+                conn.execute(
+                    "INSERT OR REPLACE INTO messages (board, card, n, to_, open) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![board, cid, n, to, open as i64],
+                )
+                .map_err(sql_err)?;
+            }
+        }
         "reply" => {
             if let Some(n) = ev.get("reply_to").and_then(Value::as_i64) {
                 let sql = if ev.get("reopen") == Some(&Value::Bool(true)) {

@@ -5,7 +5,7 @@ use crate::model::paths::{expand_user, resolve_path};
 use crate::model::text::quoted;
 use crate::store::board::Board;
 use crate::store::db::Db;
-use crate::store::read::files_of;
+use crate::store::read::{filed_of, files_of};
 use serde_json::{json, Map, Value};
 use sha1::{Digest, Sha1};
 use std::io::{Read, Write};
@@ -26,6 +26,16 @@ impl Board {
     pub fn files(&self, conn: &rusqlite::Connection, cid: &str) -> Result<Vec<Map<String, Value>>> {
         self.read_card(conn, cid)?;
         Ok(files_of(&self.events(conn, cid)?))
+    }
+
+    /// Returns the folder keeping the copies of a card's detached attachments: `<home>/<board>/archived-files/<card>`.
+    pub fn archived_dir(&self, cid: &str) -> PathBuf {
+        self.dir.join("archived-files").join(cid)
+    }
+
+    /// Returns whether a detached attachment record `f` of card `cid` can come back: a linked file always can, a copied one while its copy is kept in `archived_dir`.
+    pub fn kept(&self, cid: &str, f: &Map<String, Value>) -> bool {
+        f.get("mode").and_then(Value::as_str) == Some("link") || self.archived_dir(cid).join(f.get("name").and_then(Value::as_str).unwrap_or("")).is_file()
     }
 
     /// Returns where an attachment's bytes live: the original path for a linked file, else the copy in the card's files folder; fails with `no attachment <repr> on card <repr>`.
@@ -169,7 +179,7 @@ impl Board {
             .ok_or_else(|| BoardError::Io("attachment vanished".into()))
     }
 
-    /// Removes an attachment (deleting the board's copy; a linked file stays where it is) and logs a `detach` event; fails with `no attachment <repr> on card <repr>`.
+    /// Removes an attachment and logs a `detach` event: the board's copy moves to `archived_dir`, replacing an older copy of the same name, so `reattach` can bring it back (deleted instead when it cannot move); a linked file stays where it is. Fails with `no attachment <repr> on card <repr>`.
     pub fn detach(&self, db: &mut Db, cid: &str, name: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         db.write(|ctx| {
@@ -179,9 +189,45 @@ impl Board {
                 .find(|f| f.get("name").and_then(Value::as_str) == Some(name))
                 .ok_or_else(|| BoardError::NotFound(format!("no attachment {} on card {}", quoted(name), quoted(cid))))?;
             if f.get("mode").and_then(Value::as_str) == Some("copy") {
-                let _ = std::fs::remove_file(self.files_dir(cid).join(name));
+                let (from, keep) = (self.files_dir(cid).join(name), self.archived_dir(cid));
+                if std::fs::create_dir_all(&keep).and_then(|_| std::fs::rename(&from, keep.join(name))).is_err() {
+                    let _ = std::fs::remove_file(from);
+                }
             }
             self.append_event(ctx, cid, &by, "detach", None, None, vec![("name", json!(name))], src)?;
+            Ok(())
+        })?;
+        self.view(&db.conn, cid)
+    }
+
+    /// Brings back the detached attachment `name` of a card and logs an `attach` event with its record (name, size, sha1, mode, and path for a linked file): a copied file moves back from `archived_dir`. Fails with `card <repr> already has an attachment named <repr>` when the name is in use, `no detached attachment <repr> on card <repr>` when nothing of that name was detached, and `the kept copy of <repr> is gone` when its copy is no longer kept.
+    pub fn reattach(&self, db: &mut Db, cid: &str, name: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        let by = check_by(by)?;
+        db.write(|ctx| {
+            self.read_card(&ctx.tx, cid)?;
+            let (now, gone) = filed_of(&self.events(&ctx.tx, cid)?);
+            if now.iter().any(|f| f.get("name").and_then(Value::as_str) == Some(name)) {
+                return Err(BoardError::Usage(format!("card {} already has an attachment named {}", quoted(cid), quoted(name))));
+            }
+            let f = gone
+                .into_iter()
+                .find(|f| f.get("name").and_then(Value::as_str) == Some(name))
+                .ok_or_else(|| BoardError::NotFound(format!("no detached attachment {} on card {}", quoted(name), quoted(cid))))?;
+            let mut extra = vec![("name", json!(name))];
+            for k in ["size", "sha1", "mode", "path"] {
+                if let Some(v) = f.get(k).filter(|v| !v.is_null()) {
+                    extra.push((k, v.clone()));
+                }
+            }
+            self.append_event(ctx, cid, &by, "attach", None, None, extra, src)?;
+            if f.get("mode").and_then(Value::as_str) != Some("link") {
+                let kept = self.archived_dir(cid).join(name);
+                if !kept.is_file() {
+                    return Err(BoardError::NotFound(format!("the kept copy of {} is gone", quoted(name))));
+                }
+                std::fs::create_dir_all(self.files_dir(cid))?;
+                std::fs::rename(kept, self.files_dir(cid).join(name))?;
+            }
             Ok(())
         })?;
         self.view(&db.conn, cid)

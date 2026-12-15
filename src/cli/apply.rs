@@ -28,8 +28,10 @@ pub enum Op {
     Message { card: String, text: String },
     Reply { card: String, n: i64, text: String },
     Unsay { card: String, n: i64 },
+    Resay { card: String, n: i64 },
     React { card: String, n: i64, reply: Option<(String, String)>, emoji: String },
     Detach { card: String, name: String },
+    Reattach { card: String, name: String },
     Archive { on: bool },
     Background { value: Value },
     Column { key: String, color: Option<Option<String>>, archived: Option<bool> },
@@ -46,7 +48,7 @@ impl Op {
     pub fn card(&self) -> Option<&str> {
         match self {
             Op::Add { card, .. } | Op::Set { card, .. } | Op::Note { card, .. } | Op::Ask { card, .. } | Op::Check { card, .. } | Op::Relate { card, .. } | Op::Text { card, .. } => Some(card),
-            Op::Move { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::React { card, .. } | Op::Detach { card, .. } => Some(card),
+            Op::Move { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Resay { card, .. } | Op::React { card, .. } | Op::Detach { card, .. } | Op::Reattach { card, .. } => Some(card),
             Op::Archive { .. } | Op::Background { .. } | Op::Column { .. } | Op::TagColor { .. } | Op::UserOrder { .. } | Op::Bookmark { .. } | Op::Unbookmark { .. } => None,
             Op::NewColumn { .. } | Op::SaveTemplate { .. } => None,
         }
@@ -96,7 +98,7 @@ fn guard_page(db: &Db, tb: &Board, tc: &str, o: &Map<String, Value>) -> Result<(
     Ok(())
 }
 
-/// Validates one page-only op on an existing card: move (status a base status or a column id, which the board checks; optional numeric rank, optional force), message (text), reply (integer n, text), unsay (integer n), react (integer n, emoji, and reply_by with reply_ts to aim at an answer) or detach (name).
+/// Validates one page-only op on an existing card: move (status a base status or a column id, which the board checks; optional numeric rank, optional force), message (text), reply (integer n, text), unsay (integer n), resay (integer n), react (integer n, emoji, and reply_by with reply_ts to aim at an answer), detach (name) or reattach (name).
 fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op> {
     Ok(match kind {
         "move" => {
@@ -123,6 +125,13 @@ fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op>
             };
             Op::Unsay { card: cid, n }
         }
+        "resay" => {
+            let Some(n) = o.get("n").filter(|v| v.is_i64() || v.is_u64()).and_then(Value::as_i64) else {
+                return Err(BoardError::Usage("n must be the message number".into()));
+            };
+            Op::Resay { card: cid, n }
+        }
+        "reattach" => Op::Reattach { card: cid, name: need_text(o, kind, "name")? },
         "react" => {
             let Some(n) = o.get("n").filter(|v| v.is_i64() || v.is_u64()).and_then(Value::as_i64) else {
                 return Err(BoardError::Usage("n must be the message number".into()));
@@ -281,7 +290,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             Err(_) => {}
         }
     }
-    if let Some(k @ ("move" | "message" | "reply" | "unsay" | "react" | "detach")) = kind.as_str().filter(|_| set == OpSet::Page) {
+    if let Some(k @ ("move" | "message" | "reply" | "unsay" | "resay" | "react" | "detach" | "reattach")) = kind.as_str().filter(|_| set == OpSet::Page) {
         if !known.contains_key(&cid) {
             return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
         }
@@ -369,7 +378,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             }
         }
         _ if set == OpSet::Page => Err(BoardError::Usage(format!(
-            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, message, reply, unsay, react, detach, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template)",
+            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, message, reply, unsay, resay, react, detach, reattach, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template)",
             json_text(&kind)
         ))),
         _ => Err(BoardError::Usage(format!("unknown op {} (add, set, note, check, ask)", json_text(&kind)))),
@@ -459,11 +468,17 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             (Op::Unsay { n, .. }, Some((tb, tc))) => {
                 tb.unsay(db, &tc, n, by, src)?;
             }
+            (Op::Resay { n, .. }, Some((tb, tc))) => {
+                tb.resay(db, &tc, n, by, src)?;
+            }
             (Op::React { n, reply, emoji, .. }, Some((tb, tc))) => {
                 tb.react(db, &tc, n, reply.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), &emoji, by, src)?;
             }
             (Op::Detach { name, .. }, Some((tb, tc))) => {
                 tb.detach(db, &tc, &name, by, src)?;
+            }
+            (Op::Reattach { name, .. }, Some((tb, tc))) => {
+                tb.reattach(db, &tc, &name, by, src)?;
             }
             (Op::Archive { on }, _) => {
                 crate::store::admin::set_archived(db, &board.id(), on, by)?;

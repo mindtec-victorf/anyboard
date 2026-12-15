@@ -1,5 +1,14 @@
 # Changelog
 
+## Next
+- **Deleted messages and removed files come back.** A card's drawer gains an Archived tab, shown while it holds
+  something: each deleted message (with its thread) and each removed attachment, with Restore. The page sends the new
+  `resay` and `reattach` ops; `detach` now keeps a copied file in `<board>/archived-files/<card>` instead of deleting it.
+  The card lists them as `unsaid` and `detached`. See `docs/api.md`.
+- **Pick the cards to import from another board.** Choosing a board in Import from another board lists its cards with
+  checkboxes, and Bring adds copies of the checked ones in one batch (text, due date, tags, color, and the column when this
+  board has it). The source board stays as it was, and behind the Cloud only a board you may open lists its cards.
+
 ## 1.10.0
 - **Connect to the Cloud from the app, no terminal.** The gear at the top right opens the Cloud settings: **Conectar ao
   Cloud** signs in with the same browser flow and the same login as `devboard login`, a switch per board puts it in the

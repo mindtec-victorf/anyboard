@@ -33,3 +33,25 @@ test('Import from another board, in the Add menu, lists the other boards over a 
   expect(from).toContain('Bring cards from the AnyBoard board "Docs site refresh" (id: docs-site) into the AnyBoard board "Acme Checkout · v2 launch" (id: checkout).');
   expect(from).toContain('devboard summary --board docs-site');
 });
+
+test('picking a board in Import from another board lists its cards; checking two and Bring adds copies to this board and leaves the source as it was', async ({ open, page, base }) => {
+  const [, src] = await api(base, '/api/b/docs-site');
+  const [, before] = await api(base, '/api/b/checkout');
+  await open('#/b/checkout');
+  await page.click('.col[data-col="todo"] .add');
+  await page.click('#ctx-menu.addm .imps > .mi');
+  const fly = page.locator('#ctx-menu .imp');
+  await fly.locator('.ip-b').click();
+  const picks = fly.locator('.ip-c');
+  await expect(picks).toHaveCount(src.cards.length);
+  await expect(fly.locator('.ip-go')).toBeDisabled();
+  await picks.nth(0).click();
+  await picks.nth(1).click();
+  await expect(fly.locator('.ip-go')).toHaveText('Bring 2 cards');
+  await fly.locator('.ip-go').click();
+  await expect(page.locator('#toast')).toHaveText('2 cards came in');
+  const [, after] = await api(base, '/api/b/checkout');
+  const added = after.cards.filter((c) => !before.cards.some((b) => b.id === c.id)).map((c) => c.title);
+  expect(added.sort()).toEqual([src.cards[0].title, src.cards[1].title].sort());
+  expect((await api(base, '/api/b/docs-site'))[1].cards.length).toBe(src.cards.length);
+});

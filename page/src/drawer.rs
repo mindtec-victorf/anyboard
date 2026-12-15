@@ -180,7 +180,11 @@ fn render() {
     let d = x.d.clone();
     let Some(drawer) = by_id("drawer") else { return };
     let count = |k: &str| arr(&d, k).len();
-    let tabs = [("conversation", t("tab.conversation"), count("messages")), ("files", t("tab.files"), count("files"))];
+    let kept = count("unsaid") + count("detached");
+    let mut tabs = vec![("conversation", t("tab.conversation"), count("messages")), ("files", t("tab.files"), count("files"))];
+    if kept > 0 || x.tab == "archived" {
+        tabs.push(("archived", t("arch.title"), kept));
+    }
     let on_close = x.o.on_close.clone();
     let d2 = drawer.clone();
     let bar = el("div.dbar")
@@ -210,7 +214,11 @@ fn render() {
         })
         .collect();
     let head = el("div.dh").c(bar).c(chips()).c(next).c(el("div.tabs").a("role", "tablist").c(tab_buttons));
-    let body: Kid = if x.tab == "files" { el("div.db").a("role", "tabpanel").c(files()).into() } else { conversation().into() };
+    let body: Kid = match x.tab.as_str() {
+        "files" => el("div.db").a("role", "tabpanel").c(files()).into(),
+        "archived" => el("div.db.arl").a("role", "tabpanel").c(archived()).into(),
+        _ => conversation().into(),
+    };
     let here = format!("{}/{}", x.board, x.card);
     let draft = by_id("compose").filter(|c| c.get_attribute("data-card").as_deref() == Some(here.as_str())).map(|c| c.unchecked_into::<HtmlTextAreaElement>().value());
     drawer.replace_children_with_node_0();
@@ -1359,6 +1367,51 @@ fn files() -> Vec<El> {
     vec![section, El(zone)]
 }
 
+/// Returns the Archived tab of the card: its deleted messages (number, author, text, who deleted it and when) and its detached files that can come back (name, size, who removed it and when), each with Restore on a writable card; a restore sends `resay` or `reattach` and says so. Says so when nothing is archived.
+fn archived() -> Vec<El> {
+    let x = st();
+    let ro = x.o.readonly;
+    let restore = |op: Value, what: String| {
+        (!ro).then(|| {
+            el("button").on("click", move |_| {
+                let (op, what) = (op.clone(), what.clone());
+                spawn(async move {
+                    if write(vec![op]).await {
+                        toast(&tf("arch.restored_card", &[("what", &what)]));
+                    }
+                });
+            }).c(t("arch.restore"))
+        })
+    };
+    let gone = |v: &Value, k: &str| tf("arch.gone", &[("who", &who(&s(&v[k], "by"))), ("ago", &ago(&s(&v[k], "ts")))]);
+    let mut out = Vec::new();
+    let msgs = arr(&x.d, "unsaid");
+    if !msgs.is_empty() {
+        out.push(el("div.sh").c(t("arch.messages")));
+        for m in msgs {
+            let n = s(m, "n");
+            let what = tf("arch.message", &[("n", &n)]);
+            out.push(el("div.r").c(el("span.ri").c(crate::dom::icon("msg")))
+                .c(el("div").c(el("span").c(format!("#{n} {} · {}", who(&s(m, "by")), s(m, "text")))).c(el("small").c(gone(m, "unsaid"))))
+                .c(restore(json!({"op": "resay", "n": m.get("n").cloned().unwrap_or(Value::Null)}), what)));
+        }
+    }
+    let gone_files = arr(&x.d, "detached");
+    if !gone_files.is_empty() {
+        out.push(el("div.sh").c(t("arch.files")));
+        for f in gone_files {
+            let name = s(f, "name");
+            out.push(el("div.r").c(el("span.ri").c(crate::dom::icon("clip")))
+                .c(el("div").c(el("span").c(&name)).c(el("small").c(format!("{} · {}", size(n(f, "size").unwrap_or(0.0)), gone(f, "detached")))))
+                .c(restore(json!({"op": "reattach", "name": name}), name.clone())));
+        }
+    }
+    if out.is_empty() {
+        out.push(el("p.muted").c(t("arch.card_empty")));
+    }
+    out
+}
+
 /// Describes one history event in words: claims and releases (forced or not), attachments, notes, deleted messages, work started without a checklist and why, moves to a column, and the names of the fields an update changed, with its note.
 fn describe(e: &Value) -> String {
     let ch = field(e, "changes");
@@ -1372,6 +1425,7 @@ fn describe(e: &Value) -> String {
         "detach" => tf("ev.detach", &[("name", &s(e, "name"))]),
         "note" => s(e, "note"),
         "unsay" => tf("ev.unsay", &[("n", &s(e, "n"))]),
+        "resay" => tf("ev.resay", &[("n", &s(e, "n"))]),
         "no_checklist" => tf("ev.no_checklist", &[("why", &s(e, "note"))]),
         "text" => t("ev.text"),
         _ => {
