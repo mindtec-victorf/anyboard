@@ -16,11 +16,13 @@ test('the Files tab lists attached files, files sent in a comment and archived s
   await page.waitForSelector('#drawer.on');
   await page.click('#drawer .tabs button[data-tab="files"]');
   const sec = (name) => page.locator('#drawer .fs', { hasText: name });
-  await expect(sec('Attached').locator('.fr')).toHaveCount(1);
-  await expect(sec('Attached').locator('.fr')).toContainText('plan.pdf');
+  await expect(sec('Attached').locator('.fr')).toHaveCount(2);
+  await expect(sec('Attached')).toContainText('fraud-checks-prd.md');
+  await expect(sec('Attached')).toContainText('plan.pdf');
+  await expect(sec('Attached')).not.toContainText('shot.png');
   await expect(sec('Sent in the conversation').locator('.fr')).toContainText('shot.png');
   await expect(sec('Archived').locator('.fr')).toContainText('#8');
-  await expect(page.locator('#drawer .tabs button[data-tab="files"] .k')).toHaveText('3');
+  await expect(page.locator('#drawer .tabs button[data-tab="files"] .k')).toHaveText('4');
   await sec('Archived').locator('.rs').click();
   await expect(sec('Archived')).toHaveCount(0);
   expect((await api(base, '/api/b/checkout/cards/8'))[1].archived).toBeFalsy();
