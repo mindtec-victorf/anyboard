@@ -10,9 +10,9 @@ pub(super) fn is_me(by: &str) -> bool {
     by == "human" || by == "user"
 }
 
-/// Returns the avatar of whoever wrote something: the person's own for the person, a person's with their name for `user:<name>`, else the agent's.
+/// Returns the avatar of whoever wrote something: the person's own for the person, the initial of the name for `user:<name>` (see `compose::person`), else the agent's.
 pub(super) fn face(by: &str) -> El {
-    if is_me(by) { avatar(None, None) } else if is_person(by) { avatar(None, Some(&who(by))) } else { avatar(Some(by), None) }
+    if is_me(by) { avatar(None, None) } else if is_person(by) { crate::compose::person(&who(by)) } else { avatar(Some(by), None) }
 }
 
 /// Returns the display name of a writer: "You" for the person, the name of `user:<name>`, else the agent's name without `agent:`.
@@ -51,7 +51,7 @@ pub(super) fn day_of(ms: f64) -> String {
     f.call1(&wasm_bindgen::JsValue::NULL, &js_sys::Date::new(&ms.into())).ok().and_then(|v| v.as_string()).unwrap_or_default()
 }
 
-/// Renders the Conversation tab, which opens at the top: the description as the first post, then messages and history in time order with a line per day (the newest 40 items, "Show N earlier" for the rest), a "Jump to the end" pill with the count of items new since the card was opened while the end is out of view, and the message box with the quoted text, if any.
+/// Renders the Conversation tab, which opens at the top: the description as the first post, then messages and history in time order with a line per day (the newest 40 items, "Show N earlier" for the rest), a "Jump to the end" pill with the count of items new since the card was opened while the end is out of view (sitting above the message box, never over it), and the message box with the quoted text, if any.
 pub(super) fn conversation() -> Element {
     let x = st();
     let items = timeline(&x.d);
@@ -97,7 +97,8 @@ pub(super) fn conversation() -> Element {
         upd(|s| s.all = true);
         render();
     }).c(tf("drawer.older", &[("n", &(total - shown.len()))])));
-    let parts: Vec<Kid> = vec![opening(&x).into(), more.into(), list.into(), jump.into(), (!x.o.readonly).then(composer).into()];
+    let tail: Kid = if x.o.readonly { jump.into() } else { composer().c(jump).into() };
+    let parts: Vec<Kid> = vec![opening(&x).into(), more.into(), list.into(), tail];
     crate::dom::add(&db, Kid::List(parts));
     let db4 = db.clone();
     next_frame(move || {
@@ -114,7 +115,7 @@ pub(super) fn open_request(x: &St) -> Option<Value> {
     arr(&x.d, "messages").iter().find(|m| s(m, "to") == "user" && !has(m, "reply") && session_get(&format!("notnow:{b}:{c}:{}", s(m, "n"))).is_none()).cloned()
 }
 
-/// Returns a message: its writer's avatar and a bubble with the time, the "back to the session" button when an agent session wrote it (see `session::back_button`), a mark when it asks the person something, its text as markdown and its reactions (see `reactions`), then its thread under the bubble (see `thread`). Reply, Quote and Delete show on hover and in the menu a right click opens on the message; Reply opens the thread with a box at its end (on the open request `req`, the answer box that answers it), Delete asks first, then removes the message with its thread.
+/// Returns a message: its writer's avatar and a bubble with the time, the "back to the session" button when an agent session wrote it (see `session::back_button`), a mark when it asks the person something, its text as markdown and its reactions (see `reactions`), then its thread under the bubble (see `thread`). Reply, Quote and Delete show on hover; a right click opens the comment menu (see `comment_menu`) with Quote and Delete after its line. Reply opens the thread with a box at its end (on the open request `req`, the answer box that answers it), Delete asks first, then removes the message with its thread.
 pub(super) fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
     let asks = s(m, "to") == "user" && !has(m, "reply");
     let mn = s(m, "n");
@@ -153,16 +154,47 @@ pub(super) fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
             .c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(m, "ts")))).c(crate::session::back_button(m, &by)).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(tools))
             .c(render_md(&s(m, "text"), false))
             .c(reactions(m, &mn, false, ro, reply.clone())));
-    if !ro {
-        msg = msg.on("contextmenu", move |e| {
-            let items = actions.iter().map(|(label, f)| {
-                let f = f.clone();
-                crate::menu::act(label.clone(), move || f())
-            }).collect();
-            crate::menu::open(&e, items);
-        });
-    }
+    let (mt, r2) = (s(m, "text"), reply.clone());
+    msg = msg.on("contextmenu", move |e| {
+        let more = actions[1..].iter().zip(["chat", "x"]).map(|((label, f), ic)| {
+            let f = f.clone();
+            crate::menu::icon_act(ic, label.clone(), move || f())
+        }).collect();
+        comment_menu(&e, &by, &mt, Some(r2.clone()), more, ro);
+    });
     el("div.mw").c(msg).c(thread(m, x, open_box, reply))
+}
+
+/// Opens the right-click menu of a comment written by `by` with markdown `md`: Reply (runs `reply`, or quotes the comment in the message box when None), Set as description (writes `md` back as the card's description), Copy text (puts `md` on the clipboard and says so), then the `more` items after a line; each item has its glyph without a box. Read-only shows Copy text only.
+pub(super) fn comment_menu(e: &web_sys::Event, by: &str, md: &str, reply: Option<Rc<dyn Fn()>>, more: Vec<crate::menu::Item>, ro: bool) {
+    use crate::menu::{icon_act, Item};
+    let copy = {
+        let md = md.to_string();
+        icon_act("copy", t("drawer.copy_text"), move || {
+            let clip = prop(&crate::dom::window().navigator(), "clipboard");
+            if !clip.is_undefined() {
+                crate::dom::call(&clip, "writeText", &[md.as_str().into()]);
+            }
+            toast(&t("welcome.copied"));
+        })
+    };
+    let mut items = Vec::new();
+    if !ro {
+        let quoted = json!({"by": by, "text": md});
+        let reply = reply.unwrap_or_else(|| Rc::new(move || quote(&quoted)));
+        let md = md.to_string();
+        items.push(icon_act("reply", t("drawer.reply"), move || reply()));
+        items.push(icon_act("type", t("drawer.set_text"), move || write_later(vec![json!({"op": "text", "md": md, "etag": s(&st().d, "etag")})])));
+    }
+    items.push(copy);
+    if !ro && !more.is_empty() {
+        items.push(Item::Sep);
+        items.extend(more);
+    }
+    crate::menu::open(e, items);
+    if let Some(m) = crate::menu::current() {
+        let _ = m.class_list().add_1("cmt");
+    }
 }
 
 /// Starts a reply to message `n`: on the open request it focuses the answer box under it; otherwise it opens the message's thread with a reply box at its end and focuses the box.
