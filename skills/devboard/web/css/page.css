@@ -714,3 +714,12 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .mi-i,.fi-i,.lk-i,.pal .ic{background:none;border-radius:0}
 .sec-i{display:inline-grid;place-items:center;flex:none;width:28px;height:28px;border-radius:8px;background:var(--chip);color:var(--text)}
 .sec-i svg{width:16px;height:16px}
+.av.pp{container-type:inline-size;color:#fff}
+.av.pp b{font-size:52cqw;font-weight:650;line-height:1}
+#ctx-menu.cmt{width:240px;padding:6px;border-radius:12px;font-size:13px}
+#ctx-menu.cmt .mi-i[data-i=reply]{color:#2563eb}
+#ctx-menu.cmt .mi-i[data-i=type]{color:#7b61ff}
+#ctx-menu.cmt .mi-i[data-i=copy]{color:#64748b}
+#ctx-menu.cmt .mi-i[data-i=x]{color:#d9534f}
+.rep .rx:not(:has(.rxe)){opacity:0}
+.rep:hover .rx,.rep .rx:focus-within{opacity:1}

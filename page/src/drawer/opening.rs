@@ -228,7 +228,7 @@ pub(super) fn link_search(x: &St) -> El {
     el("div.vpick").c(input).c(El(res))
 }
 
-/// Returns a description edit as two items: the version it replaced (number `n`, with who wrote it and when, from `from`: the edit before it or the card's creation), whose right click offers Set as description (writes that text back as a new edit) and Copy text, both also on hover; then who edited and when, with the lines it took out and the lines it added.
+/// Returns a description edit as two items: the version it replaced (number `n`, with who wrote it and when, from `from`: the edit before it or the card's creation), whose right click opens the comment menu (see `talk::comment_menu`: Reply quotes it, Set as description writes that text back as a new edit, Copy text) and which shows Set as description and Copy text on hover; then who edited and when, with the lines it took out and the lines it added.
 pub(super) fn version(e: &Value, n: usize, from: Option<&Value>, ro: bool) -> El {
     let was = s(e, "was");
     let set: Rc<dyn Fn()> = {
@@ -253,15 +253,9 @@ pub(super) fn version(e: &Value, n: usize, from: Option<&Value>, ro: bool) -> El
         let f = f.clone();
         el("button.q").a("title", label.clone()).on("click", move |_| f()).c(label.clone())
     }).collect::<Vec<_>>());
-    let menu: Vec<(&'static str, String, Rc<dyn Fn()>)> = actions.clone();
-    let old = el("div.vold").c(render_md(&was, true)).on("contextmenu", move |ev| {
-        let items = menu.iter().map(|(ic, label, f)| {
-            let f = f.clone();
-            crate::menu::icon_act(ic, label.clone(), move || f())
-        }).collect();
-        crate::menu::open(&ev, items);
-    });
     let by0 = from.map(|f| s(f, "by")).unwrap_or_default();
+    let (b2, w2) = (by0.clone(), was.clone());
+    let old = el("div.vold").c(render_md(&was, true)).on("contextmenu", move |ev| super::talk::comment_menu(&ev, &b2, &w2, None, Vec::new(), ro));
     let when0 = from.map(|f| ago(&s(f, "ts"))).unwrap_or_default();
     let head = el("div.m").c(el("b").c(who(&by0))).c(format!(" · {when0} · {}", tf("drawer.version", &[("n", &n)]))).c(tools);
     let by = s(e, "by");
