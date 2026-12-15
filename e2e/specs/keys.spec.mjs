@@ -41,17 +41,17 @@ test('Ctrl K opens the palette; a query lists matching cards across boards, ↓ 
   await page.waitForSelector('#drawer.on');
 });
 
-test('Ctrl K opens a panel under the search field without darkening the page; Enter with nothing selected runs the deep search, and Enter opens the first hit', async ({ open, page }) => {
+test('Ctrl K opens a centered panel over a darkened page, with Alt N on the new card and the column dot on a card hit; Enter with nothing selected runs the deep search, and Enter opens the first hit', async ({ open, page }) => {
   await open('#/b/checkout');
   await page.keyboard.press('Control+k');
   await page.waitForSelector('.pal input');
-  const bar = await page.locator('#top .search').boundingBox();
   const pal = await page.locator('.pal').boundingBox();
-  expect(pal.y).toBeGreaterThanOrEqual(bar.y + bar.height);
-  expect(pal.y).toBeLessThan(bar.y + bar.height + 20);
-  expect(await page.evaluate("getComputedStyle(document.getElementById('veil')).backgroundColor")).toBe('rgba(0, 0, 0, 0)');
+  const vw = page.viewportSize().width;
+  expect(Math.abs(pal.x + pal.width / 2 - vw / 2)).toBeLessThan(2);
+  expect(await page.evaluate("getComputedStyle(document.getElementById('veil')).backgroundColor")).not.toBe('rgba(0, 0, 0, 0)');
   await page.keyboard.type('passkey');
   await page.locator('.pal .it', { hasText: 'New card “passkey”' }).waitFor();
+  await expect(page.locator('.pal .it', { hasText: 'New card “passkey”' }).locator('.k')).toHaveText('Alt N');
   await expect(page.locator('.pal .deep')).toBeVisible();
   await expect(page.locator('.pal .it.on')).toHaveCount(0);
   await page.keyboard.press('Enter');

@@ -583,5 +583,8 @@
  "arquivos.k_kid": "subcard",
  "arquivos.k_msg": "comment",
  "arquivos.k_file": "attachment",
- "arquivos.kid_gone": "archived {ago}"
+ "arquivos.kid_gone": "archived {ago}",
+ "avatar.account": "My account",
+ "avatar.notices": "Notices",
+ "avatar.sign_out": "Sign out"
 }

@@ -32,14 +32,19 @@ fn short(due: &str) -> String {
     f.call1(&wasm_bindgen::JsValue::NULL, &d).ok().and_then(|v| v.as_string()).unwrap_or_else(|| due.to_string())
 }
 
-/// Returns one row: the due date, the title, the source board and the For you column; a click opens the card on its own board.
+/// Returns the dot color of board `id`: one of six fixed colors picked by the sum of its characters, so a board keeps its color on every row.
+fn board_dot(id: &str) -> &'static str {
+    ["#2f9e8f", "#2563eb", "#7b61ff", "#c8612b", "#0891b2", "#d9534f"][id.bytes().map(usize::from).sum::<usize>() % 6]
+}
+
+/// Returns one row: the due date, the title, the source board with its color dot and the For you column; a click opens the card on its own board.
 fn row(c: &Value, g: &str) -> El {
     let to = format!("#/b/{}/c/{}", enc(&s(c, "source_board")), enc(&s(c, "source_id")));
     let col = s(c, "column");
     el("button.dl-r").a("type", "button").data("id", s(c, "id")).on("click", move |_| go(&to))
         .c(el("span.dl-d").cls(g).c(icon("cal")).c(short(&s(c, "due"))))
         .c(el("span.dl-t").c(s(c, "title")))
-        .c(el("span.dl-s").c(s(c, "source_title")))
+        .c(el("span.dl-s").c(el("i.dl-dot").style(format!("background:{}", board_dot(&s(c, "source_board"))))).c(s(c, "source_title")))
         .c(el("span.dl-c").cls(&col).c(t(&format!("col.{col}"))))
 }
 
