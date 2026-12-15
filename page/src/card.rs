@@ -33,7 +33,7 @@ pub fn host(url: &str) -> String {
     url.split_once("://").map(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or(r).to_string()).unwrap_or_else(|| url.to_string())
 }
 
-/// Renders a board card in two parts, with a straight stripe of the card's color on its left edge when it has one. The task part on top: `#id` with the message/file/checklist/subtask counters and three signal dots on its right (priority, due date, state; see `dots`), the title (clamped at three lines, whole in the tooltip), the source board's title in small muted text under it when the card comes from another board, the parent card of a subtask, and one row with the status pill followed by the tag pills, each in its color (see `tags::pill`). The responsibility part below a thin rule: the avatars of who is on the card on the left (see `people`) followed by who has it (see `holder`), the time to the due date on the right (see `due_in`), the agent's question as a chat bubble when there is one, and at the bottom the time bar of a card with an estimate (see `time_bar`) or, without an estimate and checklist, a thin progress bar between 1 and 99 %. A card waiting for the person or held by an agent has no pill (its state dot says it; a card waiting for the person is also tinted violet with a violet border), so its row holds only the tags, and there is no row without tags.
+/// Renders a board card in two parts, under its cover picture when it has one (see `cover`), with a straight stripe of the card's color on its left edge when it has one. The task part on top: `#id` with the message/file/checklist/subtask counters and three signal dots on its right (priority, due date, state; see `dots`), the title (clamped at three lines, whole in the tooltip), the source board's title in small muted text under it when the card comes from another board, the parent card of a subtask, and one row with the status pill followed by the tag pills, each in its color (see `tags::pill`). The responsibility part below a thin rule: the avatars of who is on the card on the left (see `people`) followed by who has it (see `holder`), the time to the due date on the right (see `due_in`), the agent's question as a chat bubble when there is one, and at the bottom the time bar of a card with an estimate (see `time_bar`) or, without an estimate and checklist, a thin progress bar between 1 and 99 %. A card waiting for the person or held by an agent has no pill (its state dot says it; a card waiting for the person is also tinted violet with a violet border), so its row holds only the tags, and there is no row without tags.
 pub fn render_card(c: &Value, o: &CardOpts) -> Element {
     if let Some(k) = kind_card(c, o) {
         return k;
@@ -103,6 +103,7 @@ pub fn render_card(c: &Value, o: &CardOpts) -> Element {
         b = b.style(format!("--ct:{}", s(c, "color")));
     }
     b.a("title", s(c, "title")).a("aria-label", format!("#{id} {} · {st_text}", s(c, "title")))
+        .c(cover(c))
         .c(el("div.chd").c(el("span.num").c(format!("#{shown_id}"))).c((!counters.is_empty()).then(|| el("span.sq").c(counters))).c(dots(c, cls, &st_text)))
         .c(el("div.tt").c(s(c, "title")))
         .c(has(c, "source_title").then(|| el("div.src").c(s(c, "source_title"))))
@@ -110,6 +111,21 @@ pub fn render_card(c: &Value, o: &CardOpts) -> Element {
         .c(row)
         .c(el("div.resp").c(el("div.rrow").c(people(c, asker)).c(holder(c)).c(due_in(c))).c(ask).c(bar))
         .e()
+}
+
+/// Returns the cover picture on top of a board card that has a `cover`: the attachment of that name on the card's source board (a linked card) or on the board shown.
+fn cover(c: &Value) -> Option<El> {
+    let name = s(c, "cover");
+    if name.is_empty() {
+        return None;
+    }
+    let (b, id) = if has(c, "source_board") { (s(c, "source_board"), s(c, "source_id")) } else { (crate::data().map(|d| s(get(&d, "board"), "id")).unwrap_or_default(), s(c, "id")) };
+    Some(el("div.cover").a("aria-hidden", "true").style(format!("background-image:url(\"{}\")", file_url(&b, &id, &name))))
+}
+
+/// Returns the address of attachment `name` of card `card` on board `board`.
+pub fn file_url(board: &str, card: &str, name: &str) -> String {
+    format!("/api/b/{}/cards/{}/files/{}", crate::dom::enc(board), crate::dom::enc(card), crate::dom::enc(name))
 }
 
 /// Returns who has a card, in one muted line that ellipsizes: the agent holding it ("claude-main · working"), what it is blocked by or waits on, the agent or "any agent" it is for, or "With you".

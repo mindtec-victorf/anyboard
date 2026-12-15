@@ -51,6 +51,16 @@ pub fn call(obj: &JsValue, name: &str, args: &[JsValue]) -> JsValue {
     f.apply(obj, &args.iter().collect::<js_sys::Array>()).unwrap_or(JsValue::UNDEFINED)
 }
 
+/// Puts `text` on the clipboard when the page has one; a write the browser refuses (no permission, page not focused) is dropped quietly instead of failing as an unhandled rejection.
+pub fn copy(text: &str) {
+    let clip = prop(&window().navigator(), "clipboard");
+    if let Ok(p) = call(&clip, "writeText", &[text.into()]).dyn_into::<js_sys::Promise>() {
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = wasm_bindgen_futures::JsFuture::from(p).await;
+        });
+    }
+}
+
 /// Returns the `value` of the element an event came from (input, select or textarea), or "".
 pub fn target_value(e: &Event) -> String {
     e.target().map(|t| prop(&t, "value").as_string().unwrap_or_default()).unwrap_or_default()

@@ -18,7 +18,7 @@ fn set_login(v: Value) {
     }
 }
 
-/// Returns the Cloud of `home` for the page, without any token: {cloud: the address of the login, else of `DEVBOARD_CLOUD_URL`, else the default Cloud; signed: whether this machine is signed in; connecting, start and error of a sign-in started here; failed: when the last sync round failed (epoch seconds, 0 for never); boards: [{id, title, on: whether it syncs on its own, pending: events still to send, at: when it last synced (epoch seconds, 0 for never)}] for every board of the data root}.
+/// Returns the Cloud of `home` for the page, without any token: {cloud: the address of the login, else of `DEVBOARD_CLOUD_URL`, else the default Cloud; signed: whether this machine is signed in; connecting, start and error of a sign-in started here; failed: when the last sync round failed (epoch seconds, 0 for never); key: the agent key of `DEVBOARD_CLOUD_KEY` masked (see `mask`), "" without one; boards: [{id, title, on: whether it syncs on its own, pending: events still to send, at: when it last synced (epoch seconds, 0 for never)}] for every board of the data root}.
 pub fn status(home: &Path) -> Result<(u16, Value)> {
     let login = crate::login::saved(home)?;
     let env = std::env::var("DEVBOARD_CLOUD_URL").ok().map(|v| v.trim().trim_end_matches('/').to_string()).filter(|v| !v.is_empty());
@@ -40,8 +40,19 @@ pub fn status(home: &Path) -> Result<(u16, Value)> {
     let l = login_state();
     Ok((200, json!({
         "cloud": cloud, "signed": login.is_some(), "connecting": l["connecting"] == true, "start": l["start"], "error": l["error"],
-        "failed": failed, "boards": boards,
+        "failed": failed, "key": std::env::var("DEVBOARD_CLOUD_KEY").map(|k| mask(k.trim())).unwrap_or_default(), "boards": boards,
     })))
+}
+
+/// Returns key `k` with only its first three and last four characters showing and twenty dots between them, so the page can tell which key is in use without ever holding it; a key shorter than 16 characters shows as dots alone, "" stays "".
+fn mask(k: &str) -> String {
+    let c: Vec<char> = k.chars().collect();
+    let dots = "\u{2022}".repeat(20);
+    match c.len() {
+        0 => String::new(),
+        n if n < 16 => "\u{2022}".repeat(n),
+        n => format!("{}{dots}{}", c[..3].iter().collect::<String>(), c[n - 4..].iter().collect::<String>()),
+    }
 }
 
 /// Starts signing in to the Cloud of `status` from a thread of its own, with the same OAuth flow as `devboard login` (see `login::login`): the browser opens on the consent page and the page follows the sign-in through `status`; once signed in, the boards sync at once. A sign-in already waiting for the browser is not started again. Answers 202 with `status`.
@@ -89,4 +100,17 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
         _ => return Err(BoardError::NotFound("not found".into())),
     }
     status(&home)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mask;
+
+    #[test]
+    fn a_key_shows_only_its_ends() {
+        assert_eq!(mask("ab_0123456789abcdef7f3c"), format!("ab_{}7f3c", "\u{2022}".repeat(20)));
+        assert_eq!(mask("short_key"), "\u{2022}".repeat(9));
+        assert_eq!(mask(""), "");
+        assert!(!mask("ab_secretsecretsecret7f3c").contains("secret"));
+    }
 }

@@ -1,22 +1,38 @@
 import { createServer } from 'node:http';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test, expect } from '../fixtures.mjs';
+import { test, expect, seedHome } from '../fixtures.mjs';
 
-test('signed out, the gear opens the Cloud settings anchored under it with Connect to the Cloud and no indicator', async ({ open, page }) => {
+test('signed out, the gear opens the Settings side panel on Cloud with the four tabs, Connect to the Cloud and no indicator', async ({ open, page }) => {
   await open('#/b/checkout');
   await expect(page.locator('#cloud-sync')).toHaveCount(0);
   await page.click('#cloud-gear');
-  await page.waitForSelector('#cloud.on');
-  await expect(page.locator('#cloud .fld .v')).toHaveText('https://anyboard.ocerne.org');
-  await expect(page.locator('#cloud button.btn', { hasText: 'Connect to the Cloud' })).toBeVisible();
-  await expect(page.locator('.veil.on')).toHaveCount(0);
-  const gear = await page.locator('#cloud-gear').boundingBox();
-  const panel = await page.locator('#cloud').boundingBox();
-  expect(Math.abs(panel.x + panel.width - (gear.x + gear.width))).toBeLessThan(2);
-  expect(panel.y).toBeGreaterThan(gear.y + gear.height);
-  await page.keyboard.press('Escape');
+  await page.waitForSelector('#settings.on');
+  await expect(page.locator('#settings .dbar .ttl')).toHaveText('Settings');
+  await expect(page.locator('#settings [role=tab]')).toHaveText(['General', 'Appearance', 'Cloud', 'Agents']);
+  await expect(page.getByRole('tab', { name: 'Cloud' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#settings .fld .v')).toHaveText('https://anyboard.ocerne.org');
+  await expect(page.locator('#settings button.btn', { hasText: 'Connect to the Cloud' })).toBeVisible();
   await expect(page.locator('#cloud.on')).toHaveCount(0);
+  await expect(page.locator('.veil.on')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#settings.on')).toHaveCount(0);
+});
+
+test('the other tabs show the language and data folder, the theme switch and how to connect an agent', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  await page.click('#cloud-gear');
+  await page.getByRole('tab', { name: 'General' }).click();
+  await expect(page.locator('#settings .hd')).toHaveText(['Language', 'Data folder']);
+  await expect(page.locator('#settings .fld .v').first()).toHaveText('en');
+  await page.getByRole('tab', { name: 'Appearance' }).click();
+  await page.getByRole('radio', { name: 'Dark' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.getByRole('radio', { name: 'Dark' })).toHaveAttribute('aria-checked', 'true');
+  await page.getByRole('radio', { name: 'Light' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await page.getByRole('tab', { name: 'Agents' }).click();
+  await expect(page.locator('#settings .fld .v').last()).toHaveText(`${base}/mcp`);
 });
 
 test('signed in, a board switched on syncs, the indicator says Synced and Disconnect signs out', async ({ home, open, page }) => {
@@ -36,23 +52,45 @@ test('signed in, a board switched on syncs, the indicator says Synced and Discon
   try {
     await open('#/b/checkout');
     await page.click('#cloud-gear');
-    await page.waitForSelector('#cloud.on');
-    await expect(page.locator('#cloud .who')).toHaveText(`Connected to ${url.slice(7)}`);
+    await page.waitForSelector('#settings.on');
+    await expect(page.locator('#settings .who')).toHaveText(`Connected to ${url.slice(7)}`);
+    await expect(page.locator('#settings .fld .v.none')).toHaveText('No key: the app signs in with the browser login');
     const sw = page.getByRole('switch', { name: 'Acme Checkout · v2 launch' });
     await expect(sw).toHaveAttribute('aria-checked', 'false');
     await sw.click();
     await expect(page.getByRole('switch', { name: 'Acme Checkout · v2 launch' })).toHaveAttribute('aria-checked', 'true');
     await expect(page.locator('#cloud-sync')).toHaveText('Synced');
-    await expect(page.locator('#cloud .stt b')).toHaveText('Everything matches the Cloud');
+    await expect(page.locator('#settings .stt b')).toHaveText('Everything matches the Cloud');
     await page.click('#cloud-sync');
     await expect(page.locator('#cloud .ti')).toContainText('Everything matches the Cloud');
     await expect(page.locator('#cloud .it')).toContainText('Acme Checkout · v2 launch');
-    await page.click('#cloud .lk');
-    await page.locator('#cloud button', { hasText: 'Disconnect' }).click();
-    await expect(page.locator('#cloud button.btn', { hasText: 'Connect to the Cloud' })).toBeVisible();
+    await page.click('#cloud .cl-lk');
+    await expect(page.locator('#cloud.on')).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: 'Cloud' })).toHaveAttribute('aria-selected', 'true');
+    await page.locator('#settings button', { hasText: 'Disconnect' }).click();
+    await expect(page.locator('#settings button.btn', { hasText: 'Connect to the Cloud' })).toBeVisible();
     await expect(page.locator('#cloud-sync')).toHaveCount(0);
     expect(await page.content()).not.toContain('ab_oat_e2e');
   } finally {
     cloud.close();
   }
+});
+
+const keyed = test.extend({
+  home: async ({}, use) => {
+    const h = seedHome();
+    h.env.DEVBOARD_CLOUD_KEY = 'ab_e2esecretsecret7f3c';
+    await use(h);
+  },
+});
+
+keyed('signed in with an agent key, Cloud shows the key masked and never the whole key', async ({ home, open, page }) => {
+  writeFileSync(join(home.env.DEVBOARD_HOME, 'cloud.json'), JSON.stringify({
+    url: 'http://127.0.0.1:9', client_id: 'c1', token_endpoint: 'http://127.0.0.1:9/oauth/token', access_token: 'ab_oat_e2e', refresh_token: 'ab_ort_e2e', expires_at: Math.floor(Date.now() / 1000) + 3600,
+  }));
+  await open('#/b/checkout');
+  await page.click('#cloud-gear');
+  await page.waitForSelector('#settings.on');
+  await expect(page.locator('#settings .fld .v').nth(1)).toHaveText(`ab_${'\u2022'.repeat(20)}7f3c`);
+  expect(await page.content()).not.toContain('secret');
 });
