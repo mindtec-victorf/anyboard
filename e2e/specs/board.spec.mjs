@@ -121,7 +121,7 @@ test('the line on top of a column and the stripe of a colored card are straight 
 test('+ Add a card in In progress opens the Add menu; Card opens a title field; Enter creates card 8 in that column', async ({ open, page, base }) => {
   await open('#/b/checkout');
   await page.click('.col[data-col="doing"] .add');
-  await page.locator('#ctx-menu.addm button', { hasText: 'Card' }).click();
+  await page.locator('#ctx-menu.addm > button', { hasText: 'Card' }).click();
   await page.keyboard.type('Refund flow');
   await page.keyboard.press('Enter');
   await page.waitForSelector('.col[data-col="doing"] .c[data-id="8"]');
@@ -136,13 +136,13 @@ test('the Add menu, anchored under + Add a card, adds a divider and a link to To
   const menu = page.locator('#ctx-menu.addm');
   const [btn, box] = [await page.locator('.col[data-col="todo"] .add').boundingBox(), await menu.boundingBox()];
   expect(Math.abs(box.x - btn.x) < 2 && box.y >= btn.y + btn.height, 'the menu opens under its button').toBe(true);
-  await expect(menu.locator('.mi-l')).toHaveText(['Carda task with its conversation', 'Dividersplits the column into groups', 'Linkopens a site or a file']);
+  await expect(menu.locator(':scope > .mi .mi-l, :scope > .sub > .mi .mi-l')).toHaveText(['Carda task with its conversation', 'Dividersplits the column into groups', 'Linkopens a site or a file', 'Import from another boardbrings cards from this app']);
   await menu.locator('button', { hasText: 'Divider' }).click();
   await page.keyboard.type('Visual identity');
   await page.keyboard.press('Enter');
   await page.waitForSelector('.col[data-col="todo"] .c.cdiv[data-id="8"]');
   await page.click('.col[data-col="todo"] .add');
-  await page.locator('#ctx-menu.addm button', { hasText: 'Link' }).click();
+  await page.locator('#ctx-menu.addm > button', { hasText: 'Link' }).click();
   await page.keyboard.type('drive.google.com/campaign');
   await page.keyboard.press('Tab');
   await page.keyboard.type('Campaign folder');

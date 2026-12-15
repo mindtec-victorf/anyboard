@@ -1,0 +1,35 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, expect, cli } from '../fixtures.mjs';
+
+test('Import from another board, in the Add menu, lists the other boards over a ready prompt; Copy prompt copies it and its batch imports as is; picking a board rewrites it for that board', async ({ open, page, home }) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open('#/b/checkout');
+  await page.click('.col[data-col="todo"] .add');
+  await page.click('#ctx-menu.addm .imps > .mi');
+  const fly = page.locator('#ctx-menu .imp');
+  await expect(fly).toBeVisible();
+  await expect(fly.locator('.ip-b .mi-l')).toHaveText([/^Docs site refresh/]);
+  await expect(fly.locator('.ip-h')).toHaveText('From another tool?');
+  await fly.locator('.ip-copy').click();
+  await expect(page.locator('#toast')).toHaveText('Prompt copied');
+  await expect(fly).toBeVisible();
+  const prompt = await page.evaluate(() => navigator.clipboard.readText());
+  expect(prompt).toBe(await fly.locator('.ip-box').textContent());
+  expect(prompt).toContain('Target: the AnyBoard board "Acme Checkout · v2 launch" (id: checkout).');
+  expect(prompt).toContain('show me how many columns and cards will come in, with their titles, and wait for my OK');
+  expect(prompt).toContain('devboard import batch.json --board checkout');
+  const batch = join(home.tmp, 'batch.json');
+  writeFileSync(batch, prompt.split('\n').find((l) => l.startsWith('{"columns"')));
+  expect(cli(home.env, 'import', batch, '--board', 'checkout')).toContain('1 column(s), 2 card(s), 1 comment(s)');
+  await fly.locator('.ip-q').fill('zzz');
+  await expect(fly.locator('.ip-b')).toBeHidden();
+  await fly.locator('.ip-q').fill('docs');
+  await fly.locator('.ip-b').click();
+  await expect(fly.locator('.ip-b.on')).toHaveCount(1);
+  await expect(fly.locator('.ip-h')).toHaveText('Docs site refresh');
+  await fly.locator('.ip-copy').click();
+  const from = await page.evaluate(() => navigator.clipboard.readText());
+  expect(from).toContain('Bring cards from the AnyBoard board "Docs site refresh" (id: docs-site) into the AnyBoard board "Acme Checkout · v2 launch" (id: checkout).');
+  expect(from).toContain('devboard summary --board docs-site');
+});

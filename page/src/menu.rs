@@ -8,6 +8,7 @@ pub enum Item {
     Act { icon: Option<&'static str>, label: String, kbd: Option<String>, hint: Option<String>, run: Rc<dyn Fn()> },
     Sub { icon: Option<&'static str>, label: String, items: Vec<Item> },
     Sep,
+    Raw(El),
 }
 
 /// Returns an action item without an icon or shortcut: a choice that runs `run` and closes the menu.
@@ -92,6 +93,7 @@ fn build(items: Vec<Item>, close: &Close) -> El {
 fn row(it: Item, close: &Close) -> El {
     match it {
         Item::Sep => el("hr"),
+        Item::Raw(e) => e,
         Item::Act { icon: ic, label, kbd, hint, run } => {
             let close = close.clone();
             let mut b = el("button.mi").a("role", "menuitem").on("click", move |_| {
