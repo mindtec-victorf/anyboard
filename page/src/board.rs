@@ -1,5 +1,5 @@
 use crate::card::{render_card, CardOpts};
-use crate::dom::{call, el, enc, focus, icon, key, listen, prop, qsa, set_timeout, window, El};
+use crate::dom::{el, enc, focus, icon, key, listen, prop, qsa, set_timeout, window, El};
 use crate::i18n::{t, tf};
 use crate::val::{arr, get, has, n, s};
 use serde_json::{json, Value};
@@ -288,10 +288,7 @@ fn copy_card_link(board: &str, id: &str) {
     let loc = window().location();
     let base = format!("{}{}", loc.origin().unwrap_or_default(), loc.pathname().unwrap_or_default());
     let link = format!("{base}#/b/{}/c/{}", enc(board), enc(id));
-    let clip = prop(&window().navigator(), "clipboard");
-    if !clip.is_undefined() {
-        call(&clip, "writeText", &[link.as_str().into()]);
-    }
+    crate::dom::copy(&link);
     crate::ui::toast(&t("card.link_copied"));
 }
 

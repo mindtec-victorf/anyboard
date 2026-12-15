@@ -1,5 +1,5 @@
 use crate::api::{create_board, get, set_group};
-use crate::dom::{call, el, enc, key, modal, prop, spawn, window, El, Kid};
+use crate::dom::{el, enc, key, modal, spawn, window, El, Kid};
 use crate::i18n::{t, tf};
 use crate::picker::background_css;
 use crate::ui::{ago, toast};
@@ -144,10 +144,7 @@ fn welcome(open: Rc<dyn Fn(Value)>) -> El {
     let line = |label: String, txt: String| {
         let tx = txt.clone();
         el("div.wl-line").c(el("small").c(label)).c(el("code").c(&txt)).c(el("button.wl-copy").a("type", "button").on("click", move |_| {
-            let clip = prop(&window().navigator(), "clipboard");
-            if !clip.is_undefined() {
-                call(&clip, "writeText", &[tx.as_str().into()]);
-            }
+            crate::dom::copy(&tx);
             toast(&t("welcome.copied"));
         }).c(t("welcome.copy")))
     };

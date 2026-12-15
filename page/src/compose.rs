@@ -183,6 +183,13 @@ fn mark(a: &HtmlTextAreaElement, k: Option<&str>) {
     }
 }
 
+/// Returns the avatar of a named person: the first letter of `name` in capitals over a colour picked from the name, with the name as its tooltip and label.
+pub fn person(name: &str) -> El {
+    let hue = name.encode_utf16().fold(7u32, |n, ch| (n * 31 + ch as u32) % 360);
+    let first: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    el("span.av.pp").style(format!("background:hsl({hue} 55% 52%)")).a("title", name).a("aria-label", name).a("role", "img").c(el("b").c(first))
+}
+
 /// Opens a mention list over text area `a` while an `@` is being typed (see `mention_at`): the matches among `all()` (see `matches`, limited to the kind in the area's `data-only` when the bar's board button opened it), each with its face or glyph and its kind, while the bar's mention button that fits stays pressed (see `mark`). Arrow keys move, Enter or Tab or a click puts the mention (`mention_md`) in place of what was typed, Escape or leaving the area closes it. The list hangs from the area's parent, anchored to the area, with no overlay.
 pub fn wire_mentions(a: &HtmlTextAreaElement, all: Rc<dyn Fn() -> Vec<Who>>) {
     let found: Rc<RefCell<Vec<Who>>> = Rc::default();
@@ -226,7 +233,7 @@ pub fn wire_mentions(a: &HtmlTextAreaElement, all: Rc<dyn Fn() -> Vec<Who>>) {
             }
             let rows: Vec<El> = hits.iter().enumerate().map(|(i, w)| {
                 let face: Element = match w.kind {
-                    "user" => avatar(None, Some(&w.label)).e(),
+                    "user" => person(&w.label).e(),
                     "agent" => avatar(Some(&w.id), None).e(),
                     _ => el("span.mi-i").c(icon("board")).e(),
                 };

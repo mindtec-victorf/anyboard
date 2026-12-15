@@ -1,4 +1,4 @@
-use crate::dom::{call, el, icon, prop, window, El};
+use crate::dom::{el, icon, window, El};
 use crate::i18n::t;
 use crate::ui::toast;
 use crate::val::s;
@@ -61,10 +61,7 @@ pub fn open_menu(anchor: &Element, claim: &Value) {
             let _ = window().open_with_url_and_target(&url, "_blank");
         }),
         Go::Copy(text) => hint_act(ic, t(label), text.clone(), move || {
-            let clip = prop(&window().navigator(), "clipboard");
-            if !clip.is_undefined() {
-                call(&clip, "writeText", &[text.as_str().into()]);
-            }
+            crate::dom::copy(&text);
             toast(&t("back.copied"));
         }),
     }));

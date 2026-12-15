@@ -1,16 +1,20 @@
 use crate::api;
-use crate::dom::{by_id, el, focus, icon, q, set_timeout, spawn, window, El};
+use crate::dom::{by_id, el, focus, icon, local_get, local_set, q, set_timeout, spawn, window, El};
+use crate::panel::{self, Head, Tab};
 use crate::i18n::{t, tf};
 use crate::menu::{self, Item};
 use crate::ui::toast;
 use crate::val::{arr, has, n, s};
 use serde_json::{json, Value};
 use std::cell::RefCell;
+use std::rc::Rc;
 
 thread_local! {
     static CLOUD: RefCell<Value> = const { RefCell::new(Value::Null) };
     static OPEN: RefCell<&'static str> = const { RefCell::new("") };
     static TIMER: RefCell<i32> = const { RefCell::new(0) };
+    static TAB: RefCell<&'static str> = const { RefCell::new("cloud") };
+    static CFG: RefCell<Value> = const { RefCell::new(Value::Null) };
 }
 
 /// Returns the last Cloud status read from `GET /api/cloud`.
@@ -18,7 +22,7 @@ fn status() -> Value {
     CLOUD.with(|c| c.borrow().clone())
 }
 
-/// Returns which Cloud panel is open: `pop` (the indicator's), `settings` or "" for none.
+/// Returns which dropdown of the indicator is open: `pop` or "" for none.
 fn open_now() -> &'static str {
     OPEN.with(|o| *o.borrow())
 }
@@ -55,7 +59,7 @@ async fn reload() {
     }
 }
 
-/// Starts the Cloud part of the page: keeps the status current (see `watch`) and closes the open panel on a click outside it.
+/// Starts the Cloud part of the page: keeps the status current (see `watch`) and closes the indicator's dropdown on a click outside it.
 pub fn install() {
     watch();
     crate::dom::listen(&window(), "click", false, |e| {
@@ -159,16 +163,110 @@ pub fn profile_items(deadlines: Item) -> Vec<Item> {
     ]
 }
 
-/// Returns the gear of the top bar that opens the settings with the Cloud (see `settings`).
+/// Returns the gear of the top bar: it opens the Settings side panel (see `open_settings`), or closes it when open.
 pub fn gear() -> El {
-    let on = open_now() == "settings";
-    el("button.pill.gear").a("id", "cloud-gear").cls(if on { "on" } else { "" }).a("aria-label", t("cloud.settings")).a("title", t("cloud.settings")).a("aria-expanded", on.to_string()).on("click", |e| {
+    el("button.pill.gear").a("id", "cloud-gear").a("aria-label", t("cloud.settings")).a("title", t("cloud.settings")).on("click", |e| {
         e.stop_propagation();
-        toggle("settings");
+        if settings_open() {
+            panel::close("settings");
+        } else {
+            open_settings(TAB.with(|t| *t.borrow()));
+        }
     }).c(icon("gear"))
 }
 
-/// Opens panel `which` (`pop` or `settings`), or closes it when it is the one open.
+/// Returns whether the Settings side panel is open.
+fn settings_open() -> bool {
+    by_id("settings").is_some_and(|p| p.class_list().contains("on"))
+}
+
+/// Opens the Settings side panel on tab `tab` (`general`, `look`, `cloud` or `agents`), closing the indicator's dropdown, and reads the page configuration the General tab shows the first time.
+fn open_settings(tab: &'static str) {
+    close();
+    TAB.with(|t| *t.borrow_mut() = tab);
+    panel::open("settings", &t("cloud.settings"));
+    paint_settings();
+    if CFG.with(|c| c.borrow().is_null()) {
+        spawn(async {
+            if let Ok(v) = api::get("/api/config").await {
+                CFG.with(|c| *c.borrow_mut() = v);
+                paint_settings();
+            }
+        });
+    }
+}
+
+/// Draws the open Settings side panel: the bar with its title, the tabs General, Appearance, Cloud and Agents, and the body of the tab chosen.
+fn paint_settings() {
+    let Some(p) = by_id("settings").filter(|p| p.class_list().contains("on")) else { return };
+    let tab = TAB.with(|t| *t.borrow());
+    let head = panel::bar(Head { icon: None, title: t("cloud.settings"), back: None, actions: vec![], on_close: Rc::new(|| panel::close("settings")) });
+    let list = [("general", "ajustes.general"), ("look", "ajustes.look"), ("cloud", "ajustes.cloud"), ("agents", "ajustes.agents")].into_iter().map(|(key, label)| Tab { key, label: t(label), count: 0 }).collect();
+    let tabs = panel::tabs(list, tab, Rc::new(|k| {
+        TAB.with(|t| *t.borrow_mut() = k);
+        paint_settings();
+    }));
+    let body = match tab {
+        "general" => general(),
+        "look" => look(),
+        "agents" => agents(),
+        _ => settings(&status()),
+    };
+    panel::fill(&p, el("div").c(head).c(tabs), el("div.sets").c(body), None);
+}
+
+/// Returns the General tab: the page language and the data folder of this machine.
+fn general() -> Vec<El> {
+    let cfg = CFG.with(|c| c.borrow().clone());
+    vec![
+        el("div.hd").c(head_icon("globe", "#0891b2")).c(t("ajustes.lang")),
+        el("div.fld").c(el("span.v").c(s(&cfg, "lang"))),
+        el("p.hint").c(t("ajustes.lang_hint")),
+        el("div.hd").c(head_icon("drive", "#64748b")).c(t("ajustes.data")),
+        el("div.fld").c(el("span.v").c(s(&cfg, "home"))),
+    ]
+}
+
+/// Returns the Appearance tab: the theme, light, dark or the system's, saved in this browser.
+fn look() -> Vec<El> {
+    let now = local_get("devboard.theme").unwrap_or_else(|| "system".into());
+    let opts: Vec<El> = [("light", "ajustes.light"), ("dark", "ajustes.dark"), ("system", "ajustes.system")].into_iter().map(|(v, label)| {
+        el("button").a("role", "radio").a("aria-checked", (now == v).to_string()).cls(if now == v { "on" } else { "" }).on("click", move |_| {
+            match v {
+                "system" => {
+                    if let Some(st) = window().local_storage().ok().flatten() {
+                        let _ = st.remove_item("devboard.theme");
+                    }
+                }
+                _ => local_set("devboard.theme", v),
+            }
+            crate::apply_theme();
+            paint_settings();
+        }).c(t(label))
+    }).collect();
+    vec![el("div.hd").c(head_icon("sun", "#e0a526")).c(t("ajustes.theme")), el("div.seg").a("role", "radiogroup").a("aria-label", t("ajustes.theme")).c(opts)]
+}
+
+/// Returns the Agents tab: how to connect an agent to the boards of this machine (the Claude Code plugin commands and this server's MCP address), each line with a copy button.
+fn agents() -> Vec<El> {
+    let origin = window().location().origin().unwrap_or_default();
+    let line = |txt: String| {
+        let tx = txt.clone();
+        el("div.fld").c(el("span.v").c(&txt)).c(el("button").a("type", "button").on("click", move |_| {
+            crate::dom::copy(&tx);
+            toast(&t("welcome.copied"));
+        }).c(icon("copy")).c(t("welcome.copy")))
+    };
+    vec![
+        el("div.hd").c(head_icon("bot", "#7b61ff")).c(t("welcome.connect")),
+        line("/plugin marketplace add mindtec-victorf/anyboard".into()),
+        line("/plugin install devboard@devboard".into()),
+        el("div.hd").c(head_icon("chain", "#2563eb")).c(t("welcome.mcp")),
+        line(format!("{origin}/mcp")),
+    ]
+}
+
+/// Opens the indicator's dropdown `which` (`pop`), or closes it when it is the one open.
 fn toggle(which: &'static str) {
     let next = if open_now() == which { "" } else { which };
     OPEN.with(|o| *o.borrow_mut() = next);
@@ -186,26 +284,19 @@ pub fn close() {
     }
 }
 
-/// Draws the open Cloud panel under its trigger in the top bar (a dropdown, never a dialog), or hides it.
+/// Draws the indicator's dropdown under it in the top bar (never a dialog), or hides it, and redraws the Settings side panel when open.
 fn paint() {
+    paint_settings();
     let Some(panel) = by_id("cloud") else { return };
-    let which = open_now();
-    let trigger = by_id(if which == "pop" { "cloud-sync" } else { "cloud-gear" });
-    let (Some(tr), false) = (trigger, which.is_empty()) else {
+    let (Some(tr), false) = (by_id("cloud-sync"), open_now().is_empty()) else {
         let _ = panel.class_list().remove_1("on");
-        if which == "pop" {
-            OPEN.with(|o| *o.borrow_mut() = "");
-        }
+        OPEN.with(|o| *o.borrow_mut() = "");
         return;
     };
     let r = tr.get_bounding_client_rect();
-    let w = window().inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let place = if which == "pop" { format!("left:{}px;right:auto", r.left().max(8.0)) } else { format!("right:{}px;left:auto", (w - r.right()).max(8.0)) };
-    let _ = panel.set_attribute("style", &format!("top:{}px;{place}", r.bottom() + 8.0));
-    let c = status();
+    let _ = panel.set_attribute("style", &format!("top:{}px;left:{}px;right:auto", r.bottom() + 8.0, r.left().max(8.0)));
     panel.replace_children_with_node_0();
-    let body = if which == "pop" { pop(&c) } else { settings(&c) };
-    crate::dom::add(&panel, body.into());
+    crate::dom::add(&panel, pop(&status()).into());
     let _ = panel.class_list().add_1("on");
 }
 
@@ -236,9 +327,13 @@ fn head_icon(name: &str, color: &str) -> El {
     el("span.cb").style(format!("background:{color}")).c(icon(name))
 }
 
-/// Returns the dropdown of the indicator: the sync state, each synced board with its changes waiting, "Try now" and the way to the Cloud settings.
+/// Returns the dropdown of the indicator: the sync state (offline, only how many changes wait), each synced board with its changes waiting, "Try now" and the way to the Cloud settings.
 fn pop(c: &Value) -> Vec<El> {
     let (title, sub) = headline(c);
+    let title = match state(c) {
+        Some(("off", waiting, _)) => tf("cloud.waiting", &[("n", &waiting)]),
+        _ => title,
+    };
     let color = match state(c).map(|s| s.0) {
         Some("off") => "#e0a526",
         Some("ing") => "#2563eb",
@@ -250,18 +345,18 @@ fn pop(c: &Value) -> Vec<El> {
         el("hr"),
         el("div.its").c(rows),
         el("div.ac")
-            .c(el("button.btn.g").on("click", |_| act("sync".into(), json!({}))).c(icon("sync")).c(t("cloud.retry")))
-            .c(el("button.lk").on("click", |e| {
+            .c(el("button.btn").on("click", |_| act("sync".into(), json!({}))).c(icon("sync")).c(t("cloud.retry")))
+            .c(el("button.cl-lk").on("click", |e| {
                 e.stop_propagation();
-                toggle("settings");
+                open_settings("cloud");
             }).c(t("cloud.title"))),
     ]
 }
 
-/// Returns the Cloud settings: signed out, the address and "Connect to the Cloud" (with the wait for the browser and the last error); signed in, the sync state with "Try now", the address, the account with "Disconnect" and a switch per board that puts it in the automatic sync.
+/// Returns the Cloud tab of the settings: signed out, the address and "Connect to the Cloud" (with the wait for the browser and the last error); signed in, the sync state with "Try now", the address, the key in use (masked, or that the browser login signs) with the account and "Disconnect", and a switch per board that puts it in the automatic sync.
 fn settings(c: &Value) -> Vec<El> {
     let cloud = s(c, "cloud");
-    let mut out = vec![el("div.cp-h").c(el("h4").c(t("cloud.title"))).c(el("button.x").a("aria-label", t("ui.close")).on("click", |_| close()).c(icon("x")))];
+    let mut out = vec![];
     let address = vec![el("div.hd").c(head_icon("globe", "#0891b2")).c(t("cloud.address")), el("div.fld").c(el("span.v").c(&cloud))];
     if !has(c, "signed") {
         let waiting = has(c, "connecting");
@@ -278,20 +373,22 @@ fn settings(c: &Value) -> Vec<El> {
         return out;
     }
     let (title, sub) = headline(c);
-    if !title.is_empty() {
-        let cls = state(c).map_or("ok", |s| s.0);
+    if let Some((cls, _, last)) = state(c) {
         let color = match cls {
             "off" => "#e0a526",
             "ing" => "#2563eb",
             _ => "#16a34a",
         };
+        let sub = if cls == "off" && last > 0.0 { tf("cloud.last", &[("time", &hhmm(last))]) } else { sub };
         out.push(el("div.stt").cls(cls).c(head_icon(if cls == "off" { "cloud-off" } else { "cloud" }, color)).c(el("div").c(el("b").c(title)).c(el("small").c(sub)))
-            .c(el("button.btn.g").on("click", |_| act("sync".into(), json!({}))).c(icon("sync")).c(t("cloud.retry"))));
+            .c(el("button.btn").on("click", |_| act("sync".into(), json!({}))).c(icon("sync")).c(t("cloud.retry"))));
     }
     out.extend(address);
-    out.push(el("div.hd").c(head_icon("user", "#7b61ff")).c(t("cloud.account")));
-    out.push(el("div.fld").c(el("span.who").c(icon("check")).c(tf("cloud.connected", &[("cloud", &host(&cloud))])))
-        .c(el("button").on("click", |_| act("logout".into(), json!({}))).c(t("cloud.disconnect"))));
+    out.push(el("div.hd").c(head_icon("shield", "#7b61ff")).c(t("ajustes.key")));
+    let key = s(c, "key");
+    out.push(el("div.fld").c(if key.is_empty() { el("span.v.none").c(t("ajustes.no_key")) } else { el("span.v").c(key) }));
+    out.push(el("div.acct").c(el("span.who").c(icon("check")).c(tf("cloud.connected", &[("cloud", &host(&cloud))])))
+        .c(el("button.cl-lk").on("click", |_| act("logout".into(), json!({}))).c(t("cloud.disconnect"))));
     out.push(el("div.hd").c(head_icon("sync", "#16a34a")).c(t("cloud.boards")));
     let boards = arr(c, "boards");
     if boards.is_empty() {

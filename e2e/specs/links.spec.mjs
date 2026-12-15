@@ -39,7 +39,7 @@ test('+ Link searches every board and links the card; the linked card opens and 
   const ver = page.locator('#drawer .ver');
   await expect(ver.locator('.vdiff .add')).toContainText('Ship the wallet with Apple Pay first.');
   await ver.locator('.vold').click({ button: 'right' });
-  await expect(page.locator('#ctx-menu button')).toHaveText(['Set as description', 'Copy text']);
+  await expect(page.locator('#ctx-menu button')).toHaveText(['Reply', 'Set as description', 'Copy text']);
   await page.locator('#ctx-menu button', { hasText: 'Set as description' }).click();
   await expect.poll(async () => (await card(base, 'checkout', '5')).md).toBe(before);
   await expect(page.locator('#drawer .ver')).toHaveCount(2);
