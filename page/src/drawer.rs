@@ -170,7 +170,7 @@ async fn to_agent() {
     }
 }
 
-/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent, full width, close), the field chips, the next step, the Conversation and Files tabs, and the open tab.
+/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent, full width, close), the field chips, the next step, the Conversation and Files tabs, and the open tab, keeping what was being written in the message box of the same card.
 fn render() {
     let x = st();
     let d = x.d.clone();
@@ -207,8 +207,13 @@ fn render() {
         .collect();
     let head = el("div.dh").c(bar).c(chips()).c(next).c(el("div.tabs").a("role", "tablist").c(tab_buttons));
     let body: Kid = if x.tab == "files" { el("div.db").a("role", "tabpanel").c(files()).into() } else { conversation().into() };
+    let here = format!("{}/{}", x.board, x.card);
+    let draft = by_id("compose").filter(|c| c.get_attribute("data-card").as_deref() == Some(here.as_str())).map(|c| c.unchecked_into::<HtmlTextAreaElement>().value());
     drawer.replace_children_with_node_0();
     crate::dom::add(&drawer, Kid::List(vec![head.into(), body]));
+    if let (Some(d), Some(c)) = (draft, by_id("compose")) {
+        c.unchecked_into::<HtmlTextAreaElement>().set_value(&d);
+    }
 }
 
 /// Returns `secs` seconds as hours and minutes ("2h 05min", "1h", "40min").
@@ -454,17 +459,26 @@ fn is_person(by: &str) -> bool {
     by == "human" || by == "user" || by.starts_with("user:")
 }
 
-/// Returns the avatar of whoever wrote something: the person's own for the person, else the agent's.
+/// Returns whether `by` is the person using this page (`human` or `user`) rather than someone named.
+fn is_me(by: &str) -> bool {
+    by == "human" || by == "user"
+}
+
+/// Returns the avatar of whoever wrote something: the person's own for the person, a person's with their name for `user:<name>`, else the agent's.
 fn face(by: &str) -> El {
-    if is_person(by) { avatar(None, None) } else { avatar(Some(by), None) }
+    if is_me(by) { avatar(None, None) } else if is_person(by) { avatar(None, Some(&who(by))) } else { avatar(Some(by), None) }
 }
 
-/// Returns the display name of a writer: "You" for the person, else the agent's name without `agent:`.
+/// Returns the display name of a writer: "You" for the person, the name of `user:<name>`, else the agent's name without `agent:`.
 fn who(by: &str) -> String {
-    if is_person(by) { t("drawer.you") } else { by.strip_prefix("agent:").unwrap_or(by).to_string() }
+    match by.strip_prefix("user:") {
+        Some(name) => name.to_string(),
+        None if is_me(by) => t("drawer.you"),
+        None => by.strip_prefix("agent:").unwrap_or(by).to_string(),
+    }
 }
 
-/// Returns the conversation items of the open card in time order, each with its time in milliseconds: one per message (with its answers) and one per history event other than the card's creation and the messages and answers themselves; the flag says whether it is a message.
+/// Returns the conversation items of the open card in time order, each with its time in milliseconds: one per message (with its answers) and one per history event other than the card's creation, the messages, answers and reactions themselves; the flag says whether it is a message.
 fn timeline(d: &Value) -> Vec<(f64, bool, Value)> {
     let at = |v: &Value| {
         let t = parse_date(&s(v, "ts"));
@@ -472,7 +486,7 @@ fn timeline(d: &Value) -> Vec<(f64, bool, Value)> {
     };
     let mut out: Vec<(f64, bool, Value)> = arr(d, "messages").iter().map(|m| (at(m), true, m.clone())).collect();
     for e in arr(d, "events") {
-        if !["create", "message", "reply"].contains(&s(e, "kind").as_str()) {
+        if !["create", "message", "reply", "react"].contains(&s(e, "kind").as_str()) {
             out.push((at(e), false, e.clone()));
         }
     }
@@ -649,7 +663,7 @@ fn open_request(x: &St) -> Option<Value> {
     arr(&x.d, "messages").iter().find(|m| s(m, "to") == "user" && !has(m, "reply") && session_get(&format!("notnow:{b}:{c}:{}", s(m, "n"))).is_none()).cloned()
 }
 
-/// Returns a message: its writer's avatar and a bubble with the time, the "back to the session" button when an agent session wrote it (see `session::back_button`), a mark when it asks the person something and its text as markdown, then its thread under the bubble (see `thread`). Reply, Quote and Delete show on hover and in the menu a right click opens on the message; Reply opens the thread with a box at its end (on the open request `req`, the answer box that answers it), Delete asks first, then removes the message with its thread.
+/// Returns a message: its writer's avatar and a bubble with the time, the "back to the session" button when an agent session wrote it (see `session::back_button`), a mark when it asks the person something, its text as markdown and its reactions (see `reactions`), then its thread under the bubble (see `thread`). Reply, Quote and Delete show on hover and in the menu a right click opens on the message; Reply opens the thread with a box at its end (on the open request `req`, the answer box that answers it), Delete asks first, then removes the message with its thread.
 fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
     let asks = s(m, "to") == "user" && !has(m, "reply");
     let mn = s(m, "n");
@@ -668,14 +682,14 @@ fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
         let n = mn.clone();
         Rc::new(move || unsay(n.clone()))
     };
-    let actions = vec![(t("drawer.reply_thread"), reply), (t("drawer.quote"), quote_it), (t("drawer.delete"), delete)];
+    let actions = vec![(t("drawer.reply_thread"), reply.clone()), (t("drawer.quote"), quote_it), (t("drawer.delete"), delete)];
     let tools = (!ro).then(|| {
         el("span.tools").c(actions.iter().zip(["button.rq", "button.q", "button.q.del"]).map(|((label, f), tag)| {
             let f = f.clone();
             el(tag).a("title", label.clone()).on("click", move |_| f()).c(label.clone())
         }).collect::<Vec<_>>())
     });
-    let classes = format!("{} {}", if is_person(&by) { "me" } else { "" }, if asks { "ask" } else { "" });
+    let classes = format!("{} {}", if is_me(&by) { "me" } else { "" }, if asks { "ask" } else { "" });
     let open_box = if is_req {
         Some(answer_box(req.cloned().unwrap_or_default()))
     } else if !ro && x.replying.as_deref() == Some(mn.as_str()) {
@@ -686,7 +700,8 @@ fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
     let mut msg = el("div.msg").cls(classes).data("n", &mn).c(face(&by))
         .c(el("div.bub")
             .c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(m, "ts")))).c(crate::session::back_button(m, &by)).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(tools))
-            .c(render_md(&s(m, "text"), false)));
+            .c(render_md(&s(m, "text"), false))
+            .c(reactions(m, &mn, false, ro, reply.clone())));
     if !ro {
         msg = msg.on("contextmenu", move |e| {
             let items = actions.iter().map(|(label, f)| {
@@ -696,7 +711,7 @@ fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
             crate::menu::open(&e, items);
         });
     }
-    el("div.mw").c(msg).c(thread(m, x, open_box))
+    el("div.mw").c(msg).c(thread(m, x, open_box, reply))
 }
 
 /// Starts a reply to message `n`: on the open request it focuses the answer box under it; otherwise it opens the message's thread with a reply box at its end and focuses the box.
@@ -726,7 +741,7 @@ fn unsay(n: String) {
 }
 
 /// Returns the thread under message `m`, with `open_box` (a reply or answer box) at its end: every answer in order with its writer's avatar, time, "back to the session" button when an agent session wrote it, and markdown text. A thread of more than two answers with no box open starts folded as one line with the avatars of who answered, "N replies" and the time of the last one, and opens on click (it stays open while the card is open). Returns nothing when there are no answers and no box.
-fn thread(m: &Value, x: &St, open_box: Option<El>) -> Option<El> {
+fn thread(m: &Value, x: &St, open_box: Option<El>, reply: Rc<dyn Fn()>) -> Option<El> {
     let list: Vec<Value> = if has(m, "replies") { arr(m, "replies").to_vec() } else if has(m, "reply") { vec![field(m, "reply").clone()] } else { Vec::new() };
     if list.is_empty() && open_box.is_none() {
         return None;
@@ -752,15 +767,56 @@ fn thread(m: &Value, x: &St, open_box: Option<El>) -> Option<El> {
         .c(tf("drawer.replies", &[("n", &list.len())]))
         .c(el("span").c(format!(" · {}", tf("drawer.last", &[("when", &ago(&last))])))));
     }
+    let ro = x.o.readonly;
     Some(el("div.thr").c(list.iter().map(|r| {
         let by = s(r, "by");
-        el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(r, "ts")))).c(crate::session::back_button(r, &by))).c(render_md(&s(r, "text"), false)))
+        el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(r, "ts")))).c(crate::session::back_button(r, &by))).c(render_md(&s(r, "text"), false)).c(reactions(r, &mn, true, ro, reply.clone())))
     }).collect::<Vec<_>>()).c(open_box))
 }
 
-/// Returns the reply box of message `m`: a text area, Cancel and Reply; Reply adds the text to the message's thread (an empty text only shows a notice).
+/// Returns the reactions row of message `n` held in `v`, or of its answer `v` when `answer` (named by its writer and time, see `Board::react`): one chip per emoji with its count (marked when the person is among who reacted, whose names show on hover) that turns the person's reaction on or off, a button that opens the emoji row (see `compose::emoji_menu`) to add one, and Reply, which runs `reply`. Read-only shows the chips only, and nothing when there are none.
+fn reactions(v: &Value, n: &str, answer: bool, ro: bool, reply: Rc<dyn Fn()>) -> Option<El> {
+    let list = arr(v, "reactions");
+    if ro && list.is_empty() {
+        return None;
+    }
+    let react: Rc<dyn Fn(String)> = {
+        let n = n.to_string();
+        let (rb, rt) = if answer { (Some(s(v, "by")), Some(s(v, "ts"))) } else { (None, None) };
+        Rc::new(move |emoji| {
+            let num: Value = serde_json::from_str(&n).unwrap_or(Value::String(n.clone()));
+            write_later(vec![json!({"op": "react", "n": num, "reply_by": rb, "reply_ts": rt, "emoji": emoji})]);
+        })
+    };
+    let chips: Vec<El> = list.iter().map(|x| {
+        let emoji = s(x, "emoji");
+        let by = arr(x, "by");
+        let mine = by.iter().any(|b| is_me(&text(b)));
+        let names: Vec<String> = by.iter().map(|b| who(&text(b))).collect();
+        let (react, e2) = (react.clone(), emoji.clone());
+        el("button.rxe").cls(if mine { "me" } else { "" }).a("aria-pressed", if mine { "true" } else { "false" }).a("title", names.join(", ")).flag("disabled", ro)
+            .on("click", move |_| react(e2.clone()))
+            .c(format!("{emoji} {}", by.len()))
+    }).collect();
+    let add = (!ro).then(|| {
+        el("button.rxa").a("aria-label", t("react.add")).a("title", t("react.add"))
+            .on("click", move |e| {
+                e.stop_propagation();
+                let react = react.clone();
+                if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
+                    crate::compose::emoji_menu(&b, Rc::new(move |em| react(em.to_string())));
+                }
+            })
+            .c(crate::dom::icon("smile"))
+    });
+    let respond = (!ro).then(|| el("button.rxr").on("click", move |_| reply()).c(crate::dom::icon("reply")).c(t("drawer.reply")));
+    Some(el("div.rx").c(chips).c(add).c(respond))
+}
+
+/// Returns the reply box of message `m`: a text area that offers mentions (see `compose::wire_mentions`), Cancel and Reply; Reply adds the text to the message's thread (an empty text only shows a notice).
 fn reply_box(m: &Value) -> El {
     let area: HtmlTextAreaElement = el("textarea#reply-box").a("aria-label", t("drawer.reply")).a("placeholder", tf("drawer.reply_hint", &[("who", &who(&s(m, "by")))])).e().unchecked_into();
+    crate::compose::wire_mentions(&area, Rc::new(mentionable));
     let (a2, n) = (area.clone(), s(m, "n"));
     let send = move |_| {
         let txt = a2.value().trim().to_string();
@@ -813,10 +869,11 @@ fn quote(m: &Value) {
     }
 }
 
-/// Returns the message box to the agents: the quote being answered (removable), a text area and Send; the message starts with the quote as a markdown quote (an empty text only shows a notice).
+/// Returns the message box to the agents: the quote being answered (removable), the formatting bar (see `compose::toolbar`; its image button uploads a picture to the card and puts it in the text), a text area that offers mentions (see `compose::wire_mentions`) and Send; the message starts with the quote as a markdown quote (an empty text only shows a notice), and the box empties once the message is sent.
 fn composer() -> El {
     let x = st();
-    let area: HtmlTextAreaElement = el("textarea#compose").a("aria-label", t("ask.title")).a("placeholder", t("ask.placeholder")).e().unchecked_into();
+    let area: HtmlTextAreaElement = el("textarea#compose").a("aria-label", t("ask.title")).a("placeholder", t("ask.placeholder")).data("card", format!("{}/{}", x.board, x.card)).e().unchecked_into();
+    crate::compose::wire_mentions(&area, Rc::new(mentionable));
     let a2 = area.clone();
     let send = move |_| {
         let txt = a2.value().trim().to_string();
@@ -824,17 +881,42 @@ fn composer() -> El {
             return toast(&t("ask.empty"));
         }
         let q = st().quote;
+        let a3 = a2.clone();
+        a3.set_value("");
         spawn(async move {
             let body = match &q {
                 Some((by, qt)) => format!("> **{by}**: {qt}\n\n{txt}"),
-                None => txt,
+                None => txt.clone(),
             };
             if write(vec![json!({"op": "message", "text": body})]).await {
                 upd(|s| s.quote = None);
                 toast(&t("toast.sent"));
+            } else {
+                a3.set_value(&txt);
             }
         });
     };
+    let a4 = area.clone();
+    let pick: HtmlInputElement = el("input").a("type", "file").a("accept", "image/*").flag("hidden", true)
+        .on("change", move |e| {
+            let Some(f) = files_of(&prop(&e.target().map(wasm_bindgen::JsValue::from).unwrap_or_default(), "files")).into_iter().next() else { return };
+            let a = a4.clone();
+            spawn(async move {
+                let x = st();
+                let (b, c) = target(&x.board, &x.d);
+                match upload(&b, &c, f.unchecked_ref::<Blob>()).await {
+                    Ok(r) => {
+                        let name = s(&r, "name");
+                        crate::compose::insert(&a, &format!("![{name}](/api/b/{}/cards/{}/files/{})", enc(&b), enc(&c), enc(&name)));
+                    }
+                    Err(e) => toast(&tf("toast.fail", &[("err", &e.msg())])),
+                }
+            });
+        })
+        .e()
+        .unchecked_into();
+    let p2 = pick.clone();
+    let bar = crate::compose::toolbar(&area, Rc::new(move || p2.click()));
     let quote_el = x.quote.as_ref().map(|(by, qt)| {
         el("div.quote").c(el("blockquote").c(el("b").c(by)).c(format!(": {qt}")))
             .c(el("button.ib").a("aria-label", t("drawer.unquote")).a("title", t("drawer.unquote")).on("click", |_| {
@@ -842,7 +924,43 @@ fn composer() -> El {
                 render();
             }).c(crate::dom::icon("x")))
     });
-    el("div.compose").c(quote_el).c(Element::from(area)).c(el("div.acts").c(el("button.btn").on("click", send).c(t("ask.send"))))
+    el("div.compose").c(quote_el).c(bar).c(Element::from(area)).c(Element::from(pick)).c(el("div.acts").c(el("button.btn").on("click", send).c(t("ask.send"))))
+}
+
+/// Returns who and what a message can mention: the people (`user:<name>`) and agents that wrote on the open card or hold, or are named on, a card of the board shown, and the boards of the home that are not archived.
+fn mentionable() -> Vec<crate::compose::Who> {
+    use crate::compose::Who;
+    let x = st();
+    let mut names: Vec<String> = Vec::new();
+    for m in arr(&x.d, "messages") {
+        names.push(s(m, "by"));
+        names.extend(arr(m, "replies").iter().map(|r| s(r, "by")));
+    }
+    names.extend(arr(&x.d, "events").iter().map(|e| s(e, "by")));
+    if let Some(b) = crate::data() {
+        for c in arr(&b, "cards") {
+            names.push(s(c, "assignee"));
+            names.push(s(field(c, "claimed_by"), "agent"));
+        }
+    }
+    let mut out: Vec<Who> = Vec::new();
+    for n in names {
+        let (kind, id) = match n.strip_prefix("user:") {
+            Some(p) => ("user", p.to_string()),
+            None if is_me(&n) || ["", "agent", "sync"].contains(&n.as_str()) => continue,
+            None => ("agent", n.strip_prefix("agent:").unwrap_or(&n).to_string()),
+        };
+        if !id.is_empty() && !out.iter().any(|w| w.kind == kind && w.id == id) {
+            out.push(Who { kind, label: id.clone(), id });
+        }
+    }
+    for r in crate::rows() {
+        if s(&r, "kind") != "user" && !has(&r, "archived") && !has(&r, "error") {
+            let label = if has(&r, "title") { s(&r, "title") } else { s(&r, "id") };
+            out.push(Who { kind: "board", id: s(&r, "id"), label });
+        }
+    }
+    out
 }
 
 /// Returns the files of a `FileList`-like value (an input's `files` or a transfer's `files`).
