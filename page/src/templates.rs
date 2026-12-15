@@ -1,5 +1,5 @@
 use crate::api::{get, ops};
-use crate::board::{col_name, current_lanes};
+use crate::board::{col_name, current_lanes, lane_color, Lane};
 use crate::dom::{el, focus, icon, key, listen, q, spawn, El};
 use crate::i18n::{t, tf};
 use crate::ui::toast;
@@ -60,15 +60,16 @@ fn send(board: &str, op: Value, ok: impl Fn(&Value) -> String + 'static, close: 
     });
 }
 
-/// Returns the list view: one entry per template (its glyph in the template's color, name, card count and card titles), then the two other ways to add a column.
+/// Returns the list view: one entry per template (its glyph and the side stripe of its card titles in the template's color: its own, else the one of its status, see `lane_color`; name and card count), then the two other ways to add a column.
 fn list_view(panel: &Element, board: &str, list: &[Value], close: &Rc<dyn Fn()>) -> Vec<El> {
     let mut out = vec![el("div.h").c(t("tpl.title"))];
     if list.is_empty() {
         out.push(el("p.empty").c(t("tpl.empty")));
     }
     for tp in list {
-        let (name, color) = (s(tp, "name"), s(tp, "color"));
-        let color = if color.is_empty() { "var(--muted)".to_string() } else { color };
+        let name = s(tp, "name");
+        let opt = |k: &str| Some(s(tp, k)).filter(|x| !x.is_empty());
+        let color = lane_color(&Lane { key: String::new(), status: opt("status"), title: None, color: opt("color") });
         let cards = arr(tp, "cards");
         let chips: Vec<El> = cards.iter().map(|c| el("span").c(s(c, "title"))).collect();
         let op = json!({"op": "new_column", "from": {"board": s(tp, "board"), "template": name}});

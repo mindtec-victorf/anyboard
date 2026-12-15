@@ -28,6 +28,7 @@ test('Add column saves In progress as a template with its content, makes a colum
   const item = panel.locator('.it', { hasText: 'Launch week' });
   await expect(item.locator('small')).toHaveText(`${doing.length} cards`);
   await expect(item.locator('.cl2 span')).toHaveCount(doing.length);
+  await expect(item.locator('.cl2')).toHaveCSS('border-left-color', 'rgb(123, 97, 255)');
 
   await item.click();
   await expect(page.locator('#toast')).toHaveText(`Column Launch week added with ${doing.length} cards`);
