@@ -440,3 +440,26 @@ fn a_tag_color_goes_through_the_cloud_with_the_board() {
     ok(&a, &url, &["sync", "--board", "s"]);
     assert!(ok(&a, &url, &["tags", "--board", "s"]).contains("bug #d9534f auto"));
 }
+
+#[test]
+fn a_column_template_and_the_column_made_from_it_reach_the_other_machine() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--board", "s"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "2", "--title", "Roteiro", "--board", "s"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["column", "video", "--title", "Video", "--board", "s"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["move", "2", "video", "--board", "s"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["template", "Gravação", "--save", "video", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    assert!(ok(&b, &url, &["templates"]).contains("Gravação  (board s, 1 card(s))"));
+
+    at(&b, &url, "2026-01-01T11:00:00+00:00", &["template", "Gravação", "--title", "Gravação 2", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert!(ok(&a, &url, &["columns", "--board", "s"]).contains("gravacao-2 \"Gravação 2\""));
+    let sum = ok(&a, &url, &["summary", "--board", "s"]);
+    assert!(sum.contains("1 todo") && sum.contains("2 video") && sum.contains("3 gravacao-2"), "{sum}");
+}

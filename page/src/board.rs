@@ -131,7 +131,7 @@ pub struct BoardOpts {
     pub act: Rc<BoardAct>,
 }
 
-/// Renders the board view: the filter bar (see `filters::bar`), then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns, and a click opens a card in the drawer or a link card's address (a `#/` address in this page, any other in a new tab); the count beside a column's name leaves divider and link cards out; "+ Add a card" (a dropdown of Card, Divider and Link, see `add_menu`) and the column menu (color, "Move all to…", "Collapse column", "Archive column") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. A column whose key is in `o.folded` shows only a 52 px spine (its icon, card count and name turned sideways) and a button that expands it again; folding is private to the person (see `act.fold`) and stays a drop target. Read-only boards show no drag, add or menu. A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
+/// Renders the board view: the filter bar (see `filters::bar`), then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns, and a click opens a card in the drawer or a link card's address (a `#/` address in this page, any other in a new tab); the count beside a column's name leaves divider and link cards out; "+ Add a card" (a dropdown of Card, Divider and Link, see `add_menu`) and the column menu (color, "Move all to…", "Collapse column", "Archive column") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. A column whose key is in `o.folded` shows only a 52 px spine (its icon, card count and name turned sideways) and a button that expands it again; folding is private to the person (see `act.fold`) and stays a drop target. Read-only boards show no drag, add or menu. An editable board ends with the "Add column" tile (see `templates::add_tile`). A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
 pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     let user = s(&data, "kind") == "user";
     let ro = has(&data, "readonly") && !user;
@@ -175,7 +175,7 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
         .collect();
     let big = arr(&data, "cards").len() > BIG;
     let classes = [if user { "foryou" } else { "" }, if big { "big" } else { "" }].join(" ");
-    let board = el("section.board#board").cls(classes.trim()).c(cols).e();
+    let board = el("section.board#board").cls(classes.trim()).c(cols).c((!ro && !user).then(|| crate::templates::add_tile(o.board.clone()))).e();
     for c in qsa(&board, ".c") {
         let (act, id, url) = (o.act.clone(), c.get_attribute("data-id").unwrap_or_default(), c.get_attribute("data-url").filter(|u| !u.is_empty()));
         listen(&c, "click", false, move |e| {

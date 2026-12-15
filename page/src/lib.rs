@@ -24,6 +24,7 @@ mod session;
 mod sites;
 mod table;
 mod tags;
+mod templates;
 mod timeline;
 mod ui;
 mod val;
