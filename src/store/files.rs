@@ -28,6 +28,16 @@ impl Board {
         Ok(files_of(&self.events(conn, cid)?))
     }
 
+    /// Checks that `name` can be the cover of card `cid`: an attachment the card has now whose extension is png, jpg, jpeg, gif, webp, svg or avif (case aside); fails with `cover must be an image attached to card <repr>; <repr> is not one`.
+    pub fn check_cover(&self, conn: &rusqlite::Connection, cid: &str, name: &str) -> Result<()> {
+        let image = name.rsplit_once('.').is_some_and(|(_, e)| ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif"].contains(&e.to_ascii_lowercase().as_str()));
+        let attached = files_of(&self.events(conn, cid)?).iter().any(|f| f.get("name").and_then(Value::as_str) == Some(name));
+        if image && attached {
+            return Ok(());
+        }
+        Err(BoardError::Usage(format!("cover must be an image attached to card {}; {} is not one", quoted(cid), quoted(name))))
+    }
+
     /// Returns the folder keeping the copies of a card's detached attachments: `<home>/<board>/archived-files/<card>`.
     pub fn archived_dir(&self, cid: &str) -> PathBuf {
         self.dir.join("archived-files").join(cid)

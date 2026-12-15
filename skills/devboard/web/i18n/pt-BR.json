@@ -574,5 +574,10 @@
  "cloud.board_at": "sincronizado às {time}",
  "cloud.board_local": "só neste computador",
  "cloud.no_boards": "Nenhum quadro neste computador ainda.",
- "cloud.failed": "Não conectou: {err}"
+ "cloud.failed": "Não conectou: {err}",
+ "capa.change": "Trocar capa",
+ "capa.add": "Pôr capa",
+ "capa.remove": "Remover capa",
+ "capa.upload": "Enviar imagem…",
+ "capa.more": "Mais"
 }

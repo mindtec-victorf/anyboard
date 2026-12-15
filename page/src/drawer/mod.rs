@@ -190,7 +190,7 @@ async fn to_agent() {
     }
 }
 
-/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent, full width, close), the field chips, the next step, the Conversation and Files tabs, and the open tab, keeping what was being written in the message box of the same card.
+/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent, full width, cover and ··· (see `bar_actions`), close), over the card's cover when it has one (see `dress_bar`), the field chips, the next step, the Conversation and Files tabs, and the open tab, keeping what was being written in the message box of the same card.
 fn render() {
     let x = st();
     let d = x.d.clone();
@@ -205,9 +205,10 @@ fn render() {
         icon: None,
         title: s(&d, "title"),
         back: None,
-        actions: (!x.o.readonly).then(|| el("button.ib#to-agent").a("aria-label", t("agent.send")).a("title", t("agent.send")).on("click", |_| spawn(to_agent())).c(crate::dom::icon("bot"))).into_iter().collect(),
+        actions: (!x.o.readonly).then(|| el("button.ib#to-agent").a("aria-label", t("agent.send")).a("title", t("agent.send")).on("click", |_| spawn(to_agent())).c(crate::dom::icon("bot"))).into_iter().chain(bar_actions()).collect(),
         on_close: x.o.on_close.clone(),
     });
+    let bar = dress_bar(bar, &x.board, &d);
     let next = (has(&d, "next") || has(&d, "situation")).then(|| {
         el("div.next").c(crate::dom::icon("play")).c(el("div")
             .c(el("b").c(t("f.next")).c(": "))
