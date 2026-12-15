@@ -283,3 +283,15 @@ test('the avatar of an agent that claimed a card from a session leads back to it
   expect(await page.innerText('.menu.sess')).toContain('Open in the Claude app');
   await expect(page.locator('#drawer.on')).toHaveCount(0);
 });
+
+test('the right-click menu of a card shows Enter on Open and Ctrl L on Copy link, a Move to flyout with a colored dot per column and no Another board entry; Ctrl+L closes the menu', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.locator('.c[data-id="3"]').click({ button: 'right' });
+  const menu = page.locator('#ctx-menu.cardm');
+  await expect(menu.locator('.mi-k')).toHaveText(['Enter', 'Ctrl L']);
+  await menu.locator('.has-sub', { hasText: 'Move to' }).hover();
+  await expect(page.locator('#ctx-menu .fly .mi-d').first()).toBeVisible();
+  await expect(page.locator('#ctx-menu')).not.toContainText('Another board');
+  await page.keyboard.press('Control+l');
+  await expect(page.locator('#ctx-menu')).toHaveCount(0);
+});
