@@ -2,7 +2,7 @@ use super::card::{canonical, validate_changes};
 use super::derive::{checklist, column, progress, progress_source, round_half_even, toggle};
 use super::ids::{assignee_for, check_agent, check_by, check_id, normalize_assignee, parse_ttl};
 use super::names::safe_name;
-use super::text::{io_text, json_text, plain, quoted};
+use super::text::{io_text, json_text, mentions, plain, quoted};
 use super::time::{iso, parse_ts, short_time};
 use serde_json::{json, Map, Value};
 
@@ -82,7 +82,7 @@ fn checklist_splits_on_newline_only() {
 
 #[test]
 fn validation_messages() {
-    let allowed = "archived, assignee, blocked, brief, color, due, estimate, next, parent, priority, progress, rank, refs, situation, spent, started, status, tags, title, waiting";
+    let allowed = "archived, assignee, blocked, brief, color, due, estimate, kind, next, parent, priority, progress, rank, refs, related, situation, spent, started, status, tags, title, url, waiting";
     let cases = [
         (json!({"progress": 101}), "error: progress must be an integer 0-100 or null".to_string()),
         (json!({"progress": "50"}), "error: progress must be an integer 0-100 or null".into()),
@@ -102,8 +102,12 @@ fn validation_messages() {
         (json!({"rank": "1"}), "error: rank must be a number (the card's place in its column; lower goes first) or null".into()),
         (json!({"rank": 1e16}), "error: rank must be a number (the card's place in its column; lower goes first) or null".into()),
         (json!({"parent": true}), "error: parent must be a card id or null".into()),
+        (json!({"related": ["q"]}), "error: related must be a list of <board>:<card>".into()),
+        (json!({"related": "q:1"}), "error: related must be a list of <board>:<card>".into()),
         (json!({"parent": "M 1"}), "error: invalid card id \"M 1\": lowercase letters, digits and '-', max 41 chars".into()),
         (json!({"assignee": "igor"}), "error: assignee must be user, agent, agent:<name>, agent@<repo> or agent:<name>@<repo>".into()),
+        (json!({"kind": "section"}), "error: kind must be divider or link (empty: a regular card)".into()),
+        (json!({"url": "javascript:alert(1)"}), "error: url must start with http://, https:// or #/ (a board or card of this page; empty clears)".into()),
     ];
     for (changes, msg) in cases {
         assert_eq!(err_of(changes.clone()), msg, "{changes}");
@@ -113,8 +117,16 @@ fn validation_messages() {
 
 #[test]
 fn validation_normalizes() {
-    let out = validate_changes(obj(json!({"next": "  go ", "situation": "  ", "tags": [" a", "b", "a "], "rank": 2.0, "assignee": ""}))).unwrap();
-    assert_eq!(Value::Object(out), json!({"next": "go", "situation": null, "tags": ["a", "b"], "rank": 2.0, "assignee": null}));
+    let out = validate_changes(obj(json!({"next": "  go ", "situation": "  ", "tags": [" a", "b", "a "], "rank": 2.0, "assignee": "", "related": ["q/1", " q:1", "r:2"]}))).unwrap();
+    assert_eq!(Value::Object(out), json!({"next": "go", "situation": null, "tags": ["a", "b"], "rank": 2.0, "assignee": null, "related": ["q:1", "r:2"]}));
+}
+
+#[test]
+fn kind_and_url_normalize() {
+    let out = validate_changes(obj(json!({"kind": " divider ", "url": " https://drive.google.com/x "}))).unwrap();
+    assert_eq!(Value::Object(out), json!({"kind": "divider", "url": "https://drive.google.com/x"}));
+    let out = validate_changes(obj(json!({"kind": "", "url": "#/b/p/c/2"}))).unwrap();
+    assert_eq!(Value::Object(out), json!({"kind": null, "url": "#/b/p/c/2"}));
 }
 
 #[test]
@@ -206,4 +218,12 @@ fn times() {
 fn canonical_order_and_drops_empty() {
     let card = obj(json!({"updated": "u", "tags": [], "title": "T", "id": "1", "blocked": null, "ação": 1, "progress": 5}));
     assert_eq!(canonical(&card), "{\n  \"id\": \"1\",\n  \"title\": \"T\",\n  \"progress\": 5,\n  \"updated\": \"u\"\n}\n");
+}
+
+#[test]
+fn mentions_name_people_agents_and_boards() {
+    let m = mentions("oi @[Ana](user:ana), @[claude-igor](agent:claude-igor) usa @[Campanha de Natal](board:natal) @[x](card:1) @[y](user: z) @[sem fim](agent:a");
+    let want: Vec<(String, String)> = [("user", "ana"), ("agent", "claude-igor"), ("board", "natal")].iter().map(|(k, i)| (k.to_string(), i.to_string())).collect();
+    assert_eq!(m, want);
+    assert!(mentions("e-mail a@b.c e @[só texto]").is_empty());
 }

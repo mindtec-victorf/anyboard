@@ -77,3 +77,17 @@ pub fn ascii_json(v: &Value) -> String {
     }
     out
 }
+
+/// Returns the mentions of a message text as (kind, id), in order: every `@[label](kind:id)` whose kind is `user`, `agent` or `board` and whose id is not blank and has no whitespace.
+pub fn mentions(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for part in text.split("@[").skip(1) {
+        let Some((_, rest)) = part.split_once("](") else { continue };
+        let Some((target, _)) = rest.split_once(')') else { continue };
+        let Some((kind, id)) = target.split_once(':') else { continue };
+        if ["user", "agent", "board"].contains(&kind) && !id.is_empty() && !id.contains(char::is_whitespace) {
+            out.push((kind.to_string(), id.to_string()));
+        }
+    }
+    out
+}

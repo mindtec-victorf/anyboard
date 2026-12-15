@@ -238,6 +238,21 @@ fn mcp_opens_for_you_only_for_who_sees_every_board() {
 }
 
 #[test]
+fn deep_search_shows_only_the_listed_boards() {
+    let s = start();
+    dev(&s._home, &["note", "1", "--board", "p", "--by", "ana", "panetone aberto"]);
+    dev(&s._home, &["note", "1", "--board", "q", "--by", "bia", "panetone fechado"]);
+    for q in ["panetone", "panetone%20board%3Aq", "panetone%20board%3Auser", "fechado"] {
+        let (code, found) = call(&s, "GET", &format!("/api/search?q={q}&deep=1"), "ana", "editor", "p", None);
+        assert_eq!(code, 200, "{q}: {found}");
+        assert!(found.as_array().unwrap().iter().all(|f| f["board"] == "p"), "{q}: {found}");
+        assert!(!found.to_string().contains("fechado"), "{q}: {found}");
+    }
+    let (_, found) = call(&s, "GET", "/api/search?q=panetone&deep=1", "ana", "editor", "p", None);
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+}
+
+#[test]
 fn viewer_reads_and_never_writes() {
     let s = start();
     assert_eq!(call(&s, "GET", "/api/b/p", "vera", "viewer", "p", None).0, 200);
@@ -248,12 +263,15 @@ fn viewer_reads_and_never_writes() {
 }
 
 #[test]
-fn commenter_only_leaves_messages_and_replies() {
+fn commenter_only_leaves_messages_replies_and_reactions() {
     let s = start();
     let (code, m) = call(&s, "POST", "/api/b/p/cards/1/message", "carla", "commenter", "p", Some(json!({"text": "olha isso"})));
     assert_eq!((code, m["by"].as_str()), (201, Some("carla")));
     let (code, r) = call(&s, "POST", "/api/b/p/cards/1/reply", "carla", "commenter", "p", Some(json!({"n": 1, "text": "feito"})));
     assert_eq!(code, 200, "{r}");
+    let (code, r) = call(&s, "POST", "/api/ops", "carla", "commenter", "p", Some(json!({"board": "p", "ops": [{"op": "react", "card": "1", "n": 1, "emoji": "👍"}]})));
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(call(&s, "GET", "/api/b/p/cards/1", "carla", "commenter", "p", None).1["messages"][0]["reactions"], json!([{"emoji": "👍", "by": ["carla"]}]));
     let e = etag(&s, "p");
     assert_eq!(call(&s, "POST", "/api/b/p/cards/1/move", "carla", "commenter", "p", Some(json!({"etag": e, "status": "doing"}))).0, 403);
     assert_eq!(call(&s, "POST", "/api/b/p/cards", "carla", "commenter", "p", Some(json!({"id": "2", "title": "B"}))).0, 403);
@@ -264,11 +282,29 @@ fn editor_writes_signed_with_the_user() {
     let s = start();
     let e = etag(&s, "p");
     assert_eq!(call(&s, "POST", "/api/b/p/cards/1/move", "ana", "editor", "p", Some(json!({"etag": e, "status": "doing"}))).0, 200);
-    let (code, _) = call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(json!({"board": "p", "by": "someone-else", "ops": [{"op": "add", "card": "2", "title": "B"}]})));
+    let (code, _) = call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(json!({"board": "p", "by": "someone-else", "ops": [{"op": "add", "card": "2", "title": "B", "fields": {"assignee": "user"}}]})));
     assert_eq!(code, 200);
+    assert_eq!(call(&s, "GET", "/api/b/p/cards/2", "ana", "editor", "p", None).1["assignee"], "user");
     let (_, hist) = call(&s, "GET", "/api/b/p/history?limit=2", "ana", "editor", "p", None);
     let by: Vec<&str> = hist.as_array().unwrap().iter().filter_map(|h| h["by"].as_str()).collect();
     assert_eq!(by, vec!["ana", "ana"], "{hist}");
+}
+
+#[test]
+fn only_an_editor_archives_and_restores() {
+    let s = start();
+    let card = |on: bool| json!({"board": "p", "ops": [{"op": "set", "card": "1", "changes": {"archived": on}}]});
+    let col = |on: bool| json!({"board": "p", "ops": [{"op": "column", "key": "todo", "archived": on}]});
+    for role in ["viewer", "commenter"] {
+        assert_eq!(call(&s, "POST", "/api/ops", "vera", role, "p", Some(card(true))).0, 403, "{role}");
+        assert_eq!(call(&s, "POST", "/api/ops", "vera", role, "p", Some(col(false))).0, 403, "{role}");
+    }
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(card(true))).0, 200);
+    let (_, found) = call(&s, "GET", "/api/search?q=is:archived%20board:p", "vera", "viewer", "p", None);
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(call(&s, "POST", "/api/ops", "vera", "commenter", "p", Some(card(false))).0, 403);
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(card(false))).0, 200);
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(col(false))).0, 200);
 }
 
 #[test]
@@ -564,4 +600,147 @@ fn will_not_start_without_a_token() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("DEVBOARD_BEHIND_TOKEN"), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn the_cloud_login_of_the_machine_is_not_served_to_guests() {
+    let s = start();
+    for (m, path) in [("GET", "/api/cloud"), ("POST", "/api/cloud/login"), ("POST", "/api/cloud/logout"), ("POST", "/api/cloud/boards/p")] {
+        assert_eq!(call(&s, m, path, "ana", "editor", "p,q", Some(json!({"on": true}))).0, 404, "{m} {path}");
+    }
+}
+
+/// Reads `/api/events?since=0` for 1.5 s as `user` on boards `boards` and returns what came.
+fn sse(s: &Srv, boards: &str) -> String {
+    let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    let mut head = format!("GET /api/events?since=0 HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n", s.port);
+    for (k, v) in who("ana", "editor", boards) {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    c.write_all(format!("{head}\r\n").as_bytes()).unwrap();
+    c.set_read_timeout(Some(Duration::from_millis(1500))).unwrap();
+    let (mut got, mut buf) = (Vec::new(), [0u8; 4096]);
+    while let Ok(n) = c.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+    }
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+#[test]
+fn a_related_card_of_a_hidden_board_shows_nothing_of_it() {
+    let s = start();
+    let secret = s._t.path().join("q.md");
+    std::fs::write(&secret, "texto secreto de q\n").unwrap();
+    dev(&s._home, &["add", "2", "--title", "Segredo de Q", "--board", "q", "--md-file", secret.to_str().unwrap()]);
+    dev(&s._home, &["set", "2", "--next", "proximo passo secreto", "--board", "q"]);
+    dev(&s._home, &["relate", "1", "q/2", "--board", "p"]);
+    dev(&s._home, &["relate", "2", "p/1", "--board", "q"]);
+    let owner = call(&s, "GET", "/api/b/p/cards/1", "dona", "editor", "p,q", None).1;
+    assert_eq!(owner["related_cards"][0]["title"], "Segredo de Q", "{owner}");
+    assert_eq!(owner["related_cards"][1]["ref"], "q:2", "{owner}");
+
+    let (code, d) = call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None);
+    assert_eq!(code, 200);
+    assert_eq!(d["related_cards"], json!([{"ref": "q:2", "dir": "out", "hidden": true}]));
+    let e = d["etag"].as_str().unwrap().to_string();
+    let mut seen = vec![d.to_string()];
+    for path in ["/api/b/p", "/api/b/p/history?limit=0", "/api/b/p/timeline", "/api/b/p/pending", "/api/b/p/inbox", "/api/b/p/requests", "/api/b/p/claims", "/api/boards", "/api/sync/p?since=0", "/api/rev?board=p", "/api/search?q=Segredo", "/api/search?q=A", "/api/b/q/cards/2", "/api/b/user"] {
+        seen.push(call(&s, "GET", path, "ana", "editor", "p", None).1.to_string());
+    }
+    let ops = json!({"board": "p", "ops": [{"op": "relate", "card": "1", "to": "q/1"}, {"op": "text", "card": "1", "md": "novo", "etag": e}]});
+    let (code, wrote) = call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(ops));
+    assert_eq!(code, 200, "{wrote}");
+    seen.push(wrote.to_string());
+    seen.push(call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None).1.to_string());
+    for (name, args) in [("show", json!({"board": "p", "card": "1", "events": 0})), ("summary", json!({"board": "p"}))] {
+        seen.push(tool(&s, "ana.claude", "editor", "p", name, args).1);
+    }
+    for text in &seen {
+        for leak in ["Segredo", "secreto"] {
+            assert!(!text.contains(leak), "{leak} in {text}");
+        }
+    }
+    assert!(!sse(&s, "p").contains("\"board\":\"q\""));
+    assert!(sse(&s, "p,q").contains("\"board\":\"q\""));
+}
+
+#[test]
+fn only_an_editor_adds_pins_or_removes_board_links() {
+    let s = start();
+    let op = |role: &str, o: Value| call(&s, "POST", "/api/ops", "ana", role, "p", Some(json!({"board": "p", "ops": [o]}))).0;
+    let add = json!({"op": "bookmark", "url": "https://figma.com/f"});
+    for (verb, o) in [("add", add.clone()), ("pin", json!({"op": "bookmark", "url": "https://figma.com/f", "pinned": true})), ("remove", json!({"op": "unbookmark", "url": "https://figma.com/f"}))] {
+        assert_eq!(op("viewer", o.clone()), 403, "{verb}");
+        assert_eq!(op("commenter", o.clone()), 403, "{verb}");
+        assert_eq!(op("editor", o), 200, "{verb}");
+    }
+    assert_eq!(op("editor", json!({"op": "bookmark", "url": "javascript:alert(1)"})), 400);
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(json!({"board": "q", "ops": [add]}))).0, 404);
+    assert!(tool(&s, "ana.claude", "commenter", "p", "bookmarks", json!({"board": "p", "add": "https://figma.com/f"})).0);
+    assert!(!tool(&s, "ana.claude", "commenter", "p", "bookmarks", json!({"board": "p"})).0);
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "bookmarks", json!({"board": "p", "add": "https://figma.com/f", "pin": true}));
+    assert!(!bad && out.contains("* figma.com  https://figma.com/f  [figma]"), "{out}");
+}
+
+#[test]
+fn only_an_editor_changes_a_tag_color() {
+    let s = start();
+    let op = json!({"board": "p", "ops": [{"op": "tag_color", "tag": "bug", "color": "#7b61ff"}]});
+    assert_eq!(call(&s, "POST", "/api/ops", "vera", "viewer", "p", Some(op.clone())).0, 403);
+    assert_eq!(call(&s, "POST", "/api/ops", "carla", "commenter", "p", Some(op.clone())).0, 403);
+    assert!(call(&s, "GET", "/api/b/p", "ana", "editor", "p", None).1["board"].get("tag_colors").is_none());
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(op)).0, 200);
+    let (_, b) = call(&s, "GET", "/api/b/p", "carla", "commenter", "p", None);
+    assert_eq!(b["board"]["tag_colors"], json!({"bug": "#7b61ff"}));
+    let (bad, _) = tool(&s, "carla.claude", "commenter", "p", "tag", json!({"board": "p", "tag": "bug", "color": ""}));
+    assert!(bad);
+    let (bad, text) = tool(&s, "carla.claude", "commenter", "p", "tags", json!({"board": "p"}));
+    assert!(!bad && text.contains("bug #7b61ff"), "{text}");
+}
+
+#[test]
+fn only_an_editor_adds_a_column_from_a_template_of_a_board_it_sees() {
+    let s = start();
+    dev(&s._home, &["template", "Base", "--save", "todo", "--board", "q"]);
+    let (_, list) = call(&s, "GET", "/api/templates", "vera", "viewer", "p", None);
+    assert_eq!(list, json!([]));
+    assert_eq!(call(&s, "GET", "/api/templates", "vera", "viewer", "p,q", None).1[0]["name"], "Base");
+    let add = json!({"board": "p", "ops": [{"op": "new_column", "from": {"board": "q", "template": "Base"}}]});
+    let save = json!({"board": "p", "ops": [{"op": "save_template", "key": "todo", "name": "Mine"}]});
+    for role in ["viewer", "commenter"] {
+        assert_eq!(call(&s, "POST", "/api/ops", "vera", role, "p,q", Some(add.clone())).0, 403, "{role}");
+        assert_eq!(call(&s, "POST", "/api/ops", "vera", role, "p,q", Some(save.clone())).0, 403, "{role}");
+    }
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(add.clone())).0, 404);
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p,q", Some(add)).0, 200);
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p,q", Some(save)).0, 200);
+    let (_, b) = call(&s, "GET", "/api/b/p", "ana", "editor", "p,q", None);
+    assert_eq!(b["cards"].as_array().unwrap().len(), 2, "{b}");
+    let (bad, list) = tool(&s, "ana.claude", "viewer", "p", "column_templates", json!({}));
+    assert!(!bad && list.contains("Mine") && !list.contains("Base"), "{list}");
+    let use_q = json!({"board": "p", "name": "Base", "from": "q"});
+    assert!(tool(&s, "ana.claude", "editor", "p", "column_template", use_q.clone()).0);
+    assert!(tool(&s, "ana.claude", "commenter", "p,q", "column_template", use_q.clone()).0);
+    assert!(!tool(&s, "ana.claude", "editor", "p,q", "column_template", use_q).0);
+}
+
+#[test]
+fn a_guest_neither_sees_nor_uses_a_template_of_a_board_it_cannot_open() {
+    let s = start();
+    dev(&s._home, &["init", "hidden-q", "--title", "Hidden"]);
+    dev(&s._home, &["add", "1", "--title", "Secret", "--board", "hidden-q"]);
+    dev(&s._home, &["template", "Base", "--save", "todo", "--board", "hidden-q"]);
+    let (bad, list) = tool(&s, "ana.claude", "editor", "p", "column_templates", json!({}));
+    assert!(!bad && !list.contains("Base") && !list.contains("hidden-q"), "{list}");
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "column_template", json!({"board": "p", "name": "Base"}));
+    assert!(bad && !out.contains("hidden-q"), "{out}");
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "column_template", json!({"board": "p", "name": "Base", "from": "hidden-q"}));
+    assert!(bad && out.contains("unknown board"), "{out}");
+    let (_, b) = call(&s, "GET", "/api/b/p", "ana", "editor", "p", None);
+    assert_eq!(b["cards"].as_array().unwrap().len(), 1, "{b}");
+    let (_, list) = call(&s, "GET", "/api/templates", "ana", "editor", "p", None);
+    assert_eq!(list, json!([]));
 }

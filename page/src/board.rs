@@ -1,5 +1,5 @@
 use crate::card::{render_card, CardOpts};
-use crate::dom::{call, el, enc, focus, icon, key, listen, prop, q, qsa, set_timeout, target_value, window, El};
+use crate::dom::{call, el, enc, focus, icon, key, listen, prop, q, qsa, set_timeout, window, El};
 use crate::i18n::{t, tf};
 use crate::val::{arr, get, has, n, s};
 use serde_json::{json, Value};
@@ -111,12 +111,13 @@ pub struct BoardAct {
     pub open: Rc<dyn Fn(String)>,
     pub move_to: Rc<dyn Fn(String, String, Option<f64>)>,
     pub order: Rc<dyn Fn(Vec<String>)>,
-    pub add: Rc<dyn Fn(String, String)>,
+    pub add: Rc<dyn Fn(String, String, Value)>,
     pub move_all: Rc<dyn Fn(String, String)>,
     pub color: Rc<dyn Fn(String, String)>,
     pub filter: Rc<dyn Fn(String)>,
     pub fold: Rc<dyn Fn(String)>,
     pub set: Rc<dyn Fn(String, Value)>,
+    pub archive: Rc<dyn Fn(String)>,
 }
 
 pub struct BoardOpts {
@@ -130,7 +131,7 @@ pub struct BoardOpts {
     pub act: Rc<BoardAct>,
 }
 
-/// Renders the board view: the filter field, then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns; "+ Add a card" and the column menu (color, "Move all to…", "Collapse column") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. A column whose key is in `o.folded` shows only a 52 px spine (its icon, card count and name turned sideways) and a button that expands it again; folding is private to the person (see `act.fold`) and stays a drop target. Read-only boards show no drag, add or menu. A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
+/// Renders the board view: the filter bar (see `filters::bar`), then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns, and a click opens a card in the drawer or a link card's address (a `#/` address in this page, any other in a new tab); the count beside a column's name leaves divider and link cards out; "+ Add a card" (a dropdown of Card, Divider and Link, see `add_menu`) and the column menu (color, "Move all to…", "Collapse column", "Archive column") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. A column whose key is in `o.folded` shows only a 52 px spine (its icon, card count and name turned sideways) and a button that expands it again; folding is private to the person (see `act.fold`) and stays a drop target. Read-only boards show no drag, add or menu. An editable board ends with the "Add column" tile (see `templates::add_tile`). A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
 pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     let user = s(&data, "kind") == "user";
     let ro = has(&data, "readonly") && !user;
@@ -140,23 +141,24 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
             let key = lane.key.clone();
             let cs = if user && key == "done" { Vec::new() } else { column_cards(&data, &key, o.only.as_ref()) };
             let name = col_name(&key);
+            let count = cs.iter().filter(|c| !has(c, "kind")).count();
             if o.folded.contains(&key) {
                 let (k, act) = (key.clone(), o.act.clone());
                 let spine = el("button.fold").a("aria-label", tf("col.expand", &[("col", &name)])).a("aria-expanded", "false")
                     .on("click", move |_| (act.fold)(k.clone()))
-                    .c(el("span.ex").c(icon("chev"))).c(icon(icon_of(lane.status.as_deref()))).c(el("span.n2").c(cs.len())).c(el("span.vt").c(&name));
+                    .c(el("span.ex").c(icon("chev"))).c(icon(icon_of(lane.status.as_deref()))).c(el("span.n2").c(count)).c(el("span.vt").c(&name));
                 return el("section.col.fold").data("col", &key).a("aria-label", &name).style(format!("--cc:{}", lane_color(&lane))).c(spine);
             }
             let menu_btn = (!ro && !user).then(|| {
-                let (k, act) = (key.clone(), o.act.clone());
-                el("button.dots").a("aria-label", tf("col.menu", &[("col", &name)])).a("aria-haspopup", "menu").on("click", move |e| menu(&e, &k, &act)).c("···")
+                let (k, act, n) = (key.clone(), o.act.clone(), archivable(&data, &key).then_some(cs.len()));
+                el("button.dots").a("aria-label", tf("col.menu", &[("col", &name)])).a("aria-haspopup", "menu").on("click", move |e| menu(&e, &k, &act, n)).c("···")
             });
-            let head = el("div.ch").c(el("span.cdot")).c(icon(icon_of(lane.status.as_deref()))).c(&name).c(el("span.n").c(cs.len())).c(menu_btn);
+            let head = el("div.ch").c(el("span.cdot")).c(icon(icon_of(lane.status.as_deref()))).c(&name).c(el("span.n").c(count)).c(menu_btn);
             let add = (!ro && !user).then(|| {
                 let (k, act) = (key.clone(), o.act.clone());
-                el("button.add").on("click", move |e| {
+                el("button.add").a("aria-haspopup", "menu").on("click", move |e| {
                     if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
-                        add_form(&b, &k, &act);
+                        add_menu(&b, &k, &act);
                     }
                 }).c(t("col.add"))
             });
@@ -173,9 +175,9 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
         .collect();
     let big = arr(&data, "cards").len() > BIG;
     let classes = [if user { "foryou" } else { "" }, if big { "big" } else { "" }].join(" ");
-    let board = el("section.board#board").cls(classes.trim()).c(cols).e();
+    let board = el("section.board#board").cls(classes.trim()).c(cols).c((!ro && !user).then(|| crate::templates::add_tile(o.board.clone()))).e();
     for c in qsa(&board, ".c") {
-        let (act, id) = (o.act.clone(), c.get_attribute("data-id").unwrap_or_default());
+        let (act, id, url) = (o.act.clone(), c.get_attribute("data-id").unwrap_or_default(), c.get_attribute("data-url").filter(|u| !u.is_empty()));
         listen(&c, "click", false, move |e| {
             let back = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|t| t.closest(".held.back").ok().flatten());
             match back.as_ref().and_then(|b| b.get_attribute("data-claim")).and_then(|j| serde_json::from_str::<Value>(&j).ok()) {
@@ -183,7 +185,13 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
                     e.stop_propagation();
                     crate::session::open_menu(back.as_ref().unwrap(), &claim);
                 }
-                None => (act.open)(id.clone()),
+                None => match &url {
+                    Some(u) if u.starts_with('#') => crate::router::go(u),
+                    Some(u) => {
+                        let _ = window().open_with_url_and_target_and_features(u, "_blank", "noopener");
+                    }
+                    None => (act.open)(id.clone()),
+                },
             }
         });
         if !ro && !user {
@@ -194,11 +202,8 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     if !ro {
         wire_drag(&board, data.clone(), o.act.clone());
     }
-    let act = o.act.clone();
-    let input = el("input#filter").a("type", "search").a("value", &o.filter).a("placeholder", t("filter.placeholder")).a("aria-label", t("filter.label")).a("spellcheck", "false")
-        .on("input", move |e| (act.filter)(target_value(&e)));
-    let err = (!o.filter_error.is_empty()).then(|| el("span.err").a("role", "alert").c(&o.filter_error));
-    el("div").style("height:100%").c(el("div.filter").c(icon("filter")).c(input).c(err)).c(board).e()
+    let bar = crate::filters::bar(&data, &o.filter, &o.filter_error, o.only.as_ref().map(HashSet::len), o.act.filter.clone());
+    el("div").style("height:100%").c(bar).c(board).e()
 }
 
 /// Opens the right-click menu of card `id`: Open, Move to (a flyout of the other columns), Send to the agent, Make a subcard of (a flyout of the board's other own cards), Copy link and Archive. Moving goes through `act.move_to`; the field changes (agent, subcard, archive) through `act.set`; Copy link puts the card's `#/b/<board>/c/<card>` address on the clipboard. Each entry carries a glyph without a coloured box.
@@ -258,8 +263,13 @@ fn copy_card_link(board: &str, id: &str) {
     crate::ui::toast(&t("card.link_copied"));
 }
 
-/// Opens the column menu: "Collapse column" (private to the person) on top, then the column color as six swatches (the current one marked; a click sets it), then "Move all to…" one entry per other column; it closes on a choice, Esc or a click elsewhere.
-fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>) {
+/// Returns whether column `key` of the board payload can be archived: any column but a base one, which can only when another column is default for its status.
+fn archivable(data: &Value, key: &str) -> bool {
+    !COLUMNS.contains(&key) || arr(get(data, "board"), "lanes").iter().any(|l| has(l, "default") && s(l, "status") == key)
+}
+
+/// Opens the column menu: "Collapse column" (private to the person) and, when `archive` holds the column's card count, "Archive column" (it leaves the board with its cards) on top, then the column color as six swatches (the current one marked; a click sets it), then "Move all to…" one entry per other column; it closes on a choice, Esc or a click elsewhere.
+fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>, archive: Option<usize>) {
     e.stop_propagation();
     let Some(btn) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
     let Some(head) = btn.parent_element() else { return };
@@ -309,12 +319,19 @@ fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>) {
             (act.fold)(k.clone());
         }).c(el("span.fi-i").c(icon("fold"))).c(el("span").c(el("span").c(t("col.collapse"))).c(el("small").c(t("col.collapse_hint"))))
     };
+    let arch = archive.map(|n| {
+        let (close, act, k) = (close.clone(), act.clone(), key.to_string());
+        el("button.fi").a("role", "menuitem").on("click", move |_| {
+            close();
+            (act.archive)(k.clone());
+        }).c(el("span.fi-i").c(icon("archive"))).c(el("span").c(el("span").c(t("col.archive"))).c(el("small").c(tf("col.archive_hint", &[("n", &n)]))))
+    });
     let menu = el("div.menu").a("role", "menu").on("keydown", move |ev| {
         if key_of(&ev) == "Escape" {
             c2();
             focus(&b2);
         }
-    }).c(fold).c(el("hr")).c(el("div.mh").c(t("col.color"))).c(el("div.sws").c(swatches)).c(el("hr")).c(el("div.mh").c(t("col.move_all"))).c(items).e();
+    }).c(fold).c(arch).c(el("hr")).c(el("div.mh").c(t("col.color"))).c(el("div.sws").c(swatches)).c(el("hr")).c(el("div.mh").c(t("col.move_all"))).c(items).e();
     *m.borrow_mut() = Some(menu.clone());
     let _ = head.append_child(&menu);
     if let Some(first) = q(&menu, "button") {
@@ -331,36 +348,74 @@ fn key_of(e: &web_sys::Event) -> String {
     key(e)
 }
 
-/// Replaces "+ Add a card" with a title field: Enter adds the card to the column, Esc or leaving it empty cancels.
-fn add_form(btn: &Element, col: &str, act: &Rc<BoardAct>) {
-    let input: HtmlInputElement = el("input").a("aria-label", t("col.add_title")).a("placeholder", t("col.add_title")).e().unchecked_into();
-    let form = el("div.addf").c(Element::from(input.clone())).e();
+/// Opens the "Add" dropdown under button `btn` of column `col`: Card, Divider and Link, each a glyph without a box and a short line saying what it is (the choice opens `add_form` for that kind in place of the button), then "Import from another board" (see `import::item`).
+fn add_menu(btn: &Element, col: &str, act: &Rc<BoardAct>) {
+    use crate::menu::hint_act;
+    let mut items: Vec<_> = [("card", "", "add.card", "add.card_hint"), ("split", "divider", "add.divider", "add.divider_hint"), ("chain", "link", "add.link", "add.link_hint")]
+        .into_iter()
+        .map(|(ic, kind, label, hint)| {
+            let (b, k, act) = (btn.clone(), col.to_string(), act.clone());
+            hint_act(ic, t(label), t(hint), move || add_form(&b, &k, &act, kind))
+        })
+        .collect();
+    items.extend([crate::menu::Item::Sep, crate::import::item()]);
+    let r = btn.get_bounding_client_rect();
+    crate::menu::open_at(r.left() as i32, r.bottom() as i32 + 4, items);
+    if let Some(m) = crate::dom::by_id("ctx-menu") {
+        let _ = m.class_list().add_1("addm");
+    }
+}
+
+/// Replaces "+ Add a card" with an inline form for a card of `kind` in column `col`: one title field for a card ("") or a divider, or an address field and an optional name for a link (an address without a scheme gets `https://`; with no name the title is its host). Enter adds it through `act.add`; Esc, or leaving the form with every field empty, brings the button back.
+fn add_form(btn: &Element, col: &str, act: &Rc<BoardAct>, kind: &'static str) {
+    let keys: &[&str] = match kind {
+        "divider" => &["add.divider_title"],
+        "link" => &["add.link_url", "add.link_name"],
+        _ => &["col.add_title"],
+    };
+    let inputs: Vec<HtmlInputElement> = keys.iter().map(|k| el("input").a("aria-label", t(k)).a("placeholder", t(k)).e().unchecked_into()).collect();
+    let form = el("div.addf").c(inputs.iter().map(|i| Element::from(i.clone())).collect::<Vec<_>>()).e();
     let back: Rc<dyn Fn()> = {
         let (form, btn) = (form.clone(), btn.clone());
         Rc::new(move || {
             let _ = form.replace_with_with_node_1(&btn);
         })
     };
-    let (b1, i1, act, k) = (back.clone(), input.clone(), act.clone(), col.to_string());
-    listen(&input, "keydown", false, move |e| {
-        let kk = key(&e);
-        if kk == "Escape" {
-            e.stop_propagation();
-            b1();
-        }
-        let v = i1.value();
-        if kk == "Enter" && !v.trim().is_empty() {
-            (act.add)(k.clone(), v.trim().to_string());
-        }
-    });
-    let i2 = input.clone();
-    listen(&input, "blur", false, move |_| {
-        if i2.value().trim().is_empty() {
-            back();
-        }
-    });
+    for input in &inputs {
+        let (b1, all, act, k) = (back.clone(), inputs.clone(), act.clone(), col.to_string());
+        listen(input, "keydown", false, move |e| {
+            let kk = key(&e);
+            if kk == "Escape" {
+                e.stop_propagation();
+                b1();
+            }
+            let v: Vec<String> = all.iter().map(|i| i.value().trim().to_string()).collect();
+            if kk != "Enter" || v[0].is_empty() {
+                return;
+            }
+            let (title, fields) = match kind {
+                "link" => {
+                    let url = if v[0].contains("://") || v[0].starts_with("#/") { v[0].clone() } else { format!("https://{}", v[0]) };
+                    (if v[1].is_empty() { crate::card::host(&url) } else { v[1].clone() }, json!({"kind": "link", "url": url}))
+                }
+                "divider" => (v[0].clone(), json!({"kind": "divider"})),
+                _ => (v[0].clone(), json!({})),
+            };
+            (act.add)(k.clone(), title, fields);
+        });
+        let (b2, all, form) = (back.clone(), inputs.clone(), form.clone());
+        listen(input, "blur", false, move |_| {
+            let (b3, all, form) = (b2.clone(), all.clone(), form.clone());
+            set_timeout(0, move || {
+                let inside = crate::dom::doc().active_element().is_some_and(|a| form.contains(Some(&a)));
+                if !inside && all.iter().all(|i| i.value().trim().is_empty()) {
+                    b3();
+                }
+            });
+        });
+    }
     let _ = btn.replace_with_with_node_1(&form);
-    let _ = input.focus();
+    let _ = inputs[0].focus();
 }
 
 /// Returns where a drop lands in a column: the index before the first card (other than the dragged one) whose middle is below the pointer.

@@ -9,7 +9,7 @@ use std::path::Path;
 
 const LIMIT: u64 = 64 << 20;
 const COOLDOWN: u64 = 30;
-const FAILED: &str = "sync.failed";
+pub(crate) const FAILED: &str = "sync.failed";
 pub const REFUSED: &str = "cloud: the Cloud refused the key (401)";
 
 /// Returns what changed on board `bid` after event `since`: {seq: the newest event number of the data root, board: the board metadata (with `db.only`, its links to other boards left out), board_events: the lines of its board-level events, cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. A board that does not exist gives {seq, cards: []}.
@@ -181,12 +181,12 @@ pub fn status(db: &Db, bid: &str) -> Result<(i64, i64, i64)> {
 }
 
 /// Returns the number kept under `key` in the data root's meta table, 0 when missing.
-fn cursor(db: &Db, key: &str) -> Result<i64> {
+pub(crate) fn cursor(db: &Db, key: &str) -> Result<i64> {
     let v: Option<String> = db.conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional().map_err(sql_err)?;
     Ok(v.and_then(|v| v.parse().ok()).unwrap_or(0))
 }
 
-/// Syncs board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it (see `merge`) and remembers the address and both positions: the local position moves past the merged events when nothing was written here during the request, and otherwise stays so those writes go out next time. A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received). Fails with `cloud: …` when the Cloud cannot be reached or refuses (a refused key, HTTP 401, gives exactly `REFUSED`), leaving everything to send for the next try.
+/// Syncs board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it (see `merge`) and remembers the address, the time (`sync.<board>.at`, epoch seconds) and both positions: the local position moves past the merged events when nothing was written here during the request, and otherwise stays so those writes go out next time. A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received). Fails with `cloud: …` when the Cloud cannot be reached or refuses (a refused key, HTTP 401, gives exactly `REFUSED`), leaving everything to send for the next try.
 pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usize)> {
     crate::login::tls();
     let mut db = Db::open_rw(home)?;
@@ -213,8 +213,8 @@ pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usiz
     let local = if before == local { after } else { local };
     let remote = back["seq"].as_i64().unwrap_or(0);
     db.write(|ctx| {
-        let uk = format!("sync.{bid}.url");
-        for (k, v) in [(&lk, local.to_string()), (&rk, remote.to_string()), (&uk, url.trim_end_matches('/').to_string())] {
+        let (uk, ak) = (format!("sync.{bid}.url"), format!("sync.{bid}.at"));
+        for (k, v) in [(&lk, local.to_string()), (&rk, remote.to_string()), (&uk, url.trim_end_matches('/').to_string()), (&ak, chrono::Utc::now().timestamp().to_string())] {
             ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![k, v]).map_err(sql_err)?;
         }
         Ok(())
@@ -252,11 +252,27 @@ fn synced(home: &Path, url: &str) -> Result<Vec<String>> {
     rows.map(|r| r.map_err(sql_err)).collect()
 }
 
-/// Runs one round of automatic sync: `run` on each board of `settings` that has events waiting to go out, and on every one of them when `pull` is set. A board that fails does not keep the others from running. Returns false when any failed; true when none did or nothing is configured.
-fn round(home: &Path, pull: bool) -> bool {
+/// Runs one round of automatic sync: `run` on each board of `settings` that has events waiting to go out, and on every one of them when `pull` is set. A board that fails does not keep the others from running, and a round with a failure records its time under `sync.failed` (epoch seconds). Returns false when any failed; true when none did or nothing is configured.
+pub fn round(home: &Path, pull: bool) -> bool {
     let Some((url, key, boards)) = settings(home) else { return true };
     let waiting = |b: &str| matches!(Db::open_ro(home), Ok(Some(db)) if status(&db, b).is_ok_and(|s| s.0 > 0));
-    boards.iter().filter(|b| pull || waiting(b)).fold(true, |all, b| run(home, b, &url, key.as_deref()).is_ok() && all)
+    let ok = boards.iter().filter(|b| pull || waiting(b)).fold(true, |all, b| run(home, b, &url, key.as_deref()).is_ok() && all);
+    if !ok {
+        let now = chrono::Utc::now().timestamp().to_string();
+        let _ = Db::open_rw(home).and_then(|mut db| db.write(|ctx| {
+            ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![FAILED, now]).map_err(sql_err)?;
+            Ok(())
+        }));
+    }
+    ok
+}
+
+/// Takes board `bid` out of the automatic sync of `settings` by forgetting the Cloud it last synced with; its positions stay, so syncing it again sends only what changed since.
+pub fn forget(home: &Path, bid: &str) -> Result<()> {
+    Db::open_rw(home)?.write(|ctx| {
+        ctx.tx.execute("DELETE FROM meta WHERE key = ?1", [format!("sync.{bid}.url")]).map_err(sql_err)?;
+        Ok(())
+    })
 }
 
 /// Keeps the boards of `settings` in sync from a thread of its own, for the page server and the app: every minute it sends the boards with events waiting, and on the first round and every fifth after it, it also asks for what changed on the Cloud. After a round with a failure it tries again in 30 seconds, asking too; the work waits here until a round reaches the Cloud.
@@ -281,10 +297,5 @@ pub fn nudge(home: &Path) {
         return;
     }
     drop(db);
-    if !round(home, false) {
-        let _ = Db::open_rw(home).and_then(|mut db| db.write(|ctx| {
-            ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![FAILED, now.to_string()]).map_err(sql_err)?;
-            Ok(())
-        }));
-    }
+    round(home, false);
 }

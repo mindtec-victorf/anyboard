@@ -1,7 +1,8 @@
 use crate::error::{BoardError, Result};
 use serde_json::{Map, Value};
 
-const KEYS: &str = "for, is, col, tag, p, due, claimed, parent, board, has";
+const KEYS: &str = "for, is, col, tag, p, due, claimed, parent, board, has, re";
+const RE_MAX: usize = 200;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Cmp {
@@ -12,7 +13,7 @@ enum Cmp {
     Ge,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 enum Term {
     For(String),
     Is(String),
@@ -24,6 +25,7 @@ enum Term {
     Parent(String),
     Board(String),
     Has(String),
+    Re(regex::Regex),
     Text(String),
 }
 
@@ -114,14 +116,18 @@ fn term(key: &str, v: &str) -> Result<Term> {
         "parent" => Term::Parent(v.into()),
         "board" => Term::Board(v.into()),
         "has" => match v {
-            "files" | "messages" => Term::Has(v.into()),
-            _ => return Err(bad(key, v, "files, messages")),
+            "files" | "messages" | "due" => Term::Has(v.into()),
+            _ => return Err(bad(key, v, "files, messages, due")),
         },
+        "re" if v.chars().count() > RE_MAX => return Err(BoardError::Usage(format!("regex longer than {RE_MAX} characters"))),
+        "re" => Term::Re(
+            regex::RegexBuilder::new(v).case_insensitive(true).size_limit(1 << 20).dfa_size_limit(1 << 20).build().map_err(|e| BoardError::Usage(format!("invalid regex: {e}")))?,
+        ),
         _ => return Err(BoardError::Usage(format!("unknown filter '{key}' ({KEYS})"))),
     })
 }
 
-/// Parses a query: words are ANDed, `-word` negates, `key:value` filters on for, is, col (the column or the status it stands for), tag, p, due, claimed, parent (subtasks of a card), board and has (values may be `"quoted"`), and other words are free text. Aliases: `for:me` = `for:user`; `p:high` = `p:1`, `p:medium` = `p:2`, `p:low` = `p:>=3`. Fails with `unknown filter '<key>' (...)` for an unknown key and `unknown value '<v>' for <key>: (...)` for a value a key does not take.
+/// Parses a query: words are ANDed, `-word` negates, `key:value` filters on for, is, col (the column or the status it stands for), tag, p, due, claimed, parent (subtasks of a card), board, has and re (a case-insensitive regular expression of at most 200 characters over the same texts as free words; values may be `"quoted"`), and other words are free text. Aliases: `for:me` = `for:user`; `p:high` = `p:1`, `p:medium` = `p:2`, `p:low` = `p:>=3`. Fails with `unknown filter '<key>' (...)` for an unknown key and `unknown value '<v>' for <key>: (...)` for a value a key does not take.
 pub fn parse(q: &str) -> Result<Query> {
     let mut terms = Vec::new();
     for w in words(q) {
@@ -141,17 +147,17 @@ pub fn parse(q: &str) -> Result<Query> {
 impl Query {
     /// Returns whether the query names done cards (`is:done` or `col:done`, not negated), which are otherwise left out.
     pub fn wants_done(&self) -> bool {
-        self.terms.iter().any(|(n, t)| !n && (*t == Term::Is("done".into()) || *t == Term::Col("done".into())))
+        self.terms.iter().any(|(n, t)| !n && matches!(t, Term::Is(v) | Term::Col(v) if v == "done"))
     }
 
     /// Returns whether the query names archived cards (`is:archived`, not negated), which are otherwise left out.
     pub fn wants_archived(&self) -> bool {
-        self.terms.iter().any(|(n, t)| !n && *t == Term::Is("archived".into()))
+        self.terms.iter().any(|(n, t)| !n && matches!(t, Term::Is(v) if v == "archived"))
     }
 
     /// Returns whether the query names board `id` with a `board:` term that is not negated.
     pub fn names_board(&self, id: &str) -> bool {
-        self.terms.iter().any(|(n, t)| !n && *t == Term::Board(id.into()))
+        self.terms.iter().any(|(n, t)| !n && matches!(t, Term::Board(b) if b == id))
     }
 }
 
@@ -199,7 +205,9 @@ fn holds(t: &Term, board: &str, c: &Map<String, Value>, md: &str) -> bool {
         Term::Claimed(a) => c.get("claimed_by").and_then(|v| v.get("agent")).and_then(Value::as_str) == Some(a.as_str()),
         Term::Board(b) => board == b,
         Term::Has(h) if h == "files" => num(c, "files_count") > 0,
+        Term::Has(h) if h == "due" => !text(c, "due").is_empty(),
         Term::Has(_) => num(c, "messages_open") + num(c, "requests_open") > 0,
+        Term::Re(re) => [text(c, "title"), text(c, "next"), text(c, "situation"), md].iter().any(|f| re.is_match(f)),
         Term::Text(w) => [text(c, "title"), text(c, "next"), text(c, "situation"), md].iter().any(|f| fold(f).contains(w.as_str())),
     }
 }
@@ -246,36 +254,40 @@ fn excerpt(text: &str, word: &str) -> String {
     format!("{}{mid}{}", if from > 0 { "…" } else { "" }, if to < chars.len() { "…" } else { "" })
 }
 
-/// Returns the searchable texts of a card detail (see `Board::detail`) as (place, text): `title`; `content` for the card text, next and situation; `message` for each message and each reply in its thread; `event` for the note and the changed values of every event that is not a message, reply or claim; `file` for each attachment name.
-fn places(d: &Map<String, Value>) -> Vec<(&'static str, String)> {
+/// Returns the searchable texts of a card detail (see `Board::detail`) as (place, text, who wrote it and which field changed): `title`; `content` for the card text, next and situation; `message` for each message and each reply in its thread, with its `by`; `event` for the note and the changed values of every event that is not a message, reply or claim, with its `by` and, for a changed value, the `field`; `file` for each attachment name. The third part is a JSON object holding only what is known.
+fn places(d: &Map<String, Value>) -> Vec<(&'static str, String, Value)> {
     let s = |v: &Value| v.as_str().map(str::to_string).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() });
-    let mut out = vec![("title", s(d.get("title").unwrap_or(&Value::Null)))];
+    let by = |v: &Value| v.get("by").and_then(Value::as_str).map_or_else(|| serde_json::json!({}), |b| serde_json::json!({"by": b}));
+    let none = || serde_json::json!({});
+    let mut out = vec![("title", s(d.get("title").unwrap_or(&Value::Null)), none())];
     for k in ["md", "next", "situation"] {
-        out.push(("content", s(d.get(k).unwrap_or(&Value::Null))));
+        out.push(("content", s(d.get(k).unwrap_or(&Value::Null)), none()));
     }
     for m in d.get("messages").and_then(Value::as_array).into_iter().flatten() {
-        out.push(("message", s(&m["text"])));
+        out.push(("message", s(&m["text"]), by(m)));
         for r in m.get("replies").and_then(Value::as_array).into_iter().flatten() {
-            out.push(("message", s(&r["text"])));
+            out.push(("message", s(&r["text"]), by(r)));
         }
     }
     for e in d.get("events").and_then(Value::as_array).into_iter().flatten() {
         if matches!(e.get("kind").and_then(Value::as_str), Some("message" | "reply" | "claim" | "release")) {
             continue;
         }
-        out.push(("event", s(e.get("note").unwrap_or(&Value::Null))));
-        for pair in e.get("changes").and_then(Value::as_object).into_iter().flat_map(|c| c.values()) {
-            out.push(("event", pair.as_array().map(|p| p.iter().map(s).collect::<Vec<_>>().join(" → ")).unwrap_or_default()));
+        out.push(("event", s(e.get("note").unwrap_or(&Value::Null)), by(e)));
+        for (field, pair) in e.get("changes").and_then(Value::as_object).into_iter().flatten() {
+            let mut who = by(e);
+            who["field"] = Value::String(field.clone());
+            out.push(("event", pair.as_array().map(|p| p.iter().map(s).collect::<Vec<_>>().join(" → ")).unwrap_or_default(), who));
         }
     }
     for f in d.get("files").and_then(Value::as_array).into_iter().flatten() {
-        out.push(("file", s(&f["name"])));
+        out.push(("file", s(&f["name"]), none()));
     }
-    out.retain(|(_, t)| !t.is_empty());
+    out.retain(|(_, t, _)| !t.is_empty());
     out
 }
 
-/// Returns the deep search: like `search`, but the free-text words (not negated) may be found in the title, the card text, next and situation, the messages and their replies, the events and the attachment names; every word must be found somewhere. Each hit is (board id, card view, where it was found as [{in: title|content|message|event|file, text: excerpt}], one entry per place in that order, from the first text of that place holding a word).
+/// Returns the deep search: like `search`, but the free-text words (not negated) may be found in the title, the card text, next and situation, the messages and their replies, the events and the attachment names; every word must be found somewhere. Each hit is (board id, card view, where it was found as [{in: title|content|message|event|file, text: excerpt, by?, field?}], one entry per place in that order, from the first text of that place holding a word; `by` is who wrote that message or event, `field` the card field an event changed).
 pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>, Vec<Value>)>> {
     let words: Vec<String> = q.terms.iter().filter_map(|(n, t)| match t { Term::Text(w) if !n => Some(w.clone()), _ => None }).collect();
     let rest = Query { terms: q.terms.iter().filter(|(n, t)| *n || !matches!(t, Term::Text(_))).cloned().collect() };
@@ -285,14 +297,16 @@ pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, 
         let Ok(b) = crate::store::board::Board::open(&db.conn, &db.home, &bid) else { continue };
         let d = b.detail(&db.conn, &cid, 0)?;
         let texts = places(&d);
-        if !words.iter().all(|w| texts.iter().any(|(_, t)| fold(t).contains(w.as_str()))) {
+        if !words.iter().all(|w| texts.iter().any(|(_, t, _)| fold(t).contains(w.as_str()))) {
             continue;
         }
         let mut found: Vec<Value> = Vec::new();
         for place in ["title", "content", "message", "event", "file"] {
-            let hit = texts.iter().filter(|(p, _)| *p == place).find_map(|(_, t)| words.iter().find(|w| fold(t).contains(w.as_str())).map(|w| excerpt(t, w)));
-            if let Some(text) = hit {
-                found.push(serde_json::json!({"in": place, "text": text}));
+            let hit = texts.iter().filter(|(p, ..)| *p == place).find_map(|(_, t, who)| words.iter().find(|w| fold(t).contains(w.as_str())).map(|w| (excerpt(t, w), who)));
+            if let Some((text, who)) = hit {
+                let mut f = serde_json::json!({"in": place, "text": text});
+                f.as_object_mut().expect("object").extend(who.as_object().cloned().unwrap_or_default());
+                found.push(f);
             }
         }
         out.push((bid, c, found));

@@ -27,7 +27,7 @@ fn fixture() -> Vec<Map<String, Value>> {
 #[test]
 fn query_terms() {
     let f = fixture();
-    let cases: [(&str, &[&str]); 18] = [
+    let cases: [(&str, &[&str]); 19] = [
         ("for:user", &["1", "4"]),
         ("for:agent", &["2"]),
         ("for:agent:codex-tests", &["2"]),
@@ -45,6 +45,7 @@ fn query_terms() {
         ("board:p", &["1", "2", "4"]),
         ("has:files", &["1"]),
         ("has:messages", &["2", "4"]),
+        ("-has:due", &["1", "4"]),
         ("parser", &["4"]),
     ];
     for (q, want) in cases {
@@ -60,8 +61,25 @@ fn query_quotes_accents_unknown_key() {
     assert_eq!(hits("tag:\"Fase 0\"", &f), ["1"]);
     assert_eq!(hits("acao", &f), ["1"]);
     assert_eq!(hits("AÇÃO login", &f), ["1"]);
-    assert_eq!(parse("foo:bar").err().unwrap().message(), "unknown filter 'foo' (for, is, col, tag, p, due, claimed, parent, board, has)");
+    assert_eq!(parse("foo:bar").err().unwrap().message(), "unknown filter 'foo' (for, is, col, tag, p, due, claimed, parent, board, has, re)");
     assert!(parse("is:sleeping").is_err());
+}
+
+#[test]
+fn query_regex_is_case_insensitive_bounded_and_checked() {
+    let f = fixture();
+    assert_eq!(hits("re:\"^(deploy|search)$\"", &f), ["2", "4"]);
+    assert_eq!(hits("re:PARSE.?", &f), ["4"]);
+    assert_eq!(hits("-re:login", &f), ["2", "4"]);
+    assert_eq!(parse(&format!("re:{}", "a".repeat(201))).err().unwrap().message(), "regex longer than 200 characters");
+    assert!(parse(&format!("re:{}", "a".repeat(200))).is_ok());
+    assert!(parse("re:(").err().unwrap().message().starts_with("invalid regex"));
+    assert!(parse("re:\"(a{1000}){1000}\"").err().unwrap().message().starts_with("invalid regex"));
+    let slow = parse("re:\"(a|aa)+$\"").unwrap();
+    let long = card(json!({"id": "9", "title": format!("{}b", "a".repeat(100_000))}));
+    let t = std::time::Instant::now();
+    assert!(!matches(&slow, "p", &long, ""));
+    assert!(t.elapsed().as_secs() < 2);
 }
 
 #[test]

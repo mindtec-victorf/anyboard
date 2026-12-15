@@ -1,12 +1,19 @@
 mod actions;
 mod api;
+mod archive;
 mod board;
 mod card;
+mod cloud;
+mod compose;
+mod deadlines;
 mod dom;
 mod drawer;
+mod filters;
 mod home;
 mod i18n;
+mod import;
 mod keys;
+mod links;
 mod live;
 mod md;
 mod menu;
@@ -14,12 +21,16 @@ mod palette;
 mod picker;
 mod router;
 mod session;
+mod sites;
 mod table;
+mod tags;
+mod templates;
+mod timeline;
 mod ui;
 mod val;
 
 use board::{col_name, column_cards, current_lanes, render_board, BoardAct, BoardOpts};
-use dom::{by_id, clear_timeout, css_escape, doc, el, focus, icon, listen, local_get, local_set, modal, qs, qsa, scroll_near, set_timeout, spawn, target_value, window};
+use dom::{by_id, clear_timeout, css_escape, doc, el, focus, icon, listen, local_get, local_set, modal, qs, qsa, scroll_near, set_timeout, spawn, window};
 use drawer::{close_drawer, drawer_open, open_drawer, DrawerOpts};
 use home::{load_home, render_home, HomeData, HomeOpts};
 use i18n::{t, tf};
@@ -31,6 +42,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use table::{render_table, TableOpts};
+use timeline::{render_timeline, TimelineOpts};
 use ui::toast;
 use val::{arr, get, has, s};
 use wasm_bindgen::prelude::*;
@@ -83,6 +95,11 @@ pub(crate) fn data() -> Option<Rc<Value>> {
     with(|s| s.data.clone())
 }
 
+/// Returns the boards of the home as the last `/api/boards` answer listed them.
+pub(crate) fn rows() -> Vec<Value> {
+    with(|s| s.rows.clone())
+}
+
 /// Returns whether the current board takes no writes (a read-only board other than For you).
 fn readonly() -> bool {
     data().is_some_and(|d| has(&d, "readonly") && s(&d, "kind") != "user")
@@ -102,11 +119,11 @@ fn without_card() -> Route {
     with(|s| Route { card: None, ..s.route.clone() })
 }
 
-/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background (on a regular board), board/table toggle, the ⌘K search, For you with its count, and the theme toggle.
+/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background, Archived and links with their favorites (on a regular board), board/table/timeline toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, For you with its count, the theme toggle, the gear of the Cloud settings and the profile button, whose menu opens under it with My deadlines.
 fn render_top() {
     let (route, d, rows, view) = with(|s| (s.route.clone(), s.data.clone(), s.rows.clone(), s.view.clone()));
     let fy = rows.iter().find(|r| s(r, "kind") == "user").cloned();
-    let on_board = route.name != "home" && d.is_some();
+    let on_board = route.name != "home" && route.name != "deadlines" && d.is_some();
     let title = if route.name == "foryou" {
         t("home.for_you")
     } else {
@@ -128,14 +145,22 @@ fn render_top() {
             });
             spawn(toggle_picker(board(), bg.clone(), done));
         }).c(icon("img")).c(t("bg.title")));
+        parts.push(el("button.pill#tb-arch").a("aria-haspopup", "dialog").on("click", |e| {
+            e.stop_propagation();
+            if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
+                archive::toggle(&b, board(), Rc::new(refresh));
+            }
+        }).c(icon("archive")).c(t("arch.title")));
+        parts.extend(links::top(board(), get(d, "board"), Rc::new(refresh)));
     }
     if on_board {
         let btn = |id: &str, v: &'static str, label: String, ic: &str| {
             let on = view == v;
             el("button").a("id", id).cls(if on { "on" } else { "" }).a("aria-pressed", if on { "true" } else { "false" }).a("aria-label", label).on("click", move |_| set_view(v)).c(icon(ic))
         };
-        parts.push(el("div.icons").a("role", "group").a("aria-label", t("top.view")).c(btn("tb-board", "board", t("tab.board"), "board")).c(btn("tb-table", "table", t("tab.table"), "table")));
+        parts.push(el("div.icons").a("role", "group").a("aria-label", t("top.view")).c(btn("tb-board", "board", t("tab.board"), "board")).c(btn("tb-table", "table", t("tab.table"), "table")).c(btn("tb-timeline", "timeline", t("tab.timeline"), "timeline")));
     }
+    parts.extend(cloud::indicator());
     parts.push(el("button.search").on("click", |_| palette()).a("aria-label", t("pal.label")).c(icon("search")).c(t("top.search")).c(el("kbd").c(if mac { "⌘K" } else { "Ctrl K" })));
     let n = fy.as_ref().and_then(|f| val::n(f, "cards")).filter(|n| *n != 0.0);
     parts.push(el("button.pill.foryou-pill").on("click", |_| go("#/for-you")).c(icon("inbox")).c(t("home.for_you")).c(n.map(|n| el("b").c(val::num_text(n)))));
@@ -144,13 +169,19 @@ fn render_top() {
         local_set("devboard.theme", if dark { "light" } else { "dark" });
         apply_theme();
     }).c(icon("sun")));
+    parts.push(cloud::gear());
+    parts.push(el("button.me#profile").a("aria-label", t("top.profile")).a("aria-haspopup", "menu").on("click", |e| {
+        let r = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|t| t.closest("#profile").ok().flatten()).map(|b| b.get_bounding_client_rect());
+        let (x, y) = r.map(|r| (r.left() as i32, r.bottom() as i32 + 6)).unwrap_or_default();
+        menu::open_at(x, y, vec![menu::icon_act("cal", t("deadlines.title"), || go("#/deadlines"))]);
+    }).c(icon("user")));
     if let Some(top) = by_id("top") {
         top.replace_children_with_node_0();
         dom::add(&top, parts.into());
     }
 }
 
-/// Switches between board and table, remembering the choice.
+/// Switches between board, table and timeline, remembering the choice.
 fn set_view(v: &str) {
     if with(|s| s.view == v) {
         return;
@@ -212,6 +243,10 @@ fn draw(enter: bool) {
             open: Rc::new(open_tile),
             changed: Rc::new(refresh),
         })
+    } else if route.name == "deadlines" {
+        doc().set_title(&format!("{} · devboard", t("deadlines.title")));
+        spawn(async { apply_background(&Value::Null, "home").await });
+        deadlines::render(&data().expect("For you data"))
     } else {
         let Some(d) = data() else { return };
         let title = if route.name == "foryou" { t("home.for_you") } else { Some(s(get(&d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board) };
@@ -220,7 +255,7 @@ fn draw(enter: bool) {
         spawn(async move { apply_background(&bg, &b).await });
         if view == "table" {
             let (only, sort, sel) = with(|s| (s.only.clone(), s.sort.clone(), s.sel.clone()));
-            el("div").style("height:100%").c(filter_bar()).c(render_table(&d, TableOpts {
+            el("div").style("height:100%").c(filter_bar(&d)).c(render_table(&d, TableOpts {
                 only,
                 sort,
                 selected: sel,
@@ -230,6 +265,9 @@ fn draw(enter: bool) {
                 }),
                 open: Rc::new(open_card),
             })).e()
+        } else if view == "timeline" {
+            let (only, sel) = with(|s| (s.only.clone(), s.sel.clone()));
+            el("div").style("height:100%").c(filter_bar(&d)).c(render_timeline(&d, TimelineOpts { only, selected: sel, open: Rc::new(open_card), redraw: Rc::new(|| draw(false)) })).e()
         } else {
             let (requests, sel, only, filter, filter_error) = with(|s| (s.requests.clone(), s.sel.clone(), s.only.clone(), s.filter.clone(), s.filter_error.clone()));
             render_board(d, BoardOpts { requests, selected: sel, only, filter, filter_error, folded: folded_cols(), board: board(), act: board_actions() })
@@ -238,7 +276,7 @@ fn draw(enter: bool) {
     let Some(view_el) = by_id("view") else { return };
     let mut scrolls: Vec<(String, Option<String>, i32, i32)> = Vec::new();
     if !enter {
-        for e in qsa(&view_el, "#board, #table, .home, .col[data-col] .cards") {
+        for e in qsa(&view_el, "#board, #table, #timeline, .home, .col[data-col] .cards") {
             let k = if e.id().is_empty() { e.class_name() } else { e.id() };
             let col = e.closest(".col").ok().flatten().and_then(|c| c.get_attribute("data-col"));
             scrolls.push((k, col, e.scroll_left(), e.scroll_top()));
@@ -285,12 +323,10 @@ fn hash_or_root() -> String {
     if h.is_empty() { "#/".into() } else { h }
 }
 
-/// Returns the filter field used above the table (the board view draws its own).
-fn filter_bar() -> dom::El {
-    let (filter, err) = with(|s| (s.filter.clone(), s.filter_error.clone()));
-    el("div.filter").c(icon("filter"))
-        .c(el("input#filter").a("type", "search").a("value", &filter).a("placeholder", t("filter.placeholder")).a("aria-label", t("filter.label")).on("input", |e| on_filter(target_value(&e))))
-        .c((!err.is_empty()).then(|| el("span.err").a("role", "alert").c(err)))
+/// Returns the filter bar used above the table (the board view draws its own).
+fn filter_bar(d: &Value) -> dom::El {
+    let (filter, err, found) = with(|s| (s.filter.clone(), s.filter_error.clone(), s.only.as_ref().map(HashSet::len)));
+    filters::bar(d, &filter, &err, found, Rc::new(on_filter))
 }
 
 /// Updates the filter text and, after 150 ms without typing, filters the cards and redraws.
@@ -376,13 +412,28 @@ fn board_actions() -> Rc<BoardAct> {
         fold: Rc::new(|key| toggle_fold(&key)),
         move_to: Rc::new(move_card),
         order: Rc::new(|ids| write("user".into(), vec![json!({"op": "user_order", "cards": ids})], t("toast.reordered"))),
-        add: Rc::new(|col, title| {
+        add: Rc::new(|col, title, mut fields| {
             let d = data().expect("board data");
             let n = arr(&d, "cards").iter().filter_map(|c| s(c, "id").parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1;
-            let fields = if col == "todo" { json!({}) } else { json!({"status": col}) };
-            write(board(), vec![json!({"op": "add", "card": n.to_string(), "title": title, "fields": fields})], tf("toast.added", &[("id", &n)]));
+            if col != "todo" {
+                fields["status"] = json!(col);
+            }
+            let regular = fields.get("kind").is_none();
+            if regular {
+                fields["assignee"] = json!("user");
+            }
+            let msg = tf("toast.added", &[("id", &n)]);
+            spawn(async move {
+                if write_now(board(), vec![json!({"op": "add", "card": n.to_string(), "title": title, "fields": fields})], msg).await && regular {
+                    open_card(n.to_string());
+                }
+            });
         }),
         color: Rc::new(|key, color| write(board(), vec![json!({"op": "column", "key": key, "color": color})], t("toast.column_color"))),
+        archive: Rc::new(|key| {
+            let msg = tf("toast.column_archived", &[("col", &col_name(&key))]);
+            write(board(), vec![json!({"op": "column", "key": key, "archived": true})], msg);
+        }),
         set: Rc::new(|id, changes| {
             let d = data().expect("board data");
             let etag = arr(&d, "cards").iter().find(|c| s(c, "id") == id).map(|c| s(c, "etag")).unwrap_or_default();
@@ -399,18 +450,27 @@ fn board_actions() -> Rc<BoardAct> {
     })
 }
 
-/// Sends ops to board `b` and refreshes; shows `ok` on success and the server's message on failure. Returns once the ops were answered.
-async fn write_now(b: String, list: Vec<Value>, ok: String) {
-    match api::ops(&b, list).await {
-        Ok(_) => toast(&ok),
-        Err(e) => toast(&tf("toast.fail", &[("err", &e.msg())])),
-    }
+/// Sends ops to board `b` and refreshes; shows `ok` on success and the server's message on failure. Returns once the ops were answered, with whether they were written.
+async fn write_now(b: String, list: Vec<Value>, ok: String) -> bool {
+    let done = match api::ops(&b, list).await {
+        Ok(_) => {
+            toast(&ok);
+            true
+        }
+        Err(e) => {
+            toast(&tf("toast.fail", &[("err", &e.msg())]));
+            false
+        }
+    };
     refresh();
+    done
 }
 
 /// Runs `write_now` in the background.
 fn write(b: String, list: Vec<Value>, ok: String) {
-    spawn(write_now(b, list, ok));
+    spawn(async move {
+        write_now(b, list, ok).await;
+    });
 }
 
 /// Opens a card of the current board in the drawer by changing the route.
@@ -509,12 +569,12 @@ fn refresh() {
     upd(|s| s.refresh_timer = id);
 }
 
-/// Returns the focusable cards of the current view, as columns of ids (the table is one column).
+/// Returns the focusable cards of the current view, as columns of ids (the table and the timeline are one column).
 fn grid() -> Vec<Vec<String>> {
     let (view, home) = with(|s| (s.view.clone(), s.route.name == "home"));
     let ids = |root: &JsValue, sel: &str| qsa(root, sel).iter().map(|e| e.get_attribute("data-id").unwrap_or_default()).collect::<Vec<_>>();
-    if view == "table" || home {
-        return vec![ids(&doc().into(), "#table tr.r")];
+    if view != "board" || home {
+        return vec![ids(&doc().into(), "#table tr.r, #timeline .r")];
     }
     qsa(&doc().into(), "#board .col").iter().map(|c| ids(c, ".c")).collect()
 }
@@ -549,12 +609,16 @@ fn nav(dx: i32, dy: i32) {
             }
         }
     };
-    let id = g[ci][ri].clone();
-    upd(|s| s.sel = Some(id.clone()));
+    select(&g[ci][ri]);
+}
+
+/// Selects card `id` of the view: marks it, focuses it and scrolls it into view.
+fn select(id: &str) {
+    upd(|s| s.sel = Some(id.to_string()));
     for e in qsa(&doc().into(), ".c.sel,tr.r.sel") {
         let _ = e.class_list().remove_1("sel");
     }
-    let esc = css_escape(&id);
+    let esc = css_escape(id);
     if let Some(e) = qs(&format!(".c[data-id=\"{esc}\"],tr.r[data-id=\"{esc}\"]")) {
         let _ = e.class_list().add_1("sel");
         focus(&e);
@@ -574,37 +638,57 @@ fn nav_tiles(d: i32) {
     focus(&tiles[n]);
 }
 
-/// Opens the command palette with actions on the selected card (move to each column, assign to me, message) and on the board (archive).
+/// Opens the command palette with actions on the selected card (move to each column, assign to me, message), on the board (go to each column of the board view, archive) and on the typed text (a new card with it as title in To do, filter the board by it).
 fn palette() {
     let d = data();
     let sel = with(|s| s.sel.clone());
     let c = d.as_ref().and_then(|d| arr(d, "cards").iter().find(|x| Some(s(x, "id")) == sel).cloned());
+    let writable = !d.as_ref().is_some_and(|d| has(d, "readonly"));
     let mut actions: Vec<PalAction> = Vec::new();
-    if let Some(c) = c.filter(|_| !d.as_ref().is_some_and(|d| has(d, "readonly"))) {
+    let act = |icon: &'static str, color: String, label: String, hint: &str, run: Rc<dyn Fn()>| PalAction { icon, color, label, sub: String::new(), hint: hint.into(), run };
+    if let Some(c) = c.filter(|_| writable) {
         let shown = if has(&c, "source_id") { s(&c, "source_id") } else { s(&c, "id") };
         for (i, lane) in current_lanes().into_iter().enumerate() {
             if lane.key == s(&c, "column") {
                 continue;
             }
             let (id, key) = (s(&c, "id"), lane.key.clone());
-            actions.push(PalAction { label: tf("pal.move_to", &[("id", &shown), ("col", &col_name(&lane.key))]), hint: if i < 9 { (i + 1).to_string() } else { String::new() }, run: Rc::new(move || move_card(id.clone(), key.clone(), None)) });
+            let hint = if i < 9 { (i + 1).to_string() } else { String::new() };
+            actions.push(act("card", board::lane_color(&lane), tf("pal.move_to", &[("id", &shown), ("col", &col_name(&lane.key))]), &hint, Rc::new(move || move_card(id.clone(), key.clone(), None))));
         }
-        actions.push(PalAction { label: tf("pal.assign_me", &[("id", &shown)]), hint: "A".into(), run: Rc::new(|| assign_to(Some("user"))) });
-        actions.push(PalAction { label: tf("pal.message", &[("id", &shown)]), hint: "M".into(), run: Rc::new(message) });
+        actions.push(act("user", "#2563eb".into(), tf("pal.assign_me", &[("id", &shown)]), "A", Rc::new(|| assign_to(Some("user")))));
+        actions.push(act("bot", "#c8612b".into(), tf("pal.message", &[("id", &shown)]), "M", Rc::new(message)));
     }
-    if let Some(d) = d.as_ref().filter(|d| s(d, "kind") == "board") {
+    let on_board = d.is_some() && with(|s| s.route.name != "home");
+    if on_board && with(|s| s.view == "board") {
+        for lane in current_lanes() {
+            let key = lane.key.clone();
+            actions.push(act("cols", board::lane_color(&lane), tf("pal.go_to", &[("col", &col_name(&lane.key))]), "", Rc::new(move || go_col(&key))));
+        }
+    }
+    let regular = d.as_ref().is_some_and(|d| s(d, "kind") == "board");
+    if let Some(d) = d.as_ref().filter(|_| regular) {
         let title = Some(s(get(d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board);
-        actions.push(PalAction {
-            label: tf("pal.archive", &[("title", &title)]),
-            hint: String::new(),
-            run: Rc::new(|| {
-                spawn(async {
-                    write_now(board(), vec![json!({"op": "archive"})], t("toast.archived")).await;
-                    go("#/");
-                })
-            }),
-        });
+        actions.push(act("inbox", "#8a8f98".into(), tf("pal.archive", &[("title", &title)]), "", Rc::new(|| {
+            spawn(async {
+                write_now(board(), vec![json!({"op": "archive"})], t("toast.archived")).await;
+                go("#/");
+            })
+        })));
     }
+    let can_add = on_board && regular && writable;
+    let typed: Rc<dyn Fn(&str) -> Vec<PalAction>> = Rc::new(move |q: &str| {
+        let mut out = Vec::new();
+        if can_add {
+            let q = q.to_string();
+            out.push(PalAction { sub: tf("pal.in_col", &[("col", &col_name("todo"))]), ..act("plus", "#2563eb".into(), tf("pal.new_card", &[("q", &q)]), "", Rc::new(move || (board_actions().add)("todo".into(), q.clone(), json!({})))) });
+        }
+        if on_board {
+            let q = q.to_string();
+            out.push(act("filter", "#0891b2".into(), tf("pal.filter", &[("q", &q)]), "", Rc::new(move || on_filter(q.clone()))));
+        }
+        out
+    });
     let boards: Vec<PalBoard> = with(|s| s.rows.clone())
         .iter()
         .filter(|r| !has(r, "archived") && !has(r, "error"))
@@ -617,9 +701,23 @@ fn palette() {
     spawn(open_palette(PalOpts {
         boards,
         actions,
+        typed,
         open_card: Rc::new(|b, id| go(&format!("#/b/{}/c/{}", dom::enc(&b), dom::enc(&id)))),
         open_board: Rc::new(|b| if b == "user" { go("#/for-you") } else { go(&format!("#/b/{}", dom::enc(&b))) }),
     }));
+}
+
+/// Goes to column `key` of the board view: selects its first card, or brings the column into view when it has none.
+fn go_col(key: &str) {
+    let col = format!("#board .col[data-col=\"{}\"]", css_escape(key));
+    match qs(&format!("{col} .c")).and_then(|e| e.get_attribute("data-id")) {
+        Some(id) => select(&id),
+        None => {
+            if let Some(e) = qs(&col) {
+                scroll_near(&e);
+            }
+        }
+    }
 }
 
 /// Returns where a write about card `id` of the current board goes as (board, card): the source card for For you, else the board itself.
@@ -673,7 +771,7 @@ fn message() {
 /// Starts the page: theme, language, keyboard, live updates and the first route.
 #[wasm_bindgen(start)]
 pub fn start() {
-    upd(|s| s.view = if local_get("devboard.view").as_deref() == Some("table") { "table".into() } else { "board".into() });
+    upd(|s| s.view = match local_get("devboard.view").as_deref() { Some(v @ ("table" | "timeline")) => v.into(), _ => "board".into() });
     apply_theme();
     if let Ok(Some(m)) = window().match_media("(prefers-color-scheme: dark)") {
         listen(&m, "change", false, |_| apply_theme());
@@ -686,16 +784,14 @@ pub fn start() {
         keys::install_keys(keys::Keys {
             palette: Rc::new(palette),
             close: Rc::new(|| {
+                filters::close();
                 close_picker();
+                cloud::close();
                 if drawer_open() {
                     go_to(&without_card());
                 }
             }),
-            filter: Rc::new(|| {
-                if let Some(f) = by_id("filter") {
-                    let _ = f.focus();
-                }
-            }),
+            filter: Rc::new(filters::open_query),
             nav: Rc::new(nav),
             open: Rc::new(|| {
                 let (sel, home) = with(|s| (s.sel.clone(), s.route.name == "home"));
@@ -715,6 +811,7 @@ pub fn start() {
             foryou: Rc::new(|| go("#/for-you")),
             help: Rc::new(|| spawn(keys::show_help())),
         });
+        cloud::install();
         live::subscribe(Rc::new(refresh), Rc::new(|| with(|s| s.route.board.clone())));
         on_route(|r| spawn(show(r)));
     });

@@ -16,6 +16,7 @@ on the command line:
 
 | Tool | What it does |
 |---|---|
+| `column_templates` · `column_template` | List the column templates of every board · add a column with its cards from one (`save: <column>` keeps a column as one instead) |
 | `boards` | List the boards (`all: true` includes archived ones) |
 | `summary` | One line per card of a board |
 | `show` | A card in full: fields, text, messages, latest events |
@@ -25,6 +26,9 @@ on the command line:
 | `update` | Write a batch of ops; all apply or none do |
 | `ask` · `reply` | Ask the person on a card · answer message *n* |
 | `claim` · `release` | Say you are on a card for 2 h · let it go with a note |
+| `bookmarks` | The board's links (addresses the team keeps on it); `add` (with `name`, `icon`, `pin`) adds one |
+
+| `tags` · `tag` | The board's tags with their colors · set the color of one (`color` empty: the automatic one) |
 | `batch` | Make several calls in one: `{board?, calls: [{tool, arguments}]}`, in order, stopping at the first that fails |
 | `create_board` | Create a board |
 
@@ -79,10 +83,19 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | `GET /api/b/<board>/history?limit=N` | The board's timeline, newest first |
 | `GET /api/b/<board>/pending` | Blocked and waiting cards |
 | `GET /api/b/<board>/timeline` | Cards with a due date as Timeline rows: `{id, title, column, start, end, started, color}` (start: when the card started, or was created when `started` is false; end: its due date) |
+| `GET /api/b/<board>/archived` | What the board archived: `{columns: [...], cards: [...]}`, the archived columns as stored and the archived cards, those of archived columns included |
 | `GET /api/b/<board>/inbox` · `/requests` · `/claims` | Messages for agents · for the person · active claims |
+| `GET /api/templates` | The column templates of every board: `[{board, name, status?, color?, content, cards: [{title, md?, card?, files?}]}]` |
 | `GET /api/search?q=<query>` | `[{board, card}]`, same query words as `search` |
+| `GET /api/search?q=<query>&deep=1` | `[{board, card, found}]`, the deep search of `search --deep`: also messages and replies, events and attachment names; `found` says where, as `[{in: title\|content\|message\|event\|file, text, by?, field?}]`: `by` is who wrote the message or event, `field` the card field the event changed |
 | `GET /api/rev?board=<board>` | `{rev}`, a number that changes whenever the board changes (cheap polling) |
 | `GET /api/events?since=<seq>` | Server-Sent Events: one event per change, from `since` on |
+
+The board metadata (`board` in `GET /api/b/<board>`) carries `tag_colors`, `{"<tag>": "#rrggbb"}`: the color chosen
+for each tag on that board, which the page uses for the tag's pill. A tag left out has its automatic color, one of the
+six board colors picked by its name: the FNV-1a hash (32 bits) of its UTF-8 bytes modulo 6, in the order `#e0a526`,
+`#d9534f`, `#7b61ff`, `#2f9e8f`, `#3aa55d`, `#8a8f98`. The CLI shows them with `devboard tags` and sets one with
+`devboard tag <tag> --color '#rrggbb'` (an empty color goes back to the automatic one); MCP has the tools `tags` and `tag`.
 
 An event, message or answer an agent wrote from an agent session carries `session`, `host` (the app's id of it, when
 known) and `back`, the way back to that session: `claude://code/continue?session=<host>` (Claude desktop app),
@@ -109,6 +122,55 @@ All ops apply or none do. The answer is `{applied, seq, cards: {<id>: <card>}}`;
 `done`) and 405 (read-only board). The ops are those of the `update` tool, plus an optional `etag` on
 each to refuse writing over a newer card.
 
+The page also sends `message`, `reply`, `unsay`, `move`, `detach` and `react`. `{"op": "react", "card": "30", "n": 2,
+"emoji": "👍"}` turns the writer's reaction on message 2 on, or off when it was on (`"reply_by"` and `"reply_ts"`, the `by` and `ts` of an
+answer, aim at that answer);
+the card's `messages` (and their `replies`) then list `reactions: [{emoji, by: [writers]}]`. A message or answer
+mentions someone with `@[label](user:<name>)`, `@[label](agent:<name>)` or `@[label](board:<id>)`; one an agent
+writes that mentions a person shows the person a desktop notice.
+
+A card can also be a divider or a link: `{"op": "add", "card": "31", "title": "Visual identity", "fields": {"kind": "divider"}}`
+splits its column into sections with a title and no text; `"fields": {"kind": "link", "url": "https://drive.google.com/..."}`
+opens the address (`http://`, `https://`, or a board or card of the page as `#/b/<board>` or `#/b/<board>/c/<card>`). Neither
+counts in a column's card count, in the board's counts and progress on the home page, or as a subtask. On the command line:
+`devboard add 31 --title "Visual identity" --kind divider` and `devboard add 32 --title Folder --kind link --url https://...`;
+`set --kind ""` makes it a regular card again.
+
+Two kinds of ops change a card beyond its fields:
+
+- `{"op": "relate", "card": "30", "to": "site/12"}` relates card 30 to card 12 of board `site` (any board, `<board>/<card>`
+  or `<board>:<card>`); `{"op": "unrelate", "card": "30", "to": "site/12"}` removes it. The card keeps the list in its
+  `related` field (`["site:12"]`), written as a `set` event, so it syncs like any field. On the command line:
+  `devboard relate 30 site/12 --board anyboard` and `devboard unrelate 30 site/12 --board anyboard`.
+- `{"op": "text", "card": "30", "md": "# Weekly report\n..."}` replaces the card text (`cards/<id>.md`) and logs a `text`
+  event carrying the new text as `md` and the replaced one as `was`. Writing an older `was` back is how the page sets a
+  previous version as the description.
+
+`GET /api/b/<board>/cards/<card>` then adds `related_cards`, when there are any: first the cards this one names
+(`dir: "out"`), then the cards that name it (`dir: "in"`), each as `{ref, dir, board, board_title, id, title, column}`;
+a named card that is gone is `{ref, dir, missing: true}`.
+
+The links of a board (team bookmarks, not the cards of other boards in `links`) are in its metadata as
+`bookmarks: [{url, name, icon, pinned}]`. `{"op": "bookmark", "url": "https://drive.google.com/...", "name": "Campaign folder", "icon": "drive", "pinned": true}`
+adds a link, or changes the one with that `url`: a blank `name` keeps the current one (the site for a new link), a missing
+`icon` keeps the current one or takes the one the site suggests (`drive`, `figma`, `globe`, `chat`, `doc` or `link`, picked
+from the domain alone, nothing is fetched), and a missing `pinned` keeps it. A pinned link is a favorite, shown on top of
+the board. `{"op": "unbookmark", "url": "..."}` removes it. Only `http://` and `https://` addresses are taken. Each write logs
+a `bookmark` or `unbookmark` board event, so the links sync with the board. On the command line: `devboard bookmarks` lists
+them and `devboard bookmarks --add <url> [--name <name>] [--icon <icon>] [--pin]` adds one.
+
+The page also sends the board op `{"op": "tag_color", "tag": "bug", "color": "#d9534f"}` (an empty or null color
+goes back to the automatic one). It writes `tag_colors` and logs a `tag_color` board event `{tag, color}`, so the sync
+carries it like any other board change.
+
+Two page ops work with column templates (a column with its cards, saved on one board and offered on all,
+kept under `column_templates` in the board metadata and logged as a `columns` event, so they sync like any column):
+`{"op": "save_template", "key": "<column>", "name": "<template>", "content": true}` keeps that column as the
+template (replacing one of the same name on the board): its status, color and the titles of its cards, and with
+`content` also each card's text and attachments. `{"op": "new_column", "title": "<name>", "from": {"board": "<board>",
+"template": "<template>"}}` adds a column at the end of the board with one new card per template card (next free
+numeric ids); without `from` it adds an empty free column named `title`. Existing cards and columns stay as they are.
+
 `POST /api/boards/<board>/group` (same `X-Board: 1` header) with `{"group": "Clients"}` puts the board in that group on the home
 page; `{"group": ""}` returns it to the automatic group (its repository folder).
 
@@ -133,10 +195,14 @@ stays out of the process list. Every request then needs these headers, set by th
 A board outside the list answers 404, and `/api/boards`, search and `/api/events` leave it out. For you (`user`) is
 open to every guest and built only from the boards of the list; a For you card of another board answers 404, and a
 guest writes on the card's own board, never through `user` (403). A viewer only reads.
+A commenter reads and leaves card messages, replies and reactions, also through `/api/ops`. An editor does everything on the
+
+A board outside the list answers 404, and `/api/boards`, `/api/templates`, search and `/api/events` leave it out; a `new_column` op whose template comes from such a board also answers 404. A viewer only reads.
 A commenter reads and leaves card messages and replies, also through `/api/ops`. An editor does everything on the
 board. Nothing a guest sends runs or reads anything else on the server's machine: the agent terminal answers 403, an
 attachment is served only when its bytes are stored in the data root (a linked file answers 404), and a sync push keeps
-no link to a board the guest cannot open.
+no link to a board the guest cannot open. In `related_cards`, a card of a board outside the list is only
+`{ref, dir: "out", hidden: true}` (no title, column or text), and a card of such a board that names this one is left out.
 
 `/mcp` serves the gateway's agents under the same headers: tools write as `X-AnyBoard-User` whatever `by` says,
 `boards` lists only the allowed boards, `user` opens only for whoever may open every board, `search`, `requests` and `batch` need a `board`, a search query may not name boards, and
@@ -187,6 +253,21 @@ refuses it; a refused refresh token asks for `devboard login` again. A key from 
 over the login, and the Cloud comes from `--cloud`, else `DEVBOARD_CLOUD_URL`, else the login. `logout` only forgets
 the login here: to end it on the Cloud as well, revoke devboard in Minha conta > Agentes conectados.
 
+The page and the desktop app do the same without a terminal: the gear at the top right opens the Cloud settings, where
+**Conectar ao Cloud** runs this same sign-in (same data root, same `cloud.json`), each board can be switched into the
+automatic sync and **Desconectar** forgets the login. The indicator next to the search shows whether everything went out.
+They use these routes of the local server, which never answer behind a gateway and never carry a token:
+
+| Request | Answer |
+|---|---|
+| `GET /api/cloud` | `{cloud, signed, connecting, start, error, failed, boards: [{id, title, on, pending, at}]}` (`failed` and `at` in epoch seconds, 0 for never) |
+| `POST /api/cloud/login` | Starts the sign-in in the browser (`DEVBOARD_CLOUD_URL`, else https://anyboard.ocerne.org); 202 with the status, whose `connecting`, `start` and `error` follow it |
+| `POST /api/cloud/logout` | Forgets the login; the status |
+| `POST /api/cloud/sync` | Sends what waits and brings what changed, for every board in the automatic sync; the status |
+| `POST /api/cloud/boards/<board>` with `{"on": true}` or `{"on": false}` | Syncs the board now and keeps it syncing, or takes it out; the status |
+
+The POST routes need the `X-Board: 1` header, like every write.
+
 A board that has synced once keeps syncing on its own with that same address, signed in the same way (`DEVBOARD_CLOUD_BOARDS=site,app`
 names the boards instead):
 
@@ -200,7 +281,7 @@ changed there since the last answer. History lines are merged without repeats. A
 the newer `updated` wins, with its text; a field only the other copy changed since the last sync keeps that change; a
 field both changed to different values keeps the newer one and leaves a `conflict` event by `sync` with
 `{"fields": {"<field>": {"kept": …, "lost": …}}}`, logged once by the side that merges first. The last synced event
-numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`). A key that may only read the board brings the changes back without sending any.
+numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with the time of the last sync (`sync.<board>.at`) and of the last failed round (`sync.failed`). A key that may only read the board brings the changes back without sending any.
 An attachment that links a path (`attach --link`), or whose name is not a plain file name, stays on the machine that
 wrote it.
 

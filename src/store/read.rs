@@ -20,7 +20,7 @@ pub fn sort_ids(ids: &mut [String]) {
     });
 }
 
-/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee`, `session` and `host` kept when present, and `back`, the way back to the session that wrote it, see `board::back_link`; `replies` empty); each `reply` to it adds {ts, by, text, plus session, host and back the same way} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread.
+/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee`, `session` and `host` kept when present, and `back`, the way back to the session that wrote it, see `board::back_link`; `replies` empty); each `reply` to it adds {ts, by, text, plus session, host and back the same way} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread. A `react` event turns its writer's reaction `emoji` on (or off, with `on` false) on message n, or on its first answer written by `reply_by` at `reply_ts`, see `react_on`.
 pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
     let mut out: Vec<(i64, Map<String, Value>)> = Vec::new();
     for ev in evs {
@@ -54,6 +54,17 @@ pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
                     out.retain(|(k, _)| *k != n);
                 }
             }
+            Some("react") => {
+                let (Some(n), Some(emoji)) = (ev.get("n").and_then(Value::as_i64), ev.get("emoji").and_then(Value::as_str)) else { continue };
+                let Some((_, m)) = out.iter_mut().find(|(k, _)| *k == n) else { continue };
+                let slot = match (ev.get("reply_by"), ev.get("reply_ts")) {
+                    (Some(rb), Some(rt)) => m.get_mut("replies").and_then(Value::as_array_mut).and_then(|l| l.iter_mut().find(|x| x["by"] == *rb && x["ts"] == *rt)).and_then(Value::as_object_mut),
+                    _ => Some(m),
+                };
+                if let Some(t) = slot {
+                    react_on(t, emoji, ev.get("by").cloned().unwrap_or(Value::Null), ev.get("on") != Some(&json!(false)));
+                }
+            }
             Some("reply") => {
                 let Some(n) = ev.get("reply_to").and_then(Value::as_i64) else { continue };
                 if let Some((_, m)) = out.iter_mut().find(|(k, _)| *k == n) {
@@ -84,6 +95,34 @@ pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
         }
     }
     out.into_iter().map(|(_, m)| m).collect()
+}
+
+/// Turns the reaction `emoji` of `by` on or off on a message or answer `t`: `reactions` lists {emoji, by: [writers]} in the order each emoji first came, an emoji nobody keeps leaves the list and an empty list leaves `t`.
+fn react_on(t: &mut Map<String, Value>, emoji: &str, by: Value, on: bool) {
+    let Value::Array(list) = t.entry("reactions").or_insert_with(|| json!([])) else { return };
+    let i = match list.iter().position(|x| x["emoji"] == emoji) {
+        Some(i) => i,
+        None => {
+            list.push(json!({"emoji": emoji, "by": []}));
+            list.len() - 1
+        }
+    };
+    let gone = match &mut list[i]["by"] {
+        Value::Array(who) => {
+            who.retain(|w| *w != by);
+            if on {
+                who.push(by);
+            }
+            who.is_empty()
+        }
+        _ => true,
+    };
+    if gone {
+        list.remove(i);
+    }
+    if list.is_empty() {
+        t.remove("reactions");
+    }
 }
 
 /// Returns who gets a card back once the person answers a request: the agent assignee it had before (`prev_assignee`, unless that was `user`), else `agent:<asker>` when the asker is a real agent name, else `agent`.
@@ -290,7 +329,7 @@ impl Board {
         Ok(lines.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v.as_object().cloned()).collect())
     }
 
-    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims ({agent, since, until, note}, plus session and host when the claim recorded them), the board's columns, and per parent card its subtasks in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
+    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims ({agent, since, until, note}, plus session and host when the claim recorded them), the board's columns, and per parent card its subtasks (divider and link cards left out) in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
     pub fn projections(&self, conn: &Connection) -> Result<Projections> {
         let mut p = Projections {
             messages_open: HashMap::new(),
@@ -301,7 +340,7 @@ impl Board {
             children: HashMap::new(),
         };
         let mut st = conn
-            .prepare_cached("SELECT id, json FROM cards WHERE board = ?1 AND json_extract(json, '$.parent') IS NOT NULL")
+            .prepare_cached("SELECT id, json FROM cards WHERE board = ?1 AND json_extract(json, '$.parent') IS NOT NULL AND json_extract(json, '$.kind') IS NULL")
             .map_err(sql_err)?;
         let kids: Vec<(String, String)> = st.query_map([&self.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
         let mut tree = Tree { raw: HashMap::new(), kids_of: HashMap::new(), rows: HashMap::new() };

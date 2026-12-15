@@ -114,7 +114,7 @@ fn changes_from(title: Option<&str>, f: &Fields, current_tags: &[String], curren
     if f.no_parent {
         ch.insert("parent".into(), Value::Null);
     }
-    for (k, v) in [("estimate", &f.estimate), ("spent", &f.spent), ("due", &f.due), ("situation", &f.situation), ("next", &f.next), ("color", &f.color), ("brief", &f.brief)] {
+    for (k, v) in [("estimate", &f.estimate), ("spent", &f.spent), ("due", &f.due), ("situation", &f.situation), ("next", &f.next), ("color", &f.color), ("kind", &f.kind), ("url", &f.url), ("brief", &f.brief)] {
         if let Some(v) = v {
             ch.insert(k.into(), json!(v));
         }
@@ -326,6 +326,25 @@ fn print_watching(ctx: &Ctx, watch: bool, render: impl Fn(&Db) -> Result<String>
     }
 }
 
+/// Relates card `card` to each of `refs` (`<board>/<card>`, which must exist), or removes those relations with `on` false, and prints the card line and its related list.
+fn relate(ctx: &Ctx, c: &Common, card: &str, refs: &[String], on: bool) -> Result<()> {
+    let mut db = ctx.rw()?;
+    let b = board_of(ctx, Some(&db), c)?;
+    let (tb, tc, linked) = b.target(&db, card)?;
+    let mut view = Map::new();
+    for r in refs {
+        if on {
+            let r = crate::special::parse_ref(r)?;
+            let (rb, rc) = r.split_once(':').unwrap_or_default();
+            Board::open(&db.conn, &db.home, rb)?.read_card(&db.conn, rc)?;
+        }
+        view = tb.relate(&mut db, &tc, r, on, &by_of(c), None)?;
+    }
+    let list = view.get("related").and_then(Value::as_array).map(|a| a.iter().map(plain).collect::<Vec<_>>().join(", ")).filter(|l| !l.is_empty()).unwrap_or_else(|| "—".into());
+    out(&format!("{}\n  related: {list}\n", line(&if linked { link_view(&tb, view) } else { view })));
+    Ok(())
+}
+
 /// Runs one parsed command and prints its output.
 pub fn run(cli: Cli) -> Result<()> {
     run_as(cli, None)
@@ -441,6 +460,23 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let cs = tb.all_cards(&db.as_ref().expect("db").conn, false)?;
             out(&columns_text(&tb.lanes(), &cs, c.json));
         }
+        Cmd::Bookmarks { c, add, name, icon, pin } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let id = b.writable()?.id.clone();
+            let links = match add {
+                Some(url) => crate::store::bookmarks::put(&mut db, &id, &url, name.as_deref(), icon.as_deref(), pin.then_some(true), &by_of(&c))?,
+                None => crate::store::bookmarks::list(&b.meta(&db)),
+            };
+            if c.json {
+                out(&json_out(&Value::Array(links)));
+            } else if links.is_empty() {
+                out("(no links)\n");
+            } else {
+                let line = |l: &Value| format!("{} {}  {}  [{}]\n", if l["pinned"] == true { "*" } else { "-" }, l["name"].as_str().unwrap_or(""), l["url"].as_str().unwrap_or(""), l["icon"].as_str().unwrap_or(""));
+                out(&links.iter().map(line).collect::<String>());
+            }
+        }
         Cmd::Column { c, key, title, status, free, default, no_default, after, first, next, no_next, when, color, remove } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
@@ -460,6 +496,43 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let ls = tb.set_lane(&mut db, &key, change, &by_of(&c))?;
             let cs = tb.all_cards(&db.conn, false)?;
             out(&columns_text(&ls, &cs, c.json));
+        }
+        Cmd::Tags { c } => {
+            let db = ctx.ro()?;
+            let b = board_of(&ctx, db.as_ref(), &c)?;
+            let tb = b.writable()?;
+            let rows = crate::store::tags::list(&tb.meta, &tb.all_cards(&db.as_ref().expect("db").conn, false)?);
+            out(&if c.json { json_out(&Value::Array(rows)) } else { crate::store::tags::text(&rows) });
+        }
+        Cmd::Tag { c, tag, color } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let tb = b.writable()?.clone();
+            let meta = crate::store::tags::set_color(&mut db, &tb.id, &tag, Some(&color), &by_of(&c))?;
+            let rows = crate::store::tags::list(&meta, &tb.all_cards(&db.conn, false)?);
+            let row = rows.into_iter().find(|r| r["tag"] == tag.trim()).unwrap_or_else(|| json!({"tag": tag.trim(), "color": crate::store::tags::auto_color(tag.trim()), "chosen": false, "cards": 0}));
+            out(&if c.json { json_out(&row) } else { crate::store::tags::text(&[row]) });
+        }
+        Cmd::Templates { c } => {
+            let db = ctx.ro()?.expect("db");
+            let list = crate::cli::column_templates::list(&db, &|_| true)?;
+            out(&if c.json { json_out(&json!(list)) } else { crate::cli::column_templates::text(&list) });
+        }
+        Cmd::Template { c, name, from, title, save, content } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            if let Some(col) = save {
+                let t = crate::cli::column_templates::save(&mut db, &b, &col, &name, content, &by_of(&c))?;
+                let n = t["cards"].as_array().map_or(0, Vec::len);
+                out(&format!("saved column {col} of board {} as template {}: {n} card(s)\n", b.id(), crate::model::text::quoted(name.trim())));
+            } else {
+                let fb = match from {
+                    Some(f) => f,
+                    None => crate::cli::column_templates::owner(&db, &b.id(), &name, &|_| true)?,
+                };
+                let (key, n, files) = crate::cli::column_templates::add_column(&mut db, &b, title.as_deref(), Some((&fb, &name)), &by_of(&c))?;
+                out(&format!("added column {key} to board {} from template {} of board {fb}: {n} card(s), {files} attachment(s)\n", b.id(), crate::model::text::quoted(&name)));
+            }
         }
         Cmd::Summary { c, column, watch } => {
             let render = |db: &Db| -> Result<String> {
@@ -827,6 +900,8 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             out(&format!("board {bid}: {n} linked card(s)\n"));
         }
+        Cmd::Relate { c, card, refs } => relate(&ctx, &c, &card, &refs, true)?,
+        Cmd::Unrelate { c, card, refs } => relate(&ctx, &c, &card, &refs, false)?,
         Cmd::LinkRollout { c: _, path } => {
             let id = crate::special::rollout::link(&ctx.home, &path, &ctx.cwd)?;
             out(&format!("linked as {id}\n"));
@@ -1129,7 +1204,7 @@ pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>],
     s
 }
 
-/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/color/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`.
+/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/related/color/kind/url/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`.
 pub fn show_text(d: &Map<String, Value>) -> String {
     let mut s = line(d) + "\n";
     if crate::model::text::truthy(d.get("source_board")) {
@@ -1140,7 +1215,7 @@ pub fn show_text(d: &Map<String, Value>) -> String {
             d.get("source_title").map(plain).unwrap_or_default()
         ));
     }
-    for key in ["situation", "estimate", "spent", "due", "tags", "color", "updated", "etag"] {
+    for key in ["situation", "estimate", "spent", "due", "tags", "related", "color", "kind", "url", "updated", "etag"] {
         if crate::model::text::truthy(d.get(key)) {
             s.push_str(&format!("  {key}: {}\n", fmt_value(&d[key])));
         }

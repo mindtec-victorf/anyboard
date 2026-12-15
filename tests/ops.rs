@@ -163,6 +163,17 @@ fn ops_messages_and_archive() {
 }
 
 #[test]
+fn a_card_the_page_adds_is_for_the_person_and_a_cli_card_for_no_one() {
+    let s = start();
+    let (code, body) = ops(&s, "p", json!([{"op": "add", "card": "3", "title": "C", "fields": {"assignee": "user"}}]));
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(card(&s, "3")["assignee"], "user");
+    let (_, hist) = req(&s, "GET", "/api/b/p/history?limit=1", None);
+    assert_eq!((hist[0]["kind"].as_str(), hist[0]["by"].as_str(), hist[0]["changes"]["assignee"][1].as_str()), (Some("create"), Some("human"), Some("user")), "{hist}");
+    assert!(card(&s, "2")["assignee"].is_null());
+}
+
+#[test]
 fn apply_cli_unchanged() {
     let s = start();
     let f = s._t.path().join("ops.json");
@@ -170,6 +181,55 @@ fn apply_cli_unchanged() {
     let (out, code) = dev(&s.home, &["apply", &f.to_string_lossy()]);
     assert_eq!(code, 2);
     assert!(out.contains("op 1: unknown op \"move\" (add, set, note, check, ask)"), "{out}");
+}
+
+#[test]
+fn relate_shows_on_both_cards_and_unrelate_undoes_it() {
+    let s = start();
+    dev(&s.home, &["init", "q", "--title", "Q"]);
+    dev(&s.home, &["add", "7", "--title", "Banner", "--board", "q"]);
+    let (code, body) = ops(&s, "p", json!([{"op": "relate", "card": "1", "to": "q/7"}, {"op": "relate", "card": "1", "to": "q:7"}]));
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["cards"]["1"]["related"], json!(["q:7"]));
+    let rel = &card(&s, "1")["related_cards"];
+    assert_eq!(rel, &json!([{"ref": "q:7", "dir": "out", "board": "q", "board_title": "Q", "id": "7", "title": "Banner", "column": "todo"}]));
+    let back = req(&s, "GET", "/api/b/q/cards/7", None).1;
+    assert_eq!(back["related_cards"], json!([{"ref": "p:1", "dir": "in", "board": "p", "board_title": "P", "id": "1", "title": "A", "column": "todo"}]));
+    let ev = card(&s, "1")["events"].as_array().unwrap().last().cloned().unwrap();
+    assert_eq!((ev["kind"].clone(), ev["changes"]["related"].clone()), (json!("set"), json!([null, ["q:7"]])), "{ev}");
+    assert_eq!(ops(&s, "p", json!([{"op": "relate", "card": "1", "to": "p:1"}])).1["error"], "op 1: a card cannot be related to itself");
+    assert_eq!(ops(&s, "p", json!([{"op": "relate", "card": "1", "to": "nope"}])).0, 400);
+    dev(&s.home, &["archive", "7", "--board", "q"]);
+    assert_eq!(card(&s, "1")["related_cards"][0]["ref"], "q:7");
+    assert_eq!(ops(&s, "p", json!([{"op": "unrelate", "card": "1", "to": "q/7"}])).0, 200);
+    assert!(card(&s, "1")["related_cards"].is_null());
+    let (out, code) = dev(&s.home, &["relate", "2", "q/9", "--board", "p"]);
+    assert_ne!(code, 0, "{out}");
+    let (out, code) = dev(&s.home, &["relate", "2", "q/7", "p/1", "--board", "p"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("related: q:7, p:1"), "{out}");
+    assert!(dev(&s.home, &["show", "2", "--board", "p"]).0.contains("related: q:7, p:1"));
+    assert!(dev(&s.home, &["unrelate", "2", "q/7", "--board", "p"]).0.contains("related: p:1"));
+}
+
+#[test]
+fn text_op_rewrites_the_card_text_and_keeps_the_old_one() {
+    let s = start();
+    let etag = card(&s, "1")["etag"].clone();
+    let (code, body) = ops(&s, "p", json!([{"op": "text", "card": "1", "md": "- [x] a\n- [ ] b\n", "etag": etag}]));
+    assert_eq!(code, 200, "{body}");
+    let c = card(&s, "1");
+    assert_eq!((c["md"].clone(), c["progress"].clone()), (json!("- [x] a\n- [ ] b\n"), json!(50)));
+    let ev = c["events"].as_array().unwrap().last().cloned().unwrap();
+    assert_eq!((ev["kind"].clone(), ev["md"].clone(), ev["was"].clone()), (json!("text"), json!("- [x] a\n- [ ] b\n"), json!("- [ ] a\n")), "{ev}");
+    assert_eq!(ops(&s, "p", json!([{"op": "text", "card": "1", "md": "x", "etag": etag}])).0, 409);
+    assert_eq!(ops(&s, "p", json!([{"op": "text", "card": "1"}])).1["error"], "op 1: text needs md");
+    let n = c["events"].as_array().unwrap().len();
+    assert_eq!(ops(&s, "p", json!([{"op": "text", "card": "1", "md": "- [x] a\n- [ ] b\n"}])).0, 200);
+    assert_eq!(card(&s, "1")["events"].as_array().unwrap().len(), n);
+    assert_eq!(ops(&s, "p", json!([{"op": "text", "card": "1", "md": "- [ ] a\n"}])).0, 200);
+    assert_eq!(card(&s, "1")["md"], "- [ ] a\n");
+    assert!(dev(&s.home, &["audit", "--board", "p"]).0.contains("ok: every card matches its history"));
 }
 
 #[test]
@@ -182,6 +242,24 @@ fn search_api() {
     let (code, body) = req(&s, "GET", "/api/search?q=foo%3Abar", None);
     assert_eq!(code, 400);
     assert!(body["error"].as_str().unwrap().starts_with("unknown filter 'foo'"));
+}
+
+#[test]
+fn deep_search_api() {
+    let s = start();
+    dev(&s.home, &["note", "2", "--board", "p", "--by", "claude-igor", "falta a foto do panetone trufado"]);
+    dev(&s.home, &["set", "2", "--board", "p", "--by", "ana", "--next", "provar o bolo"]);
+    assert_eq!(req(&s, "GET", "/api/search?q=panetone", None).1, json!([]));
+    let (code, body) = req(&s, "GET", "/api/search?q=panetone&deep=1", None);
+    assert_eq!(code, 200, "{body}");
+    let hits = body.as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{body}");
+    assert_eq!((hits[0]["board"].as_str(), hits[0]["card"]["id"].as_str()), (Some("p"), Some("2")));
+    assert_eq!(hits[0]["found"], json!([{"in": "event", "text": "falta a foto do panetone trufado", "by": "claude-igor"}]));
+    let (_, body) = req(&s, "GET", "/api/search?q=bolo&deep=1", None);
+    assert_eq!(body[0]["found"][1], json!({"in": "event", "text": "→ provar o bolo", "by": "ana", "field": "next"}));
+    let (code, body) = req(&s, "GET", "/api/search?q=foo%3Abar&deep=1", None);
+    assert_eq!(code, 400, "{body}");
 }
 
 /// Sends raw bytes as a POST with `X-Board: 1` and an `X-Filename`, returning (status, body bytes).
@@ -309,6 +387,31 @@ fn ops_color_the_card_and_the_column() {
 }
 
 #[test]
+fn ops_archive_and_restore_a_column_and_a_card() {
+    let s = start();
+    dev(&s.home, &["column", "review", "--board", "p", "--status", "doing", "--color", "#7b61ff"]);
+    dev(&s.home, &["move", "2", "review", "--board", "p"]);
+    let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "review", "archived": true}, {"op": "set", "card": "1", "changes": {"archived": true}}]));
+    assert_eq!(code, 200, "{body}");
+    let b = req(&s, "GET", "/api/b/p", None).1;
+    assert!(b["cards"].as_array().unwrap().is_empty(), "{b}");
+    assert!(!b["board"]["lanes"].to_string().contains("review"), "{b}");
+    let a = req(&s, "GET", "/api/b/p/archived", None).1;
+    assert_eq!(a["columns"], json!([{"key": "review", "status": "doing", "color": "#7b61ff", "archived": true}]), "{a}");
+    let ids: Vec<&str> = a["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["1", "2"], "{a}");
+    let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "todo", "archived": true}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("cannot archive a base column while no other column is default for todo")));
+    let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "review", "archived": "yes"}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("op 1: archived must be true/false")));
+    let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "review", "archived": false}, {"op": "set", "card": "1", "changes": {"archived": false}}]));
+    assert_eq!(code, 200, "{body}");
+    let ids: Vec<String> = req(&s, "GET", "/api/b/p", None).1["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert_eq!(req(&s, "GET", "/api/b/p/archived", None).1, json!({"columns": [], "cards": []}));
+}
+
+#[test]
 fn the_page_reads_the_timeline() {
     let s = start();
     dev(&s.home, &["set", "2", "--due", "2026-12-24", "--board", "p"]);
@@ -316,4 +419,102 @@ fn the_page_reads_the_timeline() {
     assert_eq!(code, 200, "{body}");
     let rows = body.as_array().unwrap();
     assert_eq!((rows.len(), rows[0]["id"].as_str(), rows[0]["end"].as_str(), rows[0]["started"].as_bool()), (1, Some("2"), Some("2026-12-24"), Some(false)));
+}
+
+#[test]
+fn ops_react_toggles_the_writers_reaction_on_a_message_or_an_answer() {
+    let s = start();
+    let (code, body) = ops(&s, "p", json!([{"op": "message", "card": "2", "text": "oi @[claude-igor](agent:claude-igor)"}, {"op": "reply", "card": "2", "n": 1, "text": "ok"}]));
+    assert_eq!(code, 200, "{body}");
+    let ts = card(&s, "2")["messages"][0]["replies"][0]["ts"].clone();
+    let (code, body) = ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "emoji": "👍"}, {"op": "react", "card": "2", "n": 1, "emoji": "🔥"}, {"op": "react", "card": "2", "n": 1, "reply_by": "human", "reply_ts": ts, "emoji": "👍"}]));
+    assert_eq!(code, 200, "{body}");
+    let m = &card(&s, "2")["messages"][0];
+    assert_eq!(m["reactions"], json!([{"emoji": "👍", "by": ["human"]}, {"emoji": "🔥", "by": ["human"]}]), "{m}");
+    assert_eq!(m["replies"][0]["reactions"], json!([{"emoji": "👍", "by": ["human"]}]), "{m}");
+    assert_eq!(ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "emoji": "👍"}, {"op": "react", "card": "2", "n": 1, "reply_by": "human", "reply_ts": ts, "emoji": "👍"}])).0, 200);
+    let m = &card(&s, "2")["messages"][0];
+    assert_eq!(m["reactions"], json!([{"emoji": "🔥", "by": ["human"]}]), "{m}");
+    assert!(m["replies"][0].get("reactions").is_none(), "{m}");
+    let c = card(&s, "2");
+    assert!(c["events"].as_array().unwrap().iter().any(|e| e["kind"] == "react" && e["on"] == false && e["reply_by"] == "human" && e["reply_ts"] == ts), "{c}");
+    let (code, body) = ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "emoji": "ok"}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("reaction must be an emoji")));
+    assert_eq!(ops(&s, "p", json!([{"op": "react", "card": "2", "n": 9, "emoji": "👍"}])).0, 404);
+    assert_eq!(ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "reply_by": "claude", "reply_ts": ts, "emoji": "👍"}])).0, 404);
+    assert_eq!(ops(&s, "p", json!([{"op": "react", "card": "2", "n": 1, "reply_by": "human", "emoji": "👍"}])).0, 400);
+}
+
+#[test]
+fn divider_and_link_cards_stay_out_of_counts_and_progress() {
+    let s = start();
+    let (code, body) = ops(&s, "p", json!([
+        {"op": "add", "card": "3", "title": "Identidade visual", "fields": {"kind": "divider"}},
+        {"op": "add", "card": "4", "title": "Pasta", "fields": {"kind": "link", "url": "https://drive.google.com/x", "status": "doing"}},
+    ]));
+    assert_eq!(code, 200, "{body}");
+    assert_eq!((card(&s, "3")["kind"].as_str(), card(&s, "3")["md"].as_str()), (Some("divider"), Some("")));
+    assert_eq!((card(&s, "4")["url"].as_str(), card(&s, "4")["column"].as_str()), (Some("https://drive.google.com/x"), Some("doing")));
+    let (_, boards) = req(&s, "GET", "/api/boards", None);
+    let row = boards.as_array().unwrap().iter().find(|b| b["id"] == "p").unwrap().clone();
+    assert_eq!((row["cards"].as_i64(), row["counts"]["todo"].as_i64(), row["counts"]["doing"].as_i64(), row["avg"].as_i64()), (Some(2), Some(2), Some(0), Some(0)), "{row}");
+    assert_eq!(ops(&s, "p", json!([{"op": "set", "card": "3", "changes": {"parent": "2"}}])).0, 200);
+    assert!(card(&s, "2").get("children").is_none(), "{}", card(&s, "2"));
+    let (code, body) = ops(&s, "p", json!([{"op": "add", "card": "5", "title": "X", "fields": {"kind": "folder"}}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("op 1: kind must be divider or link (empty: a regular card)")));
+    let (out, code) = dev(&s.home, &["add", "6", "--title", "Y", "--kind", "link", "--url", "ftp://x", "--board", "p"]);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("url must start with http://, https:// or #/"), "{out}");
+}
+
+#[test]
+fn ops_bookmarks_add_pin_and_remove_only_web_addresses() {
+    let s = start();
+    let (code, body) = ops(&s, "p", json!([{"op": "bookmark", "url": "https://drive.google.com/x", "name": "Pasta"}, {"op": "bookmark", "url": "https://padaria.com.br"}]));
+    assert_eq!(code, 200, "{body}");
+    let links = || req(&s, "GET", "/api/b/p", None).1["board"]["bookmarks"].clone();
+    assert_eq!(links(), json!([{"url": "https://drive.google.com/x", "name": "Pasta", "icon": "drive", "pinned": false}, {"url": "https://padaria.com.br", "name": "padaria.com.br", "icon": "globe", "pinned": false}]));
+    assert_eq!(ops(&s, "p", json!([{"op": "bookmark", "url": "https://padaria.com.br", "pinned": true, "icon": "link"}])).0, 200);
+    assert_eq!(links()[1], json!({"url": "https://padaria.com.br", "name": "padaria.com.br", "icon": "link", "pinned": true}));
+    for bad in [json!({"op": "bookmark", "url": "javascript:alert(1)"}), json!({"op": "bookmark", "url": "data:text/html,x"}), json!({"op": "bookmark", "url": "https://"}), json!({"op": "bookmark", "url": "https://a.com", "icon": "x"})] {
+        let (code, body) = ops(&s, "p", json!([bad]));
+        assert_eq!(code, 400, "{body}");
+    }
+    assert_eq!(ops(&s, "p", json!([{"op": "unbookmark", "url": "https://drive.google.com/x"}])).0, 200);
+    assert_eq!(links().as_array().unwrap().len(), 1);
+    assert_eq!(ops(&s, "user", json!([{"op": "bookmark", "url": "https://a.com"}])).0, 405);
+    let (out, code) = dev(&s.home, &["bookmarks", "--board", "p"]);
+    assert_eq!((out.as_str(), code), ("* padaria.com.br  https://padaria.com.br  [link]\n", 0));
+}
+
+#[test]
+fn ops_save_a_column_as_template_and_add_a_column_from_it_keeping_every_card() {
+    let s = start();
+    dev(&s.home, &["column", "rev", "--board", "p", "--title", "Revisão", "--status", "doing", "--color", "#d9534f"]);
+    dev(&s.home, &["move", "2", "rev", "--board", "p"]);
+    let (code, body) = ops(&s, "p", json!([{"op": "save_template", "key": "rev", "name": "Gravação", "content": true}]));
+    assert_eq!(code, 200, "{body}");
+    let list = req(&s, "GET", "/api/templates", None).1;
+    assert_eq!(list[0]["name"], "Gravação", "{list}");
+    assert_eq!((list[0]["board"].as_str(), list[0]["color"].as_str(), list[0]["status"].as_str()), (Some("p"), Some("#d9534f"), Some("doing")));
+    assert_eq!(list[0]["cards"][0]["title"], "B", "{list}");
+    let before: Vec<(String, String)> = req(&s, "GET", "/api/b/p", None).1["cards"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap().into(), c["column"].as_str().unwrap().into())).collect();
+    let (code, body) = ops(&s, "p", json!([{"op": "new_column", "from": {"board": "p", "template": "Gravação"}}]));
+    assert_eq!(code, 200, "{body}");
+    let (code, body) = ops(&s, "p", json!([{"op": "new_column", "title": "Vazia"}]));
+    assert_eq!(code, 200, "{body}");
+    let b = req(&s, "GET", "/api/b/p", None).1;
+    let after: Vec<(String, String)> = b["cards"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap().into(), c["column"].as_str().unwrap().into())).collect();
+    for c in &before {
+        assert!(after.contains(c), "card {c:?} kept its column: {after:?}");
+    }
+    assert_eq!(after.len(), before.len() + 1, "{after:?}");
+    assert!(after.contains(&("3".into(), "gravacao".into())), "{after:?}");
+    let keys: Vec<&str> = b["board"]["lanes"].as_array().unwrap().iter().map(|l| l["key"].as_str().unwrap()).collect();
+    assert_eq!(&keys[keys.len() - 2..], ["gravacao", "vazia"]);
+    assert_eq!(card(&s, "3")["md"], card(&s, "2")["md"]);
+    let (code, body) = ops(&s, "p", json!([{"op": "new_column", "from": {"board": "p", "template": "Nada"}}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("op 1: no template \"Nada\" on board \"p\"")));
+    let (code, body) = ops(&s, "p", json!([{"op": "new_column"}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("op 1: new_column needs title or from")));
 }

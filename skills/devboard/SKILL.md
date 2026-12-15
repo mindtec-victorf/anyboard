@@ -202,6 +202,7 @@ devboard release 6 --note "baseline in the card; next: cache on, same script (sc
 |---|---|
 | `init <id> --title T --repo <folder>` | new board (`--template stages`) |
 | `add <card> --title T [--priority N --tag T --estimate T --due D --next T --for WHO --md-file F --start --sem-checklist WHY]` | new card (`--start` needs a checklist in the text, or `--sem-checklist`) |
+| `add <card> --title T --kind divider` · `--kind link --url URL` | a divider (a title that splits the column) or a link card (opens `http(s)://…` or `#/b/<board>[/c/<card>]`); neither counts in the column or the progress |
 | `set <card> --item T [--item T ...]` | add checklist items (what delivery means and how to check each) |
 | `set <card> [--progress N --start --block T/--unblock --wait T/--unwait --for WHO/--unassign --next T --situation T --estimate T --spent T --status S --color #RRGGBB] [--note T]` | change fields (color: stripe on the board card) |
 | `note` · `check <card> <n> [--undo]` · `move <card> <column> [--rank N]` | milestone · tick item n · pin the column (and place) |
@@ -210,6 +211,8 @@ devboard release 6 --note "baseline in the card; next: cache on, same script (sc
 | `search --deep <words>` | also looks in messages and replies, events and attachment names; each card says where it was found (title, content, message, event, file) |
 | `archive --card <card>` · `archive --column <key>` · `restore --card <card>` / `--column <key>` · `search is:archived` | archive a card, or a column with its cards: they leave the board, summary and searches and keep their history · bring them back · find them |
 | `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --color #RRGGBB --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
+| `tags` · `tag <tag> --color #RRGGBB` | the board's tags with their colors · set a tag's color (empty: the automatic one, from its name); give cards tags with `set --tag/--untag` |
+| `templates` · `template <name> [--from B --title T]` · `template <name> --save <column> [--content]` | the column templates of every board · add a column with its cards from one at the end of the board (existing cards stay put) · save a column as one (`--content`: with each card's text and attachments) |
 | `claim <card> [--as NAME --ttl 2h --note T --force --sem-checklist WHY]` · `release <card> [--note T]` · `who` | agent claims (refused on a card without checklist unless `--sem-checklist`) |
 | `diverge <card> "<item>: <why>" [--item N]` | declare a gap with the brief; with `--item`, Final and Done accept item N open once the person answers |
 | `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |
@@ -218,6 +221,7 @@ devboard release 6 --note "baseline in the card; next: cache on, same script (sc
 | `summary` · `show <card>` · `history` · `pending` · `boards [--all]` | read (`--json` for scripts) |
 | `apply <ops.json> [--dry-run]` · `validate` · `audit` | batch · health · history vs files |
 | `link-card <board/card>...` · `unlink-card <board/card>...` | show cards of other boards on this one (writes go to the source board) · stop showing |
+| `bookmarks` · `bookmarks --add <url> [--name T --icon drive/figma/globe/chat/doc/link --pin]` | the board's links (a folder, a design file, a chat group; favorites show on top of the board) · add one (http/https only) |
 | `archive` · `unarchive` · `link-rollout <STATUS.json>` | board housekeeping · rollout ledgers |
 | `serve [--port 8765]` · `hint` · `setup-agent <agent>` | the page · session-start line · instructions for other agents |
 | `sync [--cloud URL --key K] [--every N]` · `sync --status` | meet the board's copy on AnyBoard Cloud (offline work waits; the newer write wins a field both changed, logged as a `conflict` event) · events still waiting to go out |

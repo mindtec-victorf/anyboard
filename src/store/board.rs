@@ -299,7 +299,7 @@ impl Board {
         Ok(())
     }
 
-    /// Creates a card from `fields` plus `title` (validated like `set`; `title` wins over a title in fields), with `md` as its text or the board template; refuses a progress when the text has a checklist (`progress comes from the checklist; use check`), a parent `check_parent` refuses, a status that is not a column of the board, and an existing id (`card <repr> already exists`); logs a `create` event whose changes are [null, value] for every non-empty field.
+    /// Creates a card from `fields` plus `title` (validated like `set`; `title` wins over a title in fields), with `md` as its text, else the board template (no text for a divider or link card); refuses a progress when the text has a checklist (`progress comes from the checklist; use check`), a parent `check_parent` refuses, a status that is not a column of the board, and an existing id (`card <repr> already exists`); logs a `create` event whose changes are [null, value] for every non-empty field.
     #[allow(clippy::too_many_arguments)]
     pub fn add(
         &self,
@@ -315,7 +315,7 @@ impl Board {
         let mut all = fields;
         all.insert("title".into(), json!(title));
         let data = validate_changes(all)?;
-        let text = md.unwrap_or_else(|| self.render_template(data.get("title").and_then(Value::as_str).unwrap_or("")));
+        let text = md.unwrap_or_else(|| if is_nothing(data.get("kind")) { self.render_template(data.get("title").and_then(Value::as_str).unwrap_or("")) } else { String::new() });
         if !is_nothing(data.get("progress")) && !derive::checklist(&text).is_empty() {
             return Err(BoardError::Usage("progress comes from the checklist; use check".into()));
         }
@@ -533,6 +533,40 @@ impl Board {
             Ok(())
         })?;
         self.view(&db.conn, cid)
+    }
+
+    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back; writes nothing when the text is the same, and fails like `note` for a missing card.
+    pub fn rewrite(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        let by = check_by(by)?;
+        db.write(|ctx| {
+            let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
+            if md == text {
+                return Ok(());
+            }
+            card.insert("updated".into(), json!(now()));
+            self.store_card(ctx, &card)?;
+            self.write_card_md(ctx, cid, text)?;
+            self.append_event(ctx, cid, &by, "text", None, None, vec![("md", json!(text)), ("was", json!(md))], src)?;
+            Ok(())
+        })?;
+        self.view(&db.conn, cid)
+    }
+
+    /// Adds `to` (`<board>:<card>` or `<board>/<card>`) to the card's `related` list, or removes it with `on` false, through `set` (a `set` event with the list before and after); fails with `a card cannot be related to itself`, and writes nothing when the list stays the same.
+    pub fn relate(&self, db: &mut Db, cid: &str, to: &str, on: bool, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        let to = crate::special::parse_ref(to)?;
+        if to == format!("{}:{cid}", self.id) {
+            return Err(BoardError::Usage("a card cannot be related to itself".into()));
+        }
+        let (card, _, _) = self.read_card(&db.conn, cid)?;
+        let mut list: Vec<Value> = card.get("related").and_then(Value::as_array).cloned().unwrap_or_default();
+        list.retain(|r| r.as_str() != Some(to.as_str()));
+        if on {
+            list.push(json!(to));
+        }
+        let mut changes = Map::new();
+        changes.insert("related".into(), Value::Array(list));
+        Ok(self.set(db, cid, changes, None, by, None, src)?.0)
     }
 
     /// Adds checklist items to a card's text (see `derive::add_items`), updates `updated` and logs an `items` event with the note `+ <item>` per item (joined by `; `) and `items`, the list; fails with `no checklist item to add` when every item is blank and like `note` for a missing card.

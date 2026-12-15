@@ -75,6 +75,10 @@ pub struct Fields {
     pub no_parent: bool,
     #[arg(long, value_name = "#RRGGBB", help = "color stripe of the card on the board (empty clears)")]
     pub color: Option<String>,
+    #[arg(long, value_name = "KIND", help = "divider (a title that splits the column into sections) or link (opens --url); empty makes a regular card again")]
+    pub kind: Option<String>,
+    #[arg(long, value_name = "URL", help = "where a link card points: http(s)://... or a board or card of the page (#/b/<board>, #/b/<board>/c/<card>); empty clears")]
+    pub url: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -196,6 +200,14 @@ pub enum Cmd {
     Advance { #[command(flatten)] c: Common, card: String },
     #[command(about = "the board's columns in order: status each stands for, default, next column and condition")]
     Columns { #[command(flatten)] c: Common },
+    #[command(about = "the board's links (addresses the team keeps on the board; favorites show on top), or add one with --add")]
+    Bookmarks {
+        #[command(flatten)] c: Common,
+        #[arg(long, value_name = "URL", help = "add a link (http:// or https://); adding one the board has changes it")] add: Option<String>,
+        #[arg(long, requires = "add", help = "the name shown (default: the site)")] name: Option<String>,
+        #[arg(long, requires = "add", help = "drive, figma, globe, chat, doc or link (default: from the site)")] icon: Option<String>,
+        #[arg(long, requires = "add", help = "make it a favorite, shown on top of the board")] pin: bool,
+    },
     #[command(about = "create, change or remove a column of the board")]
     Column {
         #[command(flatten)] c: Common,
@@ -213,9 +225,28 @@ pub enum Cmd {
         #[arg(long, value_name = "#RRGGBB", help = "color line on top of the column (empty = the color of its status)")] color: Option<String>,
         #[arg(long, help = "remove the column (it must be empty; a base column only when another column is default for its status)")] remove: bool,
     },
+    #[command(about = "the board's tags with their color (chosen, or auto: derived from the name) and how many cards carry each")]
+    Tags { #[command(flatten)] c: Common },
+    #[command(about = "set the color of a tag on the board")]
+    Tag {
+        #[command(flatten)] c: Common,
+        tag: String,
+        #[arg(long, value_name = "#RRGGBB", help = "color of the tag's pill (empty = the automatic color, derived from the name)")] color: String,
+    },
+    #[command(about = "column templates of every board: a column with its cards, saved on one board and offered on all")]
+    Templates { #[command(flatten)] c: Common },
+    #[command(about = "add a column with its cards from a column template at the end of the board (existing cards stay put), or save a column as a template with --save")]
+    Template {
+        #[command(flatten)] c: Common,
+        name: String,
+        #[arg(long, value_name = "BOARD", conflicts_with = "save", help = "board the template was saved on (default: this board, else the only board that has it)")] from: Option<String>,
+        #[arg(long, conflicts_with = "save", help = "name of the new column (default: the template's name)")] title: Option<String>,
+        #[arg(long, value_name = "COLUMN", help = "save COLUMN of this board as template NAME (replaces a template of that name on this board)")] save: Option<String>,
+        #[arg(long, requires = "save", help = "with --save: also keep each card's text and attachments")] content: bool,
+    },
     #[command(about = "messages the humans left for the agent (read at the start of a round)")]
     Inbox { #[command(flatten)] c: Common, #[arg(long)] watch: bool },
-    #[command(about = "find cards across boards (for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files, plus free text)")]
+    #[command(about = "find cards across boards (for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files re:<regex>, plus free text)")]
     Search { #[command(flatten)] c: Common, query: String, #[arg(long, help = "also look in messages and replies, events and attachment names, and say where each card was found")] deep: bool },
     #[command(about = "ask the user for something; the card is for the user until they answer")]
     Ask { #[command(flatten)] c: Common, card: String, text: String },
@@ -238,6 +269,10 @@ pub enum Cmd {
     LinkCard { #[command(flatten)] c: Common, #[arg(required = true, value_name = "BOARD/CARD")] refs: Vec<String> },
     #[command(name = "unlink-card", about = "stop showing a linked card (the source card stays)")]
     UnlinkCard { #[command(flatten)] c: Common, #[arg(required = true, value_name = "BOARD/CARD")] refs: Vec<String> },
+    #[command(about = "relate a card to cards of any board; the page shows the relation on both cards")]
+    Relate { #[command(flatten)] c: Common, card: String, #[arg(required = true, value_name = "BOARD/CARD")] refs: Vec<String> },
+    #[command(about = "remove a relation from a card")]
+    Unrelate { #[command(flatten)] c: Common, card: String, #[arg(required = true, value_name = "BOARD/CARD")] refs: Vec<String> },
     #[command(name = "link-rollout", about = "show a STATUS.json outside the rollout folders ($DEVBOARD_ROLLOUTS)")]
     LinkRollout { #[command(flatten)] c: Common, path: String },
     #[command(about = "import a devboard 0.x data folder into the database (runs on its own when needed)")]

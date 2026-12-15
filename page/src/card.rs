@@ -14,10 +14,32 @@ pub struct CardOpts {
     pub selected: bool,
 }
 
-/// Renders a board card in two parts, with a straight stripe of the card's color on its left edge when it has one. The task part on top: `#id` with the message/file/checklist/subtask counters and three signal dots on its right (priority, due date, state; see `dots`), the title (clamped at three lines, whole in the tooltip), the source board's title in small muted text under it when the card comes from another board, the parent card of a subtask, and one row with the status pill followed by the tag chips. The responsibility part below a thin rule: the avatars of who is on the card on the left (see `people`) followed by who has it (see `holder`), the time to the due date on the right (see `due_in`), the agent's question as a chat bubble when there is one, and at the bottom the time bar of a card with an estimate (see `time_bar`) or, without an estimate and checklist, a thin progress bar between 1 and 99 %. A card waiting for the person or held by an agent has no pill (its state dot says it; a card waiting for the person is also tinted violet with a violet border), so its row holds only the tags, and there is no row without tags.
+/// Returns the board element of a divider card (its title in its color, default violet, followed by a line across the column) or of a link card (a link glyph, its title over the address's host, and an arrow out; the address in `data-url`), or None for a regular card. Both stay draggable and open the right-click menu like any card.
+fn kind_card(c: &Value, o: &CardOpts) -> Option<Element> {
+    let (id, title, url) = (s(c, "id"), s(c, "title"), s(c, "url"));
+    let b = match s(c, "kind").as_str() {
+        "divider" => el("button.c.cdiv").c(el("span.dvt").c(&title)),
+        "link" => el("button.c.clink").data("url", &url).c(icon("chain")).c(el("span.lkt").c(&title).c(el("small").c(host(&url)))).c(el("span.go").c(icon("out"))),
+        _ => return None,
+    };
+    let b = b.data("id", &id).a("title", if url.is_empty() { title.clone() } else { format!("{title} · {url}") }).a("aria-label", format!("#{id} {title}"));
+    let b = if has(c, "color") { b.style(format!("--ct:{}", s(c, "color"))) } else { b };
+    let b = if o.draggable { b.a("draggable", "true") } else { b };
+    Some(if o.selected { b.cls("sel") } else { b }.e())
+}
+
+/// Returns the host of a web address (`https://drive.google.com/x` gives `drive.google.com`), or the address itself when it has no scheme (a `#/b/...` page address).
+pub fn host(url: &str) -> String {
+    url.split_once("://").map(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or(r).to_string()).unwrap_or_else(|| url.to_string())
+}
+
+/// Renders a board card in two parts, with a straight stripe of the card's color on its left edge when it has one. The task part on top: `#id` with the message/file/checklist/subtask counters and three signal dots on its right (priority, due date, state; see `dots`), the title (clamped at three lines, whole in the tooltip), the source board's title in small muted text under it when the card comes from another board, the parent card of a subtask, and one row with the status pill followed by the tag pills, each in its color (see `tags::pill`). The responsibility part below a thin rule: the avatars of who is on the card on the left (see `people`) followed by who has it (see `holder`), the time to the due date on the right (see `due_in`), the agent's question as a chat bubble when there is one, and at the bottom the time bar of a card with an estimate (see `time_bar`) or, without an estimate and checklist, a thin progress bar between 1 and 99 %. A card waiting for the person or held by an agent has no pill (its state dot says it; a card waiting for the person is also tinted violet with a violet border), so its row holds only the tags, and there is no row without tags.
 pub fn render_card(c: &Value, o: &CardOpts) -> Element {
+    if let Some(k) = kind_card(c, o) {
+        return k;
+    }
     let (cls, st_text) = status_of(c);
-    let tags: Vec<El> = arr(c, "tags").iter().map(|tag| el("span.fv").c(text(tag))).collect();
+    let tags: Vec<El> = arr(c, "tags").iter().map(|tag| crate::tags::pill(&text(tag))).collect();
     let mut counters: Vec<El> = Vec::new();
     let msgs = n(c, "messages_open").unwrap_or(0.0) + n(c, "requests_open").unwrap_or(0.0);
     if msgs != 0.0 {

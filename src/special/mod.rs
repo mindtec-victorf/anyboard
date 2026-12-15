@@ -141,6 +141,35 @@ pub fn unlink(db: &mut Db, bid: &str, r: &str) -> Result<usize> {
     })
 }
 
+/// Returns the cards related to card `cid` of board `b`: first the ones its `related` list names (`dir` out), then the cards whose list names it (`dir` in), each as {ref, dir, board, board_title, id, title, column}. With `db.only` (a guest of AnyBoard Cloud) a card of a board outside it is only {ref, dir: out, hidden: true} and one that names this card is left out; a named card that is gone is {ref, dir: out, missing: true}.
+fn related_cards(db: &Db, b: &Board, cid: &str, refs: Option<&Value>) -> Result<Vec<Value>> {
+    let sees = |bid: &str| db.only.as_ref().is_none_or(|o| o.iter().any(|x| x == bid));
+    let card = |bid: &str, id: &str| -> Result<Map<String, Value>> {
+        let ob = Board::open(&db.conn, &db.home, bid)?;
+        let v = ob.view(&db.conn, id)?;
+        Ok(json!({"board": bid, "board_title": ob.meta.get("title").cloned().unwrap_or(json!(bid)), "id": id, "title": v.get("title"), "column": v.get("column")}).as_object().cloned().unwrap_or_default())
+    };
+    let mut out = Vec::new();
+    for r in refs.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        let (bid, id) = r.split_once(':').unwrap_or((r, ""));
+        let mut v = if sees(bid) { card(bid, id).unwrap_or_else(|_| json!({"missing": true}).as_object().cloned().unwrap_or_default()) } else { json!({"hidden": true}).as_object().cloned().unwrap_or_default() };
+        v.insert("ref".into(), json!(r));
+        v.insert("dir".into(), json!("out"));
+        out.push(Value::Object(v));
+    }
+    let me = format!("{}:{cid}", b.id);
+    let mut st = db.conn.prepare("SELECT c.board, c.id FROM cards c, json_each(c.json, '$.related') j WHERE j.value = ?1 ORDER BY c.board, c.id").map_err(sql_err)?;
+    let found: Vec<(String, String)> = st.query_map([&me], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
+    for (bid, id) in found.into_iter().filter(|(bid, _)| sees(bid)) {
+        if let Ok(mut v) = card(&bid, &id) {
+            v.insert("ref".into(), json!(format!("{bid}:{id}")));
+            v.insert("dir".into(), json!("in"));
+            out.push(Value::Object(v));
+        }
+    }
+    Ok(out)
+}
+
 impl AnyBoard {
     /// Returns the board id.
     pub fn id(&self) -> String {
@@ -209,6 +238,14 @@ impl AnyBoard {
         }
     }
 
+    /// Returns what a regular board archived, for the page to restore: {columns: the archived columns as stored, cards: the views of its archived cards, those of archived columns included}; other boards have none.
+    pub fn archived(&self, db: &Db) -> Result<Value> {
+        let AnyBoard::Board(b) = self else { return Ok(json!({"columns": [], "cards": []})) };
+        let cols: Vec<Value> = b.meta.get("lanes").and_then(Value::as_array).into_iter().flatten().filter(|l| l.get("archived").and_then(Value::as_bool) == Some(true)).cloned().collect();
+        let cards: Vec<Map<String, Value>> = b.all_cards(&db.conn, true)?.into_iter().filter(|c| c.get("archived").is_some()).collect();
+        Ok(json!({"columns": cols, "cards": cards}))
+    }
+
     /// Returns every card view: own cards then linked cards (a gone source shows as a blocked placeholder) for a regular board; the person's cards for `user`; the units for a rollout.
     pub fn cards(&self, db: &Db) -> Result<Vec<Map<String, Value>>> {
         match self {
@@ -255,19 +292,28 @@ impl AnyBoard {
         }
     }
 
-    /// Returns a card's detail (view plus md, events, messages, files), routed like `view`.
+    /// Returns a card's detail (view plus md, events, messages, files and, when there are any, `related_cards`, see `related_cards`), routed like `view`.
     pub fn detail(&self, db: &Db, cid: &str, events: i64) -> Result<Map<String, Value>> {
-        match self {
+        let (src, card, mut v) = match self {
             AnyBoard::Board(b) => match route(db, b, cid)? {
-                Some((src, card)) => Ok(link_view(&src, src.detail(&db.conn, &card, events)?)),
-                None => b.detail(&db.conn, cid, events),
+                Some((src, card)) => {
+                    let v = link_view(&src, src.detail(&db.conn, &card, events)?);
+                    (src, card, v)
+                }
+                None => (b.clone(), cid.to_string(), b.detail(&db.conn, cid, events)?),
             },
             AnyBoard::User => {
                 let (src, card) = userboard::split(db, cid)?;
-                Ok(userboard::wrap(&src, src.detail(&db.conn, &card, events)?))
+                let v = userboard::wrap(&src, src.detail(&db.conn, &card, events)?);
+                (src, card, v)
             }
-            AnyBoard::Rollout(r) => r.detail(cid),
+            AnyBoard::Rollout(r) => return r.detail(cid),
+        };
+        let related = related_cards(db, &src, &card, v.get("related"))?;
+        if !related.is_empty() {
+            v.insert("related_cards".into(), Value::Array(related));
         }
+        Ok(v)
     }
 
     /// Returns the board timeline newest first, linked cards (see `visible`) included with `<board>:<card>` ids, cut like `[:limit]` (0 = all).

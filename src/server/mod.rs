@@ -1,3 +1,4 @@
+mod cloud;
 pub mod live;
 mod ops;
 
@@ -327,9 +328,15 @@ pub fn spawn(home: PathBuf) -> Result<u16> {
     Ok(port)
 }
 
-/// Opens a URL in the default browser without waiting (xdg-open, open, or cmd start).
+/// Opens a URL in the browser without waiting: the command of `BROWSER` (split on whitespace, the URL added last) when set, else the default browser (xdg-open, open, or cmd start).
 pub fn open_browser(url: &str) {
-    let mut c = if cfg!(windows) {
+    let browser = std::env::var("BROWSER").unwrap_or_default();
+    let mut words = browser.split_whitespace();
+    let mut c = if let Some(first) = words.next() {
+        let mut c = std::process::Command::new(first);
+        c.args(words).arg(url);
+        c
+    } else if cfg!(windows) {
         let mut c = std::process::Command::new("cmd");
         c.args(["/c", "start", "", url]);
         c
@@ -402,18 +409,23 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
     let p: Vec<&str> = parts.iter().map(String::as_str).collect();
     match p.as_slice() {
         ["api", "config"] => json_resp(200, &config(&home)),
+        ["api", "cloud"] if who.is_none() => blocking(move || cloud::status(&home), false).await,
         ["api", "sync", bid] => {
             let (bid, since) = (bid.to_string(), query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0));
             blocking(move || Ok((200, crate::sync::changes(&ro_as(&home, &who)?, &bid, since)?)), false).await
         }
         ["api", "events"] => events(home, query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()), who),
         ["api", "search"] => {
-            let text = query(q, "q").unwrap_or_default();
+            let (text, deep) = (query(q, "q").unwrap_or_default(), query(q, "deep").is_some_and(|d| d == "1"));
             blocking(move || {
                 let parsed = crate::query::parse(&text)?;
+                let sees = |b: &str| who.as_ref().is_none_or(|g| g.sees(b));
+                if deep {
+                    let found = crate::query::search_deep(&ro(&home)?, &parsed)?;
+                    return Ok((200, Value::Array(found.into_iter().filter(|(b, ..)| sees(b)).map(|(b, c, f)| json!({"board": b, "card": c, "found": f})).collect())));
+                }
                 let found = crate::query::search(&ro(&home)?, &parsed)?;
-                let seen = found.into_iter().filter(|(b, _)| who.as_ref().is_none_or(|g| g.sees(b)));
-                Ok((200, Value::Array(seen.map(|(b, c)| json!({"board": b, "card": c})).collect())))
+                Ok((200, Value::Array(found.into_iter().filter(|(b, _)| sees(b)).map(|(b, c)| json!({"board": b, "card": c})).collect())))
             }, false)
             .await
         }
@@ -421,6 +433,11 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             let rows = crate::store::admin::overview(Some(&ro_as(&home, &who)?))?;
             let seen: Vec<_> = rows.into_iter().filter(|r| who.as_ref().is_none_or(|g| r.get("id").and_then(Value::as_str).is_some_and(|id| g.sees(id)))).collect();
             Ok((200, json!(seen)))
+        }, false)
+        .await,
+        ["api", "templates"] => blocking(move || {
+            let sees = |b: &str| who.as_ref().is_none_or(|g| g.sees(b));
+            Ok((200, json!(crate::cli::column_templates::list(&ro(&home)?, &sees)?)))
         }, false)
         .await,
         ["api", "rev"] => {
@@ -456,6 +473,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
                     ["history"] => arr(b.history(&db, limit)?),
                     ["pending"] => arr(b.pending(&db)?),
                     ["timeline"] => arr(b.timeline(&db)?),
+                    ["archived"] => b.archived(&db)?,
                     ["inbox"] => arr(b.inbox(&db, "agent")?),
                     ["requests"] => arr(b.inbox(&db, "user")?),
                     ["claims"] => arr(b.claims(&db)?),
@@ -592,7 +610,7 @@ async fn download(home: PathBuf, bid: String, cid: String, name: String, headers
     b.body(Body::from_stream(stream)).expect("response")
 }
 
-/// Serves POST routes: MCP at `/mcp`, board creation (`/api/boards` with {id, title}: 201 {id}), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, a commenter on everything but card messages and replies (also inside `/api/ops`), and anyone on For you (`user`), whose cards are written on their own board.
+/// Serves POST routes: MCP at `/mcp`, the Cloud sign-in of this machine (`/api/cloud/...`, see `cloud::post`; 404 behind AnyBoard Cloud), board creation (`/api/boards` with {id, title}: 201 {id}), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, a commenter on everything but card messages, replies and reactions (also inside `/api/ops`), and anyone on For you (`user`), whose cards are written on their own board.
 async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<Guest>>) -> Response {
     let by = who.as_ref().map_or_else(|| "human".to_string(), |g| g.user.clone());
     if let Some(g) = &who {
@@ -657,6 +675,19 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         }, true)
         .await;
     }
+    if p.len() > 2 && p[0] == "api" && p[1] == "cloud" {
+        if who.is_some() {
+            return err(404, "not found");
+        }
+        let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_BODY).await else { return err(400, "body is not JSON") };
+        let body = match serde_json::from_slice::<Value>(if bytes.is_empty() { b"{}" } else { &bytes }) {
+            Ok(Value::Object(o)) => o,
+            Ok(_) => return err(400, "body must be an object"),
+            Err(_) => return err(400, "body is not JSON"),
+        };
+        let rest = p[2..].to_vec();
+        return blocking(move || cloud::post(home, &rest, body), true).await;
+    }
     if p == ["api", "ops"] {
         if n as usize > MAX_BODY {
             return err(413, "body too large");
@@ -669,10 +700,14 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
                         return err(404, "not found");
                     }
                     let only_comments = body.get("ops").and_then(Value::as_array).is_some_and(|ops| {
-                        ops.iter().all(|o| matches!(o.get("op").and_then(Value::as_str), Some("message" | "reply")))
+                        ops.iter().all(|o| matches!(o.get("op").and_then(Value::as_str), Some("message" | "reply" | "react")))
                     });
                     if (g.role == Role::Commenter && !only_comments) || body.get("board").and_then(Value::as_str) == Some(crate::store::board::USER_BOARD) {
                         return err(403, "your role cannot do this on this board");
+                    }
+                    let from_unseen = body.get("ops").and_then(Value::as_array).into_iter().flatten().filter_map(|o| o.pointer("/from/board").and_then(Value::as_str)).any(|b| !g.sees(b));
+                    if from_unseen {
+                        return err(404, "not found");
                     }
                     body.insert("by".into(), Value::String(by));
                 }

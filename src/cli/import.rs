@@ -6,7 +6,7 @@ use crate::store::db::Db;
 use serde_json::{json, Map, Value};
 
 /// Returns a column key made from a title: lowercase ASCII letters and digits, accents removed, every other run of characters as one `-`, at most 41 characters; `column` when nothing is left.
-fn slug(title: &str) -> String {
+pub(crate) fn slug(title: &str) -> String {
     let mut out = String::new();
     for c in crate::query::fold(title).chars() {
         if c.is_ascii_alphanumeric() {

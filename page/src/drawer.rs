@@ -16,7 +16,7 @@ use web_sys::{Blob, DragEvent, Element, File, HtmlInputElement, HtmlTextAreaElem
 
 const SHOWN: usize = 40;
 const CHIPS: [&str; 6] = ["priority", "due", "estimate", "spent", "blocked", "waiting"];
-const MORE: [&str; 8] = ["title", "next", "situation", "tags", "estimate", "spent", "blocked", "waiting"];
+const MORE: [&str; 7] = ["title", "next", "situation", "estimate", "spent", "blocked", "waiting"];
 
 pub struct DrawerOpts {
     pub on_close: Rc<dyn Fn()>,
@@ -41,6 +41,8 @@ struct St {
     replying: Option<String>,
     seen: Option<usize>,
     adding: bool,
+    writing: bool,
+    linking: bool,
 }
 
 thread_local! {
@@ -66,7 +68,7 @@ fn target(board: &str, d: &Value) -> (String, String) {
     if has(d, "source_board") { (s(d, "source_board"), s(d, "source_id")) } else { (board.to_string(), s(d, "id")) }
 }
 
-/// Opens (or refreshes) the drawer for a card of a board (`user` for For you) on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the quote, the open threads, the reply box and the count of items already seen.
+/// Opens (or refreshes) the drawer for a card of a board (`user` for For you) on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the description editor, the card search of Links, the quote, the open threads, the reply box and the count of items already seen.
 pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), ApiErr> {
     let prev = STATE.with(|s| s.borrow().clone()).filter(|p| p.board == board && p.card == card);
     let d = get(&format!("/api/b/{}/cards/{}?events=0", enc(board), enc(card))).await?;
@@ -86,6 +88,8 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
         replying: prev.as_ref().and_then(|p| p.replying.clone()),
         seen: prev.as_ref().and_then(|p| p.seen),
         adding: prev.as_ref().is_some_and(|p| p.adding),
+        writing: prev.as_ref().is_some_and(|p| p.writing),
+        linking: prev.as_ref().is_some_and(|p| p.linking),
     };
     STATE.with(|s| *s.borrow_mut() = Some(next));
     let Some(drawer) = by_id("drawer") else { return Ok(()) };
@@ -170,7 +174,7 @@ async fn to_agent() {
     }
 }
 
-/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent, full width, close), the field chips, the next step, the Conversation and Files tabs, and the open tab.
+/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent, full width, close), the field chips, the next step, the Conversation and Files tabs, and the open tab, keeping what was being written in the message box of the same card.
 fn render() {
     let x = st();
     let d = x.d.clone();
@@ -207,8 +211,13 @@ fn render() {
         .collect();
     let head = el("div.dh").c(bar).c(chips()).c(next).c(el("div.tabs").a("role", "tablist").c(tab_buttons));
     let body: Kid = if x.tab == "files" { el("div.db").a("role", "tabpanel").c(files()).into() } else { conversation().into() };
+    let here = format!("{}/{}", x.board, x.card);
+    let draft = by_id("compose").filter(|c| c.get_attribute("data-card").as_deref() == Some(here.as_str())).map(|c| c.unchecked_into::<HtmlTextAreaElement>().value());
     drawer.replace_children_with_node_0();
     crate::dom::add(&drawer, Kid::List(vec![head.into(), body]));
+    if let (Some(d), Some(c)) = (draft, by_id("compose")) {
+        c.unchecked_into::<HtmlTextAreaElement>().set_value(&d);
+    }
 }
 
 /// Returns `secs` seconds as hours and minutes ("2h 05min", "1h", "40min").
@@ -221,7 +230,7 @@ fn span_text(secs: f64) -> String {
     }
 }
 
-/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card followed, when its claim leads back to the agent session, by a "Back to the session" button that opens that menu (see `session::open_menu`), one chip per filled field (click to edit), Spent as the typed time plus the time agents spent on the card in their sessions once that is a minute or more (the tooltip splits the two; a click edits the typed part), `+ Priority` and `+ Due` when empty, one chip per tag with × to take it off, and a More menu for the other fields (Tags adds one); the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
+/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card followed, when its claim leads back to the agent session, by a "Back to the session" button that opens that menu (see `session::open_menu`), one chip per filled field (click to edit), Spent as the typed time plus the time agents spent on the card in their sessions once that is a minute or more (the tooltip splits the two; a click edits the typed part), `+ Priority` and `+ Due` when empty, one chip per tag in its color with × to take it off, `+ Tags` that opens the tag field (see `tags_editor`), and a More menu for the other fields; the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
 fn chips() -> El {
     let x = st();
     let d = x.d.clone();
@@ -303,11 +312,16 @@ fn chips() -> El {
     }
     for tag in arr(&d, "tags").iter().map(text) {
         let rest: Vec<Value> = arr(&d, "tags").iter().filter(|t2| text(t2) != tag).cloned().collect();
-        out = out.c(el("span.chip.tg").a("title", &tag).c(el("span.cv").c(&tag)).c((!ro).then(|| {
+        out = out.c(el("span.chip.tg").a("title", &tag).style(crate::tags::style(&tag)).c(el("span.cv").c(&tag)).c((!ro).then(|| {
             el("button.x").a("aria-label", tf("tags.remove", &[("tag", &tag)])).on("click", move |_| save("tags", Value::Array(rest.clone()))).c("×")
         })));
     }
-    if let Some(k) = x.edit.as_deref().filter(|k| !CHIPS.contains(k) && *k != "color") {
+    if x.edit.as_deref() == Some("tags") {
+        out = out.c(tags_editor(&d));
+    } else if !ro {
+        out = out.c(el("button.chip.ghost#add-tag").on("click", |_| edit_field("tags")).c(format!("+ {}", t("f.tags"))));
+    }
+    if let Some(k) = x.edit.as_deref().filter(|k| !CHIPS.contains(k) && !["color", "tags"].contains(k)) {
         out = out.c(editor(k));
     }
     if !ro {
@@ -331,7 +345,7 @@ fn edit_field(k: &'static str) {
     }
 }
 
-/// Returns the input chip for field `k`: a select of the three priorities (high, medium, low; a priority of 3 or more shows as low) or none, a date for due, an empty text for tags whose Enter adds the tag to the card (an empty or repeated tag changes nothing), text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels.
+/// Returns the input chip for field `k`: a select of the three priorities (high, medium, low; a priority of 3 or more shows as low) or none, a date for due, text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels.
 fn editor(k: &str) -> El {
     let x = st();
     let cur = field(&x.d, k).clone();
@@ -340,14 +354,7 @@ fn editor(k: &str) -> El {
         let (cur, k) = (cur.clone(), key_s.clone());
         Rc::new(move |v: String| {
             upd(|s| s.edit = None);
-            let val = if k == "tags" {
-                let mut list: Vec<Value> = match &cur { Value::Array(a) => a.clone(), _ => Vec::new() };
-                if v.is_empty() || list.iter().any(|x| text(x) == v) {
-                    return render();
-                }
-                list.push(Value::String(v));
-                return save("tags", Value::Array(list));
-            } else if v.is_empty() {
+            let val = if v.is_empty() {
                 Value::Null
             } else if k == "priority" {
                 v.parse::<f64>().map(crate::val::num).unwrap_or(Value::Null)
@@ -372,8 +379,7 @@ fn editor(k: &str) -> El {
     }
     let ty = match k { "due" => "date", _ => "text" };
     let d1 = done.clone();
-    let shown = if k == "tags" { String::new() } else { text(&cur) };
-    let mut input = el("input").a("name", k).a("value", shown).a("aria-label", t(&format!("f.{k}"))).a("type", ty)
+    let mut input = el("input").a("name", k).a("value", text(&cur)).a("aria-label", t(&format!("f.{k}"))).a("type", ty)
         .on("keydown", move |e| match key(&e).as_str() {
             "Enter" => d1(target_value(&e).trim().to_string()),
             "Escape" => {
@@ -399,6 +405,26 @@ fn editor(k: &str) -> El {
         });
     });
     el("span.chip.edit").c(el("span").c(t(&format!("f.{k}")))).c(input)
+}
+
+/// Returns the tag field of the open card (see `tags::editor`): a picked tag is put on the card, or taken off when the card carries it, with the card's etag, and the field stays open for the next one; a new color goes to the board through the `tag_color` op of the card's write target; closing leaves edit mode while the card is open and still editing its tags.
+fn tags_editor(d: &Value) -> El {
+    let on: Vec<String> = arr(d, "tags").iter().map(text).collect();
+    let list = on.clone();
+    crate::tags::editor(
+        &on,
+        Rc::new(move |tag| {
+            let next: Vec<Value> = if list.contains(&tag) { list.iter().filter(|x| **x != tag).cloned().map(Value::String).collect() } else { list.iter().cloned().chain([tag]).map(Value::String).collect() };
+            save("tags", Value::Array(next));
+        }),
+        Rc::new(|tag, color| write_later(vec![json!({"op": "tag_color", "tag": tag, "color": color})])),
+        Rc::new(|| {
+            if STATE.with(|s| s.borrow().as_ref().is_some_and(|x| x.edit.as_deref() == Some("tags"))) {
+                upd(|s| s.edit = None);
+                render();
+            }
+        }),
+    )
 }
 
 /// Writes field `k` of the open card with the card's etag.
@@ -454,17 +480,26 @@ fn is_person(by: &str) -> bool {
     by == "human" || by == "user" || by.starts_with("user:")
 }
 
-/// Returns the avatar of whoever wrote something: the person's own for the person, else the agent's.
+/// Returns whether `by` is the person using this page (`human` or `user`) rather than someone named.
+fn is_me(by: &str) -> bool {
+    by == "human" || by == "user"
+}
+
+/// Returns the avatar of whoever wrote something: the person's own for the person, a person's with their name for `user:<name>`, else the agent's.
 fn face(by: &str) -> El {
-    if is_person(by) { avatar(None, None) } else { avatar(Some(by), None) }
+    if is_me(by) { avatar(None, None) } else if is_person(by) { avatar(None, Some(&who(by))) } else { avatar(Some(by), None) }
 }
 
-/// Returns the display name of a writer: "You" for the person, else the agent's name without `agent:`.
+/// Returns the display name of a writer: "You" for the person, the name of `user:<name>`, else the agent's name without `agent:`.
 fn who(by: &str) -> String {
-    if is_person(by) { t("drawer.you") } else { by.strip_prefix("agent:").unwrap_or(by).to_string() }
+    match by.strip_prefix("user:") {
+        Some(name) => name.to_string(),
+        None if is_me(by) => t("drawer.you"),
+        None => by.strip_prefix("agent:").unwrap_or(by).to_string(),
+    }
 }
 
-/// Returns the conversation items of the open card in time order, each with its time in milliseconds: one per message (with its answers) and one per history event other than the card's creation and the messages and answers themselves; the flag says whether it is a message.
+/// Returns the conversation items of the open card in time order, each with its time in milliseconds: one per message (with its answers) and one per history event other than the card's creation, the messages, answers and reactions themselves; the flag says whether it is a message.
 fn timeline(d: &Value) -> Vec<(f64, bool, Value)> {
     let at = |v: &Value| {
         let t = parse_date(&s(v, "ts"));
@@ -472,7 +507,7 @@ fn timeline(d: &Value) -> Vec<(f64, bool, Value)> {
     };
     let mut out: Vec<(f64, bool, Value)> = arr(d, "messages").iter().map(|m| (at(m), true, m.clone())).collect();
     for e in arr(d, "events") {
-        if !["create", "message", "reply"].contains(&s(e, "kind").as_str()) {
+        if !["create", "message", "reply", "react"].contains(&s(e, "kind").as_str()) {
             out.push((at(e), false, e.clone()));
         }
     }
@@ -504,13 +539,22 @@ fn conversation() -> Element {
     let req = if x.o.readonly { None } else { open_request(&x) };
     let mut list: Vec<El> = Vec::new();
     let mut day = String::new();
+    let versions: Vec<&Value> = arr(&x.d, "events").iter().filter(|e| s(e, "kind") == "text").collect();
     for (at, is_msg, v) in shown {
         let dd = day_of(*at);
         if dd != day {
             day = dd.clone();
             list.push(el("div.day").c(dd));
         }
-        list.push(if *is_msg { bubble(v, req.as_ref(), &x) } else { line(v) });
+        list.push(if *is_msg {
+            bubble(v, req.as_ref(), &x)
+        } else if s(v, "kind") == "text" {
+            let n = versions.iter().position(|e| s(e, "ts") == s(v, "ts") && s(e, "md") == s(v, "md")).unwrap_or(0);
+            let from = if n == 0 { arr(&x.d, "events").iter().find(|e| s(e, "kind") == "create") } else { versions.get(n - 1).copied() };
+            version(v, n + 1, from, x.o.readonly)
+        } else {
+            line(v)
+        });
     }
     let fresh = total as i64 - seen as i64;
     let db = el("div.db.conv").a("role", "tabpanel").e();
@@ -614,12 +658,24 @@ fn opening(x: &St) -> El {
     }
     let children_done = subs.iter().filter(|k| s(k, "column") == "done").count();
     let sub_head = format!("{} · {}%", tf("drawer.of", &[("done", &children_done), ("total", &subs.len())]), n(&d, "progress").map(num_text).unwrap_or_else(|| "0".into()));
+    let edited = arr(&d, "events").iter().rev().find(|e| s(e, "kind") == "text").map(|e| el("span.edited").c(tf("drawer.edited", &[("who", &who(&s(e, "by"))), ("when", &ago(&s(e, "ts")))])));
+    let pen = (!ro && !x.writing).then(|| el("button.pen#edit-text").on("click", |_| {
+        upd(|s| s.writing = true);
+        render();
+        if let Some(a) = by_id("text-box") {
+            let _ = a.focus();
+        }
+    }).c(crate::dom::icon("pen")).c(t("drawer.edit_text")));
     let meta = match &created {
         Some(c) => el("div.m").c(face(&s(c, "by"))).c(el("b").c(who(&s(c, "by")))).c(tf("drawer.created", &[("when", &ago(&s(c, "ts")))])),
         None => el("div.m"),
     }
-    .c(el("span.pin").c(t("drawer.description")));
-    let text_part: Kid = if has_text {
+    .c(el("span.pin").c(t("drawer.description")))
+    .c(edited)
+    .c(pen);
+    let text_part: Kid = if x.writing && !ro {
+        text_box(&md, &etag).into()
+    } else if has_text {
         Kid::List(vec![body.into(), more.into()])
     } else if items.is_empty() {
         el("p.muted").c(t("drawer.no_description")).into()
@@ -628,10 +684,187 @@ fn opening(x: &St) -> El {
     };
     el("div.op").c(meta).c(text_part)
         .c((!items.is_empty()).then(|| el("div.opcl").c(el("div.sh").c(t("f.checklist")).c(el("span").c(tf("drawer.of", &[("done", &done), ("total", &items.len())])))).c(el("ul.cl").c(checks))))
+        .c(relations(x))
         .c((!subs.is_empty() || can_add).then(|| el("div.opcl.subs").c(el("div.sh").c(t("f.subtasks")).c((!subs.is_empty()).then(|| el("span").c(sub_head)))).c(el("ul.tree").c(sub_items))))
 }
 
-/// Creates a subcard of the open card titled `title` with the next free numeric id of the board shown (an empty title only closes the box) and closes the box.
+/// Returns the description editor: a text area with the card text, Cancel and Save; Save replaces the text (op `text`, with the card's etag) and closes the editor.
+fn text_box(md: &str, etag: &str) -> El {
+    let area: HtmlTextAreaElement = el("textarea#text-box").a("aria-label", t("drawer.edit_text")).e().unchecked_into();
+    area.set_value(md);
+    let (a2, et) = (area.clone(), etag.to_string());
+    el("div.qa").c(Element::from(area)).c(el("div.acts")
+        .c(el("button.btn.g").on("click", |_| {
+            upd(|s| s.writing = false);
+            render();
+        }).c(t("drawer.cancel")))
+        .c(el("button.btn#save-text").on("click", move |_| {
+            let (md, et) = (a2.value(), et.clone());
+            spawn(async move {
+                if write(vec![json!({"op": "text", "md": md, "etag": et})]).await {
+                    upd(|s| s.writing = false);
+                    render();
+                }
+            });
+        }).c(t("drawer.save"))))
+}
+
+/// Returns the Links section of the first post, in the look of the checklist: its count and "+ Link" (which opens a card search under it, see `link_search`), then the cards this one links to (→, with × to remove the link) and the cards that link to it (←), each as `#id title` opening that card, with its board and column; a card the person may not see shows only "Card you cannot open", a removed one says it is gone. Nothing on a read-only card without links.
+fn relations(x: &St) -> Option<El> {
+    let ro = x.o.readonly;
+    let list = arr(&x.d, "related_cards");
+    if list.is_empty() && ro {
+        return None;
+    }
+    let rows: Vec<El> = list
+        .iter()
+        .map(|r| {
+            let out = s(r, "dir") == "out";
+            let rf = s(r, "ref");
+            let body: Kid = if has(r, "hidden") {
+                el("span.muted").c(t("drawer.link_hidden")).into()
+            } else if has(r, "missing") {
+                el("span.muted").c(tf("drawer.link_missing", &[("ref", &rf)])).into()
+            } else {
+                let col = s(r, "column");
+                let col = if crate::board::COLUMNS.contains(&col.as_str()) { t(&format!("col.{col}")) } else { col };
+                Kid::List(vec![
+                    el("a").a("href", format!("#/b/{}/c/{}", enc(&s(r, "board")), enc(&s(r, "id")))).c(format!("#{} {}", s(r, "id"), s(r, "title"))).into(),
+                    el("span.q").c(format!("{} · {col}", s(r, "board_title"))).into(),
+                ])
+            };
+            let rm = (out && !ro).then(|| el("button.x").a("aria-label", t("drawer.unlink")).a("title", t("drawer.unlink")).on("click", move |_| write_later(vec![json!({"op": "unrelate", "to": rf})]))
+                .c(crate::dom::icon("x")));
+            el("li").c(el("span.d").c(if out { "→" } else { "←" })).c(el("span.ri").cls(if out { "out" } else { "in" }).c(crate::dom::icon("ref"))).c(body).c(rm)
+        })
+        .collect();
+    let add = (!ro).then(|| el("button.lk#link-add").on("click", |_| {
+        upd(|s| s.linking = !s.linking);
+        render();
+        if let Some(i) = by_id("link-q") {
+            let _ = i.focus();
+        }
+    }).c(format!("+ {}", t("drawer.link_add"))));
+    let count = (!list.is_empty()).then(|| format!("{} · ", list.len()));
+    Some(el("div.opcl.vin").c(el("div.sh").c(t("drawer.links")).c(el("span").c(count).c(add))).c((x.linking && !ro).then(|| link_search(x))).c(el("ul").c(rows)))
+}
+
+/// Returns the card search of Links: a field whose text searches cards across boards (the query language of search) and a dropdown under it with up to 8 of them, leaving out the open card and the cards it already links to; a pick links the open card to it and closes the search, Enter picks the first, Escape or leaving the field closes it.
+fn link_search(x: &St) -> El {
+    let (b, c) = target(&x.board, &x.d);
+    let skip: Vec<String> = arr(&x.d, "related_cards").iter().filter(|r| s(r, "dir") == "out").map(|r| s(r, "ref")).chain([format!("{b}:{c}")]).collect();
+    let res = el("div.menu.vres").a("role", "listbox").e();
+    let close = || {
+        upd(|s| s.linking = false);
+        render();
+    };
+    let pick = |to: String| {
+        upd(|s| s.linking = false);
+        write_later(vec![json!({"op": "relate", "to": to})]);
+    };
+    let r2 = res.clone();
+    let input = el("input#link-q").a("aria-label", t("drawer.link_search")).a("placeholder", t("drawer.link_search")).a("autocomplete", "off")
+        .on("input", move |e| {
+            let (q, res, skip) = (target_value(&e).trim().to_string(), r2.clone(), skip.clone());
+            let inp = e.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok());
+            spawn(async move {
+                let found = if q.is_empty() { Vec::new() } else { crate::api::search(&q).await.unwrap_or_default() };
+                if inp.is_some_and(|f| f.value().trim() != q) {
+                    return;
+                }
+                let rows: Vec<El> = found
+                    .iter()
+                    .map(|f| (s(f, "board"), field(&f, "card").clone()))
+                    .filter(|(b, cd)| !skip.contains(&format!("{b}:{}", s(cd, "id"))))
+                    .take(8)
+                    .map(|(b, cd)| {
+                        let to = format!("{b}:{}", s(&cd, "id"));
+                        el("button.mi").a("role", "option").data("ref", &to).on("mousedown", |e| e.prevent_default()).on("click", move |_| pick(to.clone()))
+                            .c(el("span.mi-l").c(format!("#{} {}", s(&cd, "id"), s(&cd, "title")))).c(el("span.mi-k").c(b))
+                    })
+                    .collect();
+                res.replace_children_with_node_0();
+                let empty = rows.is_empty() && !q.is_empty();
+                crate::dom::add(&res, Kid::List(vec![rows.into(), empty.then(|| el("div.mh").c(t("drawer.link_none"))).into()]));
+            });
+        })
+        .on("keydown", move |e| match key(&e).as_str() {
+            "Escape" => {
+                e.stop_propagation();
+                close();
+            }
+            "Enter" => {
+                if let Some(first) = crate::dom::qs("#drawer .vres button") {
+                    pick(first.get_attribute("data-ref").unwrap_or_default());
+                }
+            }
+            _ => {}
+        })
+        .on("blur", |_| {
+            set_timeout(150, || {
+                if STATE.with(|s| s.borrow().as_ref().is_some_and(|x| x.linking)) {
+                    upd(|s| s.linking = false);
+                    render();
+                }
+            });
+        });
+    el("div.vpick").c(input).c(El(res))
+}
+
+/// Returns a description edit as two items: the version it replaced (number `n`, with who wrote it and when, from `from`: the edit before it or the card's creation), whose right click offers Set as description (writes that text back as a new edit) and Copy text, both also on hover; then who edited and when, with the lines it took out and the lines it added.
+fn version(e: &Value, n: usize, from: Option<&Value>, ro: bool) -> El {
+    let was = s(e, "was");
+    let set: Rc<dyn Fn()> = {
+        let was = was.clone();
+        Rc::new(move || write_later(vec![json!({"op": "text", "md": was, "etag": s(&st().d, "etag")})]))
+    };
+    let copy: Rc<dyn Fn()> = {
+        let was = was.clone();
+        Rc::new(move || {
+            let clip = prop(&crate::dom::window().navigator(), "clipboard");
+            if !clip.is_undefined() {
+                crate::dom::call(&clip, "writeText", &[was.as_str().into()]);
+            }
+            toast(&t("welcome.copied"));
+        })
+    };
+    let mut actions = vec![("copy", t("drawer.copy_text"), copy)];
+    if !ro {
+        actions.insert(0, ("type", t("drawer.set_text"), set));
+    }
+    let tools = el("span.tools").c(actions.iter().map(|(_, label, f)| {
+        let f = f.clone();
+        el("button.q").a("title", label.clone()).on("click", move |_| f()).c(label.clone())
+    }).collect::<Vec<_>>());
+    let menu: Vec<(&'static str, String, Rc<dyn Fn()>)> = actions.clone();
+    let old = el("div.vold").c(render_md(&was, true)).on("contextmenu", move |ev| {
+        let items = menu.iter().map(|(ic, label, f)| {
+            let f = f.clone();
+            crate::menu::icon_act(ic, label.clone(), move || f())
+        }).collect();
+        crate::menu::open(&ev, items);
+    });
+    let by0 = from.map(|f| s(f, "by")).unwrap_or_default();
+    let when0 = from.map(|f| ago(&s(f, "ts"))).unwrap_or_default();
+    let head = el("div.m").c(el("b").c(who(&by0))).c(format!(" · {when0} · {}", tf("drawer.version", &[("n", &n)]))).c(tools);
+    let by = s(e, "by");
+    let edit = el("div.m").c(el("b").c(who(&by))).c(format!(" {} · {}", t("ev.text"), ago(&s(e, "ts")))).c(crate::session::back_button(e, &by));
+    el("div.ver")
+        .c(el("div.vr").c(face(&by0)).c(el("div").c(head).c(old)))
+        .c(el("div.vr").c(face(&by)).c(el("div").c(edit).c(text_diff(&was, &s(e, "md")))))
+}
+
+/// Returns the lines of `was` that `now` no longer has (struck out) followed by the lines `now` added, blank lines left out and each shown without its heading, list or quote mark.
+fn text_diff(was: &str, now: &str) -> El {
+    let lines = |t: &str| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let (a, b) = (lines(was), lines(now));
+    let shown = |l: &str| l.trim_start_matches(['#', '-', '*', '>']).trim().to_string();
+    let gone = a.iter().filter(|l| !b.contains(l)).map(|l| el("div.del").c(el("b").c("−")).c(el("s").c(shown(l))));
+    let new = b.iter().filter(|l| !a.contains(l)).map(|l| el("div.add").c(el("b").c("+")).c(shown(l)));
+    el("div.vdiff").c(gone.chain(new).collect::<Vec<_>>())
+}
+
+/// Creates a subcard of the open card titled `title`, for the person who creates it, with the next free numeric id of the board shown (an empty title only closes the box) and closes the box.
 fn add_subcard(title: String) {
     upd(|s| s.adding = false);
     if title.is_empty() {
@@ -640,7 +873,7 @@ fn add_subcard(title: String) {
     let x = st();
     let next = crate::data().map(|b| arr(&b, "cards").iter().filter_map(|c| s(c, "id").parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1).unwrap_or(1);
     let parent = target(&x.board, &x.d).1;
-    write_later(vec![json!({"op": "add", "card": next.to_string(), "title": title, "fields": {"parent": parent}})]);
+    write_later(vec![json!({"op": "add", "card": next.to_string(), "title": title, "fields": {"parent": parent, "assignee": "user"}})]);
 }
 
 /// Returns the open request to the person, if any and not set aside with "Not now" in this browser session.
@@ -649,7 +882,7 @@ fn open_request(x: &St) -> Option<Value> {
     arr(&x.d, "messages").iter().find(|m| s(m, "to") == "user" && !has(m, "reply") && session_get(&format!("notnow:{b}:{c}:{}", s(m, "n"))).is_none()).cloned()
 }
 
-/// Returns a message: its writer's avatar and a bubble with the time, the "back to the session" button when an agent session wrote it (see `session::back_button`), a mark when it asks the person something and its text as markdown, then its thread under the bubble (see `thread`). Reply, Quote and Delete show on hover and in the menu a right click opens on the message; Reply opens the thread with a box at its end (on the open request `req`, the answer box that answers it), Delete asks first, then removes the message with its thread.
+/// Returns a message: its writer's avatar and a bubble with the time, the "back to the session" button when an agent session wrote it (see `session::back_button`), a mark when it asks the person something, its text as markdown and its reactions (see `reactions`), then its thread under the bubble (see `thread`). Reply, Quote and Delete show on hover and in the menu a right click opens on the message; Reply opens the thread with a box at its end (on the open request `req`, the answer box that answers it), Delete asks first, then removes the message with its thread.
 fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
     let asks = s(m, "to") == "user" && !has(m, "reply");
     let mn = s(m, "n");
@@ -668,14 +901,14 @@ fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
         let n = mn.clone();
         Rc::new(move || unsay(n.clone()))
     };
-    let actions = vec![(t("drawer.reply_thread"), reply), (t("drawer.quote"), quote_it), (t("drawer.delete"), delete)];
+    let actions = vec![(t("drawer.reply_thread"), reply.clone()), (t("drawer.quote"), quote_it), (t("drawer.delete"), delete)];
     let tools = (!ro).then(|| {
         el("span.tools").c(actions.iter().zip(["button.rq", "button.q", "button.q.del"]).map(|((label, f), tag)| {
             let f = f.clone();
             el(tag).a("title", label.clone()).on("click", move |_| f()).c(label.clone())
         }).collect::<Vec<_>>())
     });
-    let classes = format!("{} {}", if is_person(&by) { "me" } else { "" }, if asks { "ask" } else { "" });
+    let classes = format!("{} {}", if is_me(&by) { "me" } else { "" }, if asks { "ask" } else { "" });
     let open_box = if is_req {
         Some(answer_box(req.cloned().unwrap_or_default()))
     } else if !ro && x.replying.as_deref() == Some(mn.as_str()) {
@@ -686,7 +919,8 @@ fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
     let mut msg = el("div.msg").cls(classes).data("n", &mn).c(face(&by))
         .c(el("div.bub")
             .c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(m, "ts")))).c(crate::session::back_button(m, &by)).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(tools))
-            .c(render_md(&s(m, "text"), false)));
+            .c(render_md(&s(m, "text"), false))
+            .c(reactions(m, &mn, false, ro, reply.clone())));
     if !ro {
         msg = msg.on("contextmenu", move |e| {
             let items = actions.iter().map(|(label, f)| {
@@ -696,7 +930,7 @@ fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
             crate::menu::open(&e, items);
         });
     }
-    el("div.mw").c(msg).c(thread(m, x, open_box))
+    el("div.mw").c(msg).c(thread(m, x, open_box, reply))
 }
 
 /// Starts a reply to message `n`: on the open request it focuses the answer box under it; otherwise it opens the message's thread with a reply box at its end and focuses the box.
@@ -726,7 +960,7 @@ fn unsay(n: String) {
 }
 
 /// Returns the thread under message `m`, with `open_box` (a reply or answer box) at its end: every answer in order with its writer's avatar, time, "back to the session" button when an agent session wrote it, and markdown text. A thread of more than two answers with no box open starts folded as one line with the avatars of who answered, "N replies" and the time of the last one, and opens on click (it stays open while the card is open). Returns nothing when there are no answers and no box.
-fn thread(m: &Value, x: &St, open_box: Option<El>) -> Option<El> {
+fn thread(m: &Value, x: &St, open_box: Option<El>, reply: Rc<dyn Fn()>) -> Option<El> {
     let list: Vec<Value> = if has(m, "replies") { arr(m, "replies").to_vec() } else if has(m, "reply") { vec![field(m, "reply").clone()] } else { Vec::new() };
     if list.is_empty() && open_box.is_none() {
         return None;
@@ -752,15 +986,56 @@ fn thread(m: &Value, x: &St, open_box: Option<El>) -> Option<El> {
         .c(tf("drawer.replies", &[("n", &list.len())]))
         .c(el("span").c(format!(" · {}", tf("drawer.last", &[("when", &ago(&last))])))));
     }
+    let ro = x.o.readonly;
     Some(el("div.thr").c(list.iter().map(|r| {
         let by = s(r, "by");
-        el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(r, "ts")))).c(crate::session::back_button(r, &by))).c(render_md(&s(r, "text"), false)))
+        el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(r, "ts")))).c(crate::session::back_button(r, &by))).c(render_md(&s(r, "text"), false)).c(reactions(r, &mn, true, ro, reply.clone())))
     }).collect::<Vec<_>>()).c(open_box))
 }
 
-/// Returns the reply box of message `m`: a text area, Cancel and Reply; Reply adds the text to the message's thread (an empty text only shows a notice).
+/// Returns the reactions row of message `n` held in `v`, or of its answer `v` when `answer` (named by its writer and time, see `Board::react`): one chip per emoji with its count (marked when the person is among who reacted, whose names show on hover) that turns the person's reaction on or off, a button that opens the emoji row (see `compose::emoji_menu`) to add one, and Reply, which runs `reply`. Read-only shows the chips only, and nothing when there are none.
+fn reactions(v: &Value, n: &str, answer: bool, ro: bool, reply: Rc<dyn Fn()>) -> Option<El> {
+    let list = arr(v, "reactions");
+    if ro && list.is_empty() {
+        return None;
+    }
+    let react: Rc<dyn Fn(String)> = {
+        let n = n.to_string();
+        let (rb, rt) = if answer { (Some(s(v, "by")), Some(s(v, "ts"))) } else { (None, None) };
+        Rc::new(move |emoji| {
+            let num: Value = serde_json::from_str(&n).unwrap_or(Value::String(n.clone()));
+            write_later(vec![json!({"op": "react", "n": num, "reply_by": rb, "reply_ts": rt, "emoji": emoji})]);
+        })
+    };
+    let chips: Vec<El> = list.iter().map(|x| {
+        let emoji = s(x, "emoji");
+        let by = arr(x, "by");
+        let mine = by.iter().any(|b| is_me(&text(b)));
+        let names: Vec<String> = by.iter().map(|b| who(&text(b))).collect();
+        let (react, e2) = (react.clone(), emoji.clone());
+        el("button.rxe").cls(if mine { "me" } else { "" }).a("aria-pressed", if mine { "true" } else { "false" }).a("title", names.join(", ")).flag("disabled", ro)
+            .on("click", move |_| react(e2.clone()))
+            .c(format!("{emoji} {}", by.len()))
+    }).collect();
+    let add = (!ro).then(|| {
+        el("button.rxa").a("aria-label", t("react.add")).a("title", t("react.add"))
+            .on("click", move |e| {
+                e.stop_propagation();
+                let react = react.clone();
+                if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
+                    crate::compose::emoji_menu(&b, Rc::new(move |em| react(em.to_string())));
+                }
+            })
+            .c(crate::dom::icon("smile"))
+    });
+    let respond = (!ro).then(|| el("button.rxr").on("click", move |_| reply()).c(crate::dom::icon("reply")).c(t("drawer.reply")));
+    Some(el("div.rx").c(chips).c(add).c(respond))
+}
+
+/// Returns the reply box of message `m`: a text area that offers mentions (see `compose::wire_mentions`), Cancel and Reply; Reply adds the text to the message's thread (an empty text only shows a notice).
 fn reply_box(m: &Value) -> El {
     let area: HtmlTextAreaElement = el("textarea#reply-box").a("aria-label", t("drawer.reply")).a("placeholder", tf("drawer.reply_hint", &[("who", &who(&s(m, "by")))])).e().unchecked_into();
+    crate::compose::wire_mentions(&area, Rc::new(mentionable));
     let (a2, n) = (area.clone(), s(m, "n"));
     let send = move |_| {
         let txt = a2.value().trim().to_string();
@@ -813,10 +1088,11 @@ fn quote(m: &Value) {
     }
 }
 
-/// Returns the message box to the agents: the quote being answered (removable), a text area and Send; the message starts with the quote as a markdown quote (an empty text only shows a notice).
+/// Returns the message box to the agents: the quote being answered (removable), the formatting bar (see `compose::toolbar`; its image button uploads a picture to the card and puts it in the text), a text area that offers mentions (see `compose::wire_mentions`) and Send; the message starts with the quote as a markdown quote (an empty text only shows a notice), and the box empties once the message is sent.
 fn composer() -> El {
     let x = st();
-    let area: HtmlTextAreaElement = el("textarea#compose").a("aria-label", t("ask.title")).a("placeholder", t("ask.placeholder")).e().unchecked_into();
+    let area: HtmlTextAreaElement = el("textarea#compose").a("aria-label", t("ask.title")).a("placeholder", t("ask.placeholder")).data("card", format!("{}/{}", x.board, x.card)).e().unchecked_into();
+    crate::compose::wire_mentions(&area, Rc::new(mentionable));
     let a2 = area.clone();
     let send = move |_| {
         let txt = a2.value().trim().to_string();
@@ -824,17 +1100,42 @@ fn composer() -> El {
             return toast(&t("ask.empty"));
         }
         let q = st().quote;
+        let a3 = a2.clone();
+        a3.set_value("");
         spawn(async move {
             let body = match &q {
                 Some((by, qt)) => format!("> **{by}**: {qt}\n\n{txt}"),
-                None => txt,
+                None => txt.clone(),
             };
             if write(vec![json!({"op": "message", "text": body})]).await {
                 upd(|s| s.quote = None);
                 toast(&t("toast.sent"));
+            } else {
+                a3.set_value(&txt);
             }
         });
     };
+    let a4 = area.clone();
+    let pick: HtmlInputElement = el("input").a("type", "file").a("accept", "image/*").flag("hidden", true)
+        .on("change", move |e| {
+            let Some(f) = files_of(&prop(&e.target().map(wasm_bindgen::JsValue::from).unwrap_or_default(), "files")).into_iter().next() else { return };
+            let a = a4.clone();
+            spawn(async move {
+                let x = st();
+                let (b, c) = target(&x.board, &x.d);
+                match upload(&b, &c, f.unchecked_ref::<Blob>()).await {
+                    Ok(r) => {
+                        let name = s(&r, "name");
+                        crate::compose::insert(&a, &format!("![{name}](/api/b/{}/cards/{}/files/{})", enc(&b), enc(&c), enc(&name)));
+                    }
+                    Err(e) => toast(&tf("toast.fail", &[("err", &e.msg())])),
+                }
+            });
+        })
+        .e()
+        .unchecked_into();
+    let p2 = pick.clone();
+    let bar = crate::compose::toolbar(&area, Rc::new(move || p2.click()));
     let quote_el = x.quote.as_ref().map(|(by, qt)| {
         el("div.quote").c(el("blockquote").c(el("b").c(by)).c(format!(": {qt}")))
             .c(el("button.ib").a("aria-label", t("drawer.unquote")).a("title", t("drawer.unquote")).on("click", |_| {
@@ -842,7 +1143,43 @@ fn composer() -> El {
                 render();
             }).c(crate::dom::icon("x")))
     });
-    el("div.compose").c(quote_el).c(Element::from(area)).c(el("div.acts").c(el("button.btn").on("click", send).c(t("ask.send"))))
+    el("div.compose").c(quote_el).c(bar).c(Element::from(area)).c(Element::from(pick)).c(el("div.acts").c(el("button.btn").on("click", send).c(t("ask.send"))))
+}
+
+/// Returns who and what a message can mention: the people (`user:<name>`) and agents that wrote on the open card or hold, or are named on, a card of the board shown, and the boards of the home that are not archived.
+fn mentionable() -> Vec<crate::compose::Who> {
+    use crate::compose::Who;
+    let x = st();
+    let mut names: Vec<String> = Vec::new();
+    for m in arr(&x.d, "messages") {
+        names.push(s(m, "by"));
+        names.extend(arr(m, "replies").iter().map(|r| s(r, "by")));
+    }
+    names.extend(arr(&x.d, "events").iter().map(|e| s(e, "by")));
+    if let Some(b) = crate::data() {
+        for c in arr(&b, "cards") {
+            names.push(s(c, "assignee"));
+            names.push(s(field(c, "claimed_by"), "agent"));
+        }
+    }
+    let mut out: Vec<Who> = Vec::new();
+    for n in names {
+        let (kind, id) = match n.strip_prefix("user:") {
+            Some(p) => ("user", p.to_string()),
+            None if is_me(&n) || ["", "agent", "sync"].contains(&n.as_str()) => continue,
+            None => ("agent", n.strip_prefix("agent:").unwrap_or(&n).to_string()),
+        };
+        if !id.is_empty() && !out.iter().any(|w| w.kind == kind && w.id == id) {
+            out.push(Who { kind, label: id.clone(), id });
+        }
+    }
+    for r in crate::rows() {
+        if s(&r, "kind") != "user" && !has(&r, "archived") && !has(&r, "error") {
+            let label = if has(&r, "title") { s(&r, "title") } else { s(&r, "id") };
+            out.push(Who { kind: "board", id: s(&r, "id"), label });
+        }
+    }
+    out
 }
 
 /// Returns the files of a `FileList`-like value (an input's `files` or a transfer's `files`).
@@ -1036,6 +1373,7 @@ fn describe(e: &Value) -> String {
         "note" => s(e, "note"),
         "unsay" => tf("ev.unsay", &[("n", &s(e, "n"))]),
         "no_checklist" => tf("ev.no_checklist", &[("why", &s(e, "note"))]),
+        "text" => t("ev.text"),
         _ => {
             if let Some(st) = ch.get("status") {
                 return tf("ev.moved", &[("col", &col_name(&st.get(1).map(text).unwrap_or_default()))]);

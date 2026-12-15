@@ -1,6 +1,6 @@
 use crate::error::{BoardError, Result};
 use crate::model::ids::{check_agent, check_by, parse_ttl};
-use crate::model::text::quoted;
+use crate::model::text::{mentions, quoted};
 use crate::model::time::{iso, now, now_ts, parse_ts, short_time};
 use crate::store::board::{host_session, Board};
 use crate::store::db::{sql_err, Db};
@@ -113,18 +113,59 @@ impl Board {
             .ok_or_else(|| BoardError::NotFound(format!("message {n} not found on card {}", quoted(cid))))
     }
 
-    /// Leaves a message for the agents on a card (number = highest so far + 1); fails with `message is empty` for blank text.
+    /// Leaves a message for the agents on a card (number = highest so far + 1), telling the person when it mentions a person (see `tell_mentioned`); fails with `message is empty` for blank text.
     pub fn message(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         let text = text.trim();
         if text.is_empty() {
             return Err(BoardError::Usage("message is empty".into()));
         }
-        let n = db.write(|ctx| {
-            self.read_card(&ctx.tx, cid)?;
+        let (n, title) = db.write(|ctx| {
+            let (card, _, _) = self.read_card(&ctx.tx, cid)?;
             let n = next_n(&self.events(&ctx.tx, cid)?);
             self.append_event(ctx, cid, &by, "message", None, Some(text), vec![("n", json!(n))], src)?;
-            Ok(n)
+            Ok((n, card.get("title").and_then(Value::as_str).unwrap_or("").to_string()))
+        })?;
+        self.tell_mentioned(cid, &title, text, &by);
+        self.message_n(db, cid, n)
+    }
+
+    /// Shows the person a desktop notice (see `notify::tell_user`, which keeps writes by `human` silent) when `text`, written by `by` on card `cid` titled `title`, mentions a person (see `text::mentions`).
+    fn tell_mentioned(&self, cid: &str, title: &str, text: &str, by: &str) {
+        if mentions(text).iter().any(|(kind, _)| kind == "user") {
+            crate::notify::tell_user(&self.notice_title(), &self.id, cid, title, Some(text), by);
+        }
+    }
+
+    /// Turns `by`'s reaction `emoji` on message `n` of a card, or on its answer `reply` = (writer, time) when given, on when it was off and off when it was on: a `react` event records {n, reply_by, reply_ts, emoji, on}. An answer is named by who wrote it and when, which stays the same on every copy of the board; of two answers by the same writer in the same second, the first one gets the reaction. Fails with `reaction must be an emoji` (anything but 1 to 16 characters outside ASCII), `message <n> not found on card <repr>` or `answer by <writer> at <time> not found on message <n>`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn react(&self, db: &mut Db, cid: &str, n: i64, reply: Option<(&str, &str)>, emoji: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        let by = check_by(by)?;
+        let emoji = emoji.trim();
+        if emoji.is_empty() || emoji.chars().count() > 16 || emoji.chars().any(|c| c.is_ascii() || c.is_whitespace()) {
+            return Err(BoardError::Usage("reaction must be an emoji".into()));
+        }
+        db.write(|ctx| {
+            self.read_card(&ctx.tx, cid)?;
+            let msgs = messages_of(&self.events(&ctx.tx, cid)?);
+            let Some(m) = msgs.iter().find(|m| m.get("n").and_then(Value::as_i64) == Some(n)) else {
+                return Err(BoardError::NotFound(format!("message {n} not found on card {}", quoted(cid))));
+            };
+            let target = match reply {
+                Some((rb, rt)) => m.get("replies").and_then(Value::as_array).and_then(|l| l.iter().find(|x| x["by"] == rb && x["ts"] == rt)).cloned(),
+                None => Some(Value::Object(m.clone())),
+            };
+            let Some(target) = target else {
+                let (rb, rt) = reply.unwrap_or_default();
+                return Err(BoardError::NotFound(format!("answer by {rb} at {rt} not found on message {n}")));
+            };
+            let had = target["reactions"].as_array().is_some_and(|l| l.iter().any(|x| x["emoji"] == emoji && x["by"].as_array().is_some_and(|w| w.iter().any(|b| *b == by.as_str()))));
+            let mut fields = vec![("n", json!(n)), ("emoji", json!(emoji)), ("on", json!(!had))];
+            if let Some((rb, rt)) = reply {
+                fields.push(("reply_by", json!(rb)));
+                fields.push(("reply_ts", json!(rt)));
+            }
+            self.append_event(ctx, cid, &by, "react", None, None, fields, src)
         })?;
         self.message_n(db, cid, n)
     }
@@ -155,15 +196,16 @@ impl Board {
         self.message_n(db, cid, n)
     }
 
-    /// Answers message `n` of a card, adding the answer to its thread. The person (`by` = `human`) answering an open request to the user closes it, and when it was the last open request and the card is still for the user, the card goes back to whoever should have it (see `hand_back`) in a `set` event. Any other answer by the person leaves the message open for the agents (the event is marked `reopen`), so they read it in their inbox. An agent's answer closes an open message and only adds to the thread of a closed one. Fails with `reply is empty` or `message <n> not found on card <repr>`.
+    /// Answers message `n` of a card, adding the answer to its thread. The person (`by` = `human`) answering an open request to the user closes it, and when it was the last open request and the card is still for the user, the card goes back to whoever should have it (see `hand_back`) in a `set` event. Any other answer by the person leaves the message open for the agents (the event is marked `reopen`), so they read it in their inbox. An agent's answer closes an open message and only adds to the thread of a closed one. An answer that mentions a person tells the person (see `tell_mentioned`). Fails with `reply is empty` or `message <n> not found on card <repr>`.
     pub fn reply(&self, db: &mut Db, cid: &str, n: i64, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         let text = text.trim();
         if text.is_empty() {
             return Err(BoardError::Usage("reply is empty".into()));
         }
-        db.write(|ctx| {
+        let title = db.write(|ctx| {
             let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
+            let title = card.get("title").and_then(Value::as_str).unwrap_or("").to_string();
             let msgs = messages_of(&self.events(&ctx.tx, cid)?);
             let Some(m) = msgs.iter().find(|m| m.get("n").and_then(Value::as_i64) == Some(n)).cloned() else {
                 return Err(BoardError::NotFound(format!("message {n} not found on card {}", quoted(cid))));
@@ -177,7 +219,7 @@ impl Board {
             }
             self.append_event(ctx, cid, &by, "reply", None, Some(text), fields, src)?;
             if reopen || !open {
-                return Ok(());
+                return Ok(title);
             }
             let still_open = msgs.iter().any(|x| {
                 x.get("open").and_then(Value::as_bool) == Some(true)
@@ -193,8 +235,9 @@ impl Board {
                 ch.insert("assignee".into(), json!(["user", back]));
                 self.append_event(ctx, cid, &by, "set", Some(ch), None, vec![], src)?;
             }
-            Ok(())
+            Ok(title)
         })?;
+        self.tell_mentioned(cid, &title, text, &by);
         self.message_n(db, cid, n)
     }
 

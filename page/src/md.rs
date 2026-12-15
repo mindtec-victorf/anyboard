@@ -1,4 +1,4 @@
-use crate::dom::{el, qsa, Kid};
+use crate::dom::{el, enc, icon, qsa, Kid};
 use web_sys::Element;
 
 #[derive(Debug, PartialEq)]
@@ -9,6 +9,9 @@ pub enum Tok {
     Link(String, String),
     Url(String),
     Italic(String),
+    Strike(String),
+    Mention(String, String, String),
+    Image(String, String),
 }
 
 /// Returns the end of a run starting at `i` of characters for which `ok` holds, at least one long; None when the run is empty.
@@ -32,9 +35,39 @@ fn url_end(s: &[char], i: usize, ok: impl Fn(char) -> bool) -> Option<usize> {
     run(s, body, ok)
 }
 
-/// Returns the inline mark that starts at `i` and where it ends, trying in order: `**bold**`, `` `code` ``, `[text](http link)`, a bare http link, `*italic*` and `_italic_`.
+/// Returns the `[label](target)` that starts at `i` as (label, target, end), the target a run without whitespace that `ok` accepts, or None.
+fn bracket(s: &[char], i: usize, ok: impl Fn(&str) -> bool) -> Option<(String, String, usize)> {
+    let j = run(s, i + 1, |c| c != ']' && c != '\n')?;
+    if !at(s, j, "](") {
+        return None;
+    }
+    let k = run(s, j + 2, |c| c != ')' && !c.is_whitespace())?;
+    let target: String = s[j + 2..k].iter().collect();
+    (at(s, k, ")") && ok(&target)).then(|| (s[i + 1..j].iter().collect(), target, k + 1))
+}
+
+/// Returns the inline mark that starts at `i` and where it ends, trying in order: `**bold**`, `~~strike~~`, `` `code` ``, a mention `@[label](user:<name>)`, `@[label](agent:<name>)` or `@[label](board:<id>)`, an image of this server `![alt](/api/…)`, `[text](http link)`, a bare http link, `*italic*` and `_italic_`.
 fn mark_at(s: &[char], i: usize) -> Option<(Tok, usize)> {
     let txt = |a: usize, b: usize| s[a..b].iter().collect::<String>();
+    if at(s, i, "~~") {
+        if let Some(j) = run(s, i + 2, |c| c != '~' && c != '\n') {
+            if at(s, j, "~~") {
+                return Some((Tok::Strike(txt(i + 2, j)), j + 2));
+            }
+        }
+    }
+    if at(s, i, "@[") {
+        let kind = |t: &str| t.split_once(':').filter(|(k, id)| ["user", "agent", "board"].contains(k) && !id.is_empty()).map(|(k, id)| (k.to_string(), id.to_string()));
+        if let Some((label, target, end)) = bracket(s, i + 1, |t| kind(t).is_some()) {
+            let (k, id) = kind(&target)?;
+            return Some((Tok::Mention(k, id, label), end));
+        }
+    }
+    if at(s, i, "![") {
+        if let Some((alt, src, end)) = bracket(s, i + 1, |t| t.starts_with("/api/")) {
+            return Some((Tok::Image(alt, src), end));
+        }
+    }
     if at(s, i, "**") {
         if let Some(j) = run(s, i + 2, |c| c != '*' && c != '\n') {
             if at(s, j, "**") {
@@ -98,7 +131,7 @@ pub fn inline_tokens(line: &str) -> Vec<Tok> {
     out
 }
 
-/// Returns the inline markdown of one line as nodes: bold, italic, code, links and bare http links (opening in a new tab); everything else stays text.
+/// Returns the inline markdown of one line as nodes: bold, italic, strike, code, links and bare http links (opening in a new tab), images of this server, and mentions as chips (a person, an agent with its glyph, a board with its glyph that opens it); everything else stays text.
 pub fn inline(line: &str) -> Vec<Kid> {
     let link = |href: &str, label: String| Kid::from(el("a").a("href", href).a("target", "_blank").a("rel", "noopener").c(label));
     inline_tokens(line)
@@ -110,6 +143,13 @@ pub fn inline(line: &str) -> Vec<Kid> {
             Tok::Link(label, href) => link(&href, label),
             Tok::Url(u) => link(&u.clone(), u),
             Tok::Italic(x) => el("i").c(x).into(),
+            Tok::Strike(x) => el("s").c(x).into(),
+            Tok::Image(alt, src) => el("img.shot").a("src", src).a("alt", &alt).a("title", alt).a("loading", "lazy").into(),
+            Tok::Mention(k, id, label) => match k.as_str() {
+                "board" => el("a.mn.q").a("href", format!("#/b/{}", enc(&id))).c(icon("board")).c(label).into(),
+                "agent" => el("span.mn.a").a("title", &id).c(icon("bot")).c(label).into(),
+                _ => el("span.mn.p").a("title", &id).c(format!("@{label}")).into(),
+            },
         })
         .collect()
 }
@@ -273,6 +313,21 @@ mod tests {
         );
         assert_eq!(inline_tokens("<b>x</b>"), vec![Tok::Text("<b>x</b>".into())]);
         assert_eq!(inline_tokens("* not italic*"), vec![Tok::Text("* not italic*".into())]);
+    }
+
+    #[test]
+    fn mentions_strike_and_images_are_marks() {
+        assert_eq!(
+            inline_tokens("@[Ana](user:ana) e @[claude-igor](agent:claude-igor) ~~x~~ no @[Natal](board:natal)."),
+            vec![
+                Tok::Mention("user".into(), "ana".into(), "Ana".into()), Tok::Text(" e ".into()),
+                Tok::Mention("agent".into(), "claude-igor".into(), "claude-igor".into()), Tok::Text(" ".into()), Tok::Strike("x".into()),
+                Tok::Text(" no ".into()), Tok::Mention("board".into(), "natal".into(), "Natal".into()), Tok::Text(".".into()),
+            ]
+        );
+        assert_eq!(inline_tokens("![p](/api/b/x/cards/1/files/p.png)"), vec![Tok::Image("p".into(), "/api/b/x/cards/1/files/p.png".into())]);
+        assert_eq!(inline_tokens("a@[b](card:1)"), vec![Tok::Text("a@[b](card:1)".into())]);
+        assert_eq!(inline_tokens("![x](https://e.f/t.png)"), vec![Tok::Text("!".into()), Tok::Link("x".into(), "https://e.f/t.png".into())]);
     }
 
     #[test]

@@ -133,6 +133,9 @@ fn every_op_the_update_tool_describes_applies() {
         ("note", json!({"op": "note", "card": "1", "text": "hello"})),
         ("check", json!({"op": "check", "card": "1", "item": 1})),
         ("ask", json!({"op": "ask", "card": "1", "text": "Ship it?"})),
+        ("relate", json!({"op": "relate", "card": "1", "to": "u/2"})),
+        ("unrelate", json!({"op": "unrelate", "card": "1", "to": "u/2"})),
+        ("text", json!({"op": "text", "card": "1", "md": "# One\n"})),
     ];
     let named: Vec<&str> = desc.match_indices("{op:").map(|(i, _)| desc[i + 4..].split(',').next().unwrap()).collect();
     assert_eq!(named, shapes.iter().map(|(k, _)| *k).collect::<Vec<_>>(), "{desc}");
@@ -171,6 +174,23 @@ fn an_agent_colors_a_column_and_nests_subcards() {
     assert_eq!(a[1]["result"]["isError"], false, "{a:?}");
     assert!(text(&a[2]).contains("    subtask 3"), "{}", text(&a[2]));
     assert!(text(&a[3]).contains("color: #2f9e8f"), "{}", text(&a[3]));
+}
+
+/// Checks that `update` describes and adds divider and link cards.
+#[test]
+fn an_agent_adds_a_divider_and_a_link() {
+    let list = session(&[], &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
+    let update = list[0]["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "update").unwrap().clone();
+    assert!(update["inputSchema"]["properties"]["ops"]["items"]["properties"]["fields"]["properties"]["kind"].is_object());
+    let a = session(
+        &[&["init", "m", "--title", "M"]],
+        &[
+            call(1, "update", json!({"board": "m", "ops": [{"op": "add", "card": "1", "title": "Design", "fields": {"kind": "divider"}}, {"op": "add", "card": "2", "title": "Spec", "fields": {"kind": "link", "url": "https://example.com/spec"}}]})),
+            call(2, "show", json!({"board": "m", "card": "2"})),
+        ],
+    );
+    assert_eq!(a[0]["result"]["isError"], false, "{a:?}");
+    assert!(text(&a[1]).contains("kind: link") && text(&a[1]).contains("url: https://example.com/spec"), "{}", text(&a[1]));
 }
 
 /// Checks that `archive` and `restore` take a card off the board and bring it back.
