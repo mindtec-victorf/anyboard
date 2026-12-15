@@ -91,7 +91,7 @@ export async function api(base, path, body) {
 }
 
 /**
- * Drags `src` onto `dst` with real mouse steps (down, ten moves, up) once animations have finished, scrolling `dst` into view first; `dy` is the drop point from the top of `dst`, its middle by default.
+ * Drags `src` onto `dst` with real mouse steps (down, ten moves, up): it scrolls `dst` into view, waits until animations have finished, and only then measures both ends; `dy` is the drop point from the top of `dst`, its middle by default.
  * @param {import('@playwright/test').Page} page
  * @param {string} src
  * @param {string} dst
@@ -100,6 +100,7 @@ export async function api(base, path, body) {
 export async function drag(page, src, dst, dy) {
   await page.waitForFunction(SETTLED);
   await page.locator(dst).scrollIntoViewIfNeeded();
+  await page.waitForFunction(SETTLED);
   const a = await page.locator(src).boundingBox();
   const b = await page.locator(dst).boundingBox();
   await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);

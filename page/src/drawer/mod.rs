@@ -196,11 +196,8 @@ fn render() {
     let d = x.d.clone();
     let Some(drawer) = by_id("drawer") else { return };
     let count = |k: &str| arr(&d, k).len();
-    let kept = count("unsaid") + count("detached");
-    let mut tabs = vec![("conversation", t("tab.conversation"), count("messages")), ("files", t("tab.files"), count("files"))];
-    if kept > 0 || x.tab == "archived" {
-        tabs.push(("archived", t("arch.title"), kept));
-    }
+    let kept = count("unsaid") + count("detached") + kept_kids().len();
+    let tabs = vec![("conversation", t("tab.conversation"), count("messages")), ("files", t("tab.files"), count("files") + kept)];
     let bar = crate::panel::bar(crate::panel::Head {
         icon: None,
         title: s(&d, "title"),
@@ -222,7 +219,6 @@ fn render() {
     let head = el("div.dh").c(bar).c(chips()).c(next).c(tab_row);
     let body: Kid = match x.tab.as_str() {
         "files" => el("div.db").a("role", "tabpanel").c(files()).into(),
-        "archived" => el("div.db.arl").a("role", "tabpanel").c(archived()).into(),
         _ => conversation().into(),
     };
     let here = format!("{}/{}", x.board, x.card);

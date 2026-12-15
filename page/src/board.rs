@@ -207,49 +207,80 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     el("div").style("height:100%").c(bar).c(board).e()
 }
 
-/// Opens the right-click menu of card `id`: Open, Move to (a flyout of the other columns), Send to the agent, Make a subcard of (a flyout of the board's other own cards), Copy link and Archive. Moving goes through `act.move_to`; the field changes (agent, subcard, archive) through `act.set`; Copy link puts the card's `#/b/<board>/c/<card>` address on the clipboard. Each entry carries a glyph without a coloured box.
+/// Opens the right-click menu of card `id`: Open, Move to (a flyout of every column; the card's own column does nothing), Send to the agent (a flyout: any agent, then each agent named on the board's cards), Make a subcard of (no arrow: it reopens the menu at the pointer as a titled list of the board's other own cards), Copy link and Archive. Moving goes through `act.move_to`; the field changes (agent, subcard, archive) through `act.set`; Copy link puts the card's `#/b/<board>/c/<card>` address on the clipboard. Each entry carries a glyph without a coloured box; Open shows "Enter" and Copy link "Ctrl L" (pressing Ctrl+L while the menu is open copies the link and closes it); the Move to flyout opens with a "Move to" title and leads each column with a dot of its color. Moving to another board is not offered: there is no op for it.
 fn card_menu(e: &web_sys::Event, id: &str, act: &Rc<BoardAct>, data: &Rc<Value>, board_id: &str) {
-    use crate::menu::{act as item, icon_act, Item};
+    use crate::menu::{dot_act, icon_act, kbd_act, Item};
     let cards = arr(data, "cards");
     let col = cards.iter().find(|c| s(c, "id") == id).map(|c| s(c, "column")).unwrap_or_default();
     let move_items: Vec<Item> = current_lanes()
         .into_iter()
-        .filter(|l| l.key != col)
         .map(|l| {
-            let (act, id, to) = (act.clone(), id.to_string(), l.key.clone());
-            item(col_name(&l.key), move || (act.move_to)(id.clone(), to.clone(), None))
+            let (act, id, to, cur) = (act.clone(), id.to_string(), l.key.clone(), l.key == col);
+            dot_act(lane_color(&l), col_name(&l.key), move || {
+                if !cur {
+                    (act.move_to)(id.clone(), to.clone(), None)
+                }
+            })
         })
         .collect();
+    let move_items: Vec<Item> = std::iter::once(Item::Head(t("card.move_to"))).chain(move_items).collect();
+    let mut agents: Vec<String> = cards.iter().filter_map(|c| s(c, "assignee").strip_prefix("agent:").map(String::from)).collect();
+    agents.sort();
+    agents.dedup();
+    let agent_items: Vec<Item> = std::iter::once((t("card.any_agent"), "agent".to_string()))
+        .chain(agents.into_iter().map(|a| (a.clone(), format!("agent:{a}"))))
+        .map(|(label, who)| {
+            let (act, id) = (act.clone(), id.to_string());
+            icon_act("bot", label, move || (act.set)(id.clone(), json!({ "assignee": who.clone() })))
+        })
+        .collect();
+    let (px, py) = e.dyn_ref::<MouseEvent>().map(|m| (m.client_x(), m.client_y())).unwrap_or_default();
     let parent_items: Vec<Item> = cards
         .iter()
         .filter(|c| s(c, "id") != id && !has(c, "source_board"))
         .map(|c| {
             let (act, id, p) = (act.clone(), id.to_string(), s(c, "id"));
-            item(format!("#{p} {}", s(c, "title")), move || (act.set)(id.clone(), json!({ "parent": p })))
+            crate::menu::act(format!("#{p} {}", s(c, "title")), move || (act.set)(id.clone(), json!({ "parent": p })))
         })
         .collect();
     let items = vec![
-        icon_act("exp", t("card.open"), {
+        kbd_act("exp", t("card.open"), "Enter", {
             let (act, id) = (act.clone(), id.to_string());
             move || (act.open)(id.clone())
         }),
-        Item::Sub { icon: Some("board"), label: t("card.move_to"), hint: None, items: move_items },
-        icon_act("bot", t("card.to_agent"), {
-            let (act, id) = (act.clone(), id.to_string());
-            move || (act.set)(id.clone(), json!({ "assignee": "agent" }))
+        Item::Sub { icon: Some("move"), label: t("card.move_to"), hint: None, items: move_items },
+        Item::Sub { icon: Some("bot"), label: t("card.to_agent"), hint: None, items: agent_items },
+        icon_act("branch", t("card.make_subcard"), {
+            let parent_items = RefCell::new(Some(parent_items));
+            move || {
+                if let Some(items) = parent_items.borrow_mut().take() {
+                    crate::menu::open_at(px, py, std::iter::once(Item::Head(t("card.make_subcard"))).chain(items).collect());
+                }
+            }
         }),
-        Item::Sub { icon: Some("mark"), label: t("card.make_subcard"), hint: None, items: parent_items },
-        icon_act("copy", t("card.copy_link"), {
+        kbd_act("copy", t("card.copy_link"), "Ctrl L", {
             let (bid, id) = (board_id.to_string(), id.to_string());
             move || copy_card_link(&bid, &id)
         }),
         Item::Sep,
-        icon_act("inbox", t("card.archive"), {
+        icon_act("archive", t("card.archive"), {
             let (act, id) = (act.clone(), id.to_string());
             move || (act.set)(id.clone(), json!({ "archived": true }))
         }),
     ];
     crate::menu::open(e, items);
+    if let Some(m) = crate::menu::current() {
+        let _ = m.class_list().add_1("cardm");
+        let (bid, id) = (board_id.to_string(), id.to_string());
+        listen(&m, "keydown", false, move |e| {
+            let ctrl = prop(&e, "ctrlKey").as_bool().unwrap_or(false);
+            if ctrl && key(&e).eq_ignore_ascii_case("l") {
+                e.prevent_default();
+                crate::menu::close();
+                copy_card_link(&bid, &id);
+            }
+        });
+    }
 }
 
 /// Puts the card's address (`<origin><path>#/b/<board>/c/<card>`) on the clipboard and says so.

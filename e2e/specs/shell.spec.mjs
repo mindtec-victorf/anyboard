@@ -30,3 +30,9 @@ test('icons of items have no background box; only the section icon (.sec-i) does
   for (const c of ['.mi-i', '.fi-i', '.lk-i']) expect(await bg(c)).toBe('rgba(0, 0, 0, 0)');
   expect(await bg('.sec-i')).not.toBe('rgba(0, 0, 0, 0)');
 });
+
+test('the avatar menu, with no Cloud connected, lists only My deadlines', async ({ open, page }) => {
+  await open('#/');
+  await page.click('#profile');
+  await expect(page.locator('#ctx-menu [role=menuitem]')).toHaveText(['My deadlines']);
+});
