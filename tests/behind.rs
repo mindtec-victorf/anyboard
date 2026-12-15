@@ -312,6 +312,157 @@ fn live_events_skip_other_boards() {
     assert!(!text.contains("\"board\":\"q\""), "{text}");
 }
 
+/// Adds card 2 of q, "Plano de Q", with SEGREDO-Q in its brief, a note, a request to the person, a message to the agents, a claim and a stored attachment, due on a date, and links it on p.
+fn secret_on_q(s: &Srv) {
+    let h = &s._home;
+    dev(h, &["add", "2", "--title", "Plano de Q", "--due", "2027-01-01", "--brief", "SEGREDO-Q no brief", "--board", "q"]);
+    dev(h, &["note", "2", "SEGREDO-Q na nota", "--board", "q"]);
+    dev(h, &["ask", "2", "SEGREDO-Q pergunta?", "--board", "q", "--by", "codex"]);
+    dev(h, &["claim", "2", "--as", "codex", "--note", "SEGREDO-Q no claim", "--sem-checklist", "teste", "--board", "q"]);
+    let f = s._t.path().join("segredo-q.txt");
+    std::fs::write(&f, "SEGREDO-Q no anexo").unwrap();
+    dev(h, &["attach", "2", f.to_str().unwrap(), "--board", "q"]);
+    assert_eq!(call(s, "POST", "/api/b/q/cards/2/message", "dona", "editor", "p,q", Some(json!({"text": "SEGREDO-Q para o agente"}))).0, 201);
+    dev(h, &["link-card", "q/2", "--board", "p"]);
+}
+
+/// Asserts that an answer carries nothing of card q:2: neither SEGREDO-Q, nor its title, nor its attachment.
+fn clean(what: &str, text: &str) {
+    for leak in ["SEGREDO-Q", "Plano de Q", "segredo-q"] {
+        assert!(!text.contains(leak), "{what} leaks {leak}: {text}");
+    }
+}
+
+/// Returns the number of events of card 2 of q, read by the owner.
+fn q2_events(s: &Srv) -> usize {
+    call(s, "GET", "/api/b/q/cards/2?events=0", "dona", "editor", "p,q", None).1["events"].as_array().unwrap().len()
+}
+
+#[test]
+fn a_linked_card_of_a_hidden_board_stays_out_of_every_route() {
+    let s = start();
+    secret_on_q(&s);
+    let before = q2_events(&s);
+    let rev = |user: &str, boards: &str| call(&s, "GET", "/api/rev?board=p", user, "viewer", boards, None).1["rev"].clone();
+    let (mine, owner) = (rev("ana", "p"), rev("dona", "p,q"));
+    for path in [
+        "/api/boards", "/api/b/p", "/api/b/p/history?limit=0", "/api/b/p/pending", "/api/b/p/timeline", "/api/b/p/inbox", "/api/b/p/requests",
+        "/api/b/p/claims", "/api/b/p/cards/q:2", "/api/b/p/cards/q%3A2?events=0", "/api/b/p/cards/q:2/files/segredo-q.txt", "/api/search?q=SEGREDO-Q",
+        "/api/search?q=Plano", "/api/search?q=board:q", "/api/search?q=is:open", "/api/sync/p?since=0", "/api/rev?board=p",
+    ] {
+        let (code, v) = call(&s, "GET", path, "ana", "editor", "p", None);
+        assert!(code == 200 || (400..500).contains(&code), "{path}: {code} {v}");
+        clean(path, &v.to_string());
+    }
+    for path in ["/api/b/p", "/api/b/p/history?limit=0", "/api/sync/p?since=0"] {
+        assert!(!call(&s, "GET", path, "ana", "editor", "p", None).1.to_string().contains("q:2"), "{path}");
+    }
+    let (code, v) = call(&s, "POST", "/api/sync/p", "ana", "editor", "p", Some(json!({"since": 0, "cards": []})));
+    assert_eq!(code, 200, "{v}");
+    assert!(!v.to_string().contains("q:2"), "{v}");
+    clean("POST /api/sync/p", &v.to_string());
+    for path in ["/api/b/p/cards/q:2", "/api/b/p/cards/q:2/files/segredo-q.txt"] {
+        assert_ne!(call(&s, "GET", path, "ana", "editor", "p", None).0, 200, "{path}");
+    }
+    let row = call(&s, "GET", "/api/boards", "ana", "editor", "p", None).1.as_array().unwrap().iter().find(|r| r["id"] == "p").cloned().unwrap();
+    assert_eq!((row["cards"].as_i64(), row["messages_open"].as_i64(), row["requests_open"].as_i64()), (Some(1), Some(0), Some(0)), "{row}");
+    let e = call(&s, "GET", "/api/b/q/cards/2", "dona", "editor", "p,q", None).1["etag"].clone();
+    for (path, body) in [
+        ("/api/b/p/cards/q:2/message", json!({"text": "oi"})),
+        ("/api/b/p/cards/q:2/reply", json!({"n": 1, "text": "oi"})),
+        ("/api/b/p/cards/q:2/move", json!({"status": "done", "etag": e})),
+        ("/api/b/p/cards/q:2/check", json!({"index": 1, "etag": e})),
+        ("/api/b/p/cards/q:2/detach", json!({"name": "segredo-q.txt"})),
+        ("/api/b/p/cards/q:2", json!({"changes": {"title": "x"}, "etag": e})),
+        ("/api/ops", json!({"board": "p", "ops": [{"op": "note", "card": "q:2", "text": "oi"}]})),
+        ("/api/ops", json!({"board": "p", "ops": [{"op": "move", "card": "q:2", "status": "done", "etag": e}]})),
+    ] {
+        let (code, v) = call(&s, "POST", path, "ana", "editor", "p", Some(body));
+        assert!((400..500).contains(&code), "{path}: {code} {v}");
+        clean(path, &v.to_string());
+    }
+    let mut h = who("ana", "editor", "p");
+    h.push(("X-Filename", "x.txt".into()));
+    let (code, v) = raw(s.port, "POST", "/api/b/p/cards/q:2/files", &h, b"x");
+    assert!((400..500).contains(&code), "{code} {v}");
+    assert_eq!(q2_events(&s), before);
+    dev(&s._home, &["note", "2", "mais em q", "--board", "q"]);
+    assert_eq!(rev("ana", "p"), mine);
+    assert_ne!(rev("dona", "p,q"), owner);
+}
+
+#[test]
+fn the_owner_still_sees_the_linked_card() {
+    let s = start();
+    secret_on_q(&s);
+    let get = |path: &str| call(&s, "GET", path, "dona", "viewer", "p,q", None);
+    assert!(get("/api/b/p").1.to_string().contains("Plano de Q"));
+    assert!(get("/api/b/p/cards/q:2?events=0").1.to_string().contains("SEGREDO-Q na nota"));
+    assert_eq!(get("/api/b/p/cards/q:2/files/segredo-q.txt").0, 200);
+    assert!(get("/api/b/p/requests").1.to_string().contains("SEGREDO-Q pergunta"));
+    assert!(get("/api/b/p/inbox").1.to_string().contains("SEGREDO-Q para o agente"));
+    assert!(get("/api/b/p/claims").1.to_string().contains("q:2"));
+    assert!(get("/api/sync/p?since=0").1["board"]["links"].to_string().contains("q:2"));
+    assert!(get("/api/search?q=Plano").1.to_string().contains("Plano de Q"));
+    let (bad, out) = tool(&s, "dona.claude", "viewer", "p,q", "show", json!({"board": "p", "card": "q:2", "events": 0}));
+    assert!(!bad && out.contains("SEGREDO-Q na nota"), "{out}");
+    let (bad, out) = tool(&s, "dona.claude", "viewer", "p,q", "search", json!({"board": "q", "query": "SEGREDO-Q", "deep": true}));
+    assert!(!bad && out.contains("Plano de Q"), "{out}");
+}
+
+#[test]
+fn mcp_keeps_a_hidden_board_out_of_every_tool() {
+    let s = start();
+    secret_on_q(&s);
+    let before = q2_events(&s);
+    let card = json!("q:2");
+    let mut calls = vec![
+        ("boards", json!({})),
+        ("boards", json!({"all": true})),
+        ("summary", json!({"board": "p"})),
+        ("show", json!({"board": "p", "card": card, "events": 0})),
+        ("inbox", json!({"board": "p"})),
+        ("requests", json!({"board": "p"})),
+        ("requests", json!({})),
+        ("brief", json!({"board": "p"})),
+        ("brief", json!({"board": "p", "card": card})),
+        ("columns", json!({"board": "p"})),
+        ("search", json!({"query": "SEGREDO-Q"})),
+        ("search", json!({"query": "SEGREDO-Q board:q", "board": "p"})),
+        ("show", json!({"board": "q", "card": 2})),
+        ("summary", json!({"board": "q"})),
+        ("batch", json!({"board": "p", "calls": [{"tool": "summary"}, {"tool": "show", "arguments": {"card": card}}]})),
+    ];
+    for deep in [false, true] {
+        for q in ["SEGREDO-Q", "Plano", "is:open", "has:files", "for:user", "claimed:codex"] {
+            calls.push(("search", json!({"query": q, "board": "p", "deep": deep})));
+        }
+    }
+    for (name, args) in &calls {
+        let (_, out) = tool(&s, "ana.claude", "viewer", "p", name, args.clone());
+        clean(&format!("{name} {args}"), &out);
+    }
+    let writes = [
+        ("update", json!({"board": "p", "ops": [{"op": "note", "card": card, "text": "oi"}]})),
+        ("update", json!({"board": "p", "ops": [{"op": "set", "card": card, "changes": {"status": "done"}}]})),
+        ("ask", json!({"board": "p", "card": card, "text": "oi?"})),
+        ("reply", json!({"board": "p", "card": card, "n": 1, "text": "oi"})),
+        ("diverge", json!({"board": "p", "card": card, "text": "a: b"})),
+        ("claim", json!({"board": "p", "card": card, "no_checklist": "x"})),
+        ("release", json!({"board": "p", "card": card})),
+        ("advance", json!({"board": "p", "card": card})),
+        ("archive", json!({"board": "p", "card": card})),
+        ("restore", json!({"board": "p", "card": card})),
+        ("brief", json!({"board": "p", "card": card, "set": "trocado"})),
+    ];
+    for (name, args) in &writes {
+        let (bad, out) = tool(&s, "ana.claude", "editor", "p", name, args.clone());
+        assert!(bad, "{name} wrote through the link: {out}");
+        clean(name, &out);
+    }
+    assert_eq!(q2_events(&s), before);
+}
+
 #[test]
 fn will_not_start_without_a_token() {
     let t = tempfile::tempdir().unwrap();

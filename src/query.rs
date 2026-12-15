@@ -212,14 +212,14 @@ pub fn matches(q: &Query, board: &str, c: &Map<String, Value>, md: &str) -> bool
     q.terms.iter().all(|(neg, t)| holds(t, board, c, md) != *neg)
 }
 
-/// Returns (board id, card view) of every card matching the query across the regular boards, boards in id order and cards in board order; archived boards are searched only when a `board:` term names them, and archived cards only when the query has `is:archived`.
+/// Returns (board id, card view) of every card matching the query across the regular boards (only those of `db.only` when set), boards in id order and cards in board order; archived boards are searched only when a `board:` term names them, and archived cards only when the query has `is:archived`.
 pub fn search(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>)>> {
     let hidden = crate::store::home::archived(Some(db))?;
     let mut ids: Vec<String> = crate::store::home::list_boards(Some(db))?.into_iter().filter(|(_, k)| k == "board").map(|(b, _)| b).collect();
     ids.sort();
     let mut out = Vec::new();
     for bid in ids {
-        if (hidden.contains(&bid) && !q.names_board(&bid)) || bid == crate::store::board::USER_BOARD {
+        if (hidden.contains(&bid) && !q.names_board(&bid)) || bid == crate::store::board::USER_BOARD || db.only.as_ref().is_some_and(|o| !o.contains(&bid)) {
             continue;
         }
         let Ok(b) = crate::store::board::Board::open(&db.conn, &db.home, &bid) else { continue };

@@ -12,7 +12,7 @@ const COOLDOWN: u64 = 30;
 const FAILED: &str = "sync.failed";
 pub const REFUSED: &str = "cloud: the Cloud refused the key (401)";
 
-/// Returns what changed on board `bid` after event `since`: {seq: the newest event number of the data root, board: the board metadata, board_events: the lines of its board-level events, cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. A board that does not exist gives {seq, cards: []}.
+/// Returns what changed on board `bid` after event `since`: {seq: the newest event number of the data root, board: the board metadata (with `db.only`, its links to other boards left out), board_events: the lines of its board-level events, cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. A board that does not exist gives {seq, cards: []}.
 pub fn changes(db: &Db, bid: &str, since: i64) -> Result<Value> {
     let seq = max_seq(&db.conn)?;
     let meta: Option<String> = db.conn.query_row("SELECT meta_json FROM boards WHERE id = ?1", [bid], |r| r.get(0)).optional().map_err(sql_err)?;
@@ -36,7 +36,10 @@ pub fn changes(db: &Db, bid: &str, since: i64) -> Result<Value> {
         }
         cards.push(c);
     }
-    let meta: Value = serde_json::from_str(&meta).map_err(|e| BoardError::Io(format!("ValueError: {e}")))?;
+    let mut meta: Value = serde_json::from_str(&meta).map_err(|e| BoardError::Io(format!("ValueError: {e}")))?;
+    if let (Some(o), Some(links)) = (&db.only, meta.get_mut("links").and_then(Value::as_array_mut)) {
+        links.retain(|l| l.as_str().and_then(|l| l.split_once(':')).is_some_and(|(b, _)| o.iter().any(|x| x == b)));
+    }
     Ok(json!({"seq": seq, "board": meta, "board_events": board_events, "cards": cards}))
 }
 

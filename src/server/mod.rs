@@ -264,6 +264,13 @@ fn ro(home: &std::path::Path) -> Result<Db> {
     }
 }
 
+/// Opens the data root like `ro`; with a guest, For you is limited to the boards it may open (see `Db::only`).
+fn ro_as(home: &std::path::Path, who: &Option<Arc<Guest>>) -> Result<Db> {
+    let mut db = ro(home)?;
+    db.only = who.as_ref().map(|g| g.boards.clone());
+    Ok(db)
+}
+
 /// Returns the value of a query parameter (percent-decoded).
 fn query(q: &str, key: &str) -> Option<String> {
     q.split('&').find_map(|kv| {
@@ -397,7 +404,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
         ["api", "config"] => json_resp(200, &config(&home)),
         ["api", "sync", bid] => {
             let (bid, since) = (bid.to_string(), query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0));
-            blocking(move || Ok((200, crate::sync::changes(&ro(&home)?, &bid, since)?)), false).await
+            blocking(move || Ok((200, crate::sync::changes(&ro_as(&home, &who)?, &bid, since)?)), false).await
         }
         ["api", "events"] => events(home, query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()), who),
         ["api", "search"] => {
@@ -411,7 +418,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             .await
         }
         ["api", "boards"] => blocking(move || {
-            let rows = crate::store::admin::overview(Some(&ro(&home)?))?;
+            let rows = crate::store::admin::overview(Some(&ro_as(&home, &who)?))?;
             let seen: Vec<_> = rows.into_iter().filter(|r| who.as_ref().is_none_or(|g| r.get("id").and_then(Value::as_str).is_some_and(|id| g.sees(id)))).collect();
             Ok((200, json!(seen)))
         }, false)
@@ -419,7 +426,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
         ["api", "rev"] => {
             let bid = query(q, "board").unwrap_or_default();
             blocking(move || {
-                let db = ro(&home)?;
+                let db = ro_as(&home, &who)?;
                 Ok((200, json!({"rev": crate::special::open(&db, &bid)?.rev(&db)?})))
             }, false)
             .await
@@ -435,17 +442,17 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             let bid = bid.to_string();
             let rest: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
             if rest.len() == 4 && rest[0] == "cards" && rest[2] == "files" {
-                return download(home, bid, rest[1].clone(), rest[3].clone(), headers, who.is_some()).await;
+                return download(home, bid, rest[1].clone(), rest[3].clone(), headers, who).await;
             }
             let limit = int_query(q, "limit", 200);
             let events = int_query(q, "events", 0);
             blocking(move || {
-                let db = ro(&home)?;
+                let db = ro_as(&home, &who)?;
                 let b = crate::special::open(&db, &bid)?;
                 let r: Vec<&str> = rest.iter().map(String::as_str).collect();
                 let arr = |v: Vec<Map<String, Value>>| Value::Array(v.into_iter().map(Value::Object).collect());
                 Ok((200, match r.as_slice() {
-                    [] => json!({"board": b.meta(), "kind": b.kind(), "readonly": b.readonly(), "rev": b.rev(&db)?, "cards": arr(b.cards(&db)?)}),
+                    [] => json!({"board": b.meta(&db), "kind": b.kind(), "readonly": b.readonly(), "rev": b.rev(&db)?, "cards": arr(b.cards(&db)?)}),
                     ["history"] => arr(b.history(&db, limit)?),
                     ["pending"] => arr(b.pending(&db)?),
                     ["timeline"] => arr(b.timeline(&db)?),
@@ -517,11 +524,12 @@ fn stored(home: &std::path::Path, path: &std::path::Path) -> bool {
     path.strip_prefix(home).is_ok_and(|rest| rest.iter().count() == 4 && rest.iter().nth(1).is_some_and(|d| d == "files"))
 }
 
-/// Serves an attachment's bytes inline with a single byte range when asked (`bytes=a-b`, `a-`, `-z`; an empty or inverted range is 416 with `Content-Range: bytes */<size>`), text formats as UTF-8 plain text, other types by extension, every type but PDF sandboxed by CSP. With `behind` (a guest of AnyBoard Cloud), only a file stored in the data root is served (see `stored`): a linked file answers 404.
-async fn download(home: PathBuf, bid: String, cid: String, name: String, headers: HeaderMap, behind: bool) -> Response {
+/// Serves an attachment's bytes inline with a single byte range when asked (`bytes=a-b`, `a-`, `-z`; an empty or inverted range is 416 with `Content-Range: bytes */<size>`), text formats as UTF-8 plain text, other types by extension, every type but PDF sandboxed by CSP. With a guest of AnyBoard Cloud (`who`), only a file stored in the data root is served (see `stored`): a linked file answers 404, and so does a For you card of a board the guest may not open.
+async fn download(home: PathBuf, bid: String, cid: String, name: String, headers: HeaderMap, who: Option<Arc<Guest>>) -> Response {
     let root = home.clone();
+    let behind = who.is_some();
     let found = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
-        let db = ro(&home)?;
+        let db = ro_as(&home, &who)?;
         crate::special::open(&db, &bid)?.file_path(&db, &cid, &name)
     })
     .await;
@@ -638,8 +646,10 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
             links.retain(|l| l.as_str().and_then(|l| l.split_once(':')).is_some_and(|(b, _)| g.sees(b)));
         }
         let bid = p[2].clone();
+        let only = who.as_ref().map(|g| g.boards.clone());
         return blocking(move || {
             let mut db = Db::open_rw(&home)?;
+            db.only = only;
             let since = body.get("since").and_then(Value::as_i64).unwrap_or(0);
             crate::sync::merge(&mut db, &bid, &body, since)?;
             Ok((200, crate::sync::changes(&db, &bid, since)?))
@@ -665,7 +675,8 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
                     }
                     body.insert("by".into(), Value::String(by));
                 }
-                blocking(move || ops::batch(&home, body), true).await
+                let only = who.as_ref().map(|g| g.boards.clone());
+                blocking(move || ops::batch(&home, body, only), true).await
             }
             Ok(_) => err(400, "body must be an object"),
             Err(_) => err(400, "body is not JSON"),
@@ -739,7 +750,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         Err(e) => return err(500, &e.to_string()),
     }
     if rest.len() == 2 && rest[1] == "files" {
-        return upload(home, bid, rest[0].clone(), n as u64, req, by).await;
+        return upload(home, bid, rest[0].clone(), n as u64, req, by, who).await;
     }
     if n as usize > MAX_BODY {
         return err(413, "body too large");
@@ -750,13 +761,15 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         Ok(_) => return err(400, "body must be an object"),
         Err(_) => return err(400, "body is not JSON"),
     };
-    blocking(move || write(&home, &bid, &rest, body, &by), true).await
+    let only = who.as_ref().map(|g| g.boards.clone());
+    blocking(move || write(&home, &bid, &rest, body, &by, only), true).await
 }
 
-/// Runs one card write from the page on the open board, written as a person (see `Db::person`; linked cards are written on their source board and answered with their linked id).
-fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, Value>, by: &str) -> Result<(u16, Value)> {
+/// Runs one card write from the page on the open board, written as a person (see `Db::person`; linked cards are written on their source board and answered with their linked id; with `only`, a guest's boards, a linked card of another board is not found, see `Db::only`).
+fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, Value>, by: &str, only: Option<Vec<String>>) -> Result<(u16, Value)> {
     let mut db = Db::open_rw(home)?;
     db.person = true;
+    db.only = only;
     let b = crate::special::open(&db, bid)?;
     let text = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let r: Vec<&str> = rest.iter().map(String::as_str).collect();
@@ -834,8 +847,8 @@ fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, V
     }
 }
 
-/// Streams an upload of exactly `n` bytes into card `cid` as a copy named by the percent-decoded `X-Filename` header (required, 400 when blank; 413 above 2 GiB); answers 201 with the file record.
-async fn upload(home: PathBuf, bid: String, cid: String, n: u64, req: Request, by: String) -> Response {
+/// Streams an upload of exactly `n` bytes into card `cid` as a copy named by the percent-decoded `X-Filename` header (required, 400 when blank; 413 above 2 GiB); answers 201 with the file record. With a guest (`who`), a linked card of a board it may not open answers 404.
+async fn upload(home: PathBuf, bid: String, cid: String, n: u64, req: Request, by: String, who: Option<Arc<Guest>>) -> Response {
     let name = unquote(req.headers().get("x-filename").and_then(|v| v.to_str().ok()).unwrap_or(""));
     if name.trim().is_empty() {
         return err(400, "X-Filename header required");
@@ -849,6 +862,7 @@ async fn upload(home: PathBuf, bid: String, cid: String, n: u64, req: Request, b
     let mut sync = tokio_util::io::SyncIoBridge::new(reader);
     blocking(move || {
         let mut db = Db::open_rw(&home)?;
+        db.only = who.as_ref().map(|g| g.boards.clone());
         let b = crate::special::open(&db, &bid)?;
         let (tb, tc, _) = b.target(&db, &cid)?;
         Ok((201, Value::Object(tb.attach_stream(&mut db, &tc, &name, &mut sync, n, &by, None)?)))

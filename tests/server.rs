@@ -377,3 +377,18 @@ fn writes_through_the_server_name_no_agent_session() {
     let body = String::from_utf8_lossy(&hist.body).to_string();
     assert!(!body.contains("started-from-an-agent") && !body.contains("\"back\""), "{body}");
 }
+
+#[test]
+fn local_links_show_and_take_writes_on_the_source_board() {
+    let s = start(|home| {
+        dev(home, &["init", "q", "--title", "Q"]);
+        dev(home, &["add", "2", "--title", "Plano de Q", "--board", "q"]);
+        dev(home, &["link-card", "q/2", "--board", "p"]);
+    });
+    let b = req(&s, "GET", "/api/b/p", None, false).json();
+    assert!(b["cards"].to_string().contains("Plano de Q") && b["board"]["links"] == json!(["q:2"]), "{b}");
+    assert!(req(&s, "GET", "/api/search?q=Plano", None, false).json().to_string().contains("Plano de Q"));
+    let r = req(&s, "POST", "/api/b/p/cards/q:2/message", Some(json!({"text": "oi"})), true);
+    assert_eq!(r.status, 201);
+    assert_eq!(req(&s, "GET", "/api/b/q/cards/2", None, false).json()["messages_open"], 1);
+}

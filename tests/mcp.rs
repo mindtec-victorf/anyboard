@@ -242,3 +242,32 @@ fn ask_by_mcp_ends_with_the_question_to_repeat_in_the_chat() {
     let out = session(&[&["init", "p", "--title", "P"], &["add", "1", "--title", "A", "--board", "p"]], &[call(1, "ask", json!({"board": "p", "card": "1", "text": "Ship on Friday?"}))]);
     assert!(text(&out[0]).trim_end().ends_with("Repita no chat: Ship on Friday?"), "{}", text(&out[0]));
 }
+
+#[test]
+fn search_keeps_to_the_board_it_names_and_local_links_still_show() {
+    let a = session(
+        &[
+            &["init", "p", "--title", "P"],
+            &["init", "q", "--title", "Q"],
+            &["add", "1", "--title", "Alfa comum", "--board", "p"],
+            &["add", "2", "--title", "Plano de Q comum", "--board", "q"],
+            &["note", "2", "SEGREDO-Q", "--board", "q"],
+            &["link-card", "q/2", "--board", "p"],
+        ],
+        &[
+            call(1, "search", json!({"query": "comum", "board": "p"})),
+            call(2, "search", json!({"query": "SEGREDO-Q", "board": "p", "deep": true})),
+            call(3, "search", json!({"query": "comum"})),
+            call(4, "search", json!({"query": "SEGREDO-Q", "deep": true})),
+            call(5, "summary", json!({"board": "p"})),
+            call(6, "show", json!({"board": "p", "card": "q:2", "events": 0})),
+        ],
+    );
+    assert!(a[..6].iter().all(|r| r["result"]["isError"] == false), "{a:?}");
+    assert!(text(&a[0]).contains("Alfa") && !text(&a[0]).contains("Plano"), "{}", text(&a[0]));
+    assert!(!text(&a[1]).contains("Plano"), "{}", text(&a[1]));
+    assert!(text(&a[2]).contains("Alfa") && text(&a[2]).contains("Plano"), "{}", text(&a[2]));
+    assert!(text(&a[3]).contains("Plano") && text(&a[3]).contains("SEGREDO-Q"), "{}", text(&a[3]));
+    assert!(text(&a[4]).contains("Plano de Q"), "{}", text(&a[4]));
+    assert!(text(&a[5]).contains("SEGREDO-Q"), "{}", text(&a[5]));
+}
