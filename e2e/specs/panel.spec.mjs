@@ -1,6 +1,6 @@
 import { test, expect } from '../fixtures.mjs';
 
-const ONE = "() => document.querySelectorAll('aside.side.on, #drawer.on').length";
+const ONE = () => document.querySelectorAll('aside.side.on, #drawer.on').length;
 
 /**
  * Waits until the page has read the Cloud status once, so the top bar is not drawn again under the test.
