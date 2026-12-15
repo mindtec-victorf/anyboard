@@ -460,6 +460,23 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let cs = tb.all_cards(&db.as_ref().expect("db").conn, false)?;
             out(&columns_text(&tb.lanes(), &cs, c.json));
         }
+        Cmd::Bookmarks { c, add, name, icon, pin } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let id = b.writable()?.id.clone();
+            let links = match add {
+                Some(url) => crate::store::bookmarks::put(&mut db, &id, &url, name.as_deref(), icon.as_deref(), pin.then_some(true), &by_of(&c))?,
+                None => crate::store::bookmarks::list(&b.meta()),
+            };
+            if c.json {
+                out(&json_out(&Value::Array(links)));
+            } else if links.is_empty() {
+                out("(no links)\n");
+            } else {
+                let line = |l: &Value| format!("{} {}  {}  [{}]\n", if l["pinned"] == true { "*" } else { "-" }, l["name"].as_str().unwrap_or(""), l["url"].as_str().unwrap_or(""), l["icon"].as_str().unwrap_or(""));
+                out(&links.iter().map(line).collect::<String>());
+            }
+        }
         Cmd::Column { c, key, title, status, free, default, no_default, after, first, next, no_next, when, color, remove } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;

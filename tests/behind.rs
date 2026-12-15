@@ -665,3 +665,21 @@ fn a_related_card_of_a_hidden_board_shows_nothing_of_it() {
     assert!(!sse(&s, "p").contains("\"board\":\"q\""));
     assert!(sse(&s, "p,q").contains("\"board\":\"q\""));
 }
+
+#[test]
+fn only_an_editor_adds_pins_or_removes_board_links() {
+    let s = start();
+    let op = |role: &str, o: Value| call(&s, "POST", "/api/ops", "ana", role, "p", Some(json!({"board": "p", "ops": [o]}))).0;
+    let add = json!({"op": "bookmark", "url": "https://figma.com/f"});
+    for (verb, o) in [("add", add.clone()), ("pin", json!({"op": "bookmark", "url": "https://figma.com/f", "pinned": true})), ("remove", json!({"op": "unbookmark", "url": "https://figma.com/f"}))] {
+        assert_eq!(op("viewer", o.clone()), 403, "{verb}");
+        assert_eq!(op("commenter", o.clone()), 403, "{verb}");
+        assert_eq!(op("editor", o), 200, "{verb}");
+    }
+    assert_eq!(op("editor", json!({"op": "bookmark", "url": "javascript:alert(1)"})), 400);
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(json!({"board": "q", "ops": [add]}))).0, 404);
+    assert!(tool(&s, "ana.claude", "commenter", "p", "bookmarks", json!({"board": "p", "add": "https://figma.com/f"})).0);
+    assert!(!tool(&s, "ana.claude", "commenter", "p", "bookmarks", json!({"board": "p"})).0);
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "bookmarks", json!({"board": "p", "add": "https://figma.com/f", "pin": true}));
+    assert!(!bad && out.contains("* figma.com  https://figma.com/f  [figma]"), "{out}");
+}

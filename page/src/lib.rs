@@ -12,6 +12,7 @@ mod home;
 mod i18n;
 mod import;
 mod keys;
+mod links;
 mod live;
 mod md;
 mod menu;
@@ -19,6 +20,7 @@ mod palette;
 mod picker;
 mod router;
 mod session;
+mod sites;
 mod table;
 mod timeline;
 mod ui;
@@ -114,7 +116,7 @@ fn without_card() -> Route {
     with(|s| Route { card: None, ..s.route.clone() })
 }
 
-/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background and Archived (on a regular board), board/table/timeline toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, For you with its count, the theme toggle and the gear of the Cloud settings.
+/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background, Archived and links with their favorites (on a regular board), board/table/timeline toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, For you with its count, the theme toggle and the gear of the Cloud settings.
 fn render_top() {
     let (route, d, rows, view) = with(|s| (s.route.clone(), s.data.clone(), s.rows.clone(), s.view.clone()));
     let fy = rows.iter().find(|r| s(r, "kind") == "user").cloned();
@@ -146,6 +148,7 @@ fn render_top() {
                 archive::toggle(&b, board(), Rc::new(refresh));
             }
         }).c(icon("archive")).c(t("arch.title")));
+        parts.extend(links::top(board(), get(d, "board"), Rc::new(refresh)));
     }
     if on_board {
         let btn = |id: &str, v: &'static str, label: String, ic: &str| {
