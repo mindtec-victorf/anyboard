@@ -68,6 +68,7 @@ test('Ctrl K opens a panel under the search field without darkening the page; En
 test('typing j, 4 or g h in the filter field types text and moves nothing', async ({ open, page, base }) => {
   await open('#/b/checkout');
   const before = (await api(base, '/api/b/checkout'))[1].cards;
+  await page.click('#fbtn');
   await page.click('#filter');
   await page.keyboard.type('j4gh');
   expect(await page.inputValue('#filter')).toBe('j4gh');

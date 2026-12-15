@@ -1,5 +1,5 @@
 use crate::card::{render_card, CardOpts};
-use crate::dom::{call, el, enc, focus, icon, key, listen, prop, q, qsa, set_timeout, target_value, window, El};
+use crate::dom::{call, el, enc, focus, icon, key, listen, prop, q, qsa, set_timeout, window, El};
 use crate::i18n::{t, tf};
 use crate::val::{arr, get, has, n, s};
 use serde_json::{json, Value};
@@ -131,7 +131,7 @@ pub struct BoardOpts {
     pub act: Rc<BoardAct>,
 }
 
-/// Renders the board view: the filter field, then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns, and a click opens a card in the drawer or a link card's address (a `#/` address in this page, any other in a new tab); the count beside a column's name leaves divider and link cards out; "+ Add a card" (a dropdown of Card, Divider and Link, see `add_menu`) and the column menu (color, "Move all to…", "Collapse column", "Archive column") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. A column whose key is in `o.folded` shows only a 52 px spine (its icon, card count and name turned sideways) and a button that expands it again; folding is private to the person (see `act.fold`) and stays a drop target. Read-only boards show no drag, add or menu. A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
+/// Renders the board view: the filter bar (see `filters::bar`), then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns, and a click opens a card in the drawer or a link card's address (a `#/` address in this page, any other in a new tab); the count beside a column's name leaves divider and link cards out; "+ Add a card" (a dropdown of Card, Divider and Link, see `add_menu`) and the column menu (color, "Move all to…", "Collapse column", "Archive column") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. A column whose key is in `o.folded` shows only a 52 px spine (its icon, card count and name turned sideways) and a button that expands it again; folding is private to the person (see `act.fold`) and stays a drop target. Read-only boards show no drag, add or menu. A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
 pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     let user = s(&data, "kind") == "user";
     let ro = has(&data, "readonly") && !user;
@@ -202,11 +202,8 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     if !ro {
         wire_drag(&board, data.clone(), o.act.clone());
     }
-    let act = o.act.clone();
-    let input = el("input#filter").a("type", "search").a("value", &o.filter).a("placeholder", t("filter.placeholder")).a("aria-label", t("filter.label")).a("spellcheck", "false")
-        .on("input", move |e| (act.filter)(target_value(&e)));
-    let err = (!o.filter_error.is_empty()).then(|| el("span.err").a("role", "alert").c(&o.filter_error));
-    el("div").style("height:100%").c(el("div.filter").c(icon("filter")).c(input).c(err)).c(board).e()
+    let bar = crate::filters::bar(&data, &o.filter, &o.filter_error, o.only.as_ref().map(HashSet::len), o.act.filter.clone());
+    el("div").style("height:100%").c(bar).c(board).e()
 }
 
 /// Opens the right-click menu of card `id`: Open, Move to (a flyout of the other columns), Send to the agent, Make a subcard of (a flyout of the board's other own cards), Copy link and Archive. Moving goes through `act.move_to`; the field changes (agent, subcard, archive) through `act.set`; Copy link puts the card's `#/b/<board>/c/<card>` address on the clipboard. Each entry carries a glyph without a coloured box.

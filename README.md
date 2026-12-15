@@ -39,7 +39,7 @@ devboard replaces that with a board:
 - 🤖 **Works with Claude Code, Codex, Gemini CLI, Cursor, GitHub Copilot** and any agent that reads `AGENTS.md`
 - 🗂️ **Kanban in the browser.** Drag cards between columns and up or down inside one, tick checklists, switch to a sortable table, pick a background for each board
 - ⌨️ **Keyboard first.** `Ctrl K` jumps to any board or card and runs actions; `j`/`k`/`h`/`l` move, `1`–`5` move a card, `?` lists the keys
-- 🔎 **One query language** for the filter, `devboard search` and the API: `for:me is:blocked tag:x p:high col:doing claimed:<agent> board:<id> has:files` plus any words
+- 🔎 **One query language** for the filter, `devboard search` and the API: `for:me is:blocked tag:x p:high col:doing claimed:<agent> board:<id> has:files re:<regex>` plus any words
 - ⚡ **Live.** The page updates as agents write, without reloading
 - 💬 **Messages both ways.** You leave messages for your agents; they ask you for decisions, credentials or tests with `devboard ask`
 - 👤 **Who a card is for.** `--for user` or `--for agent[:<name>][@<repo>]`; everything that is for you lands on an automatic **For you** board, across all projects
@@ -227,7 +227,7 @@ Scripts and services use the HTTP API: `GET /api/boards`, `GET /api/b/<board>`, 
 | `ask <card> "text"` · `requests` | Ask the person for something · list what waits for them (`--all`: every board) |
 | `attach <card> <file>` · `files <card>` · `detach <card> <name>` | Attachments (`--link` keeps the file where it is) |
 | `summary` · `show <card>` · `history` · `pending` | Read the board (`--json` for scripts; `summary --watch` reprints on every change) |
-| `search "<query>"` | Find cards across boards: `for:me is:blocked tag:x p:high col:doing claimed:<agent> board:<id> has:files` and free text |
+| `search "<query>"` | Find cards across boards: `for:me is:blocked tag:x p:high col:doing claimed:<agent> board:<id> has:files re:<regex>` and free text |
 | `boards` · `archive <id>` · `unarchive <id>` | Manage boards |
 | `apply <file.json>` | Run many changes at once; nothing is written if one is invalid |
 | `validate` · `audit` | Check the files · check the history matches them |
