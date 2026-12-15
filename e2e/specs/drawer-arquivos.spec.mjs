@@ -10,8 +10,8 @@ test('the Files tab lists attached files, files sent in a comment and archived s
   cli(home.env, 'attach', '3', doc, '--board', 'checkout');
   cli(home.env, 'attach', '3', pic, '--board', 'checkout');
   expect((await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'message', card: '3', text: 'Look: ![shot.png](/api/b/checkout/cards/3/files/shot.png)' }] }))[0]).toBe(200);
-  const sub = (await api(base, '/api/b/checkout/cards/8'))[1];
-  expect((await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '8', changes: { archived: true }, etag: sub.etag }] }))[0]).toBe(200);
+  expect((await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'add', card: '8', title: 'Score API' }, { op: 'set', card: '8', changes: { parent: '3' } }] }))[0]).toBe(200);
+  expect((await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '8', changes: { archived: true } }] }))[0]).toBe(200);
   await open('#/b/checkout/c/3');
   await page.waitForSelector('#drawer.on');
   await page.click('#drawer .tabs button[data-tab="files"]');
