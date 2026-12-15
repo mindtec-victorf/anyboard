@@ -18,3 +18,15 @@ test('the page uses the embedded Inter font and names the board in the tab title
   await page.evaluate('document.fonts.ready');
   expect(await page.evaluate("document.fonts.check('14px Inter')")).toBe(true);
 });
+
+test('icons of items have no background box; only the section icon (.sec-i) does', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.evaluate(() => {
+    const m = document.createElement('div');
+    m.innerHTML = '<span class="mi-i"></span><span class="fi-i"></span><span class="lk-i"></span><span class="sec-i"></span>';
+    document.body.append(m);
+  });
+  const bg = (c) => page.evaluate((s) => getComputedStyle(document.querySelector(s)).backgroundColor, c);
+  for (const c of ['.mi-i', '.fi-i', '.lk-i']) expect(await bg(c)).toBe('rgba(0, 0, 0, 0)');
+  expect(await bg('.sec-i')).not.toBe('rgba(0, 0, 0, 0)');
+});

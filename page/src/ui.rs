@@ -1,4 +1,4 @@
-use crate::dom::{by_id, clear_timeout, el, icon, modal, now, parse_date, set_timeout, svg};
+use crate::dom::{brand_icon, by_id, clear_timeout, el, icon, modal, now, parse_date, set_timeout};
 use crate::i18n::{t, tf};
 use crate::val::{self, has, s};
 use serde_json::Value;
@@ -29,16 +29,8 @@ pub fn bright(hex: &str) -> bool {
 /// Returns the brand icon of an agent in its brand colour, or in the text colour when the brand colour is near black (see `bright`), or a generic bot icon for an unknown agent.
 pub fn agent_icon(agent: &str) -> Element {
     let Some((_, hex, path)) = agent_brand(agent) else { return icon("bot") };
-    let s = svg("svg");
-    let _ = s.set_attribute("viewBox", "0 0 24 24");
+    let s = brand_icon(&path, bright(&hex).then(|| format!("#{hex}")).as_deref());
     let _ = s.set_attribute("class", "ai");
-    let _ = s.set_attribute("aria-hidden", "true");
-    let p = svg("path");
-    let _ = p.set_attribute("d", &path);
-    if bright(&hex) {
-        let _ = p.set_attribute("fill", &format!("#{hex}"));
-    }
-    let _ = s.append_child(&p);
     s
 }
 
