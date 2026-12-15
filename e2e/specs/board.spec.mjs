@@ -163,9 +163,52 @@ test('the Add menu, anchored under + Add a card, adds a divider and a link to To
 test('the ··· menu of To do moves every card of the column to Final touches', async ({ open, page, base }) => {
   await open('#/b/checkout');
   await page.click('.col[data-col="todo"] .dots');
-  await page.locator('.col[data-col="todo"] .menu button', { hasText: 'Final touches' }).click();
+  await page.locator('#ctx-menu button', { hasText: 'Final touches' }).click();
   await page.waitForFunction(`() => !document.querySelector('.col[data-col="todo"] .c')`);
   await expect.poll(async () => [(await card(base, '5')).column, (await card(base, '6')).column]).toEqual(['final', 'final']);
+});
+
+test('the ··· menu of a column lists Collapse column (only for you), Rename column and Archive column, then Column color with six swatches, then Move all to… last; Rename column renames it in place and it stays after a reload', async ({ open, page, base, home }) => {
+  cli(home.env, 'column', 'review', '--title', 'Review', '--status', 'final', '--after', 'doing', '--board', 'checkout');
+  await open('#/b/checkout');
+  await page.click('.col[data-col="review"] .dots');
+  const menu = page.locator('#ctx-menu');
+  const seq = await menu.evaluate((m) => [...m.children].map((c) => (c.matches('.mh') ? `# ${c.textContent}` : c.matches('.sws') ? `sw${c.children.length}` : c.matches('hr') ? '-' : c.querySelector('.mi-l').firstChild.textContent)));
+  expect(seq.slice(0, 9)).toEqual(['Collapse column', 'Rename column', 'Archive column', '-', '# Column color', 'sw6', '-', '# Move all to…', 'To do']);
+  await expect(menu.locator('.mi', { hasText: 'Collapse column' }).locator('small')).toHaveText('only for you');
+  await menu.locator('.mi', { hasText: 'Rename column' }).click();
+  await expect(menu).toHaveCount(0);
+  const field = page.locator('.col[data-col="review"] .ch input');
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue('Review');
+  await field.press('Escape');
+  await expect(page.locator('.col[data-col="review"] .ch .cn')).toHaveText('Review');
+  await page.click('.col[data-col="review"] .dots');
+  await menu.locator('.mi', { hasText: 'Rename column' }).click();
+  await field.fill('QA');
+  await field.press('Enter');
+  await expect(page.locator('.col[data-col="review"] .ch .cn')).toHaveText('QA');
+  await expect.poll(async () => (await api(base, '/api/b/checkout'))[1].board.lanes.find((l) => l.key === 'review').title).toBe('QA');
+  await page.reload();
+  await expect(page.locator('.col[data-col="review"] .ch .cn')).toHaveText('QA');
+});
+
+test('For you is read only: its columns have no ··· menu, so neither Rename column nor Archive column', async ({ open, page }) => {
+  await open('#/for-you');
+  await expect(page.locator('.col')).not.toHaveCount(0);
+  await expect(page.locator('.col .dots')).toHaveCount(0);
+});
+
+test('a live update closes the open column menu, and a click on the page afterwards raises no error', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  await page.click('.col[data-col="todo"] .dots');
+  await expect(page.locator('#ctx-menu')).toBeVisible();
+  const n = await draws(page);
+  await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '5', changes: { next: 'redraw' } }] });
+  await page.waitForFunction(`() => Number(document.getElementById('view').dataset.draws) > ${n}`);
+  await expect(page.locator('#ctx-menu')).toHaveCount(0);
+  await page.mouse.click(700, 650);
+  await page.mouse.click(700, 650);
 });
 
 test('a live update redraws the board without moving its sideways scroll', async ({ open, page, base }) => {

@@ -8,11 +8,11 @@ test('the ··· menu archives the Review column with its card, right-click arch
   await open('#/b/checkout');
 
   await page.click('.col[data-col="todo"] .dots');
-  await expect(page.locator('.col[data-col="todo"] .menu button', { hasText: 'Archive column' })).toHaveCount(0);
+  await expect(page.locator('#ctx-menu button', { hasText: 'Archive column' })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await page.click('.col[data-col="review"] .dots');
-  await expect(page.locator('.col[data-col="review"] .menu button.fi').nth(1)).toHaveText(/Archive column\s*leaves the board with its 1 cards/);
-  await page.locator('.col[data-col="review"] .menu button', { hasText: 'Archive column' }).click();
+  await expect(page.locator('#ctx-menu > .mi').nth(2)).toHaveText(/Archive column\s*leaves the board with its 1 cards/);
+  await page.locator('#ctx-menu button', { hasText: 'Archive column' }).click();
   await page.waitForFunction(`() => !document.querySelector('.col[data-col="review"]') && !document.querySelector('.c[data-id="5"]')`);
   await expect(page.locator('#toast')).toHaveText('Column Review archived. Restore it from Archived.');
 
