@@ -49,7 +49,7 @@ test('the ··· menu changes and removes the cover and picks the card color; th
   await open('#/b/checkout/c/3');
   await page.waitForSelector('#drawer.on .dbar.cov');
   await expect(page.locator('#drawer .chips')).not.toContainText('Card color');
-  await page.click('#drawer .dbar button.more');
+  await page.click('#drawer .dbar button.dmenu');
   const menu = page.locator('#ctx-menu');
   await expect(menu).toContainText('Change cover');
   await expect(menu).toContainText('Remove cover');
@@ -57,7 +57,13 @@ test('the ··· menu changes and removes the cover and picks the card color; th
   await expect(menu.locator('button.sw')).toHaveCount(6);
   await menu.locator('button.sw[aria-label="#7b61ff"]').click();
   await expect.poll(async () => (await card(base, '3')).color).toBe('#7b61ff');
-  await page.click('#drawer .dbar button.more');
+  await expect(menu).toHaveCount(0);
+  await expect.poll(async () => {
+    await page.click('#drawer .dbar button.dmenu');
+    const on = await menu.locator('button.sw.on').getAttribute('aria-label').catch(() => null);
+    if (on !== '#7b61ff') await page.keyboard.press('Escape');
+    return on;
+  }).toBe('#7b61ff');
   await page.locator('#ctx-menu button', { hasText: 'Remove cover' }).click();
   await expect.poll(async () => (await card(base, '3')).cover ?? null).toBeNull();
   await page.waitForSelector('#drawer.on .dbar:not(.cov)');

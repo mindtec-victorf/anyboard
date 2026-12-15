@@ -1,5 +1,5 @@
 use crate::api;
-use crate::dom::{by_id, call, el, focus, icon, local_get, local_set, prop, q, set_timeout, spawn, window, El};
+use crate::dom::{by_id, el, focus, icon, local_get, local_set, q, set_timeout, spawn, window, El};
 use crate::panel::{self, Head, Tab};
 use crate::i18n::{t, tf};
 use crate::menu::{self, Item};
@@ -253,10 +253,7 @@ fn agents() -> Vec<El> {
     let line = |txt: String| {
         let tx = txt.clone();
         el("div.fld").c(el("span.v").c(&txt)).c(el("button").a("type", "button").on("click", move |_| {
-            let clip = prop(&window().navigator(), "clipboard");
-            if !clip.is_undefined() {
-                call(&clip, "writeText", &[tx.as_str().into()]);
-            }
+            crate::dom::copy(&tx);
             toast(&t("welcome.copied"));
         }).c(icon("copy")).c(t("welcome.copy")))
     };

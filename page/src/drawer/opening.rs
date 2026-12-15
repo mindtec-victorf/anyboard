@@ -238,10 +238,7 @@ pub(super) fn version(e: &Value, n: usize, from: Option<&Value>, ro: bool) -> El
     let copy: Rc<dyn Fn()> = {
         let was = was.clone();
         Rc::new(move || {
-            let clip = prop(&crate::dom::window().navigator(), "clipboard");
-            if !clip.is_undefined() {
-                crate::dom::call(&clip, "writeText", &[was.as_str().into()]);
-            }
+            crate::dom::copy(&was);
             toast(&t("welcome.copied"));
         })
     };

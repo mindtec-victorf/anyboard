@@ -171,10 +171,7 @@ pub(super) fn comment_menu(e: &web_sys::Event, by: &str, md: &str, reply: Option
     let copy = {
         let md = md.to_string();
         icon_act("copy", t("drawer.copy_text"), move || {
-            let clip = prop(&crate::dom::window().navigator(), "clipboard");
-            if !clip.is_undefined() {
-                crate::dom::call(&clip, "writeText", &[md.as_str().into()]);
-            }
+            crate::dom::copy(&md);
             toast(&t("welcome.copied"));
         })
     };

@@ -1,5 +1,5 @@
 use crate::board::{col_name, current_lanes, lane_color, lanes_of, Lane, COLUMNS};
-use crate::dom::{call, el, enc, focus, icon, prop, qs, qsa, spawn, window, El};
+use crate::dom::{el, enc, focus, icon, qs, qsa, spawn, El};
 use crate::i18n::{t, tf};
 use crate::menu::Item;
 use crate::ui::{ago, toast};
@@ -67,10 +67,7 @@ pub fn item() -> Item {
     });
     let p2 = prompt.clone();
     let copy = el("button.ip-copy").a("type", "button").on("click", move |_| {
-        let clip = prop(&window().navigator(), "clipboard");
-        if !clip.is_undefined() {
-            call(&clip, "writeText", &[p2.text_content().unwrap_or_default().into()]);
-        }
+        crate::dom::copy(&p2.text_content().unwrap_or_default());
         toast(&t("import.copied"));
     });
     let body = el("div.imp")

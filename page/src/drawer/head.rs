@@ -278,7 +278,7 @@ pub(super) fn bar_actions() -> Vec<El> {
             crate::menu::open_under_end(&b, cover_items());
         }
     }).c(crate::dom::icon("img"));
-    let more = el("button.ib.more").a("aria-label", t("capa.more")).a("title", t("capa.more")).a("aria-haspopup", "menu").on("click", move |e| {
+    let more = el("button.ib.dmenu").a("aria-label", t("capa.more")).a("title", t("capa.more")).a("aria-haspopup", "menu").on("click", move |e| {
         e.stop_propagation();
         let Some(b) = anchor(&e) else { return };
         let d = st().d.clone();
