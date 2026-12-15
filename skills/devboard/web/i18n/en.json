@@ -59,6 +59,7 @@
  "card.back": "Back to the board",
  "card.open": "Open",
  "card.move_to": "Move to",
+ "card.any_agent": "Any agent",
  "card.to_agent": "Send to the agent",
  "card.make_subcard": "Make a subcard of…",
  "card.copy_link": "Copy link",

@@ -748,3 +748,8 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .fr .rs{flex:none;border-radius:8px;padding:5px 12px;font-weight:600;background:color-mix(in srgb,var(--focus) 14%,transparent);color:var(--focus)}
 .fr .rs:hover{background:color-mix(in srgb,var(--focus) 22%,transparent)}
 .db>.qa{margin-top:18px}
+#ctx-menu.cardm{width:250px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 2px 6px rgba(9,30,66,.08),0 12px 32px rgba(0,0,0,.14);font-size:13px}
+#ctx-menu.cardm .mi-l{font-weight:500}
+.menu .mi-i[data-i=exp]{color:#2563eb}.menu .mi-i[data-i=move]{color:#7b61ff}.menu .mi-i[data-i=bot]{color:#c8612b}.menu .mi-i[data-i=branch]{color:#2f9e8f}.menu .mi-i[data-i=copy]{color:#64748b}
+.col.fold::before{display:none}
+.menu.fly:has(.mi-d){font-size:13px}
