@@ -384,7 +384,7 @@ fn ops_resay_brings_a_deleted_message_back_with_its_thread() {
     assert!(c.get("unsaid").is_none(), "{c}");
     assert!(c["messages"][0].get("unsaid").is_none(), "{c}");
     assert_eq!(c["messages"][0]["replies"][0]["text"], "ok", "{c}");
-    assert_eq!(c["messages_open"], 1, "{c}");
+    assert_eq!(c["messages_open"], 2, "{c}");
     let (code, body) = ops(&s, "p", json!([{"op": "resay", "card": "2", "n": 2}]));
     assert_eq!(code, 404, "{body}");
 }

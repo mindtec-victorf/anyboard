@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test, expect, cli } from '../fixtures.mjs';
+import { test, expect, api, cli } from '../fixtures.mjs';
 
 test('Import from another board, in the Add menu, lists the other boards over a ready prompt; Copy prompt copies it and its batch imports as is; picking a board rewrites it for that board', async ({ open, page, home }) => {
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
