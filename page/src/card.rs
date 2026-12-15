@@ -1,4 +1,4 @@
-use crate::dom::{el, icon, now, parse_date, svg, El};
+use crate::dom::{el, brand_icon, icon, now, parse_date, El};
 use crate::i18n::{t, tf};
 use crate::ui::{agent_brand, prio_label, status_of};
 use crate::val::{arr, get, has, n, s, text};
@@ -167,12 +167,7 @@ pub fn avatar(agent: Option<&str>, tip: Option<&str>) -> El {
     let mut glyph = icon(if agent.is_some() { "bot" } else { "user" });
     let mut bg = String::new();
     if let Some((_, hex, path)) = &known {
-        glyph = svg("svg");
-        let _ = glyph.set_attribute("viewBox", "0 0 24 24");
-        let _ = glyph.set_attribute("aria-hidden", "true");
-        let p = svg("path");
-        let _ = p.set_attribute("d", path);
-        let _ = glyph.append_child(&p);
+        glyph = brand_icon(path, None);
         bg = format!("background:#{hex}");
     } else if let Some(a) = agent {
         let hue = a.encode_utf16().fold(7u32, |n, ch| (n * 31 + ch as u32) % 360);
