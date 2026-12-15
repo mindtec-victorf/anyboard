@@ -30,14 +30,14 @@ test('the open request of card 4 is a highlighted bubble with the answer box in 
   await page.waitForFunction("() => document.activeElement?.id === 'answer'");
 });
 
-test('a right click on a message opens Reply in thread, Quote and Delete; Reply in thread opens a box under the message', async ({ open, page, base }) => {
+test('a right click on a message opens Reply, Set as description, Copy text, Quote and Delete; Reply opens a box under the message', async ({ open, page, base }) => {
   await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'message', card: '5', by: 'claude', text: 'menu?' }] });
   await open('#/b/checkout/c/5');
   const msg = page.locator('#drawer .msg').last();
   await msg.waitFor();
   await msg.locator('.md').click({ button: 'right' });
-  await expect(page.locator('#ctx-menu button')).toHaveText(['Reply in thread', 'Quote', 'Delete']);
-  await page.locator('#ctx-menu button', { hasText: 'Reply in thread' }).click();
+  await expect(page.locator('#ctx-menu button')).toHaveText(['Reply', 'Set as description', 'Copy text', 'Quote', 'Delete']);
+  await page.locator('#ctx-menu button', { hasText: 'Reply' }).click();
   await expect(page.locator('#ctx-menu')).toHaveCount(0);
   await page.locator('#drawer .mw').last().locator('.thr #reply-box').waitFor();
 });
