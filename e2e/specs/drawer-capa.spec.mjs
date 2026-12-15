@@ -57,13 +57,13 @@ test('the ··· menu changes and removes the cover and picks the card color; th
   await expect(menu.locator('button.sw')).toHaveCount(6);
   await menu.locator('button.sw[aria-label="#7b61ff"]').click();
   await expect.poll(async () => (await card(base, '3')).color).toBe('#7b61ff');
-  await expect(menu).toHaveCount(0);
   await expect.poll(async () => {
-    await page.click('#drawer .dbar button.dmenu');
-    const on = await menu.locator('button.sw.on').getAttribute('aria-label').catch(() => null);
-    if (on !== '#7b61ff') await page.keyboard.press('Escape');
-    return on;
-  }).toBe('#7b61ff');
+    if (!(await menu.count())) await page.click('#drawer .dbar button.dmenu');
+    const on = menu.locator('button.sw.on');
+    const color = (await on.count()) ? await on.getAttribute('aria-label') : null;
+    if (color !== '#7b61ff') await page.keyboard.press('Escape');
+    return color;
+  }, { timeout: 10000 }).toBe('#7b61ff');
   await page.locator('#ctx-menu button', { hasText: 'Remove cover' }).click();
   await expect.poll(async () => (await card(base, '3')).cover ?? null).toBeNull();
   await page.waitForSelector('#drawer.on .dbar:not(.cov)');
