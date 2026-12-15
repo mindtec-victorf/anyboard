@@ -194,6 +194,21 @@ refuses it; a refused refresh token asks for `devboard login` again. A key from 
 over the login, and the Cloud comes from `--cloud`, else `DEVBOARD_CLOUD_URL`, else the login. `logout` only forgets
 the login here: to end it on the Cloud as well, revoke devboard in Minha conta > Agentes conectados.
 
+The page and the desktop app do the same without a terminal: the gear at the top right opens the Cloud settings, where
+**Conectar ao Cloud** runs this same sign-in (same data root, same `cloud.json`), each board can be switched into the
+automatic sync and **Desconectar** forgets the login. The indicator next to the search shows whether everything went out.
+They use these routes of the local server, which never answer behind a gateway and never carry a token:
+
+| Request | Answer |
+|---|---|
+| `GET /api/cloud` | `{cloud, signed, connecting, start, error, failed, boards: [{id, title, on, pending, at}]}` (`failed` and `at` in epoch seconds, 0 for never) |
+| `POST /api/cloud/login` | Starts the sign-in in the browser (`DEVBOARD_CLOUD_URL`, else https://anyboard.ocerne.org); 202 with the status, whose `connecting`, `start` and `error` follow it |
+| `POST /api/cloud/logout` | Forgets the login; the status |
+| `POST /api/cloud/sync` | Sends what waits and brings what changed, for every board in the automatic sync; the status |
+| `POST /api/cloud/boards/<board>` with `{"on": true}` or `{"on": false}` | Syncs the board now and keeps it syncing, or takes it out; the status |
+
+The POST routes need the `X-Board: 1` header, like every write.
+
 A board that has synced once keeps syncing on its own with that same address, signed in the same way (`DEVBOARD_CLOUD_BOARDS=site,app`
 names the boards instead):
 
@@ -207,7 +222,7 @@ changed there since the last answer. History lines are merged without repeats. A
 the newer `updated` wins, with its text; a field only the other copy changed since the last sync keeps that change; a
 field both changed to different values keeps the newer one and leaves a `conflict` event by `sync` with
 `{"fields": {"<field>": {"kept": …, "lost": …}}}`, logged once by the side that merges first. The last synced event
-numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`). A key that may only read the board brings the changes back without sending any.
+numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with the time of the last sync (`sync.<board>.at`) and of the last failed round (`sync.failed`). A key that may only read the board brings the changes back without sending any.
 An attachment that links a path (`attach --link`), or whose name is not a plain file name, stays on the machine that
 wrote it.
 

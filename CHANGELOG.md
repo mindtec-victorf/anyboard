@@ -5,6 +5,11 @@
   guest and is built only from the boards in `X-AnyBoard-Boards`: its cards, history, requests, change token, home row
   and attachments. A card of another board answers 404. Guests write on the card's own board, never through For you
   (403), and MCP opens `user` only to whoever may open every board. Update any server that runs `serve --behind`.
+- **Connect to the Cloud from the app, no terminal.** The gear at the top right opens the Cloud settings: **Conectar ao
+  Cloud** signs in with the same browser flow and the same login as `devboard login`, a switch per board puts it in the
+  automatic sync, and **Desconectar** forgets the login. An indicator next to the search says whether everything went
+  out (Synced, Syncing, Offline with the changes waiting) and tries again on request. `BROWSER`, when set, now picks the
+  browser that `login`, `serve --open` and the app open. See `docs/api.md`.
 
 ## 1.9.1
 - **The color stripes reach the corners.** The line on top of a column and the stripe of a colored card are now straight

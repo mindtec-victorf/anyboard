@@ -353,3 +353,124 @@ fn live_cloud_accepts_the_registration_and_the_consent_request() {
     .message();
     assert!(e.contains("state differs"), "{e}");
 }
+
+struct Page(std::process::Child, u16);
+
+impl Drop for Page {
+    /// Stops the page server.
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Starts `devboard serve --port 0` on `home` with the Cloud at `url`, no agent key, and curl as the browser, so the consent page of the fake Cloud is followed back to the loopback callback.
+fn page(home: &Path, url: &str) -> Page {
+    use std::io::BufRead;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(["serve", "--port", "0"])
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env_remove("DEVBOARD_CLOUD_KEY")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_CLOUD_URL", url)
+        .env("BROWSER", "curl -s -L")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port = line.split("127.0.0.1:").nth(1).unwrap().split('/').next().unwrap().parse().unwrap();
+    Page(child, port)
+}
+
+/// Sends a request to the page server (POST as the page does, with `X-Board: 1` when `board_header`) and returns (status, raw body).
+fn ask(p: &Page, method: &str, path: &str, body: Value, board_header: bool) -> (u16, String) {
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let url = format!("http://127.0.0.1:{}{path}", p.1);
+    let mut r = if method == "GET" {
+        agent.get(&url).call()
+    } else {
+        let mut req = agent.post(&url).header("Content-Type", "application/json");
+        if board_header {
+            req = req.header("X-Board", "1");
+        }
+        req.send(body.to_string())
+    }
+    .unwrap();
+    (r.status().as_u16(), r.body_mut().read_to_string().unwrap())
+}
+
+/// Returns the Cloud status the page reads.
+fn cloud(p: &Page) -> Value {
+    let (code, body) = ask(p, "GET", "/api/cloud", Value::Null, false);
+    assert_eq!(code, 200, "{body}");
+    assert!(!body.contains("ab_oat") && !body.contains("ab_ort"), "a token reached the page: {body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+#[test]
+fn the_page_connects_syncs_a_board_and_disconnects_with_the_login_of_the_cli() {
+    let t = tempfile::tempdir().unwrap();
+    let f = fake();
+    let url = f.lock().unwrap().base.clone();
+    assert!(dev(t.path(), &url, &["init", "s", "--title", "Site"]).status.success());
+    assert!(dev(t.path(), &url, &["add", "1", "--title", "A", "--board", "s"]).status.success());
+    let p = page(t.path(), &url);
+    let c = cloud(&p);
+    assert_eq!((c["cloud"].as_str(), c["signed"].as_bool(), c["connecting"].as_bool()), (Some(url.as_str()), Some(false), Some(false)));
+    assert_eq!(c["boards"], json!([{"id": "s", "title": "Site", "on": false, "pending": 1, "at": 0}]));
+    assert_eq!(ask(&p, "POST", "/api/cloud/login", json!({}), false).0, 403);
+    let (code, body) = ask(&p, "POST", "/api/cloud/login", json!({}), true);
+    assert_eq!(code, 202, "{body}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !cloud(&p)["signed"].as_bool().unwrap() {
+        assert!(std::time::Instant::now() < deadline, "not signed in: {}", cloud(&p));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(saved(t.path())["access_token"], "ab_oat_1");
+    assert!(text(&dev(t.path(), &url, &["login", "--status"])).contains(&format!("signed in to {url}")));
+    let (code, body) = ask(&p, "POST", "/api/cloud/boards/s", json!({"on": true}), true);
+    assert_eq!(code, 200, "{body}");
+    let c: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((c["boards"][0]["on"].as_bool(), c["boards"][0]["pending"].as_i64()), (Some(true), Some(0)));
+    assert!(c["boards"][0]["at"].as_i64().unwrap() > 0);
+    let seen = f.lock().unwrap().seen.clone();
+    assert!(!seen.is_empty() && seen.iter().all(|a| a == "Bearer ab_oat_1"), "{seen:?}");
+    assert_eq!(ask(&p, "POST", "/api/cloud/sync", json!({}), true).0, 200);
+    assert!(f.lock().unwrap().seen.len() > seen.len());
+    assert_eq!(ask(&p, "POST", "/api/cloud/boards/s", json!({"on": "yes"}), true).0, 400);
+    assert_eq!(cloud(&ask_off(&p))["boards"][0]["on"], false);
+    let (code, body) = ask(&p, "POST", "/api/cloud/logout", json!({}), true);
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["signed"], false);
+    assert!(!t.path().join("cloud.json").exists());
+}
+
+/// Takes board s out of the automatic sync through the page and returns the server.
+fn ask_off(p: &Page) -> &Page {
+    assert_eq!(ask(p, "POST", "/api/cloud/boards/s", json!({"on": false}), true).0, 200);
+    p
+}
+
+#[test]
+fn a_failed_sign_in_from_the_page_shows_why() {
+    let t = tempfile::tempdir().unwrap();
+    let f = fake();
+    f.lock().unwrap().answer = "denied";
+    let url = f.lock().unwrap().base.clone();
+    let p = page(t.path(), &url);
+    assert_eq!(ask(&p, "POST", "/api/cloud/login", json!({}), true).0, 202);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let c = loop {
+        let c = cloud(&p);
+        if !c["connecting"].as_bool().unwrap() {
+            break c;
+        }
+        assert!(std::time::Instant::now() < deadline, "still connecting");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert_eq!(c["signed"], false);
+    assert!(c["error"].as_str().unwrap().contains("access_denied"), "{c}");
+}
