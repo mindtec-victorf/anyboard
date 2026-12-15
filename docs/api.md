@@ -79,6 +79,7 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | `GET /api/b/<board>/history?limit=N` | The board's timeline, newest first |
 | `GET /api/b/<board>/pending` | Blocked and waiting cards |
 | `GET /api/b/<board>/timeline` | Cards with a due date as Timeline rows: `{id, title, column, start, end, started, color}` (start: when the card started, or was created when `started` is false; end: its due date) |
+| `GET /api/b/<board>/archived` | What the board archived: `{columns: [...], cards: [...]}`, the archived columns as stored and the archived cards, those of archived columns included |
 | `GET /api/b/<board>/inbox` · `/requests` · `/claims` | Messages for agents · for the person · active claims |
 | `GET /api/search?q=<query>` | `[{board, card}]`, same query words as `search` |
 | `GET /api/search?q=<query>&deep=1` | `[{board, card, found}]`, the deep search of `search --deep`: also messages and replies, events and attachment names; `found` says where, as `[{in: title\|content\|message\|event\|file, text, by?, field?}]`: `by` is who wrote the message or event, `field` the card field the event changed |

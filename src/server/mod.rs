@@ -468,6 +468,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
                     ["history"] => arr(b.history(&db, limit)?),
                     ["pending"] => arr(b.pending(&db)?),
                     ["timeline"] => arr(b.timeline(&db)?),
+                    ["archived"] => b.archived(&db)?,
                     ["inbox"] => arr(b.inbox(&db, "agent")?),
                     ["requests"] => arr(b.inbox(&db, "user")?),
                     ["claims"] => arr(b.claims(&db)?),

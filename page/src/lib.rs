@@ -1,5 +1,6 @@
 mod actions;
 mod api;
+mod archive;
 mod board;
 mod card;
 mod cloud;
@@ -109,7 +110,7 @@ fn without_card() -> Route {
     with(|s| Route { card: None, ..s.route.clone() })
 }
 
-/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background (on a regular board), board/table toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, For you with its count, the theme toggle and the gear of the Cloud settings.
+/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background and Archived (on a regular board), board/table toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, For you with its count, the theme toggle and the gear of the Cloud settings.
 fn render_top() {
     let (route, d, rows, view) = with(|s| (s.route.clone(), s.data.clone(), s.rows.clone(), s.view.clone()));
     let fy = rows.iter().find(|r| s(r, "kind") == "user").cloned();
@@ -135,6 +136,12 @@ fn render_top() {
             });
             spawn(toggle_picker(board(), bg.clone(), done));
         }).c(icon("img")).c(t("bg.title")));
+        parts.push(el("button.pill#tb-arch").a("aria-haspopup", "dialog").on("click", |e| {
+            e.stop_propagation();
+            if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
+                archive::toggle(&b, board(), Rc::new(refresh));
+            }
+        }).c(icon("archive")).c(t("arch.title")));
     }
     if on_board {
         let btn = |id: &str, v: &'static str, label: String, ic: &str| {
@@ -394,6 +401,10 @@ fn board_actions() -> Rc<BoardAct> {
             write(board(), vec![json!({"op": "add", "card": n.to_string(), "title": title, "fields": fields})], tf("toast.added", &[("id", &n)]));
         }),
         color: Rc::new(|key, color| write(board(), vec![json!({"op": "column", "key": key, "color": color})], t("toast.column_color"))),
+        archive: Rc::new(|key| {
+            let msg = tf("toast.column_archived", &[("col", &col_name(&key))]);
+            write(board(), vec![json!({"op": "column", "key": key, "archived": true})], msg);
+        }),
         set: Rc::new(|id, changes| {
             let d = data().expect("board data");
             let etag = arr(&d, "cards").iter().find(|c| s(c, "id") == id).map(|c| s(c, "etag")).unwrap_or_default();
