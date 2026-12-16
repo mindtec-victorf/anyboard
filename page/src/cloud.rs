@@ -1,12 +1,12 @@
 use crate::api;
-use crate::dom::{by_id, el, focus, icon, local_get, local_set, q, set_timeout, spawn, window, El};
+use crate::dom::{by_id, el, focus, icon, local_get, local_set, modal, q, set_timeout, spawn, window, Close, El};
 use crate::panel::{self, Head, Tab};
 use crate::i18n::{t, tf};
 use crate::menu::{self, Item};
 use crate::ui::toast;
 use crate::val::{arr, has, n, s};
 use serde_json::{json, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 thread_local! {
@@ -16,6 +16,8 @@ thread_local! {
     static TAB: RefCell<&'static str> = const { RefCell::new("cloud") };
     static CONSENT: RefCell<Option<web_sys::Window>> = const { RefCell::new(None) };
     static CFG: RefCell<Value> = const { RefCell::new(Value::Null) };
+    static WAITING: Cell<bool> = const { Cell::new(false) };
+    static CLOSER: RefCell<Option<Close>> = const { RefCell::new(None) };
 }
 
 /// Returns the last Cloud status read from `GET /api/cloud`.
@@ -68,12 +70,123 @@ async fn reload() {
     let prev = status();
     if v != prev {
         CLOUD.with(|c| *c.borrow_mut() = v.clone());
-        if !prev.is_null() && !has(&prev, "signed") && has(&v, "signed") {
-            toast(&tf("cloud.connected", &[("cloud", &host(&s(&v, "cloud")))]));
-        }
         follow(&v);
+        dialogs(&prev, &v);
         crate::render_top();
         paint();
+    }
+}
+
+/// Keeps the sign-in dialogs in step with Cloud status `v`, which came after `prev`: while a sign-in waits for the browser and its link is known, the waiting dialog is open (see `wait_dialog`), and it closes when the wait ends; when this machine has just become signed in (`prev` was a status read before, not signed in), the page asks whether to sync everything (see `ask_dialog`) when there are boards, else only says it is connected in a toast.
+fn dialogs(prev: &Value, v: &Value) {
+    let waiting = has(v, "connecting") && !s(v, "start").is_empty();
+    if waiting && !WAITING.with(|w| w.replace(true)) {
+        spawn(wait_dialog(s(v, "start"), host(&s(v, "cloud"))));
+    } else if !waiting {
+        if let Some(c) = CLOSER.with(|c| c.borrow_mut().take()) {
+            c(json!("done"));
+        }
+    }
+    if !prev.is_null() && !has(prev, "signed") && has(v, "signed") {
+        if arr(v, "boards").is_empty() {
+            toast(&tf("cloud.connected", &[("cloud", &host(&s(v, "cloud")))]));
+        } else {
+            spawn(ask_dialog(v.clone()));
+        }
+    }
+}
+
+/// Shows the dialog of a sign-in waiting for the browser: why, "Waiting for you in the browser…", the link `start` that opens the consent page, with Copy and Open (so nothing depends on the tab having opened) and Cancel. It closes by itself when the wait ends (see `dialogs`); Cancel, Esc or a click outside while still waiting stops the sign-in on the server (`cancel`).
+async fn wait_dialog(start: String, cloud: String) {
+    if !has(&status(), "connecting") {
+        WAITING.with(|w| w.set(false));
+        return;
+    }
+    let out = modal(move |close| {
+        CLOSER.with(|c| *c.borrow_mut() = Some(close.clone()));
+        let (copy, open, link) = (start.clone(), start.clone(), start.clone());
+        el("div.dialog.pa").a("role", "dialog").a("aria-modal", "true").a("aria-label", t("cloud.wait_title"))
+            .c(el("div.dh2").c(head_icon("cloud", "#2563eb")).c(el("h3").c(t("cloud.wait_title"))))
+            .c(el("p").c(tf("cloud.wait_sub", &[("cloud", &cloud)])))
+            .c(el("div.wait").c(el("span.spin").c(icon("sync"))).c(t("cloud.connecting")))
+            .c(el("div.fld").c(el("a.v.lk").a("href", &link).a("target", "_blank").a("rel", "noopener").c(&link))
+                .c(el("button").a("type", "button").on("click", move |_| {
+                    crate::dom::copy(&copy);
+                    toast(&t("welcome.copied"));
+                }).c(icon("copy")).c(t("welcome.copy")))
+                .c(el("button.p").a("type", "button").on("click", move |_| {
+                    let _ = window().open_with_url_and_target(&open, "_blank");
+                }).c(icon("ext")).c(t("cloud.open"))))
+            .c(el("p.hint").c(t("cloud.wait_hint")))
+            .c(el("div.acts").c(el("button.btn.g").on("click", move |_| close(Value::Null)).c(t("ui.cancel"))))
+            .e()
+    })
+    .await;
+    WAITING.with(|w| w.set(false));
+    CLOSER.with(|c| *c.borrow_mut() = None);
+    if out != json!("done") && has(&status(), "connecting") {
+        act("cancel".into(), json!({}));
+    }
+}
+
+/// Asks, right after signing in, whether to sync everything: "Connected as <name>" with the space when the Cloud said it, and two choices, Sync everything (the default: every board of this computer goes into the automatic sync, see `sync_all`) and Choose board by board (nothing syncs now); Continue applies the choice, Esc or a click outside is the second choice.
+async fn ask_dialog(c: Value) {
+    let a = account(&c);
+    let name = [s(&a, "name"), s(&a, "email")].into_iter().find(|v| !v.is_empty()).unwrap_or_else(|| host(&s(&c, "cloud")));
+    let space = s(&a, "space");
+    let sub = if space.is_empty() { t("cloud.ask_sub") } else { tf("cloud.ask_sub_space", &[("space", &space)]) };
+    let count = arr(&c, "boards").len();
+    let all = Rc::new(Cell::new(true));
+    let out = modal({
+        let all = all.clone();
+        move |close| {
+            let opt = |id: &'static str, title: String, small: String| {
+                let all = all.clone();
+                el("div.opt").a("id", id).a("role", "radio").a("tabindex", "0").a("aria-checked", (id == "ask-all").to_string()).cls(if id == "ask-all" { "on" } else { "" })
+                    .on("click", move |_| {
+                        all.set(id == "ask-all");
+                        for other in ["ask-all", "ask-each"] {
+                            if let Some(e) = by_id(other) {
+                                let _ = e.set_attribute("aria-checked", &(other == id).to_string());
+                                let _ = e.class_list().toggle_with_force("on", other == id);
+                            }
+                        }
+                    })
+                    .c(el("i")).c(el("span").c(el("b").c(title)).c(el("small").c(small)))
+            };
+            let go = all.clone();
+            el("div.dialog.pa").a("role", "dialog").a("aria-modal", "true").a("aria-label", tf("cloud.ask_title", &[("name", &name)]))
+                .c(el("div.dh2").c(head_icon("check", "#16a34a")).c(el("h3").c(tf("cloud.ask_title", &[("name", &name)]))))
+                .c(el("p").c(&sub))
+                .c(el("p.q").c(t("cloud.ask_q")))
+                .c(el("p").c(t("cloud.ask_why")))
+                .c(opt("ask-all", t("cloud.ask_all"), tf("cloud.ask_all_sub", &[("n", &count)])))
+                .c(opt("ask-each", t("cloud.ask_each"), t("cloud.ask_each_sub")))
+                .c(el("div.acts").c(el("button.btn").on("click", move |_| close(json!(go.get()))).c(t("cloud.go_on"))))
+                .e()
+        }
+    })
+    .await;
+    if out == json!(true) {
+        sync_all(true).await;
+    }
+}
+
+/// Puts every board of this computer into the automatic sync (`on`), or takes every one out, one after the other through the same call as each board's switch; a board that fails stops the rest with a toast. The status and the open panel follow each step.
+async fn sync_all(on: bool) {
+    let todo: Vec<String> = arr(&status(), "boards").iter().filter(|b| has(b, "on") != on).map(|b| s(b, "id")).collect();
+    for id in todo {
+        match api::cloud(&format!("boards/{}", crate::dom::enc(&id)), &json!({"on": on})).await {
+            Ok(v) => {
+                CLOUD.with(|c| *c.borrow_mut() = v);
+                crate::render_top();
+                paint();
+            }
+            Err(e) => {
+                toast(&tf("toast.fail", &[("err", &e.msg())]));
+                break;
+            }
+        }
     }
 }
 
@@ -431,26 +544,25 @@ fn pop(c: &Value) -> Vec<El> {
     ]
 }
 
-/// Returns the Cloud tab of the settings: signed out, the address and "Connect to the Cloud" (with the wait for the browser and the last error); signed in, the sync state with "Try now", the account on one line (avatar, name and e-mail; the Cloud address when the Cloud gave none), the address, a switch per board that puts it in the automatic sync (its board glyph, without a box, colored by its position from the column palette), and Advanced, closed unless it was open in the panel being redrawn, with the key in use (masked, or that the browser login signs) and "Disconnect".
+/// Returns the Cloud tab of the settings: signed out, "Connect to the Cloud" (the button says it waits for the browser while a sign-in runs, with the last error under it) and Advanced, closed unless it was open in the panel being redrawn, with the Cloud address; signed in, the sync state with "Try now", the boards (Sync everything, a switch that is on when every board syncs and puts all of them in the automatic sync or takes all out, then a switch per board with its glyph in a box colored by its position from the column palette) and Advanced with the address, the key in use (masked, or that the browser login signs) and "Disconnect". The account is not here: the avatar menu shows it.
 fn settings(c: &Value) -> Vec<El> {
     let cloud = s(c, "cloud");
     let mut out = vec![];
-    let address = vec![el("div.hd").c(head_icon("globe", "#0891b2")).c(t("cloud.address")), el("div.fld").c(el("span.v").c(&cloud))];
+    let adv_open = by_id("settings").and_then(|p| q(&p, ".adv[open]")).is_some();
+    let address = || vec![el("div.hd").c(head_icon("globe", "#0891b2")).c(t("cloud.address")), el("div.fld").c(el("span.v").c(&cloud)), el("p.hint").c(t("cloud.address_hint"))];
+    let advanced = |kids: Vec<El>| {
+        let d = el("details.adv").flag("open", adv_open).c(el("summary").c(icon("chev")).c(t("ajustes.advanced")));
+        kids.into_iter().fold(d, |d, k| d.c(k))
+    };
     if !has(c, "signed") {
         let waiting = has(c, "connecting");
         let btn = el("button.btn").flag("disabled", waiting).on("click", |_| act("login".into(), json!({}))).c(icon("cloud")).c(if waiting { t("cloud.connecting") } else { t("cloud.connect") });
         out.push(el("div.stt.in").c(head_icon("cloud", "#2563eb")).c(el("div").c(el("b").c(t("cloud.connect_title"))).c(el("small").c(t("cloud.connect_sub")))));
-        out.extend(address);
         out.push(el("div.go").c(btn));
-        if waiting && !s(c, "start").is_empty() {
-            let start = s(c, "start");
-            let hint = tf("cloud.open_hint", &[("url", &"\u{1}")]);
-            let (before, after) = hint.split_once('\u{1}').unwrap_or((&hint, ""));
-            out.push(el("p.hint").c(before).c(el("a").a("href", &start).a("target", "_blank").a("rel", "noopener").c(&start)).c(after));
-        }
         if !s(c, "error").is_empty() {
             out.push(el("p.hint.err").a("role", "alert").c(tf("cloud.failed", &[("err", &s(c, "error"))])));
         }
+        out.push(advanced(address()));
         return out;
     }
     let (title, sub) = headline(c);
@@ -464,23 +576,26 @@ fn settings(c: &Value) -> Vec<El> {
         out.push(el("div.stt").cls(cls).c(head_icon(if cls == "off" { "cloud-off" } else { "cloud" }, color)).c(el("div").c(el("b").c(title)).c(el("small").c(sub)))
             .c(el("button.btn").on("click", |_| act("sync".into(), json!({}))).c(icon("sync")).c(t("cloud.retry"))));
     }
-    let a = account(c);
     let connected = tf("cloud.connected", &[("cloud", &host(&cloud))]);
-    let name = [s(&a, "name"), s(&a, "email")].into_iter().find(|v| !v.is_empty()).unwrap_or_else(|| host(&cloud));
-    let mail = Some(s(&a, "email")).filter(|m| !m.is_empty() && *m != name).unwrap_or_else(|| connected.clone());
-    out.push(el("div.acc").c(avatar()).c(el("div").c(el("b").c(name)).c(el("small").c(mail))));
-    out.extend(address);
-    out.push(el("div.hd").c(head_icon("sync", "#16a34a")).c(t("cloud.boards")));
+    out.push(el("div.hd").c(t("cloud.boards")));
     let boards = arr(c, "boards");
     if boards.is_empty() {
         out.push(el("p.hint").c(t("cloud.no_boards")));
+    } else {
+        let every = boards.iter().all(|b| has(b, "on"));
+        out.push(el("div.bd.all").c(head_icon("sync", "#2563eb")).c(el("span").c(el("b").c(t("cloud.ask_all"))).c(el("small").c(t("cloud.sync_all_sub"))))
+            .c(el("button.tg").cls(if every { "on" } else { "" }).a("role", "switch").a("aria-checked", every.to_string()).a("aria-label", t("cloud.ask_all"))
+                .on("click", move |e| {
+                    if let Some(t) = e.current_target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()) {
+                        let _ = t.set_attribute("disabled", "");
+                    }
+                    spawn(sync_all(!every));
+                })));
     }
     for (i, b) in boards.iter().enumerate() {
         let (id, on) = (s(b, "id"), has(b, "on"));
         let path = format!("boards/{}", crate::dom::enc(&id));
-        let glyph = icon("board");
-        let _ = glyph.set_attribute("style", &format!("color:{}", crate::board::SWATCHES[i % crate::board::SWATCHES.len()]));
-        out.push(el("div.bd").c(glyph).c(el("span").c(s(b, "title")).c(el("small").c(board_line(b))))
+        out.push(el("div.bd.sub").c(head_icon("board", crate::board::SWATCHES[i % crate::board::SWATCHES.len()])).c(el("span").c(s(b, "title")).c(el("small").c(board_line(b))))
             .c(el("button.tg").cls(if on { "on" } else { "" }).a("role", "switch").a("aria-checked", on.to_string()).a("aria-label", s(b, "title"))
                 .on("click", move |e| {
                     if let Some(t) = e.current_target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()) {
@@ -490,12 +605,12 @@ fn settings(c: &Value) -> Vec<El> {
                 })));
     }
     let key = s(c, "key");
-    let adv_open = by_id("settings").and_then(|p| q(&p, ".adv[open]")).is_some();
-    out.push(el("details.adv").flag("open", adv_open).c(el("summary").c(icon("chev")).c(t("ajustes.advanced")))
-        .c(el("div.hd").c(head_icon("key", "#7b61ff")).c(t("ajustes.key")))
-        .c(el("div.fld").c(if key.is_empty() { el("span.v.none").c(t("ajustes.no_key")) } else { el("span.v").c(key) }))
-        .c(el("div.acct").c(el("span.who").c(icon("check")).c(connected))
-            .c(el("button.cl-lk").on("click", |_| act("logout".into(), json!({}))).c(t("cloud.disconnect")))));
+    let mut kids = address();
+    kids.push(el("div.hd").c(head_icon("key", "#7b61ff")).c(t("ajustes.key")));
+    kids.push(el("div.fld").c(if key.is_empty() { el("span.v.none").c(t("ajustes.no_key")) } else { el("span.v").c(key) }));
+    kids.push(el("div.acct").c(el("span.who").c(icon("check")).c(connected))
+        .c(el("button.cl-lk").on("click", |_| act("logout".into(), json!({}))).c(t("cloud.disconnect"))));
+    out.push(advanced(kids));
     out
 }
 

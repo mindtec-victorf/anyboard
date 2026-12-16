@@ -821,10 +821,30 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 #profile{overflow:hidden}
 #profile .mav{display:grid;place-items:center;width:100%;height:100%;font-size:12px}
 #profile .mav b{font-weight:700}
-#settings .acc{display:flex;align-items:center;gap:12px;margin-top:18px}
-#settings .acc .mav{flex:none;display:grid;place-items:center;width:36px;height:36px;border-radius:50%;background:#7b61ff;color:#fff;font-size:13px}
-#settings .acc .mav svg{width:18px;height:18px}
-#settings .acc b{display:block;font-size:14px}
+#settings .bd.all{background:var(--chip);border-radius:8px;border-bottom:0;margin:0 0 4px;padding:10px 16px}
+#settings .bd.all b{display:block}
+#settings .bd.sub{padding-left:54px;padding-right:16px}
+#settings .bd .sec-i{flex:none}
+#settings .bd .tg{margin-left:auto}
+.dialog.pa{width:min(480px,92vw);font-size:13.5px}
+.dialog.pa .dh2{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.dialog.pa .dh2 h3{margin:0}
+.dialog.pa p{margin:0 0 12px;color:var(--muted);line-height:1.5}
+.dialog.pa p.q{color:var(--text);font-weight:600;font-size:15px;margin:14px 0 2px}
+.dialog.pa p.hint{font-size:12px}
+.dialog.pa .wait{display:flex;align-items:center;gap:8px;font-weight:600;margin:4px 0 12px}
+.dialog.pa .spin{color:#2563eb;display:inline-grid}
+.dialog.pa .spin svg{width:16px;height:16px;animation:spin 1s linear infinite}
+.dialog.pa .fld{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:8px;padding:0 6px 0 12px;height:38px;margin-bottom:6px}
+.dialog.pa .fld .v{flex:1;min-width:0;font-family:ui-monospace,Consolas,monospace;font-size:13px;color:#2563eb;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dialog.pa .fld button{display:inline-flex;align-items:center;gap:6px;border:0;border-radius:6px;padding:5px 10px;font:inherit;font-size:12.5px;font-weight:600;background:var(--chip);color:var(--text)}
+.dialog.pa .fld button.p{background:#2563eb;color:#fff}
+.dialog.pa .opt{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;padding:11px 12px;margin-top:8px;cursor:pointer}
+.dialog.pa .opt.on{border:2px solid #2563eb;padding:10px 11px}
+.dialog.pa .opt i{flex:none;width:16px;height:16px;border-radius:50%;border:2px solid #b8bec8;margin-top:2px;box-sizing:border-box}
+.dialog.pa .opt.on i{border:5px solid #2563eb}
+.dialog.pa .opt b{display:block}
+.dialog.pa .opt small{display:block;color:var(--muted);font-size:12px}
 #settings .adv{margin-top:18px}
 #settings .adv summary{display:inline-flex;align-items:center;gap:6px;cursor:pointer;list-style:none;font-weight:600;font-size:12.5px;color:var(--muted)}
 #settings .adv summary::-webkit-details-marker{display:none}

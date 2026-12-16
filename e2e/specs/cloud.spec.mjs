@@ -66,11 +66,9 @@ test('signed in, the account shows with its photo, a board switched on syncs, th
     await open('#/b/checkout');
     await settings(page);
     await page.waitForSelector('#settings.on');
-    await expect(page.locator('#settings .acc b')).toHaveText('Ana Souza');
-    await expect(page.locator('#settings .acc small')).toHaveText('ana@x.com');
-    await expect(page.locator('#settings .acc .mav img')).toHaveAttribute('src', PHOTO);
+    await expect(page.locator('#settings .acc')).toHaveCount(0);
     await expect(page.locator('#profile .mav img')).toHaveAttribute('src', PHOTO);
-    await expect(page.locator('#settings .hd')).toHaveText(['Cloud address', 'Boards that sync', 'Person or agent key']);
+    await expect(page.locator('#settings .hd')).toHaveText(['Boards that sync', 'Cloud address', 'Person or agent key']);
     await expect(page.locator('#settings .adv')).not.toHaveAttribute('open', '');
     await expect(page.locator('#settings .fld .v.none')).toBeHidden();
     await expect(page.locator('#settings button', { hasText: 'Disconnect' })).toBeHidden();
@@ -81,6 +79,11 @@ test('signed in, the account shows with its photo, a board switched on syncs, th
     await expect(sw).toHaveAttribute('aria-checked', 'false');
     await sw.click();
     await expect(page.getByRole('switch', { name: 'Acme Checkout · v2 launch' })).toHaveAttribute('aria-checked', 'true');
+    const all = page.getByRole('switch', { name: 'Sync everything' });
+    await expect(all).toHaveAttribute('aria-checked', 'false');
+    await all.click();
+    await expect(page.getByRole('switch', { name: 'Sync everything' })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.locator('#settings .bd.sub .tg.on')).toHaveCount(await page.locator('#settings .bd.sub').count());
     await expect(page.locator('#cloud-sync')).toHaveText('Synced');
     await expect(page.locator('#settings .stt b')).toHaveText('Everything matches the Cloud');
     await page.click('#cloud-sync');
@@ -170,9 +173,23 @@ cloudHome('connect shows the link when the popup is blocked', async ({ open, pag
   await settings(page);
   await page.waitForSelector('#settings.on');
   await page.locator('#settings button.btn', { hasText: 'Connect to the Cloud' }).click();
-  const link = page.locator('#settings p.hint a');
+  const link = page.locator('.dialog a.v');
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute('href', /^http:\/\/127\.0\.0\.1:\d+\//);
+  await expect(page.locator('.dialog h3')).toHaveText('Sign in to AnyBoard Cloud');
+});
+
+cloudHome('canceling the wait closes the dialog and Connect works again', async ({ open, page }) => {
+  await page.addInitScript(() => { window.open = () => null; });
+  await open('#/b/checkout');
+  await settings(page);
+  await page.waitForSelector('#settings.on');
+  await page.locator('#settings button.btn', { hasText: 'Connect to the Cloud' }).click();
+  await expect(page.locator('.dialog a.v')).toBeVisible();
+  await page.locator('.dialog button', { hasText: 'Cancel' }).click();
+  await expect(page.locator('.veil.on')).toHaveCount(0);
+  await expect(page.locator('#settings button.btn', { hasText: 'Connect to the Cloud' })).toBeEnabled();
+  await expect(page.locator('#settings p.hint.err')).toHaveCount(0);
 });
 
 test('the cloud address is under Advanced', async ({ open, page }) => {
