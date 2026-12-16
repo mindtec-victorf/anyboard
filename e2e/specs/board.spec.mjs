@@ -270,7 +270,7 @@ test('a person who drags a card with an open checklist item to Final touches mov
   await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '6', items: ['still open'] }] });
   await open('#/b/checkout');
   await drag(page, '.c[data-id="6"]', '.col[data-col="final"] .cards');
-  await page.waitForFunction("() => document.getElementById('toast').textContent.includes('checklist items still open')");
+  await expect(page.locator('#toast')).toContainText('Moved to Final touches, with checklist items still open.');
   await expect.poll(async () => (await card(base, '6')).column).toBe('final');
 });
 
