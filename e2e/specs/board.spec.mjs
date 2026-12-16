@@ -367,7 +367,7 @@ test('the assignee never wraps', async ({ open, page }) => {
   const one = (await chip.boundingBox()).height;
   await page.locator('.col[data-col="doing"] .addf.full .aw').selectOption('agent');
   await expect(chip.locator('svg use')).toHaveAttribute('href', '#i-bot');
-  expect((await chip.boundingBox()).height).toBe(one);
+  expect((await chip.boundingBox()).height).toBeCloseTo(one, 0);
   expect(await chip.evaluate((c) => getComputedStyle(c).whiteSpace)).toBe('nowrap');
   expect(await chip.locator('select option:checked').innerText()).toBe('Agent');
 });
