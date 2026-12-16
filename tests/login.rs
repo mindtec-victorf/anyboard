@@ -79,7 +79,7 @@ fn issue(f: &mut Fake) -> Value {
     json!({"access_token": f.access, "token_type": "Bearer", "expires_in": 3600, "refresh_token": f.refresh})
 }
 
-/// Answers one request like the Cloud's OAuth server and `/api/sync`: discovery, registration (client `c1`), authorize (redirects with code `k1`, the state echoed unless `answer` says otherwise), token (the code with the S256 verifier and the same redirect, or the current refresh token, rotated on use) and sync (200 only with the current access token).
+/// Answers one request like the Cloud's OAuth server, `/api/me` (the account of the current access token, with a field the page must not get) and `/api/sync`: discovery, registration (client `c1`), authorize (redirects with code `k1`, the state echoed unless `answer` says otherwise), token (the code with the S256 verifier and the same redirect, or the current refresh token, rotated on use) and sync (200 only with the current access token).
 fn answer(f: &mut Fake, m: &str, t: &str, auth: &str, body: &str) -> (u16, String, Value) {
     let (path, q) = t.split_once('?').unwrap_or((t, ""));
     match (m, path) {
@@ -128,6 +128,12 @@ fn answer(f: &mut Fake, m: &str, t: &str, auth: &str, body: &str) -> (u16, Strin
                 }
                 _ => (400, String::new(), json!({"error": "invalid_grant"})),
             }
+        }
+        ("GET", "/api/me") => {
+            if auth != format!("Bearer {}", f.access) {
+                return (401, String::new(), json!({"error": "invalid_token"}));
+            }
+            (200, String::new(), json!({"name": "Ana Souza", "email": "ana@x.com", "photo": "data:image/png;base64,iVBORw0KGgo=", "spaces": [{"id": 1}]}))
         }
         ("POST", p) if p.starts_with("/api/sync/") => {
             f.seen.push(auth.to_string());
@@ -421,6 +427,7 @@ fn the_page_connects_syncs_a_board_and_disconnects_with_the_login_of_the_cli() {
     let c = cloud(&p);
     assert_eq!((c["cloud"].as_str(), c["signed"].as_bool(), c["connecting"].as_bool()), (Some(url.as_str()), Some(false), Some(false)));
     assert_eq!(c["boards"], json!([{"id": "s", "title": "Site", "on": false, "pending": 1, "at": 0}]));
+    assert_eq!(c["account"], Value::Null);
     assert_eq!(ask(&p, "POST", "/api/cloud/login", json!({}), false).0, 403);
     let (code, body) = ask(&p, "POST", "/api/cloud/login", json!({}), true);
     assert_eq!(code, 202, "{body}");
@@ -430,6 +437,7 @@ fn the_page_connects_syncs_a_board_and_disconnects_with_the_login_of_the_cli() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert_eq!(saved(t.path())["access_token"], "ab_oat_1");
+    assert_eq!(cloud(&p)["account"], json!({"name": "Ana Souza", "email": "ana@x.com", "photo": "data:image/png;base64,iVBORw0KGgo="}));
     assert!(text(&dev(t.path(), &url, &["login", "--status"])).contains(&format!("signed in to {url}")));
     let (code, body) = ask(&p, "POST", "/api/cloud/boards/s", json!({"on": true}), true);
     assert_eq!(code, 200, "{body}");
@@ -445,6 +453,7 @@ fn the_page_connects_syncs_a_board_and_disconnects_with_the_login_of_the_cli() {
     let (code, body) = ask(&p, "POST", "/api/cloud/logout", json!({}), true);
     assert_eq!(code, 200, "{body}");
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["signed"], false);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["account"], Value::Null);
     assert!(!t.path().join("cloud.json").exists());
 }
 
