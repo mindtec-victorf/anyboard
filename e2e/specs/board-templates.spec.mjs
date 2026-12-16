@@ -43,7 +43,7 @@ test('Save board as template keeps the columns, card titles and the automatic ph
   await expect(nb.locator('.lock')).toContainText('Available on Cloud');
   const item = nb.locator('.it', { hasText: 'Launch kit' });
   await expect(item.locator('.tt2 small')).toHaveText(new RegExp(`· ${before.length} cards$`));
-  await expect(item.locator('.kp')).toHaveText('cards with titles only');
+  await expect(item.locator('.kp')).toHaveText('cards with titles only · with background');
   await nb.locator('#nbd-name').fill('From launch kit');
   await item.click();
   await expect(item).toHaveClass(/\bon\b/);

@@ -291,7 +291,7 @@ test('the right-click menu of a card shows Enter on Open and Ctrl L on Copy link
   await expect(menu.locator('.mi-k')).toHaveText(['Enter', 'Ctrl L']);
   await menu.locator('.has-sub', { hasText: 'Move to' }).hover();
   await expect(page.locator('#ctx-menu .fly .mi-d').first()).toBeVisible();
-  await expect(page.locator('#ctx-menu .fly .mi-l').last()).toHaveText('Other board…');
+  await expect(page.locator('#ctx-menu .fly', { hasText: 'Move to' }).locator('.mi-l').last()).toHaveText('Other board…');
   await page.keyboard.press('Control+l');
   await expect(page.locator('#ctx-menu')).toHaveCount(0);
 });
@@ -301,7 +301,7 @@ test('Move to › Other board… lists the other open boards and moves the card 
   const before = (await api(base, '/api/b/checkout/cards/2'))[1];
   await page.locator('.c[data-id="2"]').click({ button: 'right' });
   await page.locator('#ctx-menu.cardm .has-sub', { hasText: 'Move to' }).hover();
-  await page.locator('#ctx-menu .fly .mi', { hasText: 'Other board…' }).click();
+  await page.locator('#ctx-menu .fly .mi', { hasText: 'Other board…' }).first().click();
   await expect(page.locator('#ctx-menu .mh')).toHaveText('Move to another board');
   await expect(page.locator('#ctx-menu .mi .mi-l')).toHaveText(['Docs site refresh']);
   await page.locator('#ctx-menu .mi', { hasText: 'Docs site refresh' }).click();
