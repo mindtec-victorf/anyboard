@@ -195,6 +195,11 @@ fn keep(home: &Path, url: &str, client_id: &str, token_endpoint: &str, t: &Value
 
 /// Signs in to the Cloud at `url`: reads its OAuth metadata (`/.well-known/oauth-authorization-server`), registers devboard as a public client whose redirect is `http://127.0.0.1:<free port>/callback`, and calls `open` with `http://127.0.0.1:<port>/`, which sends the browser on to the Cloud's consent page with a PKCE S256 challenge and a random state. Waits up to five minutes for the redirect back, trades its code (with the verifier and the same redirect) for the tokens and saves them in `<home>/cloud.json`, readable only by this user. Fails with a usage error when `url` or an endpoint is not https (http only to a loopback host), when the redirect carries another state, an `error` or no code, or when nobody answers in time; with `cloud: …` when the Cloud cannot be reached or refuses. A failed login keeps the login saved before it.
 pub fn login(home: &Path, url: &str, open: &dyn Fn(&str)) -> Result<()> {
+    login_until(home, url, open, &|| false)
+}
+
+/// Does what `login` does, and also gives up quietly while waiting for the browser as soon as `stop` returns true: it then fails with a usage error saying the sign-in was canceled, and nothing is saved.
+pub fn login_until(home: &Path, url: &str, open: &dyn Fn(&str), stop: &dyn Fn() -> bool) -> Result<()> {
     tls();
     let url = base(url);
     check_url(url)?;
@@ -230,6 +235,9 @@ pub fn login(home: &Path, url: &str, open: &dyn Fn(&str)) -> Result<()> {
                 }
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                if stop() {
+                    return Err(BoardError::Usage("the sign-in was canceled".into()));
+                }
                 if Instant::now() > deadline {
                     return Err(BoardError::Usage("nobody signed in within 5 minutes: run devboard login again".into()));
                 }
@@ -243,49 +251,103 @@ pub fn login(home: &Path, url: &str, open: &dyn Fn(&str)) -> Result<()> {
     keep(home, url, &client_id, &token, &t).map(|_| ())
 }
 
-/// Answers one request to the loopback server: `/` redirects to consent page `auth`; `/callback` with state `state` and a `code` gets a page saying the browser can be closed and returns the code; any other path gets 404 and returns None. Fails with a usage error when the callback carries another state, an `error` (with its `error_description`) or no code.
+/// What the browser is told when it comes back from the Cloud.
+enum Outcome {
+    Signed,
+    Other,
+    Refused(String),
+    NoCode,
+}
+
+/// Returns whether the final page speaks Portuguese: `DEVBOARD_LANG` when it is set and not empty (it starts with `pt`, any case), else the first language of the browser's `Accept-Language` header `accept`.
+fn portuguese(accept: &str) -> bool {
+    let want = std::env::var("DEVBOARD_LANG").ok().filter(|l| !l.trim().is_empty()).unwrap_or_else(|| accept.split([',', ';']).next().unwrap_or("").to_string());
+    want.trim().to_lowercase().starts_with("pt")
+}
+
+/// Returns `s` safe to put inside HTML text: `&`, `<`, `>` and `"` become entities.
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Returns the page the browser lands on: the AnyBoard mark, a round green check (`ok`) or red cross, `title`, `body` (HTML, already escaped), the button `back` that closes this tab and `note`. A success page also tries to close the tab by itself after a moment.
+fn page(pt: bool, ok: bool, title: &str, body: &str, note: &str, back: &str) -> String {
+    let (bg, mark) = if ok { ("#16a34a", "<path d=\"M5 12l5 5L20 7\"/>") } else { ("#d92d20", "<path d=\"M6 6l12 12M18 6L6 18\"/>") };
+    let close = if ok { "<script>setTimeout(function(){window.close()},1500)</script>" } else { "" };
+    format!(
+        "<!doctype html><html lang=\"{lang}\"><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>AnyBoard</title>\
+<style>body{{margin:0;min-height:100vh;display:grid;place-items:center;font:14px/1.55 Inter,system-ui,\"Segoe UI\",sans-serif;background:linear-gradient(160deg,#0e7490,#2b3a42);color:#1a2330}}\
+.card{{width:min(440px,92vw);box-sizing:border-box;background:#fff;border-radius:16px;box-shadow:0 30px 80px rgba(0,0,0,.45);padding:32px 32px 26px;text-align:center}}\
+.brand{{display:flex;align-items:center;justify-content:center;gap:10px;font-weight:700;font-size:16px;margin-bottom:18px}}.brand svg{{width:34px;height:34px}}\
+.mark{{width:52px;height:52px;border-radius:50%;display:grid;place-items:center;margin:0 auto 14px;color:#fff;background:{bg}}}.mark svg{{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}}\
+h1{{font-size:21px;margin:0 0 8px}}p{{margin:0 0 20px;color:#5b6573}}button{{height:38px;padding:0 18px;border:0;border-radius:8px;background:#2563eb;color:#fff;font:inherit;font-weight:600;cursor:pointer}}small{{display:block;margin-top:14px;color:#5b6573;font-size:12px}}</style>\
+<div class=card><div class=brand>{logo}AnyBoard</div><div class=mark><svg viewBox=\"0 0 24 24\">{mark}</svg></div><h1>{title}</h1><p>{body}</p><button onclick=\"window.close()\">{back}</button><small>{note}</small></div>{close}",
+        lang = if pt { "pt-BR" } else { "en" },
+        logo = include_str!("../skills/devboard/web/favicon.svg"),
+    )
+}
+
+/// Returns the final page for `outcome` in Portuguese when `pt`, else English: signed in (AnyBoard is connected, this tab closes itself) or "Failed to connect" with why (another attempt, the Cloud's refusal, no code) and that nothing left this computer.
+fn final_page(pt: bool, outcome: &Outcome) -> String {
+    let t = |en: &'static str, pt_: &'static str| if pt { pt_ } else { en };
+    let back = t("Back to AnyBoard", "Voltar ao AnyBoard");
+    let again = t("Go back to AnyBoard and click Connect to the Cloud again.", "Volte ao AnyBoard e clique em Conectar ao Cloud de novo.");
+    let sent = t("Nothing was sent from this computer.", "Nada foi enviado deste computador.");
+    let failed = t("Failed to connect", "Falha ao conectar");
+    match outcome {
+        Outcome::Signed => page(pt, true, t("You are signed in", "Pronto, você entrou"), t("AnyBoard on this computer is connected to the Cloud.", "O AnyBoard deste computador está conectado ao Cloud."), t("This tab closes by itself. If it does not, you can close it.", "Esta aba fecha sozinha. Se não fechar, pode fechar."), back),
+        Outcome::Other => page(pt, false, failed, &format!("{} {again}", t("This answer belongs to another connection attempt.", "Este retorno pertence a outra tentativa de conexão.")), sent, back),
+        Outcome::Refused(why) => page(pt, false, failed, &format!("{} {}", t("The Cloud did not sign you in:", "O Cloud não concluiu a entrada:"), esc(why)), sent, back),
+        Outcome::NoCode => page(pt, false, failed, &format!("{} {again}", t("The Cloud sent no sign-in code.", "O Cloud não devolveu o código de entrada.")), sent, back),
+    }
+}
+
+/// Answers one request to the loopback server: `/` redirects to consent page `auth`; `/callback` with state `state` and a `code` gets the final page (see `final_page`, in the language of `DEVBOARD_LANG` or of the browser's Accept-Language) saying AnyBoard is connected and returns the code; any other path gets 404 and returns None. Fails with a usage error when the callback carries another state, an `error` (with its `error_description`) or no code, after answering the same page with "Failed to connect".
 fn callback(mut s: TcpStream, auth: &str, state: &str) -> Result<Option<String>> {
     s.set_nonblocking(false)?;
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut req = Vec::new();
     let mut buf = [0u8; 4096];
-    while !req.windows(2).any(|w| w == b"\r\n") && req.len() < 16384 {
+    while !req.windows(4).any(|w| w == b"\r\n\r\n") && req.len() < 16384 {
         match s.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => req.extend_from_slice(&buf[..n]),
         }
     }
-    let line = String::from_utf8_lossy(&req);
-    let target = line.split_whitespace().nth(1).unwrap_or("");
+    let head = String::from_utf8_lossy(&req);
+    let target = head.split_whitespace().nth(1).unwrap_or("");
+    let accept = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("accept-language")).map(|(_, v)| v.trim().to_string())).unwrap_or_default();
     let (path, q) = target.split_once('?').unwrap_or((target, ""));
-    let reply = |s: &mut TcpStream, status: &str, extra: &str, text: &str| {
-        let page = format!("<!doctype html><meta charset=utf-8><title>devboard</title><p style=\"font:16px system-ui;margin:3em\">{text}</p>");
+    let reply = |s: &mut TcpStream, status: &str, extra: &str, page: String| {
         let _ = write!(s, "HTTP/1.1 {status}\r\n{extra}Content-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
     };
+    let pt = portuguese(&accept);
+    let plain = |text: &str| format!("<!doctype html><meta charset=utf-8><title>AnyBoard</title><p style=\"font:16px system-ui;margin:3em\">{text}</p>");
     match path {
         "/" => {
-            reply(&mut s, "302 Found", &format!("Location: {auth}\r\n"), "Opening AnyBoard Cloud…");
+            reply(&mut s, "302 Found", &format!("Location: {auth}\r\n"), plain("Opening AnyBoard Cloud…"));
             Ok(None)
         }
         "/callback" => {
             let p = query(q);
             let get = |k: &str| p.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-            let refuse = |s: &mut TcpStream, m: String| {
-                reply(s, "400 Bad Request", "", "devboard was not signed in. Go back to the terminal.");
+            let refuse = |s: &mut TcpStream, o: Outcome, m: String| {
+                reply(s, "400 Bad Request", "", final_page(pt, &o));
                 Err(BoardError::Usage(m))
             };
             if get("state") != Some(state) {
-                return refuse(&mut s, "the sign-in answer belongs to another login (state differs): run devboard login again".into());
+                return refuse(&mut s, Outcome::Other, "the sign-in answer belongs to another login (state differs): run devboard login again".into());
             }
             if let Some(e) = get("error") {
-                return refuse(&mut s, format!("the Cloud did not sign in: {e} {}", get("error_description").unwrap_or("")).trim_end().to_string());
+                let why = format!("{e} {}", get("error_description").unwrap_or("")).trim_end().to_string();
+                return refuse(&mut s, Outcome::Refused(why.clone()), format!("the Cloud did not sign in: {why}"));
             }
-            let Some(code) = get("code").filter(|c| !c.is_empty()) else { return refuse(&mut s, "the sign-in answer has no code: run devboard login again".into()) };
-            reply(&mut s, "200 OK", "", "devboard is signed in to AnyBoard Cloud. You can close this tab.");
+            let Some(code) = get("code").filter(|c| !c.is_empty()) else { return refuse(&mut s, Outcome::NoCode, "the sign-in answer has no code: run devboard login again".into()) };
+            reply(&mut s, "200 OK", "", final_page(pt, &Outcome::Signed));
             Ok(Some(code.to_string()))
         }
         _ => {
-            reply(&mut s, "404 Not Found", "", "Not found.");
+            reply(&mut s, "404 Not Found", "", plain("Not found."));
             Ok(None)
         }
     }

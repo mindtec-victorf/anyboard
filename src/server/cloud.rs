@@ -2,10 +2,12 @@ use crate::error::{BoardError, Result};
 use crate::store::db::{sql_err, Db};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 static LOGIN: Mutex<Value> = Mutex::new(Value::Null);
+static ATTEMPT: AtomicU64 = AtomicU64::new(0);
 static ACCOUNT: Mutex<Option<(Instant, String, Value)>> = Mutex::new(None);
 const ACCOUNT_TTL: Duration = Duration::from_secs(60);
 
@@ -127,13 +129,22 @@ fn connect(home: PathBuf) -> Result<(u16, Value)> {
         let url = status(&home)?.1["cloud"].as_str().unwrap_or(crate::login::DEFAULT_CLOUD).to_string();
         set_login(json!({"connecting": true}));
         let h = home.clone();
+        let me = ATTEMPT.fetch_add(1, Ordering::SeqCst) + 1;
         std::thread::spawn(move || {
-            let r = crate::login::login(&h, &url, &|start| {
-                set_login(json!({"connecting": true, "start": start}));
-                if embedded() {
-                    super::open_browser(start);
-                }
-            });
+            let r = crate::login::login_until(
+                &h,
+                &url,
+                &|start| {
+                    set_login(json!({"connecting": true, "start": start}));
+                    if embedded() {
+                        super::open_browser(start);
+                    }
+                },
+                &|| ATTEMPT.load(Ordering::SeqCst) != me,
+            );
+            if ATTEMPT.load(Ordering::SeqCst) != me {
+                return;
+            }
             set_login(json!({"error": r.as_ref().err().map(|e| e.message())}));
             if r.is_ok() {
                 crate::sync::round(&h, true);
@@ -143,11 +154,15 @@ fn connect(home: PathBuf) -> Result<(u16, Value)> {
     status(&home).map(|(_, v)| (202, v))
 }
 
-/// Serves the POST routes under `/api/cloud` for the page of this machine (never behind AnyBoard Cloud): `login` starts the sign-in (see `connect`), `logout` forgets the login (see `login::logout`), `sync` runs a round that sends and asks (see `sync::round`), and `boards/<id>` with {on} syncs a board now and keeps it in the automatic sync (on), or takes it out (off). Each answers with `status`; a board that cannot sync fails with `cloud: …` (500) or a usage error (400) when not signed in.
+/// Serves the POST routes under `/api/cloud` for the page of this machine (never behind AnyBoard Cloud): `login` starts the sign-in (see `connect`), `cancel` stops the one waiting for the browser (nothing is saved and no error is shown), `logout` forgets the login (see `login::logout`), `sync` runs a round that sends and asks (see `sync::round`), and `boards/<id>` with {on} syncs a board now and keeps it in the automatic sync (on), or takes it out (off). Each answers with `status`; a board that cannot sync fails with `cloud: …` (500) or a usage error (400) when not signed in.
 pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<(u16, Value)> {
     let r: Vec<&str> = rest.iter().map(String::as_str).collect();
     match r.as_slice() {
         ["login"] => return connect(home),
+        ["cancel"] => {
+            ATTEMPT.fetch_add(1, Ordering::SeqCst);
+            set_login(Value::Null);
+        }
         ["logout"] => {
             crate::login::logout(&home)?;
             set_login(Value::Null);
