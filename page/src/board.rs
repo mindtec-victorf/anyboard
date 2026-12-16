@@ -584,7 +584,7 @@ fn shut(s: &Element) {
     listen(s, "animationend", false, move |_| gone.remove());
 }
 
-/// Wires drag and drop. From the task after `dragstart` on, the dragged card leaves its column and a gap as tall as the card stands where it will land: in its own place at first, then, over a column, before the card at the drop index (see `drop_index`), the old gap closing as the new one opens. Every column takes a dragged card wherever the pointer enters it, the gap included. A drop on any column puts the card in the gap at once and saves the move to the gap's column and index (to the column under the pointer and its drop index when no gap is open): in another column the card goes there with a rank between its new neighbours; in the same column only the rank changes. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column. The end of the drag, dropped or not, takes every gap and every column highlight away and shows the card again.
+/// Wires drag and drop. From the task after `dragstart` on, the dragged card leaves its column and a gap as tall as the card's layout height (not the pressed, scaled-down box) stands where it will land: in its own place at first, then, over a column, before the card at the drop index (see `drop_index`), the old gap closing as the new one opens. Every column takes a dragged card wherever the pointer enters it, the gap included. A drop on any column puts the card in the gap at once and saves the move to the gap's column and index (to the column under the pointer and its drop index when no gap is open): in another column the card goes there with a rank between its new neighbours; in the same column only the rank changes. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column. The end of the drag, dropped or not, takes every gap and every column highlight away and shows the card again.
 fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
     let drag: Rc<RefCell<Option<String>>> = Rc::default();
     let gap: Gap = Rc::default();
@@ -595,7 +595,7 @@ fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
             let id = c1.get_attribute("data-id").unwrap_or_default();
             *d1.borrow_mut() = Some(id.clone());
             let _ = c1.class_list().add_1("dragging");
-            t1.set(c1.get_bounding_client_rect().height());
+            t1.set(window().get_computed_style(&c1).ok().flatten().and_then(|st| st.get_property_value("height").ok()).and_then(|h| h.trim_end_matches("px").parse().ok()).unwrap_or_else(|| c1.get_bounding_client_rect().height()));
             let (c, d, g, t) = (c1.clone(), d1.clone(), g1.clone(), t1.clone());
             set_timeout(0, move || {
                 let Some(list) = c.parent_element() else { return };
