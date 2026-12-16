@@ -36,7 +36,7 @@ const ITEMS = '#ctx-menu [role=menuitem]';
 test('the avatar menu without an account offers Connect to the Cloud', async ({ open, page }) => {
   await open('#/');
   await page.click('#profile');
-  await expect(page.locator('#ctx-menu .mwho b')).toHaveText('This computer');
+  await expect(page.locator('#ctx-menu .mwho > div > b')).toHaveText('This computer');
   await expect(page.locator(ITEMS)).toHaveText([/^My deadlines/, 'Connect to the Cloud', 'Settings']);
   await expect(page.locator('#ctx-menu .mseg button')).toHaveText(['Light', 'Dark']);
   const order = await page.locator('#ctx-menu').evaluate((m) => [...m.querySelectorAll('.mwho, [role=menuitem], .mtheme')].map((e) => e.className.includes('mwho') ? 'head' : e.className.includes('mtheme') ? 'theme' : e.textContent.trim()));
@@ -53,7 +53,7 @@ test('the avatar menu with an account lists the Cloud items', async ({ open, pag
   await open('#/');
   await expect(page.locator('#profile .mav b')).toHaveText('AS');
   await page.click('#profile');
-  await expect(page.locator('#ctx-menu .mwho b')).toHaveText('Ana Souza');
+  await expect(page.locator('#ctx-menu .mwho > div > b')).toHaveText('Ana Souza');
   await expect(page.locator('#ctx-menu .mwho small')).toHaveText('Casa · Owner');
   await expect(page.locator(ITEMS)).toHaveText(['My account', /^Connected agents\s*2$/, 'Spaces and teams', 'Management panel', /^My deadlines/, 'Settings', 'Sign out']);
   await expect(page.locator('#ctx-menu .mtheme')).toContainText('Theme');

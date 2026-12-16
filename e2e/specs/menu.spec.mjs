@@ -15,9 +15,8 @@ async function centre(page, sel) {
 }
 
 test('a menu opens with no flyout expanded', async ({ open, page }) => {
-  await open('#/b/checkout/c/3');
-  await page.waitForSelector('#drawer.on');
-  await page.click('#drawer .dbar button.dmenu');
+  await open('#/b/checkout');
+  await page.click(ADD);
   await expect(page.locator('#ctx-menu .has-sub')).toBeVisible();
   await expect(page.locator('#ctx-menu .fly')).toBeHidden();
 });
