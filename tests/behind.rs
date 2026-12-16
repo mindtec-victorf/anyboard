@@ -291,6 +291,19 @@ fn editor_writes_signed_with_the_user() {
 }
 
 #[test]
+fn an_editor_moves_a_for_you_card_through_its_own_board() {
+    let s = start();
+    for_you(&s);
+    let e = etag(&s, "p");
+    let op = json!({"board": "p", "ops": [{"op": "move", "card": "1", "status": "doing", "etag": e}]});
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(op)).0, 200);
+    assert_eq!(call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None).1["column"], "doing");
+    let e = call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None).1["etag"].clone();
+    let op = json!({"board": "user", "ops": [{"op": "move", "card": "p:1", "status": "done", "etag": e}]});
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p,user", Some(op)).0, 403);
+}
+
+#[test]
 fn only_an_editor_archives_and_restores() {
     let s = start();
     let card = |on: bool| json!({"board": "p", "ops": [{"op": "set", "card": "1", "changes": {"archived": on}}]});

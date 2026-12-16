@@ -305,9 +305,9 @@ fn dots(c: &Value, cls: &str, st_text: &str) -> El {
     let dot = |lvl: &str, tip: String| el("i").cls(lvl).a("title", &tip).a("aria-label", &tip).a("role", "img");
     let prio = n(c, "priority").filter(|p| *p != 0.0);
     let p = match prio {
-        Some(1.0) => "r",
-        Some(2.0) => "y",
-        Some(_) => "g",
+        Some(1.0) => "p1",
+        Some(2.0) => "p2",
+        Some(_) => "p3",
         None => "",
     };
     let mut d = "";

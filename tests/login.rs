@@ -540,3 +540,112 @@ fn the_app_opens_the_browser_itself() {
     assert_eq!(c["opens"], true, "{c}");
     assert!(opened, "the app did not open the browser");
 }
+
+static LANG: Mutex<()> = Mutex::new(());
+
+/// Signs in to a fake Cloud with `DEVBOARD_LANG` set to `lang` (unset for None) and the browser sending `accept` as Accept-Language, and returns the HTML of the final page the browser got from the loopback `/callback`. Runs one at a time, since the language is process-wide.
+fn final_html(lang: Option<&str>, accept: &str) -> String {
+    let _one = LANG.lock().unwrap_or_else(|e| e.into_inner());
+    match lang {
+        Some(l) => std::env::set_var("DEVBOARD_LANG", l),
+        None => std::env::remove_var("DEVBOARD_LANG"),
+    }
+    let t = tempfile::tempdir().unwrap();
+    let f = fake();
+    let base = f.lock().unwrap().base.clone();
+    let html = Arc::new(Mutex::new(String::new()));
+    let job: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+    let (out, slot, accept) = (html.clone(), job.clone(), accept.to_string());
+    let open = move |start: &str| {
+        let (start, out, accept) = (start.to_string(), out.clone(), accept.clone());
+        *slot.lock().unwrap() = Some(std::thread::spawn(move || {
+            let agent: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).max_redirects_will_error(false).http_status_as_error(false).build().into();
+            let mut at = start;
+            loop {
+                let mut r = agent.get(&at).header("Accept-Language", &accept).call().unwrap();
+                match r.headers().get("location").and_then(|l| l.to_str().ok()) {
+                    Some(next) => at = next.to_string(),
+                    None => {
+                        *out.lock().unwrap() = r.body_mut().read_to_string().unwrap();
+                        return;
+                    }
+                }
+            }
+        }));
+    };
+    devboard::login::login(t.path(), &base, &open).unwrap();
+    let handle = job.lock().unwrap().take().unwrap();
+    handle.join().unwrap();
+    let page = html.lock().unwrap().clone();
+    page
+}
+
+#[test]
+fn the_final_page_speaks_the_language_of_the_person() {
+    let pt = final_html(Some("pt-BR"), "en-US");
+    assert!(pt.contains("AnyBoard") && pt.contains("Pronto, você entrou") && pt.contains("Voltar ao AnyBoard"), "{pt}");
+    assert!(!pt.contains("You can close this tab") && pt.contains("window.close()"), "{pt}");
+    let en = final_html(Some("en"), "pt-BR");
+    assert!(en.contains("AnyBoard") && en.contains("You are signed in") && en.contains("Back to AnyBoard"), "{en}");
+}
+
+#[test]
+fn the_final_page_follows_accept_language_without_devboard_lang() {
+    let pt = final_html(None, "pt-BR,pt;q=0.9,en;q=0.8");
+    assert!(pt.contains("Pronto, você entrou") && !pt.contains("You can close this tab"), "{pt}");
+    assert!(final_html(None, "en-US,en;q=0.9").contains("You are signed in"));
+}
+
+#[test]
+fn the_error_page_has_the_title_failed_to_connect_and_escapes_what_the_cloud_sent() {
+    let _one = LANG.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("DEVBOARD_LANG", "pt-BR");
+    let t = tempfile::tempdir().unwrap();
+    let f = fake();
+    f.lock().unwrap().answer = "denied";
+    let base = f.lock().unwrap().base.clone();
+    let html = Arc::new(Mutex::new(String::new()));
+    let out = html.clone();
+    let open = move |start: &str| {
+        let (start, out) = (start.to_string(), out.clone());
+        std::thread::spawn(move || {
+            let agent: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).max_redirects_will_error(false).http_status_as_error(false).build().into();
+            let mut at = start;
+            loop {
+                let mut r = agent.get(&at).call().unwrap();
+                match r.headers().get("location").and_then(|l| l.to_str().ok()) {
+                    Some(next) => at = next.replace("no+thanks", "%3Cb%3Ex%3C%2Fb%3E"),
+                    None => {
+                        *out.lock().unwrap() = r.body_mut().read_to_string().unwrap();
+                        return;
+                    }
+                }
+            }
+        });
+    };
+    assert!(devboard::login::login(t.path(), &base, &open).is_err());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let page = html.lock().unwrap().clone();
+    assert!(page.contains("Falha ao conectar") && page.contains("AnyBoard") && !page.contains("<b>x</b>") && page.contains("&lt;b&gt;x&lt;/b&gt;"), "{page}");
+}
+
+#[test]
+fn canceling_ends_the_wait_without_an_error() {
+    let t = tempfile::tempdir().unwrap();
+    let f = fake();
+    let url = f.lock().unwrap().base.clone();
+    let p = page_with(t.path(), &url, "true", false);
+    assert_eq!(ask(&p, "POST", "/api/cloud/login", json!({}), true).0, 202);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !cloud(&p)["start"].is_string() {
+        assert!(std::time::Instant::now() < deadline, "no start");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let (code, body) = ask(&p, "POST", "/api/cloud/cancel", json!({}), true);
+    assert_eq!(code, 200, "{body}");
+    let c: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((c["connecting"].as_bool(), c["signed"].as_bool(), c["error"].is_null()), (Some(false), Some(false), true), "{c}");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let c = cloud(&p);
+    assert!(c["connecting"] == false && c["error"].is_null(), "{c}");
+}

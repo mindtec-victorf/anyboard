@@ -156,6 +156,21 @@ fn draw(p: &Rc<Pal>, groups: Vec<(String, Vec<PalAction>, bool)>, n: &str, deep:
     *p.items.borrow_mut() = items;
 }
 
+/// Shows or removes the deep search's loading signs: a "Searching…" status at the right of the field and, last in the list, a dashed line saying what is searched for `q`; removing leaves nothing of either behind.
+fn busy(p: &Pal, on: bool, q: &str) {
+    for host in [p.input.parent_element(), Some(p.list.clone())].into_iter().flatten() {
+        if let Ok(Some(old)) = host.query_selector(":scope > .stat, :scope > .wait") {
+            old.remove();
+        }
+    }
+    if on {
+        if let Some(host) = p.input.parent_element() {
+            crate::dom::add(&host, el("span.stat").c(el("span.spin")).c(t("pal.searching")).into());
+        }
+        crate::dom::add(&p.list, el("div.wait").c(el("span.spin")).c(tf("pal.searching_in", &[("q", &q)])).into());
+    }
+}
+
 /// Wraps an action so the palette closes before it runs.
 fn wrap(close: &Close, f: Rc<dyn Fn()>) -> Rc<dyn Fn()> {
     let close = close.clone();
@@ -171,6 +186,7 @@ async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAc
     let ql = q.to_lowercase();
     p.seq.set(p.seq.get() + 1);
     let mine = p.seq.get();
+    busy(&p, false, &q);
     let boards: Vec<PalAction> = o.boards.iter()
         .filter(|b| q.is_empty() || b.title.to_lowercase().contains(&ql) || b.id.contains(&ql))
         .take(6)
@@ -211,15 +227,25 @@ async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAc
     draw(&p, vec![(t("pal.actions"), acts, false), (cards_label, cards, true), (t("pal.boards"), boards, true)], &needle(&q), false);
 }
 
-/// Runs the deep search of the field's text (see `deep_search`) and lists one item per place each card was found, named by who left it when known (see `who`) (leaving out places whose excerpt holds the whole title, which only repeat it), the first one selected: the card's `#id` and title over the column (found in the title) or the excerpt (quoted for a message or an event), with the type of the place as a pill; the heading counts results and cards, in the singular for one. A newer search drops its answer.
+/// Runs the deep search of the field's text (see `deep_search`) and lists one item per place each card was found, named by who left it when known (see `who`) (leaving out places whose excerpt holds the whole title, which only repeat it), the first one selected: the card's `#id` and title over the column (found in the title) or the excerpt (quoted for a message or an event), with the type of the place as a pill; the heading counts results and cards, in the singular for one. A newer search drops its answer. While the answer takes longer than 150 ms the palette shows it is searching (see `busy`); a faster one never shows it.
 async fn deep(p: Rc<Pal>, o: Rc<PalOpts>, close: Close) {
     let q = p.input.value().trim().to_string();
     p.seq.set(p.seq.get() + 1);
     let mine = p.seq.get();
+    let answered = Rc::new(Cell::new(false));
+    let (p2, a2, q2) = (p.clone(), answered.clone(), q.clone());
+    let timer = set_timeout(150, move || {
+        if !a2.get() && mine == p2.seq.get() {
+            busy(&p2, true, &q2);
+        }
+    });
     let res = deep_search(&q).await;
+    answered.set(true);
+    clear_timeout(timer);
     if mine != p.seq.get() {
         return;
     }
+    busy(&p, false, &q);
     let (head, rows) = match res {
         Ok(found) => {
             let rows: Vec<PalAction> = found.iter().flat_map(|r| {
@@ -299,7 +325,8 @@ pub async fn open_palette(o: PalOpts) {
         let i2 = input.clone();
         set_timeout(0, move || focus(&i2));
         el("div.pal").a("role", "dialog").a("aria-modal", "true").a("aria-label", t("pal.label"))
-            .c(Element::from(input)).c(list).c(hint)
+            .c(el("div.inw").c(Element::from(input)))
+            .c(list).c(hint)
             .c(el("div.ft").c(el("span").c(t("pal.move"))).c(el("span").c(t("pal.open"))).c(el("span").c(t("pal.try"))))
             .e()
     })

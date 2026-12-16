@@ -16,6 +16,8 @@ pub const GRADIENTS: [(&str, &str); 4] = [
     ("forest", "linear-gradient(135deg,#1f3b2c,#3f6b4a 55%,#9bb38a)"),
     ("slate", "linear-gradient(135deg,#232a33,#3d4a58 55%,#6d7f91)"),
 ];
+pub const HOME: &str = "home";
+const HOME_BG: &str = "devboard.home.bg";
 const ANY_IMAGE: &str = "image/\x2a";
 
 thread_local! {
@@ -31,6 +33,11 @@ pub async fn load_builtins() -> Vec<Value> {
     let list = get("/backgrounds/credits.json").await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
     BUILTINS.with(|b| *b.borrow_mut() = Some(list.clone()));
     list
+}
+
+/// Returns the background chosen for the home (and My deadlines), kept in `localStorage`, as {kind, id}; null when none was chosen, which shows the automatic photo.
+pub fn home_background() -> Value {
+    crate::dom::local_get(HOME_BG).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or(Value::Null)
 }
 
 /// Returns the sum of the UTF-16 code units of a board id, which picks its default gradient and photo.
@@ -119,13 +126,17 @@ pub async fn apply_background(bg: &Value, board: &str) {
     img.set_src(&url);
 }
 
-/// Opens, or closes when it is open, the background picker of a board as a popover under `anchor` (see `menu::popover`, so it closes on a click outside, on Esc and on a route change): built-in photos, gradients and "+ Upload"; a choice writes a `background` op (or uploads the image) and calls `done`.
+/// Opens, or closes when it is open, the background picker of a board (or of the home, when `board` is `HOME`: the choice is kept in this browser and there is no upload) as a popover under `anchor` (see `menu::popover`, so it closes on a click outside, on Esc and on a route change): built-in photos, gradients and "+ Upload"; a choice writes a `background` op (or uploads the image) and calls `done`.
 pub async fn toggle_picker(anchor: web_sys::Element, board: String, current: Value, done: Rc<dyn Fn()>) {
     let Some((panel, _)) = crate::menu::popover(&anchor, "picker", &t("bg.title")) else { return };
     let _ = panel.class_list().add_1("picker");
     let pick = {
         let (board, done) = (board.clone(), done.clone());
         Rc::new(move |value: Value| {
+            if board == HOME {
+                crate::dom::local_set(HOME_BG, &value.to_string());
+                return done();
+            }
             let (board, done) = (board.clone(), done.clone());
             crate::dom::spawn(async move {
                 match ops(&board, vec![json!({"op": "background", "value": value})]).await {
@@ -174,7 +185,7 @@ pub async fn toggle_picker(anchor: web_sys::Element, board: String, current: Val
     let content = vec![
         el("h4").c(t("bg.title")),
         el("p").c(sub),
-        el("div.pg").c(photos).c(grads).c(el("button.up").on("click", move |_| f3.click()).c(t("bg.upload"))).c(web_sys::Element::from(file)),
+        el("div.pg").c(photos).c(grads).c((board != HOME).then(|| el("button.up").on("click", move |_| f3.click()).c(t("bg.upload")))).c(web_sys::Element::from(file)),
     ];
     crate::dom::add(&panel, content.into());
     let _ = panel.class_list().add_1("on");

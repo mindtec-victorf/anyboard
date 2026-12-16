@@ -6,6 +6,45 @@ use serde_json::Value;
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
+const RECENTS: &str = "devboard.recents";
+const RECENTS_MAX: usize = 5;
+
+/// Returns the ids of a recent-boards list after a visit to `board`: `board` first, the others after it in their order without it repeated, at most `max`.
+fn front(list: Vec<String>, board: &str, max: usize) -> Vec<String> {
+    std::iter::once(board.to_string()).chain(list.into_iter().filter(|b| b != board)).take(max).collect()
+}
+
+/// Returns the recent-boards list after a visit to `board`: `board` first, the others after it in their order without it repeated, at most five.
+pub fn visit(list: Vec<String>, board: &str) -> Vec<String> {
+    front(list, board, RECENTS_MAX)
+}
+
+/// Returns the recent boards, each (id, time of its last visit in ms since 1970), after a visit to `board` at `at`: the board first with `at`, the others after it with their own times, the current board plus five others at most (the menu leaves the current one out and shows five).
+pub fn touch(list: Vec<(String, f64)>, board: &str, at: f64) -> Vec<(String, f64)> {
+    let ids = front(list.iter().map(|(id, _)| id.clone()).collect(), board, RECENTS_MAX + 1);
+    ids.into_iter().map(|id| if id == board { (id, at) } else { let t = list.iter().find(|(x, _)| *x == id).map_or(0.0, |(_, t)| *t); (id, t) }).collect()
+}
+
+/// Reads a saved recent-boards value: a list of {id, at} or the older list of plain ids, which gets the time 0 (unknown); anything else gives an empty list.
+pub fn parse_recents(raw: &str) -> Vec<(String, f64)> {
+    let Ok(Value::Array(a)) = serde_json::from_str::<Value>(raw) else { return vec![] };
+    a.iter().filter_map(|v| match v {
+        Value::String(id) => Some((id.clone(), 0.0)),
+        _ => Some((v.get("id")?.as_str()?.to_string(), v.get("at").and_then(Value::as_f64).unwrap_or(0.0))),
+    }).collect()
+}
+
+/// Returns the recent boards of this browser, the latest first, each (id, time of the last visit in ms, 0 when unknown), read from `localStorage` (see `parse_recents`).
+pub fn recents() -> Vec<(String, f64)> {
+    crate::dom::local_get(RECENTS).map(|v| parse_recents(&v)).unwrap_or_default()
+}
+
+/// Remembers a visit to `board`, now, in the recent-boards list of this browser (see `touch`).
+pub fn remember(board: &str) {
+    let list: Vec<Value> = touch(recents(), board, crate::dom::now()).into_iter().map(|(id, at)| serde_json::json!({"id": id, "at": at})).collect();
+    crate::dom::local_set(RECENTS, &Value::Array(list).to_string());
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Go {
     Open(String),
@@ -75,6 +114,31 @@ pub fn open_menu(anchor: &Element, claim: &Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn recents_keep_the_last_five_without_repeats() {
+        assert_eq!(visit(vec!["a".into(), "b".into()], "b"), ["b", "a"]);
+        let l = ["1", "2", "3", "4", "5", "6"].iter().fold(vec![], |l, b| visit(l, b));
+        assert_eq!(l, ["6", "5", "4", "3", "2"]);
+    }
+
+    #[test]
+    fn a_visit_keeps_the_time_and_five_others() {
+        let l = ["1", "2", "3", "4", "5", "6", "7"].iter().enumerate().fold(vec![], |l, (i, b)| touch(l, b, i as f64 + 1.0));
+        assert_eq!(l.len(), 6);
+        assert_eq!(l[0], ("7".to_string(), 7.0));
+        assert_eq!(l[5], ("2".to_string(), 2.0));
+        let l = touch(l, "4", 99.0);
+        assert_eq!(l[0], ("4".to_string(), 99.0));
+        assert_eq!(l[1], ("7".to_string(), 7.0));
+    }
+
+    #[test]
+    fn old_recents_of_plain_ids_are_read_with_an_unknown_time() {
+        assert_eq!(parse_recents(r#"["a","b"]"#), vec![("a".to_string(), 0.0), ("b".to_string(), 0.0)]);
+        assert_eq!(parse_recents(r#"[{"id":"a","at":5.0},{"id":"b"},{"x":1}]"#), vec![("a".to_string(), 5.0), ("b".to_string(), 0.0)]);
+        assert!(parse_recents("nope").is_empty());
+    }
 
     #[test]
     fn app_session_opens_in_the_app() {

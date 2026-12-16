@@ -102,13 +102,47 @@ test('the due chip takes a date and an optional time: the date saves alone, the 
   await expect.poll(async () => (await card(base, '5')).due).toBe('2027-01-31');
 });
 
-test('the priority chip edits in place as High, Medium or Low and saves on choice', async ({ open, page, base }) => {
+test('the priority chip is a dropdown that saves on choice', async ({ open, page, base }) => {
   await open('#/b/checkout/c/5');
   const want = Math.min((await card(base, '5')).priority ?? 0, 3) % 3 + 1;
-  await page.locator('#drawer .chips button', { hasText: 'Priority' }).click();
-  await page.selectOption('#drawer select[name="priority"]', String(want));
-  await page.waitForFunction("() => [...document.querySelectorAll('#drawer .chip')].some(c => c.textContent.startsWith('Priority:'))");
+  await page.locator('#drawer .chips button.pv-dd[title$="Priority"]').click();
+  await page.locator('#ctx-menu button.mi').nth(want - 1).click();
+  await expect(page.locator('#drawer .chips .pr')).toBeVisible();
   await expect.poll(async () => (await card(base, '5')).priority).toBe(want);
+});
+
+test('each priority has its colour', async ({ open, page, base }) => {
+  await api(base, '/api/ops', { board: 'checkout', ops: [3, 4, 5].map((id, i) => ({ op: 'set', card: String(id), changes: { priority: i + 1 } })) });
+  await open('#/b/checkout');
+  const want = await page.evaluate(() => Object.fromEntries(['high', 'medium', 'low'].map((k) => {
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.color = `var(--prio-${k})`;
+    const rgb = getComputedStyle(probe).color;
+    probe.remove();
+    return [k, { raw: getComputedStyle(document.documentElement).getPropertyValue(`--prio-${k}`).trim(), rgb }];
+  })));
+  expect(Object.values(want).map((w) => w.raw)).toEqual(['#d9534f', '#e0a526', '#3aa55d']);
+  const dot = (sel) => page.locator(sel).first().evaluate((e) => getComputedStyle(e).backgroundColor);
+  for (const [i, k] of ['high', 'medium', 'low'].entries()) {
+    expect(await dot(`.c[data-id="${i + 3}"] .dots i:first-child`), `card ${k}`).toBe(want[k].rgb);
+  }
+  await page.click('#tb-table');
+  await page.waitForSelector('#table tr.r');
+  for (const k of ['high', 'medium', 'low']) {
+    expect(await dot(`#table .pr.${k} i`), `table ${k}`).toBe(want[k].rgb);
+  }
+  for (const [i, k] of ['high', 'medium', 'low'].entries()) {
+    await open(`#/b/checkout/c/${i + 3}`);
+    expect(await dot(`#drawer .chips .pr.${k} i`), `drawer ${k}`).toBe(want[k].rgb);
+  }
+});
+
+test('More lists the approved fields', async ({ open, page }) => {
+  await open('#/b/checkout/c/5');
+  await page.locator('#drawer .chips button', { hasText: 'More' }).click();
+  expect(await page.locator('#ctx-menu button.mi .mi-l').evaluateAll((l) => l.map((x) => x.firstChild.textContent))).toEqual(['Next', 'Situation', 'Estimate', 'Spent', 'Blocked by', 'Waiting on']);
+  await page.locator('#ctx-menu button.mi', { hasText: 'Situation' }).click();
+  await expect(page.locator('#drawer input[name="situation"]')).toBeFocused();
 });
 
 test('messages render bold, links and lists as elements and never as HTML; Quote puts the message on top of the box', async ({ open, page, base }) => {

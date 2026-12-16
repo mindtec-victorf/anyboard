@@ -23,6 +23,14 @@ async fn ask_deliver(agent: &str, card: &Value) -> bool {
         == Value::Bool(true)
 }
 
+/// Returns the board a write about `card` belongs to: its own board (`source_board`) when it shows in For you (`view` is `user`), else `view`.
+pub fn target_board(view: &str, card: &Value) -> String {
+    match s(card, "source_board") {
+        b if view == "user" && !b.is_empty() => b,
+        _ => view.to_string(),
+    }
+}
+
 /// Moves a card to a column (and rank, when given) on `board` (`user` for For you). When an agent holds the card and the move goes to Done, asks first (see `ask_deliver`) and, on yes, sends the move again with `force`. Returns the server answer, or None when the person said no.
 pub async fn move_card(board: &str, card: &str, status: &str, rank: Option<f64>) -> Result<Option<Value>, ApiErr> {
     let mut op = json!({"op": "move", "card": card, "status": status});
@@ -42,5 +50,17 @@ pub async fn move_card(board: &str, card: &str, status: &str, rank: Option<f64>)
             op["force"] = json!(true);
             ops(board, vec![op]).await.map(Some)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::target_board;
+    use serde_json::json;
+
+    #[test]
+    fn a_for_you_card_is_written_on_its_own_board() {
+        assert_eq!(target_board("user", &json!({"source_board": "casa"})), "casa");
+        assert_eq!(target_board("casa", &json!({})), "casa");
     }
 }

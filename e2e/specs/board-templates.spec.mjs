@@ -13,6 +13,7 @@ test('the board name opens its menu: Switch board, New board, Save board as temp
   await page.click('#tb-name');
   await expect(page.locator('#tb-name')).toHaveAttribute('aria-expanded', 'true');
   const items = page.locator('#ctx-menu > .mi .mi-l');
+  await expect(page.getByPlaceholder('Search board…')).toBeVisible();
   await expect(items).toHaveText(['Switch board', 'New board', /^Save board as template\s*columns, colors and, if you want, the cards$/, 'Archive board']);
   await expect(page.locator('#ctx-menu > .mi').first().locator('.mi-k')).toHaveText('Home');
   await page.locator('#ctx-menu .mi', { hasText: 'Switch board' }).click();

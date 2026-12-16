@@ -1,7 +1,7 @@
 use crate::board::{col_name, current_lanes, lane_color, lanes_of, Lane};
 use crate::dom::{due_key, due_time, el, key, El, Kid};
 use crate::i18n::t;
-use crate::ui::{agent_icon, prio_label};
+use crate::ui::{agent_icon, priority_tag};
 use crate::val::{arr, get, has, n, s};
 use serde_json::Value;
 use std::cmp::Ordering;
@@ -52,7 +52,7 @@ fn columns(kind: &str) -> Vec<Col> {
             el("span.colbadge").style(format!("background:{}", col_hex(&k))).c(col_name(&k)).into()
         }),
         ("priority", t("f.priority"), |c| Sv::N(n(c, "priority").filter(|p| *p != 0.0).unwrap_or(99.0)), |c| match n(c, "priority").filter(|p| *p != 0.0) {
-            Some(p) => prio_label(p).into(),
+            Some(p) => priority_tag(&crate::val::num_text(p)).into(),
             None => "—".into(),
         }),
         ("due", t("f.due"), |c| Sv::S(if has(c, "due") { due_key(&s(c, "due")) } else { "9999".into() }), |c| {
