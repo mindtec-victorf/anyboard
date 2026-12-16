@@ -3,10 +3,19 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect, seedHome } from '../fixtures.mjs';
 
-test('signed out, the gear opens the Settings side panel on Cloud with the four tabs, Connect to the Cloud and no indicator', async ({ open, page }) => {
+/**
+ * Opens the Settings side panel from the avatar menu.
+ * @param {import('@playwright/test').Page} page
+ */
+const settings = async (page) => {
+  await page.click('#profile');
+  await page.getByRole('menuitem', { name: 'Settings' }).click();
+};
+
+test('signed out, Settings in the avatar menu opens the Settings side panel on Cloud with the four tabs, Connect to the Cloud and no indicator', async ({ open, page }) => {
   await open('#/b/checkout');
   await expect(page.locator('#cloud-sync')).toHaveCount(0);
-  await page.click('#cloud-gear');
+  await settings(page);
   await page.waitForSelector('#settings.on');
   await expect(page.locator('#settings .dbar .ttl')).toHaveText('Settings');
   await expect(page.locator('#settings [role=tab]')).toHaveText(['General', 'Appearance', 'Cloud', 'Agents']);
@@ -21,7 +30,7 @@ test('signed out, the gear opens the Settings side panel on Cloud with the four 
 
 test('the other tabs show the language and data folder, the theme switch and how to connect an agent', async ({ open, page, base }) => {
   await open('#/b/checkout');
-  await page.click('#cloud-gear');
+  await settings(page);
   await page.getByRole('tab', { name: 'General' }).click();
   await expect(page.locator('#settings .hd')).toHaveText(['Language', 'Data folder']);
   await expect(page.locator('#settings .fld .v').first()).toHaveText('en');
@@ -55,7 +64,7 @@ test('signed in, the account shows with its photo, a board switched on syncs, th
   }));
   try {
     await open('#/b/checkout');
-    await page.click('#cloud-gear');
+    await settings(page);
     await page.waitForSelector('#settings.on');
     await expect(page.locator('#settings .acc b')).toHaveText('Ana Souza');
     await expect(page.locator('#settings .acc small')).toHaveText('ana@x.com');
@@ -105,7 +114,7 @@ keyed('signed in with an agent key, Cloud shows the key masked and never the who
     url: 'http://127.0.0.1:9', client_id: 'c1', token_endpoint: 'http://127.0.0.1:9/oauth/token', access_token: 'ab_oat_e2e', refresh_token: 'ab_ort_e2e', expires_at: Math.floor(Date.now() / 1000) + 3600,
   }));
   await open('#/b/checkout');
-  await page.click('#cloud-gear');
+  await settings(page);
   await page.waitForSelector('#settings.on');
   await page.locator('#settings .adv summary').click();
   await expect(page.locator('#settings .fld .v').nth(1)).toHaveText(`ab_${'\u2022'.repeat(20)}7f3c`);
@@ -146,7 +155,7 @@ const cloudHome = test.extend({
 
 cloudHome('connect opens the consent in a new tab', async ({ open, page, context }) => {
   await open('#/b/checkout');
-  await page.click('#cloud-gear');
+  await settings(page);
   await page.waitForSelector('#settings.on');
   const popup = context.waitForEvent('page');
   await page.locator('#settings button.btn', { hasText: 'Connect to the Cloud' }).click();
@@ -158,7 +167,7 @@ cloudHome('connect opens the consent in a new tab', async ({ open, page, context
 cloudHome('connect shows the link when the popup is blocked', async ({ open, page }) => {
   await page.addInitScript(() => { window.open = () => null; });
   await open('#/b/checkout');
-  await page.click('#cloud-gear');
+  await settings(page);
   await page.waitForSelector('#settings.on');
   await page.locator('#settings button.btn', { hasText: 'Connect to the Cloud' }).click();
   const link = page.locator('#settings p.hint a');

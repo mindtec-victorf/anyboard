@@ -128,7 +128,7 @@ fn without_card() -> Route {
     with(|s| Route { card: None, ..s.route.clone() })
 }
 
-/// Renders the top bar: home button (the white squares of the logo), the board name, whose menu switches board, starts a new one, saves the board as a template (not behind AnyBoard Cloud) or archives it (see `templates::name_menu`), background, Archived and links with their favorites (on a regular board), board/table/timeline toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, For you with its count, the theme toggle, the gear of the Cloud settings and the profile button, whose menu opens under it with My deadlines (with the late count at its end). On My deadlines, the pill names it and the toggle switches between list and table.
+/// Renders the top bar: home button (the white squares of the logo), the board name, whose menu switches board, starts a new one, saves the board as a template (not behind AnyBoard Cloud) or archives it (see `templates::name_menu`), background, Archived and links with their favorites (on a regular board), board/table/timeline toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, For you with its count and the avatar, whose menu (see `cloud::profile_items`, which also holds the theme and Settings) opens under it with My deadlines (with the late count at its end). On My deadlines, the pill names it and the toggle switches between list and table.
 fn render_top() {
     let (route, d, rows, view) = with(|s| (s.route.clone(), s.data.clone(), s.rows.clone(), s.view.clone()));
     let fy = rows.iter().find(|r| s(r, "kind") == "user").cloned();
@@ -191,12 +191,6 @@ fn render_top() {
     parts.push(el("button.search").on("click", |_| palette()).a("aria-label", t("pal.label")).c(icon("search")).c(t("top.search")).c(el("kbd").c(if mac { "⌘K" } else { "Ctrl K" })));
     let n = fy.as_ref().and_then(|f| val::n(f, "cards")).filter(|n| *n != 0.0);
     parts.push(el("button.pill.foryou-pill").on("click", |_| go("#/for-you")).c(icon("inbox")).c(t("home.for_you")).c(n.map(|n| el("b").c(val::num_text(n)))));
-    parts.push(el("button.pill").a("aria-label", t("top.theme")).on("click", |_| {
-        let dark = doc().document_element().and_then(|e| e.get_attribute("data-theme")).as_deref() == Some("dark");
-        local_set("devboard.theme", if dark { "light" } else { "dark" });
-        apply_theme();
-    }).c(icon("sun")));
-    parts.push(cloud::gear());
     parts.push(el("button.me#profile").a("aria-label", t("top.profile")).a("aria-haspopup", "menu").on("click", |e| {
         if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
             let item = match deadlines::late_text() {

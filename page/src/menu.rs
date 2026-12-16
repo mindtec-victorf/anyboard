@@ -62,6 +62,38 @@ pub fn swatches(colors: &[&str], current: &str, pick: impl Fn(String) + 'static)
     Item::Raw(el("div.sws").a("role", "group").c(row))
 }
 
+/// Returns the head of a menu that stands for a person or a place: `avatar` large at the left, `title` in bold and `line` muted under it.
+pub fn header(avatar: El, title: impl Into<String>, line: impl Into<String>) -> Item {
+    Item::Raw(el("div.mwho").c(avatar).c(el("div").c(el("b").c(title.into())).c(el("small").c(line.into()))))
+}
+
+/// Returns a row that picks one of a few options in place: glyph `icon` and `label` at the left and, at the right end, one button per entry of `options` (value, text), the one whose value is `current` pressed. A click presses that button instead of the others and runs `pick` with its value; the menu stays open.
+pub fn segment(icon: &'static str, label: impl Into<String>, options: Vec<(String, String)>, current: String, pick: impl Fn(String) + 'static) -> Item {
+    let pick = Rc::new(pick);
+    let label = label.into();
+    let buttons: Vec<El> = options
+        .into_iter()
+        .map(|(v, text)| {
+            let pick = pick.clone();
+            el("button").a("type", "button").a("aria-pressed", (v == current).to_string()).on("click", move |e| {
+                if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
+                    if let Some(row) = b.parent_element() {
+                        let all = row.children();
+                        for i in 0..all.length() {
+                            if let Some(o) = all.item(i) {
+                                let _ = o.set_attribute("aria-pressed", "false");
+                            }
+                        }
+                    }
+                    let _ = b.set_attribute("aria-pressed", "true");
+                }
+                pick(v.clone());
+            }).c(text)
+        })
+        .collect();
+    Item::Raw(el("div.mtheme").c(el("span.mi-i").data("i", icon).c(crate::dom::icon(icon))).c(el("span.mi-l").c(&label)).c(el("div.mseg").a("role", "group").a("aria-label", &label).c(buttons)))
+}
+
 /// Opens a context menu of `items` at the pointer of right click `e`; see `open_at`.
 pub fn open(e: &web_sys::Event, items: Vec<Item>) {
     e.prevent_default();

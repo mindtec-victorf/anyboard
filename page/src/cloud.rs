@@ -180,45 +180,82 @@ pub fn avatar() -> El {
     }
 }
 
-/// Returns the items of the avatar menu: with the Cloud connected, the person's avatar (see `avatar`), name and email on top (the Cloud address when the Cloud gave no name), then My account and Notices (each opens the Cloud in a new tab), `deadlines` and Sign out (which disconnects); not connected, `deadlines` alone.
+/// Returns the entries of the avatar menu for Cloud status `c`, in order, as `profile_items` draws them: the head, then, signed in, My account, Connected agents, Spaces and teams and, when the Cloud gave its address (owners and admins), the management panel, then My deadlines, the theme, Settings and Sign out; signed out, My deadlines, Connect to the Cloud in place of everything that needs the Cloud, the theme and Settings.
+fn entries(c: &Value) -> Vec<&'static str> {
+    if !has(c, "signed") {
+        return vec!["head", "sep", "deadlines", "connect", "sep", "theme", "settings"];
+    }
+    let mut v = vec!["head", "sep", "account", "agents", "teams"];
+    if !s(&c["links"], "panel").is_empty() {
+        v.push("panel");
+    }
+    v.extend(["sep", "deadlines", "theme", "settings", "sep", "sign_out"]);
+    v
+}
+
+/// Returns the head of the avatar menu for Cloud status `c`: signed in, the avatar (see `avatar`), the name (the Cloud address when the Cloud gave none) and the space with the person's role in it (the e-mail when the Cloud gave no space); signed out, the avatar, "This computer" and that it is not connected.
+fn head(c: &Value) -> Item {
+    if !has(c, "signed") {
+        return menu::header(avatar(), t("avatar.local"), t("avatar.local_sub"));
+    }
+    let a = account(c);
+    let name = Some(s(&a, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| host(&s(c, "cloud")));
+    let (space, role) = (s(&a, "space"), s(&a, "role"));
+    let line = match (space.is_empty(), role.is_empty()) {
+        (true, _) => s(&a, "email"),
+        (false, true) => space,
+        (false, false) => format!("{space} · {}", t(&format!("avatar.role_{role}"))),
+    };
+    menu::header(avatar(), name, line)
+}
+
+/// Opens the Settings side panel on tab `tab` from the avatar menu, with the focus first on the avatar so it goes back there when the panel closes.
+fn settings_from_menu(tab: &'static str) {
+    if let Some(p) = by_id("profile") {
+        focus(&p);
+    }
+    open_settings(tab);
+}
+
+/// Returns the items of the avatar menu, the same as the AnyBoard Cloud one, in the order of `entries`: the head (see `head`); My account, Connected agents (with how many the Cloud counts), Spaces and teams and the management panel, each opening its Cloud address from `links` of the status in a new tab; `deadlines`; Connect to the Cloud, which opens Settings on Cloud and starts the sign-in there (see `act`); the theme, Light or Dark, switched in place; Settings, on the tab last open; and Sign out, which disconnects.
 pub fn profile_items(deadlines: Item) -> Vec<Item> {
     let c = status();
-    if !has(&c, "signed") {
-        return vec![deadlines];
-    }
-    let url = s(&c, "cloud");
     let a = account(&c);
-    let name = Some(s(&a, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| host(&url));
-    let who = el("div.mwho").c(avatar()).c(el("div").c(el("b").c(name)).c(el("small").c(s(&a, "email"))));
-    let open = |u: String| move || {
-        let _ = window().open_with_url_and_target(&u, "_blank");
-    };
-    vec![
-        Item::Raw(who),
-        Item::Sep,
-        menu::icon_act("user", t("avatar.account"), open(url.clone())),
-        deadlines,
-        menu::icon_act("bell", t("avatar.notices"), open(url)),
-        Item::Sep,
-        menu::icon_act("logout", t("avatar.sign_out"), || act("logout".into(), json!({}))),
-    ]
-}
-
-/// Returns the gear of the top bar: it opens the Settings side panel (see `open_settings`), or closes it when open.
-pub fn gear() -> El {
-    el("button.pill.gear").a("id", "cloud-gear").a("aria-label", t("cloud.settings")).a("title", t("cloud.settings")).on("click", |e| {
-        e.stop_propagation();
-        if settings_open() {
-            panel::close("settings");
-        } else {
-            open_settings(TAB.with(|t| *t.borrow()));
+    let open = |k: &str| {
+        let u = s(&c["links"], k);
+        move || {
+            let _ = window().open_with_url_and_target(&u, "_blank");
         }
-    }).c(icon("gear"))
-}
-
-/// Returns whether the Settings side panel is open.
-fn settings_open() -> bool {
-    by_id("settings").is_some_and(|p| p.class_list().contains("on"))
+    };
+    let theme = window().document().and_then(|d| d.document_element()).and_then(|e| e.get_attribute("data-theme")).unwrap_or_default();
+    let mut deadlines = Some(deadlines);
+    entries(&c)
+        .into_iter()
+        .filter_map(|e| {
+            Some(match e {
+                "head" => head(&c),
+                "account" => menu::icon_act("user", t("avatar.account"), open("account")),
+                "agents" => match n(&a, "agents") {
+                    Some(k) => menu::kbd_act("bot", t("avatar.agents"), (k as i64).to_string(), open("agents")),
+                    None => menu::icon_act("bot", t("avatar.agents"), open("agents")),
+                },
+                "teams" => menu::icon_act("teams", t("avatar.teams"), open("teams")),
+                "panel" => menu::icon_act("sliders", t("avatar.panel"), open("panel")),
+                "deadlines" => deadlines.take()?,
+                "connect" => menu::icon_act("cloud", t("cloud.connect"), || {
+                    settings_from_menu("cloud");
+                    act("login".into(), json!({}));
+                }),
+                "theme" => menu::segment("sun", t("ajustes.theme"), vec![("light".into(), t("ajustes.light")), ("dark".into(), t("ajustes.dark"))], theme.clone(), |v| {
+                    local_set("devboard.theme", &v);
+                    crate::apply_theme();
+                }),
+                "settings" => menu::icon_act("gear", t("cloud.settings"), || settings_from_menu(TAB.with(|t| *t.borrow()))),
+                "sign_out" => menu::icon_act("logout", t("avatar.sign_out"), || act("logout".into(), json!({}))),
+                _ => Item::Sep,
+            })
+        })
+        .collect()
 }
 
 /// Opens the Settings side panel on tab `tab` (`general`, `look`, `cloud` or `agents`), closing the indicator's dropdown, and reads the page configuration the General tab shows the first time.
@@ -474,5 +511,13 @@ mod tests {
         assert_eq!(state(&c(200, 2)), Some(("off", 2, 100.0)));
         assert_eq!(state(&json!({"signed": false, "boards": [{"on": true}]})), None);
         assert_eq!(state(&json!({"signed": true, "boards": [{"on": false}]})), None);
+    }
+
+    #[test]
+    fn the_avatar_menu_points_to_the_cloud_with_or_without_an_account() {
+        assert_eq!(entries(&json!({"signed": false})), ["head", "sep", "deadlines", "connect", "sep", "theme", "settings"]);
+        let signed = |panel: Value| json!({"signed": true, "account": {"name": "Ana"}, "links": {"account": "a", "agents": "b", "teams": "c", "panel": panel}});
+        assert_eq!(entries(&signed(json!("d"))), ["head", "sep", "account", "agents", "teams", "panel", "sep", "deadlines", "theme", "settings", "sep", "sign_out"]);
+        assert!(!entries(&signed(json!(null))).contains(&"panel"));
     }
 }
