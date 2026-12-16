@@ -192,6 +192,7 @@ impl Board {
             }
             Ok((n, card.get("title").and_then(Value::as_str).unwrap_or("").to_string()))
         })?;
+        self.reopen_column_of(db, cid, None, &by)?;
         crate::notify::tell_user(&self.notice_title(), &self.id, cid, &title, Some(text), &by);
         self.message_n(db, cid, n)
     }

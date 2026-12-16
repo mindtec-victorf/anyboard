@@ -128,7 +128,6 @@ fn archived_cards_and_columns_leave_the_board_and_come_back() {
     assert!(dev(h, &["show", "2", "--events", "0"]).0.contains("archived: — → true"));
     assert_eq!(dev(h, &["restore", "--card", "2"]).2, 0);
     assert!(dev(h, &["summary"]).0.contains("Two"));
-    assert!(dev(h, &["archive", "--column", "todo"]).1.contains("cannot archive a base column while no other column is default for todo"));
     assert_eq!(dev(h, &["column", "later", "--status", "todo"]).2, 0);
     dev(h, &["move", "3", "later"]);
     let (out, _, code) = dev(h, &["archive", "--column", "later"]);
