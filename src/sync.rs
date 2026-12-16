@@ -5,7 +5,7 @@ use crate::store::db::{sql_err, Db};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +20,7 @@ const MAX_WAIT: Duration = Duration::from_secs(5);
 const PULL: Duration = Duration::from_secs(60);
 const SILENT: Duration = Duration::from_secs(70);
 const TICK: Duration = Duration::from_secs(1);
+const LINE: usize = 64 << 10;
 pub(crate) const FAILED: &str = "sync.failed";
 pub const REFUSED: &str = "cloud: the Cloud refused the key (401)";
 
@@ -417,7 +418,7 @@ fn pull_every() -> Duration {
     std::env::var("DEVBOARD_SYNC_PULL_MS").ok().and_then(|v| v.trim().parse().ok()).map_or(PULL, Duration::from_millis)
 }
 
-/// Follows the event stream of the Cloud at `url` (`GET /api/sync/events`, signed as `signed` does) for data root `home`: while it is open `live` is set, and `wake` gets a message when it opens and for each `data:` line {board, seq} whose board is in the automatic sync (see `settings`); `: ping` comments only keep it open. The stream has no overall time limit, but `SILENT` with nothing read drops it. Returns Ok(true) once an open stream ends, Ok(false) when the Cloud has no stream (it answers 404 or 405, or anything but `text/event-stream`), and fails when it cannot be reached or refuses.
+/// Follows the event stream of the Cloud at `url` (`GET /api/sync/events`, signed as `signed` does) for data root `home`: while it is open `live` is set, and `wake` gets a message when it opens and for each `data:` line {board, seq} whose board is in the automatic sync (see `settings`); `: ping` comments only keep it open. The stream has no overall time limit, but `SILENT` with nothing read drops it, and so does a line longer than `LINE` bytes, which is never kept whole. Returns Ok(true) once an open stream ends, Ok(false) when the Cloud has no stream (it answers 404 or 405, or anything but `text/event-stream`), and fails when it cannot be reached or refuses.
 fn follow(home: &Path, url: &str, key: Option<&str>, wake: &Sender<()>, live: &AtomicBool) -> Result<bool> {
     crate::login::tls();
     let at = format!("{}/api/sync/events", url.trim_end_matches('/'));
@@ -432,9 +433,16 @@ fn follow(home: &Path, url: &str, key: Option<&str>, wake: &Sender<()>, live: &A
     let Some(resp) = open.filter(stream) else { return Ok(false) };
     live.store(true, Ordering::SeqCst);
     let _ = wake.send(());
-    for line in std::io::BufReader::new(resp.into_body().into_reader()).lines() {
-        let Ok(line) = line else { break };
-        let Some(data) = line.strip_prefix("data:") else { continue };
+    let mut body = std::io::BufReader::new(resp.into_body().into_reader());
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match (&mut body).take(LINE as u64 + 1).read_until(b'\n', &mut buf) {
+            Ok(n) if n > 0 && buf.len() <= LINE => {}
+            _ => break,
+        }
+        let line = String::from_utf8_lossy(&buf);
+        let Some(data) = line.trim_end().strip_prefix("data:") else { continue };
         let board = serde_json::from_str::<Value>(data.trim()).ok().and_then(|v| v["board"].as_str().map(str::to_string));
         if board.is_some_and(|b| settings(home).is_some_and(|s| s.2.contains(&b))) {
             let _ = wake.send(());

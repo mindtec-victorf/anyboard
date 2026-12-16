@@ -941,3 +941,19 @@ fn a_cloud_without_the_stream_is_polled() {
     std::thread::sleep(std::time::Duration::from_secs(3));
     assert!(live.count("POST /api/sync") >= before + 3, "{:?}", live.seen.lock().unwrap());
 }
+
+#[test]
+fn an_endless_line_on_the_stream_drops_it() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let live = Live::start(&real, std::time::Duration::ZERO, true);
+    bare(&a, &["init", "s", "--title", "Site"]);
+    let _app = pumping(&a, &live.url, "s", &[]);
+    assert!(until(15.0, || !live.streams.lock().unwrap().is_empty()), "{:?}", live.seen.lock().unwrap());
+    let long = format!("data: {}", "x".repeat(200 << 10));
+    for s in live.streams.lock().unwrap().iter_mut() {
+        let _ = s.write_all(long.as_bytes());
+    }
+    assert!(until(15.0, || live.count("GET /api/sync/events") >= 2), "a line over the limit ends the stream and it connects again: {:?}", live.seen.lock().unwrap());
+}
