@@ -77,7 +77,7 @@ pub(super) fn chips() -> El {
             let tip = tf("drawer.worked_tip", &[("typed", &if typed.is_empty() { "0".to_string() } else { typed }), ("agents", &span_text(worked))]);
             out = out.c(el("button.chip").flag("disabled", ro).a("title", tip).on("click", move |_| edit_field(k)).c(el("span.cv").c(format!("{}: {v}", t("f.spent")))));
         } else if has(&d, k) {
-            let v = if k == "priority" { prio_label(n(&d, k).unwrap_or(0.0)) } else { s(&d, k) };
+            let v = if k == "priority" { prio_label(n(&d, k).unwrap_or(0.0)) } else if k == "due" { s(&d, k).replacen('T', " ", 1) } else { s(&d, k) };
             let full = format!("{}: {v}", t(&format!("f.{k}")));
             out = out.c(el("button.chip").flag("disabled", ro).a("title", &full).on("click", move |_| edit_field(k)).c(el("span.cv").c(full)));
         } else if !ro && (k == "priority" || k == "due") {
@@ -119,7 +119,7 @@ pub(super) fn edit_field(k: &'static str) {
     }
 }
 
-/// Returns the input chip for field `k`: a select of the three priorities (high, medium, low; a priority of 3 or more shows as low) or none, a date for due, text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels.
+/// Returns the input chip for field `k`: a select of the three priorities (high, medium, low; a priority of 3 or more shows as low) or none, a date and an optional time for due (see `due_value`; a picked date saves with the time beside it, a picked time saves once there is a date), text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels.
 pub(super) fn editor(k: &str) -> El {
     let x = st();
     let cur = field(&x.d, k).clone();
@@ -151,10 +151,12 @@ pub(super) fn editor(k: &str) -> El {
         let d0 = done.clone();
         return el("label.chip.edit").c(el("span").c(t("f.priority"))).c(el("select").a("name", "priority").a("aria-label", t("f.priority")).on("change", move |e| d0(target_value(&e))).c(opts));
     }
-    let ty = match k { "due" => "date", _ => "text" };
+    let due = k == "due";
+    let (day, hm) = text(&cur).split_once('T').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((text(&cur), String::new()));
     let d1 = done.clone();
-    let mut input = el("input").a("name", k).a("value", text(&cur)).a("aria-label", t(&format!("f.{k}"))).a("type", ty)
+    let mut input = el("input").a("name", k).a("value", if due { day } else { text(&cur) }).a("aria-label", t(&format!("f.{k}"))).a("type", if due { "date" } else { "text" })
         .on("keydown", move |e| match key(&e).as_str() {
+            "Enter" if due => d1(due_value()),
             "Enter" => d1(target_value(&e).trim().to_string()),
             "Escape" => {
                 e.stop_propagation();
@@ -163,22 +165,52 @@ pub(super) fn editor(k: &str) -> El {
             }
             _ => {}
         });
-    if k == "due" {
-        let d2 = done.clone();
-        input = input.on("change", move |e| d2(target_value(&e)));
+    let blur = {
+        let k2 = key_s.clone();
+        move |_: web_sys::Event| {
+            let k3 = k2.clone();
+            set_timeout(150, move || {
+                let editing = STATE.with(|s| s.borrow().as_ref().is_some_and(|x| x.edit.as_deref() == Some(k3.as_str())));
+                let inside = crate::dom::doc().active_element().is_some_and(|a| a.closest("#drawer .chip.edit").ok().flatten().is_some());
+                if editing && !inside {
+                    upd(|s| s.edit = None);
+                    render();
+                }
+            });
+        }
+    };
+    if !due {
+        return el("span.chip.edit").c(el("span").c(t(&format!("f.{k}")))).c(input.on("blur", blur));
     }
-    let k2 = key_s.clone();
-    input = input.on("blur", move |_| {
-        let k3 = k2.clone();
-        set_timeout(150, move || {
-            let editing = STATE.with(|s| s.borrow().as_ref().is_some_and(|x| x.edit.as_deref() == Some(k3.as_str())));
-            if editing {
+    let d2 = done.clone();
+    input = input.on("change", move |_| d2(due_value())).on("blur", blur.clone());
+    let d3 = done.clone();
+    let d4 = done.clone();
+    let time = el("input").a("name", "due_time").a("type", "time").a("value", hm).a("aria-label", t("f.due_time"))
+        .on("change", move |_| {
+            let v = due_value();
+            if !v.is_empty() {
+                d3(v);
+            }
+        })
+        .on("keydown", move |e| match key(&e).as_str() {
+            "Enter" => d4(due_value()),
+            "Escape" => {
+                e.stop_propagation();
                 upd(|s| s.edit = None);
                 render();
             }
-        });
-    });
-    el("span.chip.edit").c(el("span").c(t(&format!("f.{k}")))).c(input)
+            _ => {}
+        })
+        .on("blur", blur);
+    el("span.chip.edit").c(el("span").c(t("f.due"))).c(input).c(time)
+}
+
+/// Returns the due date typed in the chip being edited: `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM` when the time field has a time too, or empty when there is no date.
+fn due_value() -> String {
+    let get = |n: &str| crate::dom::qs(&format!("#drawer .chips [name=\"{n}\"]")).map(|e| prop(&e, "value").as_string().unwrap_or_default()).unwrap_or_default();
+    let (day, hm) = (get("due"), get("due_time"));
+    if day.is_empty() || hm.is_empty() { day } else { format!("{day}T{hm}") }
 }
 
 /// Returns the tag field of the open card (see `tags::editor`): a picked tag is put on the card, or taken off when the card carries it, with the card's etag, and the field stays open for the next one; a new color goes to the board through the `tag_color` op of the card's write target; closing leaves edit mode while the card is open and still editing its tags.

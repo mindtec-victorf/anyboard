@@ -1,4 +1,4 @@
-use crate::dom::{el, enc, icon, parse_date, El, Kid};
+use crate::dom::{due_end, due_key, due_time, el, enc, icon, now, parse_date, El, Kid};
 use crate::i18n::{t, tf};
 use crate::router::go;
 use crate::table::col_hex;
@@ -36,18 +36,24 @@ fn days(due: &str) -> Option<i64> {
     ms.is_finite().then(|| ((ms - today) / DAY).round() as i64)
 }
 
-/// Returns the group index of a card (see `group`), or 3 (later) when its due date is not a date.
+/// Returns the group index of a card (see `group`): late as soon as its due moment has passed (see `dom::due_end`), so a deadline of today whose time is past is late; 3 (later) when its due date is not a date.
 fn group_of(c: &Value) -> usize {
-    days(&s(c, "due")).map(|d| group(d, js_sys::Date::new_0().get_day())).unwrap_or(3)
+    let due = s(c, "due");
+    if due_end(&due) < now() {
+        return 0;
+    }
+    days(&due).map(|d| group(d, js_sys::Date::new_0().get_day())).unwrap_or(3)
 }
 
-/// Returns how long is left until the due date `due` in the page language: "4 d late", "today" or "in 2 d"; empty when it is not a date.
+/// Returns how long is left until the due date `due` in the page language: "4 d late", "today" (or "by 18:00" when it has a time, "was due at 10:00" once that time has passed) or "in 2 d"; empty when it is not a date.
 pub fn left(due: &str) -> String {
-    match days(due) {
-        Some(d) if d < 0 => tf("deadlines.ago", &[("n", &-d)]),
-        Some(0) => t("deadlines.due_today"),
-        Some(d) => tf("deadlines.in", &[("n", &d)]),
-        None => String::new(),
+    match (days(due), due_time(due)) {
+        (Some(d), _) if d < 0 => tf("deadlines.ago", &[("n", &-d)]),
+        (Some(0), Some(hm)) if due_end(due) < now() => tf("deadlines.was", &[("t", &hm)]),
+        (Some(0), Some(hm)) => tf("deadlines.until", &[("t", &hm)]),
+        (Some(0), None) => t("deadlines.due_today"),
+        (Some(d), _) => tf("deadlines.in", &[("n", &d)]),
+        (None, _) => String::new(),
     }
 }
 
@@ -71,7 +77,7 @@ fn board_dot(id: &str) -> &'static str {
     ["#2f9e8f", "#2563eb", "#7b61ff", "#c8612b", "#0891b2", "#d9534f"][id.bytes().map(usize::from).sum::<usize>() % 6]
 }
 
-/// Loads every open card with a due date from the boards of this machine (the search `has:due -is:done`, archived boards left out) and keeps them, each with id `<board>:<card>`, source_board, source_id, source_title (the board title from the last `/api/boards` answer) and its status as `column`, soonest first; a failed search keeps the last ones.
+/// Loads every open card with a due date from the boards of this machine (the search `has:due -is:done`, archived boards left out) and keeps them, each with id `<board>:<card>`, source_board, source_id, source_title (the board title from the last `/api/boards` answer) and its status as `column`, soonest first (a date alone after the times of its day); a failed search keeps the last ones.
 pub async fn load() {
     let Ok(found) = crate::api::search("has:due -is:done").await else { return };
     let rows = crate::rows();
@@ -92,7 +98,7 @@ pub async fn load() {
             c
         })
         .collect();
-    cards.sort_by(|a, b| s(a, "due").cmp(&s(b, "due")));
+    cards.sort_by_key(|c| due_key(&s(c, "due")));
     CARDS.with(|x| *x.borrow_mut() = cards);
 }
 

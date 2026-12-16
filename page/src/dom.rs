@@ -110,6 +110,26 @@ pub fn parse_date(s: &str) -> f64 {
     js_sys::Date::parse(s)
 }
 
+/// Returns the moment a due date ends, in milliseconds: a local date and time `YYYY-MM-DDTHH:MM` at that minute, a bare date `YYYY-MM-DD` at the local midnight that closes the day; NaN when it is neither.
+pub fn due_end(due: &str) -> f64 {
+    if due.len() > 10 {
+        return parse_date(due);
+    }
+    let d = js_sys::Date::new(&format!("{due}T00:00:00").into());
+    d.set_date(d.get_date() + 1);
+    d.get_time()
+}
+
+/// Returns the `HH:MM` of a due date with a time (`YYYY-MM-DDTHH:MM`), or None for a bare date.
+pub fn due_time(due: &str) -> Option<&str> {
+    due.get(11..16)
+}
+
+/// Returns the sort key of a due date: a date with a time as it is, a bare date as that day at `T24:00`, so it comes after every time of its day.
+pub fn due_key(due: &str) -> String {
+    if due.len() == 10 { format!("{due}T24:00") } else { due.to_string() }
+}
+
 /// Returns `s` encoded for a URL component as `encodeURIComponent` does: letters, digits and `-_.!~*'()` stay, every other UTF-8 byte becomes `%XX`.
 pub fn enc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

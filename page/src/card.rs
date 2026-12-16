@@ -1,4 +1,4 @@
-use crate::dom::{el, brand_icon, icon, now, parse_date, El};
+use crate::dom::{due_end, due_time, el, brand_icon, icon, now, parse_date, El};
 use crate::i18n::{t, tf};
 use crate::ui::{agent_brand, prio_label, status_of};
 use crate::val::{arr, get, has, n, s, text};
@@ -157,21 +157,23 @@ fn today() -> f64 {
     d.get_time()
 }
 
-/// Returns the time left to a card's due date as short text on the right of its responsibility row ("in 3 days", "due today", "3 days late", red when late, amber within three days), with the date as tooltip, or None when the card has no due date.
+/// Returns the time left to a card's due date as short text on the right of its responsibility row ("in 3 days", "due today", "3 days late"; with a time, "by 18:00" on its day, "was due at 10:00" once that time passed, and " · 18:00" after the other texts), red once the due moment has passed (see `dom::due_end`), amber within three days, with the date as tooltip, or None when the card has no due date.
 fn due_in(c: &Value) -> Option<El> {
     if !has(c, "due") {
         return None;
     }
     let due = s(c, "due");
-    let days = ((parse_date(&format!("{due}T00:00:00")) - today()) / DAY).round() as i64;
-    let txt = if days < 0 {
-        tf("due.late", &[("n", &-days)])
-    } else if days == 0 {
-        t("due.today")
-    } else {
-        tf("due.in", &[("n", &days)])
+    let days = ((parse_date(&format!("{}T00:00:00", due.get(..10).unwrap_or(&due))) - today()) / DAY).round() as i64;
+    let late = due_end(&due) < now();
+    let txt = match (days, due_time(&due)) {
+        (0, Some(hm)) if late => tf("deadlines.was", &[("t", &hm)]),
+        (0, Some(hm)) => tf("deadlines.until", &[("t", &hm)]),
+        (d, hm) => {
+            let base = if d < 0 { tf("due.late", &[("n", &-d)]) } else if d == 0 { t("due.today") } else { tf("due.in", &[("n", &d)]) };
+            hm.map(|x| format!("{base} · {x}")).unwrap_or(base)
+        }
     };
-    let lvl = if days < 0 { "r" } else if days < 3 { "y" } else { "" };
+    let lvl = if late { "r" } else if days < 3 { "y" } else { "" };
     let tip = tf("dot.due_g", &[("d", &due)]).split(" · ").next().unwrap_or("").to_string();
     Some(el("span.rdue").cls(lvl).a("title", tip).c(icon("cal")).c(txt))
 }
@@ -310,8 +312,8 @@ fn dots(c: &Value, cls: &str, st_text: &str) -> El {
     };
     let mut d = "";
     if has(c, "due") {
-        let left = (parse_date(&s(c, "due")) - now()) / DAY;
-        d = if left < -1.0 { "r" } else if left < 3.0 { "y" } else { "g" };
+        let left = (due_end(&s(c, "due")) - now()) / DAY;
+        d = if left < 0.0 { "r" } else if left < 3.0 { "y" } else { "g" };
     }
     let blocked = has(c, "blocked");
     let st = if blocked || cls == "block" { "r" } else if cls == "wait" || cls == "you" { "y" } else if cls == "work" { "g" } else { "" };

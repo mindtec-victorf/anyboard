@@ -94,7 +94,7 @@ fn groups(data: &Value) -> Vec<Group> {
             icon: "cal",
             color: "#d9534f",
             opts: vec![
-                opt(t("filter.late"), "#d9534f", &[&format!("due:<{today}")]),
+                opt(t("filter.late"), "#d9534f", &["is:late"]),
                 opt(t("filter.today"), "#e0a526", &[&format!("due:{today}")]),
                 opt(t("filter.week"), "#2563eb", &[&ge, &le_w]),
                 opt(t("filter.month"), "#0891b2", &[&ge, &le_m]),

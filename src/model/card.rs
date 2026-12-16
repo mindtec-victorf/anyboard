@@ -1,7 +1,7 @@
 use crate::error::{BoardError, Result};
 use crate::model::derive::COLUMNS;
 use crate::model::ids::normalize_assignee;
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveDateTime};
 use serde_json::{Map, Value};
 
 pub const FIELD_ORDER: [&str; 26] = [
@@ -9,6 +9,13 @@ pub const FIELD_ORDER: [&str; 26] = [
     "estimate", "spent", "due", "situation", "next", "brief", "updated",
 ];
 pub const TEXT_FIELDS: [&str; 8] = ["title", "blocked", "waiting", "estimate", "spent", "situation", "next", "brief"];
+
+pub const DUE_FORMAT: &str = "due must be a date YYYY-MM-DD or a local date and time YYYY-MM-DDTHH:MM";
+
+/// Returns the sort key of a due date: a date with a time (`YYYY-MM-DDTHH:MM`) as it is, a bare date as that day ending at `T24:00`, so a deadline without a time sorts and compares after every time of its day.
+pub fn due_key(due: &str) -> String {
+    if due.len() == 10 { format!("{due}T24:00") } else { due.to_string() }
+}
 
 /// Returns the card fields a write may change, sorted: every field of FIELD_ORDER except `id` and `updated`.
 pub fn allowed_fields() -> Vec<&'static str> {
@@ -206,14 +213,18 @@ pub fn validate_changes(changes: Map<String, Value>) -> Result<Map<String, Value
                     if !v.is_null() {
                         let ok = v.as_str().is_some_and(|s| {
                             let b = s.as_bytes();
-                            b.len() == 10
-                                && b[4] == b'-'
-                                && b[7] == b'-'
-                                && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
-                                && NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
+                            let shape = |(i, c): (usize, &u8)| match i {
+                                4 | 7 => *c == b'-',
+                                10 => *c == b'T',
+                                13 => *c == b':',
+                                _ => c.is_ascii_digit(),
+                            };
+                            (b.len() == 10 || b.len() == 16)
+                                && b.iter().enumerate().all(shape)
+                                && (NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok() || NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").is_ok())
                         });
                         if !ok {
-                            return err("due must be a date YYYY-MM-DD".into());
+                            return err(DUE_FORMAT.into());
                         }
                     }
                     v
