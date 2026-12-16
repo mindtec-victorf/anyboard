@@ -197,7 +197,8 @@ fn a_synced_board_goes_up_on_its_own_after_a_write_and_waits_out_a_failure() {
     assert!(!bare(&cloud, &["boards"]).contains("Site"), "a board that never synced stays here");
     ok(&a, &url, &["sync", "--board", "s"]);
     ok(&a, &url, &["add", "2", "--title", "Rodape", "--board", "s"]);
-    assert!(bare(&cloud, &["summary", "--board", "s"]).contains("Rodape"));
+    assert!(until(15.0, || bare(&cloud, &["summary", "--board", "s"]).contains("Rodape")));
+    assert!(until(15.0, || !sending(&a)));
 
     let mut mcp = Command::new(env!("CARGO_BIN_EXE_devboard"))
         .arg("mcp")
@@ -213,7 +214,8 @@ fn a_synced_board_goes_up_on_its_own_after_a_write_and_waits_out_a_failure() {
     let add = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "update", "arguments": {"board": "s", "ops": [{"op": "add", "card": "3", "title": "Pelo MCP"}]}}});
     writeln!(mcp.stdin.take().unwrap(), "{add}").unwrap();
     assert!(mcp.wait_with_output().unwrap().status.success());
-    assert!(bare(&cloud, &["summary", "--board", "s"]).contains("Pelo MCP"));
+    assert!(until(15.0, || bare(&cloud, &["summary", "--board", "s"]).contains("Pelo MCP")));
+    assert!(until(15.0, || !sending(&a)));
 
     let other = t.path().join("other");
     let (_other, elsewhere) = serve(&other);
@@ -221,9 +223,12 @@ fn a_synced_board_goes_up_on_its_own_after_a_write_and_waits_out_a_failure() {
     assert!(!bare(&other, &["boards"]).contains("Site"), "a board goes only to the address it synced with");
 
     add_naming(&a, "http://127.0.0.1:9", "s", "4", "Sem rede");
+    assert!(until(5.0, || sending(&a)), "the failed write starts a sender");
+    assert!(until(15.0, || !sending(&a)));
     ok(&a, &url, &["add", "5", "--title", "Cedo demais", "--board", "s"]);
-    assert!(!bare(&cloud, &["summary", "--board", "s"]).contains("Cedo demais"));
-    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 3 events pending"));
+    assert!(!until(3.0, || sending(&a) || bare(&cloud, &["summary", "--board", "s"]).contains("Cedo demais")), "within 30 s of a failure no sender starts");
+    let waiting = bare(&a, &["sync", "--board", "s", "--status"]);
+    assert!(waiting.contains(" events pending") && !waiting.contains("s: 0 events pending"), "{waiting}");
 }
 
 /// Adds card `card` to board `s` of `home`, with the Cloud at `url` and `boards` as `DEVBOARD_CLOUD_BOARDS`, failing the test when the command fails.
@@ -247,7 +252,7 @@ fn a_board_that_fails_does_not_hold_the_others() {
     let (_srv, url) = serve(&cloud);
     bare(&a, &["init", "s", "--title", "Site"]);
     add_naming(&a, &url, "x y,s", "1", "Depois do ruim");
-    assert!(bare(&cloud, &["summary", "--board", "s"]).contains("Depois do ruim"));
+    assert!(until(15.0, || shows(&cloud, "Depois do ruim")));
 }
 
 #[test]
@@ -464,7 +469,7 @@ fn a_column_template_and_the_column_made_from_it_reach_the_other_machine() {
     assert!(sum.contains("1 todo") && sum.contains("2 video") && sum.contains("3 gravacao-2"), "{sum}");
 }
 
-/// Reads one HTTP/1.1 message head and body from `s`: returns (the first line, the lowercase headers, the body, decoded when chunked).
+/// Reads one HTTP/1.1 message head and body from `s`: returns (the first line, the lowercase headers, the body, decoded when chunked; a response with neither length nor chunks runs until the connection closes, a request with neither has none).
 fn read_message(s: &mut impl BufRead) -> (String, Vec<(String, String)>, Vec<u8>) {
     let mut first = String::new();
     s.read_line(&mut first).unwrap();
@@ -496,7 +501,7 @@ fn read_message(s: &mut impl BufRead) -> (String, Vec<(String, String)>, Vec<u8>
     } else if let Some(n) = get("content-length").and_then(|v| v.parse::<usize>().ok()) {
         body = vec![0; n];
         std::io::Read::read_exact(s, &mut body).unwrap();
-    } else {
+    } else if first.starts_with("HTTP/") {
         std::io::Read::read_to_end(s, &mut body).unwrap();
     }
     (first.trim_end().to_string(), headers, body)
@@ -544,10 +549,10 @@ fn fake(real: &str, old: Option<u16>, refuse: Option<&'static str>) -> (String, 
     (addr, seen)
 }
 
-/// Runs `devboard boards` on data root `home` with the Cloud at `url` and `boards` as `DEVBOARD_CLOUD_BOARDS`, so the command's automatic sync round runs on those boards; fails the test when the command fails.
+/// Runs `devboard sync --drain` on data root `home` with the Cloud at `url` and `boards` as `DEVBOARD_CLOUD_BOARDS`, so one automatic sync round runs on those boards; fails the test when the command fails.
 fn round_on(home: &Path, url: &str, boards: &str) {
     let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
-        .args(["boards"])
+        .args(["sync", "--drain"])
         .env_remove("DEVBOARD_ROLLOUTS")
         .env("DEVBOARD_HOME", home)
         .env("DEVBOARD_NOTIFY", "0")
@@ -896,7 +901,8 @@ fn offline_keeps_the_queue() {
     cli(&a, &live.url, "s", &["note", "1", "sem rede", "--board", "s"]);
     assert!(until(15.0, || live.count("DOWN") > 0));
     assert!(until(15.0, || !sending(&a)));
-    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 3 events pending"));
+    let waiting = bare(&a, &["sync", "--board", "s", "--status"]);
+    assert!(waiting.contains(" events pending") && !waiting.contains("s: 0 events pending"), "{waiting}");
     live.down.store(false, std::sync::atomic::Ordering::SeqCst);
     live.seen.lock().unwrap().clear();
     cli(&a, &live.url, "s", &["sync", "--drain"]);

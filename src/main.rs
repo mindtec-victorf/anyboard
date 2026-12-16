@@ -1,7 +1,7 @@
 use devboard::cli::{args, commands};
 use std::io::Write;
 
-/// Parses the command line (help exits 0, usage errors exit 2) and runs the command on a thread with a 32 MiB stack; after a command that succeeds, other than `hook`, `hint`, `sync` and `logout`, what waits on a synced board goes to the Cloud (see `sync::nudge`). An error is printed to stderr as `error: …` or `conflict: …` and becomes the exit code (1 findings, 2 errors, 3 conflicts).
+/// Parses the command line (help exits 0, usage errors exit 2) and runs the command on a thread with a 32 MiB stack; after a command that succeeds, other than `hook`, `hint`, `sync` and `logout`, what waits on a synced board is handed to the one sender of the data folder without waiting for the network (see `sync::nudge`). An error is printed to stderr as `error: …` or `conflict: …` and becomes the exit code (1 findings, 2 errors, 3 conflicts).
 fn main() {
     let run = || {
         let cli = args::parse();

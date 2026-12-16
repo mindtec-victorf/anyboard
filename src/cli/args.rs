@@ -328,6 +328,8 @@ pub enum Cmd {
         status: bool,
         #[arg(long, help = "keep syncing every N seconds, also while offline")]
         every: Option<u64>,
+        #[arg(long, help = "send what waits on the synced boards once, as the one sender of this data folder, then exit (does nothing while the app, the page server or the MCP server sends)")]
+        drain: bool,
     },
     #[command(about = "MCP server on stdin/stdout: the board commands as tools for agents and apps")]
     Mcp { #[command(flatten)] c: Common },
