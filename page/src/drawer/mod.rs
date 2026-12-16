@@ -190,14 +190,11 @@ async fn to_agent() {
     }
 }
 
-/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent, full width, cover and ··· (see `bar_actions`), close), over the card's cover when it has one (see `dress_bar`), the field chips, the next step, the Conversation and Files tabs, and the open tab, keeping what was being written in the message box of the same card.
+/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent, full width, cover and ··· (see `bar_actions`), close), over the card's cover when it has one (see `dress_bar`), the field chips, the next step, the Conversation and Files tabs (no counts), and the open tab, keeping what was being written in the message box of the same card.
 fn render() {
     let x = st();
     let d = x.d.clone();
     let Some(drawer) = by_id("drawer") else { return };
-    let count = |k: &str| arr(&d, k).len();
-    let kept = count("unsaid") + count("detached") + kept_kids().len();
-    let tabs = vec![("conversation", t("tab.conversation"), count("messages")), ("files", t("tab.files"), count("files") + kept)];
     let bar = crate::panel::bar(crate::panel::Head {
         icon: None,
         title: s(&d, "title"),
@@ -212,7 +209,7 @@ fn render() {
             .c(if has(&d, "next") { s(&d, "next") } else { "—".into() })
             .c(has(&d, "situation").then(|| el("div.now").c(tf("drawer.now", &[("text", &s(&d, "situation"))])))))
     });
-    let tabs = tabs.into_iter().map(|(key, label, count)| crate::panel::Tab { key, label, count }).collect();
+    let tabs = [("conversation", "tab.conversation"), ("files", "tab.files")].into_iter().map(|(key, label)| crate::panel::Tab { key, label: t(label), count: 0 }).collect();
     let tab_row = crate::panel::tabs(tabs, &x.tab, Rc::new(|k| {
         upd(|s| s.tab = k.into());
         render();
