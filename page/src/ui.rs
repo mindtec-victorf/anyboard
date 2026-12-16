@@ -136,6 +136,11 @@ pub fn ago(ts: &str) -> String {
     }
 }
 
+/// Returns whether `by` is a person rather than an agent: stub awaiting its implementation.
+pub fn is_person(_by: &str, _people: &[String]) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -143,5 +148,15 @@ mod tests {
         assert!(!super::bright("000000"));
         assert!(!super::bright("181717"));
         assert!(super::bright("D97757"));
+    }
+
+    #[test]
+    fn a_person_of_the_space_is_not_an_agent() {
+        let ids = ["vitu.nff".to_string()];
+        assert!(super::is_person("vitu.nff", &ids));
+        assert!(super::is_person("human", &[]));
+        assert!(super::is_person("user:ana", &[]));
+        assert!(!super::is_person("claude-code", &[]));
+        assert!(!super::is_person("vitu.nff.claude", &ids));
     }
 }
