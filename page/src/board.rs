@@ -47,7 +47,7 @@ fn base() -> Vec<Lane> {
 }
 
 /// Returns the icon of a column from the status it stands for.
-fn icon_of(status: Option<&str>) -> &'static str {
+pub fn icon_of(status: Option<&str>) -> &'static str {
     match status {
         Some("todo") => "lock",
         Some("blocked") => "flag",

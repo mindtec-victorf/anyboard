@@ -47,12 +47,12 @@ fn out(url: &str) -> El {
     el("a").a("href", url).a("target", "_blank").a("rel", "noopener noreferrer")
 }
 
-/// Returns the top-bar parts of a board's links: the Links button with how many there are, which opens the links menu under it, and one button per favorite that opens it.
+/// Returns the top-bar parts of a board's links: the Links button with how many there are, which opens the links menu under it and says `aria-expanded` while it is open, and one button per favorite that opens it.
 pub fn top(board: String, meta: &Value, done: Done) -> Vec<El> {
     let list = links(meta);
     let n = list.len();
     let l2 = list.clone();
-    let mut parts = vec![el("button.pill#links-btn").a("aria-haspopup", "true").on("click", move |e| {
+    let mut parts = vec![el("button.pill#links-btn").a("aria-haspopup", "true").a("aria-expanded", by_id("links-menu").is_some().to_string()).on("click", move |e| {
         e.stop_propagation();
         if let Some(a) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
             open(&a, board.clone(), l2.clone(), done.clone());
