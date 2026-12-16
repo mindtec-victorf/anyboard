@@ -330,6 +330,9 @@ button.chip{max-width:320px;font:inherit;font-size:12.5px;cursor:pointer}
 .qa.drop textarea,div.qa.drop{border-color:var(--focus)}
 .btn{background:#2563eb;color:#fff;border-radius:8px;padding:7px 13px;font-weight:500;display:inline-flex;align-items:center;gap:6px}
 .btn.g{background:var(--chip);color:var(--text)}
+.swap{display:inline-grid}
+.swap>span{grid-area:1/1;visibility:hidden;text-align:center}
+.swap>span.on{visibility:visible}
 .btn svg{width:14px;height:14px}
 .cl{list-style:none;margin:0;padding:0}
 .cl li{display:flex;gap:10px;align-items:center;padding:4px 0;font-size:13.5px}

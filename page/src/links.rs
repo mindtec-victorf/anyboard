@@ -152,7 +152,7 @@ fn list(st: &Rc<RefCell<St>>, done: &Done) -> Vec<El> {
         let m = !st4.borrow().manage;
         st4.borrow_mut().manage = m;
         draw(&st4, &d4);
-    }).c(if manage { t("links.manage_done") } else { t("links.manage") });
+    }).c(crate::ui::swap(&[t("links.manage"), t("links.manage_done")], usize::from(manage)));
     rows.push(el("hr"));
     rows.push(el("div.ft").c(add).c((!links.is_empty()).then_some(manage_btn)));
     rows

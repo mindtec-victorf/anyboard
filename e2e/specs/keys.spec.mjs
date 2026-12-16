@@ -188,9 +188,9 @@ test('the copy button keeps its width', async ({ open, page }) => {
   await page.fill('#lk-name', 'Example');
   await page.keyboard.press('Enter');
   const manage = menu.locator('.ft .alt');
-  await expect(manage).toHaveText('Manage');
+  await expect(manage.locator('.on')).toHaveText('Manage');
   const before = (await manage.boundingBox()).width;
   await manage.click();
-  await expect(manage).toHaveText('Done');
+  await expect(manage.locator('.on')).toHaveText('Done');
   expect((await manage.boundingBox()).width).toBe(before);
 });
