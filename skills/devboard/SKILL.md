@@ -22,7 +22,7 @@ without stepping on each other and without anyone re-reading everything to catch
 The CLI is one binary started by the launcher `scripts/devboard` at the plugin root. In Claude Code run it as
 `bash "${CLAUDE_PLUGIN_ROOT}/scripts/devboard"` (the plugin puts nothing on the PATH; the first run downloads the
 binary for this machine). `python3 "${CLAUDE_PLUGIN_ROOT}/skills/devboard/scripts/devboard.py"` still works;
-the standalone installer adds a `devboard` command. Below, `devboard` means either.
+the standalone installer adds a `devboard` command (also as `anyboard`). Below, `devboard` means either.
 
 ## Who you are
 
@@ -272,6 +272,12 @@ Data: `$DEVBOARD_HOME` (default `~/.devboard`) — `devboard.db` (boards, cards,
 `_legacy-0.x/`); `devboard export --format files` writes the 0.7 layout back. The page: `devboard serve` →
 `http://127.0.0.1:8765/` (people drag cards, tick the checklist, attach files, leave messages, see who
 holds what). UI language: `DEVBOARD_LANG` (translations in `web/i18n/`).
+
+On WSL the launcher runs the Windows devboard: the data is the Windows one (`%USERPROFILE%\.devboard`, the same
+the desktop app and the Cloud sign-in use), `DEVBOARD_HOME` does not reach it, and POSIX paths you pass
+(`--repo .`, `attach /home/...`) are translated. To move boards kept on WSL, the person stops `devboard serve` and the
+app and copies `devboard.db` and the board folders from the old data folder to `<Windows home>/.devboard`; never do it
+for them. `DEVBOARD_WSL=native` keeps the Linux devboard and its data.
 
 ## Starting from an existing progress file
 
