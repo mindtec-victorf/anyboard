@@ -26,7 +26,7 @@ fn set_login(v: Value) {
     }
 }
 
-/// Returns the Cloud of `home` for the page, without any token: {cloud: the address of the login, else of `DEVBOARD_CLOUD_URL`, else the default Cloud; signed: whether this machine is signed in; connecting, start, opens (whether the server opens the browser itself, see `embedded`) and error of a sign-in started here; failed: when the last sync round failed (epoch seconds, 0 for never); key: the agent key of `DEVBOARD_CLOUD_KEY` masked (see `mask`), "" without one; account: who the Cloud sees for this machine, see `account`; boards: [{id, title, on: whether it syncs on its own, pending: events still to send, at: when it last synced (epoch seconds, 0 for never)}] for every board of the data root}.
+/// Returns the Cloud of `home` for the page, without any token: {cloud: the address of the login, else of `DEVBOARD_CLOUD_URL`, else the default Cloud; signed: whether this machine is signed in; connecting, start, opens (whether the server opens the browser itself, see `embedded`) and error of a sign-in started here; failed: when the last sync round failed (epoch seconds, 0 for never); key: the agent key of `DEVBOARD_CLOUD_KEY` masked (see `mask`), "" without one; account: who the Cloud sees for this machine, see `account`; links: the Cloud addresses of the avatar menu, see `links`; boards: [{id, title, on: whether it syncs on its own, pending: events still to send, at: when it last synced (epoch seconds, 0 for never)}] for every board of the data root}.
 pub fn status(home: &Path) -> Result<(u16, Value)> {
     let login = crate::login::saved(home)?;
     let env = std::env::var("DEVBOARD_CLOUD_URL").ok().map(|v| v.trim().trim_end_matches('/').to_string()).filter(|v| !v.is_empty());
@@ -47,9 +47,10 @@ pub fn status(home: &Path) -> Result<(u16, Value)> {
     }
     let l = login_state();
     let key = std::env::var("DEVBOARD_CLOUD_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    let account = account(home, &cloud, key.as_deref(), login.is_some());
     Ok((200, json!({
         "cloud": cloud, "signed": login.is_some(), "connecting": l["connecting"] == true, "start": l["start"], "opens": embedded(), "error": l["error"],
-        "failed": failed, "key": key.as_deref().map(mask).unwrap_or_default(), "account": account(home, &cloud, key.as_deref(), login.is_some()), "boards": boards,
+        "failed": failed, "key": key.as_deref().map(mask).unwrap_or_default(), "links": links(&cloud, &account), "account": account, "boards": boards,
     })))
 }
 
@@ -79,7 +80,7 @@ fn account(home: &Path, url: &str, key: Option<&str>, signed: bool) -> Value {
     v
 }
 
-/// Returns the account of a Cloud `/api/me` answer `v` as the page may show it: {name, email: strings or null, photo: a `data:` URI of a PNG, JPEG, GIF or WebP image in base64, else null}; anything else of the answer is left out, and an answer without a name or an e-mail gives null.
+/// Returns the account of a Cloud `/api/me` answer `v` as the page may show it: {name, email: strings or null, photo: a `data:` URI of a PNG, JPEG, GIF or WebP image in base64, else null, and, only when the Cloud said them, space: the name of the person's space, role: `owner`, `admin`, `member` or `guest` in it, agents: how many agents the person has connected}; anything else of the answer is left out, and an answer without a name or an e-mail gives null.
 fn account_of(v: &Value) -> Value {
     let text = |k: &str| v[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let photo = v["photo"].as_str().filter(|p| ["png", "jpeg", "gif", "webp"].iter().any(|t| p.starts_with(&format!("data:image/{t};base64,")))).filter(|p| p.bytes().skip(p.find(',').unwrap_or(0) + 1).all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)));
@@ -87,12 +88,25 @@ fn account_of(v: &Value) -> Value {
     if name.is_none() && email.is_none() {
         return Value::Null;
     }
-    json!({"name": name, "email": email, "photo": photo})
+    let mut a = json!({"name": name, "email": email, "photo": photo});
+    let space = v["space"]["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(Value::from);
+    let role = v["role"].as_str().filter(|r| ["owner", "admin", "member", "guest"].contains(r)).map(Value::from);
+    for (k, x) in [("space", space), ("role", role), ("agents", v["agents"].as_u64().map(Value::from))] {
+        if let Some(x) = x {
+            a[k] = x;
+        }
+    }
+    a
 }
 
-/// Returns the Cloud addresses the avatar menu opens for `account` (see `account_of`) on the Cloud at `url`: {account, agents, teams, panel}; not built yet, always null.
-fn links(_url: &str, _account: &Value) -> Value {
-    Value::Null
+/// Returns the Cloud addresses the avatar menu opens for `account` (see `account_of`) on the Cloud at `url`: {account: `/cloud/#/conta`, agents: `/cloud/#/agentes`, teams: `/cloud/#/times` for an owner or admin, else `/cloud/#/acesso`, panel: `/cloud/#/pessoas` for an owner or admin, else null}.
+fn links(url: &str, account: &Value) -> Value {
+    let base = format!("{}/cloud/#/", url.trim_end_matches('/'));
+    let manage = matches!(account["role"].as_str(), Some("owner" | "admin"));
+    json!({
+        "account": format!("{base}conta"), "agents": format!("{base}agentes"),
+        "teams": format!("{base}{}", if manage { "times" } else { "acesso" }), "panel": manage.then(|| format!("{base}pessoas")),
+    })
 }
 
 /// Returns key `k` with only its first three and last four characters showing and twenty dots between them, so the page can tell which key is in use without ever holding it; a key shorter than 16 characters shows as dots alone, "" stays "".
