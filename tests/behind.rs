@@ -746,10 +746,12 @@ fn a_guest_neither_sees_nor_uses_a_template_of_a_board_it_cannot_open() {
 }
 
 #[test]
-fn a_guest_neither_lists_nor_saves_nor_uses_the_board_templates_of_this_machine() {
+fn a_guest_neither_lists_nor_saves_nor_uses_the_board_templates_of_this_machine_nor_moves_a_card_out() {
     let s = start();
     assert_eq!(call(&s, "GET", "/api/board-templates", "ana", "editor", "p", None).0, 404);
     let save = json!({"board": "p", "ops": [{"op": "save_board_template", "name": "Mine"}]});
     assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(save)).0, 403);
+    let out = json!({"board": "p", "ops": [{"op": "move_board", "card": "1", "to": "q"}]});
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(out)).0, 403);
     assert_eq!(call(&s, "POST", "/api/boards", "ana", "editor", "p", Some(json!({"id": "z", "title": "Z", "template": "Mine"}))).0, 404);
 }

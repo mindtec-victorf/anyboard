@@ -518,7 +518,7 @@ pub(crate) async fn write_now(b: String, list: Vec<Value>, ok: String) -> bool {
 }
 
 /// Runs `write_now` in the background.
-fn write(b: String, list: Vec<Value>, ok: String) {
+pub(crate) fn write(b: String, list: Vec<Value>, ok: String) {
     spawn(async move {
         write_now(b, list, ok).await;
     });

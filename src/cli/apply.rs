@@ -25,6 +25,7 @@ pub enum Op {
     Relate { card: String, to: String, on: bool },
     Text { card: String, md: String },
     Move { card: String, status: String, rank: Option<Value>, force: bool },
+    MoveBoard { card: String, to: String },
     Message { card: String, text: String },
     Reply { card: String, n: i64, text: String },
     Unsay { card: String, n: i64 },
@@ -49,7 +50,7 @@ impl Op {
     pub fn card(&self) -> Option<&str> {
         match self {
             Op::Add { card, .. } | Op::Set { card, .. } | Op::Note { card, .. } | Op::Ask { card, .. } | Op::Check { card, .. } | Op::Relate { card, .. } | Op::Text { card, .. } => Some(card),
-            Op::Move { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Resay { card, .. } | Op::React { card, .. } | Op::Detach { card, .. } | Op::Reattach { card, .. } => Some(card),
+            Op::Move { card, .. } | Op::MoveBoard { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Resay { card, .. } | Op::React { card, .. } | Op::Detach { card, .. } | Op::Reattach { card, .. } => Some(card),
             Op::Archive { .. } | Op::Background { .. } | Op::Column { .. } | Op::TagColor { .. } | Op::UserOrder { .. } | Op::Bookmark { .. } | Op::Unbookmark { .. } => None,
             Op::NewColumn { .. } | Op::SaveTemplate { .. } | Op::SaveBoardTemplate { .. } => None,
         }
@@ -305,6 +306,18 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             Err(_) => {}
         }
     }
+    if kind.as_str() == Some("move_board") && set == OpSet::Page {
+        if !known.contains_key(&cid) {
+            return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
+        }
+        let to = need_text(o, "move_board", "to")?;
+        check_id("board", &to)?;
+        if to == board.id {
+            return Err(BoardError::Usage(format!("card {} is already on board {}", crate::model::text::quoted(&cid), crate::model::text::quoted(&to))));
+        }
+        Board::open(&db.conn, &db.home, &to)?;
+        return Ok(Op::MoveBoard { card: cid, to });
+    }
     if let Some(k @ ("move" | "message" | "reply" | "unsay" | "resay" | "react" | "detach" | "reattach")) = kind.as_str().filter(|_| set == OpSet::Page) {
         if !known.contains_key(&cid) {
             return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
@@ -393,7 +406,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             }
         }
         _ if set == OpSet::Page => Err(BoardError::Usage(format!(
-            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, message, reply, unsay, resay, react, detach, reattach, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template, save_board_template)",
+            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, move_board, message, reply, unsay, resay, react, detach, reattach, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template, save_board_template)",
             json_text(&kind)
         ))),
         _ => Err(BoardError::Usage(format!("unknown op {} (add, set, note, check, ask)", json_text(&kind)))),
@@ -473,6 +486,9 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
                     tb.force_release(db, &tc, by, src)?;
                 }
                 tb.move_(db, &tc, &status, by, None, src, if own { rank } else { None })?;
+            }
+            (Op::MoveBoard { to, .. }, Some((tb, tc))) => {
+                crate::cli::move_card::move_card(db, &tb, &tc, &to, by)?;
             }
             (Op::Message { text, .. }, Some((tb, tc))) => {
                 tb.message(db, &tc, &text, by, src)?;

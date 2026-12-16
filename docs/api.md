@@ -153,6 +153,11 @@ Two kinds of ops change a card beyond its fields:
   event carrying the new text as `md` and the replaced one as `was`. Writing an older `was` back is how the page sets a
   previous version as the description.
 
+`{"op": "move_board", "card": "30", "to": "site"}` moves card 30 to board `site`, under the next free number there. The
+new card takes the fields (the column only when `site` has it, no parent), the text, the whole history (comments,
+replies, reactions and attachments, with their bytes) and links to its attachments pointing at the new card; card 30
+is then archived on its board with the note `moved to site/<id>`. A guest behind a gateway gets 403.
+
 `GET /api/b/<board>/cards/<card>` then adds `related_cards`, when there are any: first the cards this one names
 (`dir: "out"`), then the cards that name it (`dir: "in"`), each as `{ref, dir, board, board_title, id, title, column}`;
 a named card that is gone is `{ref, dir, missing: true}`.

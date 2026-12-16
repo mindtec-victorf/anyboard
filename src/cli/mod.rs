@@ -6,4 +6,5 @@ pub mod commands;
 pub mod fmt;
 pub mod hook;
 pub mod import;
+pub mod move_card;
 pub mod setup_agent;

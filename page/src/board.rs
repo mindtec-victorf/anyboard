@@ -208,7 +208,7 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     el("div").style("height:100%").c(bar).c(board).e()
 }
 
-/// Opens the right-click menu of card `id`: Open, Move to (a flyout of every column; the card's own column does nothing), Send to the agent (a flyout: any agent, then each agent named on the board's cards), Make a subcard of (no arrow: it reopens the menu at the pointer as a titled list of the board's other own cards), Copy link and Archive. Moving goes through `act.move_to`; the field changes (agent, subcard, archive) through `act.set`; Copy link puts the card's `#/b/<board>/c/<card>` address on the clipboard. Each entry carries a glyph without a coloured box; Open shows "Enter" and Copy link "Ctrl L" (pressing Ctrl+L while the menu is open copies the link and closes it); the Move to flyout opens with a "Move to" title and leads each column with a dot of its color. Moving to another board is not offered: there is no op for it.
+/// Opens the right-click menu of card `id`: Open, Move to (a flyout of every column; the card's own column does nothing), Send to the agent (a flyout: any agent, then each agent named on the board's cards), Make a subcard of (no arrow: it reopens the menu at the pointer as a titled list of the board's other own cards), Copy link and Archive. Moving goes through `act.move_to`; the field changes (agent, subcard, archive) through `act.set`; Copy link puts the card's `#/b/<board>/c/<card>` address on the clipboard. Each entry carries a glyph without a coloured box; Open shows "Enter" and Copy link "Ctrl L" (pressing Ctrl+L while the menu is open copies the link and closes it); the Move to flyout opens with a "Move to" title, leads each column with a dot of its color and ends with "Other board…" (left out for a linked card, on For you and when there is no other open board), which reopens the menu at the pointer as a titled list of the other boards; choosing one sends `move_board` and the card leaves this board.
 fn card_menu(e: &web_sys::Event, id: &str, act: &Rc<BoardAct>, data: &Rc<Value>, board_id: &str) {
     use crate::menu::{dot_act, icon_act, kbd_act, Item};
     let cards = arr(data, "cards");
@@ -224,7 +224,26 @@ fn card_menu(e: &web_sys::Event, id: &str, act: &Rc<BoardAct>, data: &Rc<Value>,
             })
         })
         .collect();
-    let move_items: Vec<Item> = std::iter::once(Item::Head(t("card.move_to"))).chain(move_items).collect();
+    let mut move_items: Vec<Item> = std::iter::once(Item::Head(t("card.move_to"))).chain(move_items).collect();
+    let linked = cards.iter().any(|c| s(c, "id") == id && has(c, "source_board"));
+    let boards: Vec<Item> = crate::rows()
+        .into_iter()
+        .filter(|r| s(r, "kind") == "board" && s(r, "id") != board_id && !has(r, "archived") && !has(r, "error"))
+        .map(|r| {
+            let (to, title, from, id) = (s(&r, "id"), if has(&r, "title") { s(&r, "title") } else { s(&r, "id") }, board_id.to_string(), id.to_string());
+            let msg = tf("card.moved_board", &[("id", &id), ("board", &title)]);
+            Item::Act { icon: Some("board"), tint: Some("#0891b2".into()), label: title, kbd: None, hint: None, run: Rc::new(move || crate::write(from.clone(), vec![json!({"op": "move_board", "card": id.clone(), "to": to.clone()})], msg.clone())) }
+        })
+        .collect();
+    if !linked && board_id != "user" && !boards.is_empty() {
+        let boards = RefCell::new(Some(boards));
+        let (px, py) = e.dyn_ref::<MouseEvent>().map(|m| (m.client_x(), m.client_y())).unwrap_or_default();
+        move_items.extend([Item::Sep, Item::Act { icon: Some("board"), tint: Some("#0891b2".into()), label: t("card.other_board"), kbd: None, hint: None, run: Rc::new(move || {
+            if let Some(items) = boards.borrow_mut().take() {
+                crate::menu::open_at(px, py, std::iter::once(Item::Head(t("card.other_board_head"))).chain(items).collect());
+            }
+        }) }]);
+    }
     let mut agents: Vec<String> = cards.iter().filter_map(|c| s(c, "assignee").strip_prefix("agent:").map(String::from)).collect();
     agents.sort();
     agents.dedup();
