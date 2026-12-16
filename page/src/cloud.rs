@@ -322,9 +322,9 @@ fn board_line(b: &Value) -> String {
     }
 }
 
-/// Returns the icon box of a section head, the only place an icon keeps a coloured background.
+/// Returns the section icon (`.sec-i`, the only icon with a box) of a settings section head: glyph `name` in white on `color`.
 fn head_icon(name: &str, color: &str) -> El {
-    el("span.cb").style(format!("background:{color}")).c(icon(name))
+    el("span.sec-i").style(format!("background:{color};color:#fff")).c(icon(name))
 }
 
 /// Returns the dropdown of the indicator: the sync state (offline, only how many changes wait), each synced board with its changes waiting, "Try now" and the way to the Cloud settings.
@@ -384,7 +384,7 @@ fn settings(c: &Value) -> Vec<El> {
             .c(el("button.btn").on("click", |_| act("sync".into(), json!({}))).c(icon("sync")).c(t("cloud.retry"))));
     }
     out.extend(address);
-    out.push(el("div.hd").c(head_icon("shield", "#7b61ff")).c(t("ajustes.key")));
+    out.push(el("div.hd").c(head_icon("key", "#7b61ff")).c(t("ajustes.key")));
     let key = s(c, "key");
     out.push(el("div.fld").c(if key.is_empty() { el("span.v.none").c(t("ajustes.no_key")) } else { el("span.v").c(key) }));
     out.push(el("div.acct").c(el("span.who").c(icon("check")).c(tf("cloud.connected", &[("cloud", &host(&cloud))])))

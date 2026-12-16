@@ -1,13 +1,39 @@
 # Changelog
 
 ## 1.11.0
-- **Deleted messages and removed files come back.** A card's drawer gains an Archived tab, shown while it holds
-  something: each deleted message (with its thread) and each removed attachment, with Restore. The page sends the new
+- **Deleted messages and removed files come back.** The Files tab of a card gains an Archived section, shown while it
+  holds something: each deleted message (with its thread) and each removed attachment, with Restore. The page sends the new
   `resay` and `reattach` ops; `detach` now keeps a copied file in `<board>/archived-files/<card>` instead of deleting it.
   The card lists them as `unsaid` and `detached`. See `docs/api.md`.
 - **Pick the cards to import from another board.** Choosing a board in Import from another board lists its cards with
   checkboxes, and Bring adds copies of the checked ones in one batch (text, due date, tags, color, and the column when this
-  board has it). The source board stays as it was, and behind the Cloud only a board you may open lists its cards.
+  board has it). The source board stays as it was, and behind the Cloud only a board you may open lists its cards. The
+  picker opens in the side panel, the destination column shows a strip while it opens, and the prompt for other tools
+  is short.
+- **The app matches the approved screens, screen by screen.**
+  - *One menu.* Every dropdown and right-click menu comes from one component, one open at a time. Items show colored
+    glyphs and their shortcuts (Enter to open, Ctrl L to copy the link). Move to lists every column with its dot. The
+    column menu renames the column.
+  - *Icons without a box.* Menu items, links and palette rows show a colored glyph with no background. The avatar
+    shows the first letter of the first and last name.
+  - *One side panel.* Settings and the card picker of the import open in the same panel. Opening it closes the open
+    card, and opening a card closes the panel.
+  - *Cover.* A card gets a `cover` field. The cover shows on the open card and on the board card, and the open card
+    has a ··· menu.
+  - *Conversation.* A comment has a right-click menu: Reply, Set as description, Copy text. Go to the end sits above
+    the message box.
+  - *Links and subcards.* Both sit in the card in the style of the Checklist, with + Link in the header.
+  - *Palette.* It opens centered over a darkened page. Alt N creates a card. A card result shows its state dot.
+  - *Filters.* The panel ends with a hint line only. The advanced field sits apart from the chips. Clear is gone.
+  - *List and Timeline.* The List has the columns Card, Column, Priority, Due and With. Timeline bars take the color
+    of the column.
+  - *Files of the card.* The tab lists Attached, Sent in the conversation and Archived, each row with a colored glyph,
+    the author, the size and when.
+  - *Settings as a panel.* The gear opens a side panel with General, Appearance, Cloud and Agents. Cloud shows the
+    agent key section with a key glyph.
+  - *Links of the board.* The Add and Cancel buttons of the form are compact.
+  - *Column templates.* The strip of the card chips follows the template color, or the status color of the column.
+    Saving a template asks what to keep: names and titles, or content and attachments too.
 
 ## 1.10.0
 - **Connect to the Cloud from the app, no terminal.** The gear at the top right opens the Cloud settings: **Conectar ao
