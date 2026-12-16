@@ -204,20 +204,48 @@ pub(crate) fn cursor(db: &Db, key: &str) -> Result<i64> {
     Ok(v.and_then(|v| v.parse().ok()).unwrap_or(0))
 }
 
-/// Syncs board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it (see `merge`) and remembers the address, the time (`sync.<board>.at`, epoch seconds) and both positions: the local position moves past the merged events when nothing was written here during the request, and otherwise stays so those writes go out next time. A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received). Fails with `cloud: …` when the Cloud cannot be reached or refuses (a refused key, HTTP 401, gives exactly `REFUSED`), leaving everything to send for the next try.
+/// Cloud addresses that answered `POST /api/sync` with 403, 404 or 405 in this process: `batch` sends their boards one request each.
+static OLD: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// Returns the HTTP client of the sync: 5 seconds to connect, 60 for the whole request.
+fn http() -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_connect(Some(std::time::Duration::from_secs(5))).timeout_global(Some(std::time::Duration::from_secs(60))).build().into()
+}
+
+/// Returns (the local position board `bid` synced up to, the newest event number now, the push for the Cloud: what changed here since that position, in the shape `changes` returns, with `since` set to the Cloud position synced up to).
+fn outgoing(db: &Db, bid: &str) -> Result<(i64, i64, Value)> {
+    let since = cursor(db, &format!("sync.{bid}.local"))?;
+    let mut out = changes(db, bid, since)?;
+    out["since"] = json!(cursor(db, &format!("sync.{bid}.remote"))?);
+    Ok((since, out["seq"].as_i64().unwrap_or(0), out))
+}
+
+/// Merges answer `back` of the Cloud at `url` for board `bid` (see `merge`, with local position `since`) and remembers the address, the time (`sync.<board>.at`, epoch seconds) and both positions. `expect` is the newest event number this sync knows of: while the number before the merge is still `expect`, the local position moves past the merged events and `expect` becomes the number after them; otherwise something else was written meanwhile, the local position moves only to `local` so those writes go out next time, and `expect` becomes None. Returns how many events were new.
+fn settle(db: &mut Db, bid: &str, url: &str, back: &Value, since: i64, local: i64, expect: &mut Option<i64>) -> Result<usize> {
+    let (got, before, after) = merge(db, bid, back, since)?;
+    let local = if *expect == Some(before) { after } else { local };
+    *expect = (*expect == Some(before)).then_some(after);
+    let remote = back["seq"].as_i64().unwrap_or(0);
+    let (lk, rk, uk, ak) = (format!("sync.{bid}.local"), format!("sync.{bid}.remote"), format!("sync.{bid}.url"), format!("sync.{bid}.at"));
+    db.write(|ctx| {
+        for (k, v) in [(&lk, local.to_string()), (&rk, remote.to_string()), (&uk, url.trim_end_matches('/').to_string()), (&ak, chrono::Utc::now().timestamp().to_string())] {
+            ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![k, v]).map_err(sql_err)?;
+        }
+        Ok(())
+    })?;
+    Ok(got)
+}
+
+/// Syncs board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request to `/api/sync/<board>`: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it and remembers where both sides are (see `settle`). A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received). Fails with `cloud: …` when the Cloud cannot be reached or refuses (a refused key, HTTP 401, gives exactly `REFUSED`), leaving everything to send for the next try.
 pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usize)> {
     crate::login::tls();
     let mut db = Db::open_rw(home)?;
-    let (lk, rk) = (format!("sync.{bid}.local"), format!("sync.{bid}.remote"));
-    let since = cursor(&db, &lk)?;
-    let mut out = changes(&db, bid, since)?;
+    let (since, local, out) = outgoing(&db, bid)?;
     let sent = out["cards"].as_array().map_or(0, Vec::len);
-    let local = out["seq"].as_i64().unwrap_or(0);
-    out["since"] = json!(cursor(&db, &rk)?);
     let fail = |e: String| BoardError::Io(format!("cloud: {e}"));
     let at = format!("{}/api/sync/{bid}", url.trim_end_matches('/'));
     let auth = format!("Bearer {key}");
-    let http: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(std::time::Duration::from_secs(5))).timeout_global(Some(std::time::Duration::from_secs(60))).build().into();
+    let http = http();
     let mut resp = match http.post(&at).header("Authorization", &auth).header("X-Board", "1").send_json(&out) {
         Err(ureq::Error::StatusCode(403)) => http.get(&format!("{at}?since={}", out["since"])).header("Authorization", &auth).call(),
         r => r,
@@ -227,17 +255,60 @@ pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usiz
         e => fail(e.to_string()),
     })?;
     let back: Value = resp.body_mut().with_config().limit(LIMIT).read_json().map_err(|e| fail(e.to_string()))?;
-    let (got, before, after) = merge(&mut db, bid, &back, since)?;
-    let local = if before == local { after } else { local };
-    let remote = back["seq"].as_i64().unwrap_or(0);
-    db.write(|ctx| {
-        let (uk, ak) = (format!("sync.{bid}.url"), format!("sync.{bid}.at"));
-        for (k, v) in [(&lk, local.to_string()), (&rk, remote.to_string()), (&uk, url.trim_end_matches('/').to_string()), (&ak, chrono::Utc::now().timestamp().to_string())] {
-            ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![k, v]).map_err(sql_err)?;
-        }
-        Ok(())
-    })?;
+    let got = settle(&mut db, bid, url, &back, since, local, &mut Some(local))?;
     Ok((sent, got))
+}
+
+/// Syncs `boards` of `home` with the Cloud at `url` in one request to `/api/sync` signed with `key`: each board sends what changed here and gets what changed there, like `once`, and a board the Cloud refuses ({error, status} in the answer) gets that error while the others go on. Returns None when the Cloud has no such route (403, 404 or 405), else one result per board in order: (cards sent, events received). Fails like `once` when the request does not get through.
+fn post_batch(home: &Path, boards: &[&String], url: &str, key: &str) -> Result<Option<Vec<(String, Result<(usize, usize)>)>>> {
+    crate::login::tls();
+    let mut db = Db::open_rw(home)?;
+    let (mut body, mut plan, mut seqs) = (Map::new(), Vec::new(), BTreeSet::new());
+    for b in boards {
+        let (since, local, out) = outgoing(&db, b)?;
+        seqs.insert(local);
+        plan.push((b.to_string(), since, local, out["cards"].as_array().map_or(0, Vec::len)));
+        body.insert(b.to_string(), out);
+    }
+    let fail = |e: String| BoardError::Io(format!("cloud: {e}"));
+    let at = format!("{}/api/sync", url.trim_end_matches('/'));
+    let mut resp = match http().post(&at).header("Authorization", &format!("Bearer {key}")).header("X-Board", "1").send_json(json!({"boards": body})) {
+        Err(ureq::Error::StatusCode(403 | 404 | 405)) => return Ok(None),
+        Err(ureq::Error::StatusCode(401)) => return Err(BoardError::Io(REFUSED.into())),
+        Err(e) => return Err(fail(e.to_string())),
+        Ok(r) => r,
+    };
+    let back: Value = resp.body_mut().with_config().limit(LIMIT).read_json().map_err(|e| fail(e.to_string()))?;
+    let mut expect = if seqs.len() == 1 { seqs.first().copied() } else { None };
+    let done = plan.into_iter().map(|(b, since, local, sent)| {
+        let r = match back["boards"].get(&b) {
+            Some(v) if v.get("error").is_some() => Err(fail(format!("{} ({})", v["error"].as_str().unwrap_or("refused"), v["status"]))),
+            Some(v) => settle(&mut db, &b, url, v, since, local, &mut expect).map(|got| (sent, got)),
+            None => Err(fail("no answer for this board".into())),
+        };
+        (b, r)
+    });
+    Ok(Some(done.collect()))
+}
+
+/// Syncs the boards of `boards` that have events waiting to go out, and every one of them when `pull` is set, with the Cloud at `url`, signed as `signed` does: in one request to `/api/sync` (see `post_batch`). When the Cloud answers that route with 403, 404 or 405, it is remembered until the process ends, and these and later boards go one request each to `/api/sync/<board>` (see `run`). Returns one result per board synced: (cards sent, events received), or its error; when the request fails as a whole, every board gets that error's message as `BoardError::Io`.
+pub fn batch(home: &Path, boards: &[String], url: &str, key: Option<&str>, pull: bool) -> Vec<(String, Result<(usize, usize)>)> {
+    let waiting = |b: &str| matches!(Db::open_ro(home), Ok(Some(db)) if status(&db, b).is_ok_and(|s| s.0 > 0));
+    let boards: Vec<&String> = boards.iter().filter(|b| pull || waiting(b)).collect();
+    let base = url.trim_end_matches('/').to_string();
+    let old = OLD.lock().is_ok_and(|o| o.contains(&base));
+    if !boards.is_empty() && !old {
+        match signed(home, url, key, |k| post_batch(home, &boards, url, k)) {
+            Ok(Some(done)) => return done,
+            Ok(None) => {
+                if let Ok(mut o) = OLD.lock() {
+                    o.insert(base);
+                }
+            }
+            Err(e) => return boards.iter().map(|b| (b.to_string(), Err(BoardError::Io(e.message())))).collect(),
+        }
+    }
+    boards.into_iter().map(|b| (b.clone(), run(home, b, url, key))).collect()
 }
 
 /// Syncs board `bid` with the Cloud at `url` like `once`, signed as `signed` does. Fails like `once`, and with a usage error when there is no key and no login for `url`.
@@ -275,11 +346,10 @@ fn synced(home: &Path, url: &str) -> Result<Vec<String>> {
     rows.map(|r| r.map_err(sql_err)).collect()
 }
 
-/// Runs one round of automatic sync: `run` on each board of `settings` that has events waiting to go out, and on every one of them when `pull` is set. A board that fails does not keep the others from running, and a round with a failure records its time under `sync.failed` (epoch seconds). Returns false when any failed; true when none did or nothing is configured.
+/// Runs one round of automatic sync: `batch` on the boards of `settings`, sending those with events waiting to go out, and all of them when `pull` is set. A board that fails does not keep the others from syncing, and a round with a failure records its time under `sync.failed` (epoch seconds). Returns false when any failed; true when none did or nothing is configured.
 pub fn round(home: &Path, pull: bool) -> bool {
     let Some((url, key, boards)) = settings(home) else { return true };
-    let waiting = |b: &str| matches!(Db::open_ro(home), Ok(Some(db)) if status(&db, b).is_ok_and(|s| s.0 > 0));
-    let ok = boards.iter().filter(|b| pull || waiting(b)).fold(true, |all, b| run(home, b, &url, key.as_deref()).is_ok() && all);
+    let ok = batch(home, &boards, &url, key.as_deref(), pull).iter().all(|(_, r)| r.is_ok());
     if !ok {
         let now = chrono::Utc::now().timestamp().to_string();
         let _ = Db::open_rw(home).and_then(|mut db| db.write(|ctx| {
