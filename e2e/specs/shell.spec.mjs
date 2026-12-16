@@ -83,7 +83,7 @@ test('the board name menu lists the recent boards', async ({ open, page }) => {
   const menu = page.locator('#ctx-menu');
   await expect(menu.getByPlaceholder('Search board…')).toBeVisible();
   await expect(menu.locator('.rec .mh')).toHaveText('Recent');
-  await expect(menu.locator('.rec button')).toHaveText(['Docs site refresh']);
+  await expect(menu.locator('.rec button')).toHaveText([/^Docs site refresh\s*just now$/]);
   await menu.getByPlaceholder('Search board…').fill('acme');
   await expect(menu.locator('.rec button')).toHaveText(['Acme Checkout · v2 launch']);
   await menu.getByPlaceholder('Search board…').fill('docs');

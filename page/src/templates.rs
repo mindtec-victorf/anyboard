@@ -187,21 +187,22 @@ fn switcher(board: &str) -> El {
         Rc::new(move |text: &str| {
             let text = text.trim().to_lowercase();
             let recent = crate::session::recents();
-            let shown: Vec<&serde_json::Value> = if text.is_empty() {
-                recent.iter().filter(|id| **id != current).filter_map(|id| rows.iter().find(|r| s(r, "id") == *id)).collect()
+            let shown: Vec<(&serde_json::Value, f64)> = if text.is_empty() {
+                recent.iter().filter(|(id, _)| *id != current).filter_map(|(id, at)| rows.iter().find(|r| s(r, "id") == *id).map(|r| (r, *at))).take(5).collect()
             } else {
-                rows.iter().filter(|r| title_of(r).to_lowercase().contains(&text)).collect()
+                rows.iter().filter(|r| title_of(r).to_lowercase().contains(&text)).map(|r| (r, 0.0)).collect()
             };
             let mut kids: Vec<El> = vec![];
             if text.is_empty() && !shown.is_empty() {
                 kids.push(el("div.mh").c(t("btpl.recent")));
             }
-            for r in shown {
+            for (r, at) in shown {
                 let id = s(r, "id");
+                let when = if at > 0.0 { crate::ui::ago(&String::from(js_sys::Date::new(&at.into()).to_iso_string())) } else { String::new() };
                 kids.push(el("button.mi").a("type", "button").on("click", move |_| {
                     crate::menu::close();
                     go(&format!("#/b/{}", crate::dom::enc(&id)));
-                }).c(el("span.mi-i").data("i", "board").c(icon("board"))).c(el("span.mi-l").c(title_of(r))));
+                }).c(el("span.mi-i").data("i", "board").c(icon("board"))).c(el("span.mi-l").c(title_of(r))).c((!when.is_empty()).then(|| el("span.mi-k").c(when))));
             }
             list.replace_children_with_node_0();
             crate::dom::add(&list, kids.into());
