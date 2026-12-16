@@ -41,6 +41,7 @@ pub enum Op {
     Unbookmark { url: String },
     NewColumn { title: Option<String>, from: Option<(String, String)> },
     SaveTemplate { key: String, name: String, content: bool },
+    SaveBoardTemplate { name: String, keep: String, background: bool },
 }
 
 impl Op {
@@ -50,7 +51,7 @@ impl Op {
             Op::Add { card, .. } | Op::Set { card, .. } | Op::Note { card, .. } | Op::Ask { card, .. } | Op::Check { card, .. } | Op::Relate { card, .. } | Op::Text { card, .. } => Some(card),
             Op::Move { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Resay { card, .. } | Op::React { card, .. } | Op::Detach { card, .. } | Op::Reattach { card, .. } => Some(card),
             Op::Archive { .. } | Op::Background { .. } | Op::Column { .. } | Op::TagColor { .. } | Op::UserOrder { .. } | Op::Bookmark { .. } | Op::Unbookmark { .. } => None,
-            Op::NewColumn { .. } | Op::SaveTemplate { .. } => None,
+            Op::NewColumn { .. } | Op::SaveTemplate { .. } | Op::SaveBoardTemplate { .. } => None,
         }
     }
 }
@@ -193,8 +194,21 @@ fn plan_board_op(kind: &str, o: &Map<String, Value>) -> Result<Op> {
     Ok(Op::Background { value: json!({"kind": k, "id": id}) })
 }
 
-/// Validates a column template page op: new_column {title?, from?: {board, template}} (title or from; the template must exist) or save_template {key, name, content?: true/false}.
+/// Validates a template page op: new_column {title?, from?: {board, template}} (title or from; the column template must exist), save_template {key, name, content?: true/false} or save_board_template {name, cards?: none|titles|full (titles when missing), background?: true/false}.
 fn plan_template_op(db: &Db, kind: &str, o: &Map<String, Value>) -> Result<Op> {
+    if kind == "save_board_template" {
+        let keep = match o.get("cards") {
+            None | Some(Value::Null) => "titles".to_string(),
+            Some(Value::String(k)) if ["none", "titles", "full"].contains(&k.as_str()) => k.clone(),
+            Some(_) => return Err(BoardError::Usage("cards must be none, titles or full".into())),
+        };
+        let background = match o.get("background") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(BoardError::Usage("background must be true/false".into())),
+        };
+        return Ok(Op::SaveBoardTemplate { name: need_text(o, kind, "name")?, keep, background });
+    }
     if kind == "save_template" {
         let content = match o.get("content") {
             None | Some(Value::Null) => false,
@@ -258,7 +272,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
     if let Some(k @ ("archive" | "unarchive" | "background" | "column" | "bookmark" | "unbookmark" | "tag_color")) = o.get("op").and_then(Value::as_str).filter(|_| set == OpSet::Page) {
         return plan_board_op(k, o);
     }
-    if let Some(k @ ("new_column" | "save_template")) = o.get("op").and_then(Value::as_str).filter(|_| set == OpSet::Page) {
+    if let Some(k @ ("new_column" | "save_template" | "save_board_template")) = o.get("op").and_then(Value::as_str).filter(|_| set == OpSet::Page) {
         return plan_template_op(db, k, o);
     }
     let cid = match o.get("card") {
@@ -379,7 +393,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             }
         }
         _ if set == OpSet::Page => Err(BoardError::Usage(format!(
-            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, message, reply, unsay, resay, react, detach, reattach, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template)",
+            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, message, reply, unsay, resay, react, detach, reattach, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template, save_board_template)",
             json_text(&kind)
         ))),
         _ => Err(BoardError::Usage(format!("unknown op {} (add, set, note, check, ask)", json_text(&kind)))),
@@ -510,6 +524,9 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             }
             (Op::SaveTemplate { key, name, content }, _) => {
                 crate::cli::column_templates::save(db, board, &key, &name, content, by)?;
+            }
+            (Op::SaveBoardTemplate { name, keep, background }, _) => {
+                crate::cli::board_templates::save(db, board, &name, &keep, background)?;
             }
             _ => return Err(BoardError::Usage("op has no card".into())),
         }

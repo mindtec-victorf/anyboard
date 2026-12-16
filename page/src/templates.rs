@@ -1,9 +1,12 @@
-use crate::api::{get, ops};
+use crate::api::{archive_board, create_board, get, ops};
 use crate::board::{col_name, current_lanes, lane_color, Lane};
 use crate::dom::{el, focus, icon, key, listen, q, spawn, El};
 use crate::i18n::{t, tf};
+use crate::menu::Item;
+use crate::panel::{self, Head};
+use crate::router::go;
 use crate::ui::toast;
-use crate::val::{arr, s};
+use crate::val::{arr, has, s};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -168,4 +171,200 @@ fn empty_view(panel: &Element, board: &str, close: &Rc<dyn Fn()>) -> Vec<El> {
         el("label.f").c(name),
         el("div.acts").c(back(panel, board, close)).c(el("button.pri").on("click", move |_| create()).c(t("tpl.create"))),
     ]
+}
+
+const SAVE: &str = "btpl";
+const NEW: &str = "nbd";
+
+/// Returns the items of the menu under the name of board `board` (titled `title`): Switch board (the home, what a click on the name did before), New board (the home with the new board panel open, see `new_board`), then, when `writable`, Save board as template (see `save_panel`) and Archive board (archives it and goes home).
+pub fn name_menu(board: String, title: String, writable: bool) -> Vec<Item> {
+    let mut items = vec![
+        crate::menu::kbd_act("board", t("top.switch"), t("top.home"), || go("#/")),
+        crate::menu::icon_act("plus", t("btpl.new_board"), || {
+            go("#/");
+            new_board();
+        }),
+    ];
+    if writable {
+        let (b, tt) = (board.clone(), title.clone());
+        items.push(Item::Sep);
+        items.push(crate::menu::hint_act("tpl", t("btpl.save"), t("btpl.save_hint"), move || save_panel(b.clone(), tt.clone())));
+        items.push(crate::menu::icon_act("archive", t("btpl.archive"), move || {
+            let (b, tt) = (board.clone(), title.clone());
+            spawn(async move {
+                match archive_board(&b, true).await {
+                    Ok(_) => {
+                        toast(&tf("btpl.archived", &[("board", &tt)]));
+                        go("#/");
+                    }
+                    Err(e) => toast(&tf("toast.fail", &[("err", &e.msg())])),
+                }
+            });
+        }));
+    }
+    items
+}
+
+/// Returns a section head of a side panel: glyph `ic` in a white `.sec-i` box of color `bg`, then `label`.
+fn sec(ic: &str, bg: &str, label: String) -> El {
+    el("div.hd").c(el("span.sec-i").style(format!("background:{bg};color:#fff")).c(icon(ic))).c(label)
+}
+
+/// Returns "1 card" or "<n> cards".
+fn cards_n(n: usize) -> String {
+    if n == 1 { t("btpl.one_card") } else { tf("tpl.cards", &[("n", &n)]) }
+}
+
+/// Opens side panel `#btpl` that saves board `board` (titled `title`, the shown board) as a personal board template of this machine: the template name (the board title until the person types one); its columns, which always go, each with its glyph, color, name and card count; what to do with the cards (none, only titles, checked first, or with content and attachments); with a background chosen, whether to keep it, with a thumbnail; where it is kept (this computer only; sharing with the team is AnyBoard Cloud). "Save template" sends `save_board_template`, says so and closes the panel; Cancel closes it.
+fn save_panel(board: String, title: String) {
+    let Some(d) = crate::data() else { return };
+    let cards: Vec<Value> = arr(&d, "cards").iter().filter(|c| !has(c, "archived")).cloned().collect();
+    let lanes = current_lanes();
+    let n_in = |k: &str| cards.iter().filter(|c| s(c, "column") == k).count();
+    let total: usize = lanes.iter().map(|l| n_in(&l.key)).sum();
+    let bg = crate::val::get(crate::val::get(&d, "board"), "background").clone();
+    let p = panel::open(SAVE, &t("btpl.save"));
+    let close: Rc<dyn Fn()> = Rc::new(|| panel::close(SAVE));
+    let head = panel::bar(Head { icon: None, title: t("btpl.save"), back: None, actions: vec![], on_close: close.clone() });
+    let name = el("input#btpl-name").a("type", "text").a("value", &title).a("maxlength", "80").e();
+    let cols: Vec<El> = lanes.iter().map(|l| el("div.cl3").style(format!("--mc:{}", lane_color(l))).c(icon(crate::board::icon_of(l.status.as_deref()))).c(el("span").c(col_name(&l.key))).c(el("small").c(cards_n(n_in(&l.key))))).collect();
+    let scope = |v: &str, label: String, hint: String, on: bool| {
+        el("label.sc").c(el("input").a("type", "radio").a("name", "btpl-cards").a("value", v).flag("checked", on)).c(el("span").c(el("span").c(label)).c(el("small").c(hint)))
+    };
+    let look = (!bg.is_null()).then(|| {
+        el("div").c(sec("img", "#0891b2", t("btpl.look"))).c(el("label.chk").c(el("input#btpl-bg").a("type", "checkbox").flag("checked", true)).c(t("btpl.bg")).c(el("span.thumb").style(format!("background-image:{}", crate::picker::background_css(&bg, &board, Some(600))))))
+    });
+    let body = el("div.btm")
+        .c(el("label.lbl").a("for", "btpl-name").c(t("tpl.name")))
+        .c(name.clone())
+        .c(sec("cols", "#7b61ff", t("btpl.columns")))
+        .c(el("div.cols").c(cols))
+        .c(el("p.note").c(t("btpl.columns_note")))
+        .c(sec("card", "#2563eb", t("btpl.cards")))
+        .c(el("div.scope").c(scope("none", t("btpl.none"), t("btpl.none_hint"), false)).c(scope("titles", t("btpl.titles"), tf("btpl.titles_hint", &[("n", &total)]), true)).c(scope("full", t("btpl.full"), t("btpl.full_hint"), false)))
+        .c(look)
+        .c(el("div.loc").c(icon("monitor")).c(t("btpl.local")))
+        .c(el("div.loc").c(icon("cloud")).c(t("btpl.share")).c(el("b").c("AnyBoard Cloud")));
+    let p2 = p.clone();
+    let save = el("button.btn").a("type", "button").on("click", move |_| {
+        let n = name.dyn_ref::<HtmlInputElement>().map(|x| x.value().trim().to_string()).unwrap_or_default();
+        if n.is_empty() {
+            return toast(&t("tpl.need_name"));
+        }
+        let keep = q(&p2, "input[name=btpl-cards]:checked").and_then(|x| x.dyn_into::<HtmlInputElement>().ok()).map(|x| x.value()).unwrap_or_else(|| "titles".into());
+        let with_bg = q(&p2, "#btpl-bg").and_then(|x| x.dyn_into::<HtmlInputElement>().ok()).is_some_and(|x| x.checked());
+        let op = json!({"op": "save_board_template", "name": n, "cards": keep, "background": with_bg});
+        let b = board.clone();
+        spawn(async move {
+            match ops(&b, vec![op]).await {
+                Ok(_) => {
+                    toast(&tf("btpl.saved", &[("name", &n)]));
+                    panel::close(SAVE);
+                }
+                Err(e) => toast(&tf("toast.fail", &[("err", &e.msg())])),
+            }
+        });
+    }).c(t("tpl.save_btn"));
+    let foot = el("div.btm-acts").c(el("button.btn.g").a("type", "button").on("click", move |_| close()).c(t("ui.cancel"))).c(save);
+    panel::fill(&p, head, body, Some(foot));
+}
+
+/// Opens side panel `#nbd` that creates a board: its name, then where it starts: "Blank" (the default columns) or one of the board templates of this machine, each with its glyph, name, column and card counts, its columns as chips in their colors and what it keeps (cards with titles or content, background); while the Cloud is not connected, the locked "Team templates" box that points to AnyBoard Cloud; then how to make a template. "Create board" creates it under an id made from the name (`-2`, `-3`… when taken) and opens it.
+pub fn new_board() {
+    let p = panel::open(NEW, &t("btpl.new_board"));
+    spawn(async move {
+        let list = get("/api/board-templates").await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        let cloud = get("/api/cloud").await.unwrap_or(Value::Null);
+        if p.class_list().contains("on") {
+            draw_new(&p, &list, &cloud);
+        }
+    });
+}
+
+/// Fills the new board panel `p` with the templates `list` and the Cloud status `cloud` (see `new_board`).
+fn draw_new(p: &Element, list: &[Value], cloud: &Value) {
+    let close: Rc<dyn Fn()> = Rc::new(|| panel::close(NEW));
+    let head = panel::bar(Head { icon: None, title: t("btpl.new_board"), back: None, actions: vec![], on_close: close.clone() });
+    let name = el("input#nbd-name").a("type", "text").a("placeholder", t("btpl.board_name")).a("maxlength", "80").e();
+    let pick: Rc<RefCell<String>> = Rc::default();
+    let item = |key: String, color: &str, glyph: &str, title: String, count: String, chips: Vec<El>, kp: Option<El>, on: bool| {
+        let pick = pick.clone();
+        el("button.it").a("type", "button").a("role", "radio").a("aria-checked", on.to_string()).cls(if on { "on" } else { "" }).on("click", move |e| {
+            *pick.borrow_mut() = key.clone();
+            if let Some(me) = e.current_target().and_then(|x| x.dyn_into::<Element>().ok()) {
+                for it in me.parent_element().map(|m| crate::dom::qsa(&m.into(), ".it")).unwrap_or_default() {
+                    let _ = it.class_list().remove_1("on");
+                    let _ = it.set_attribute("aria-checked", "false");
+                }
+                let _ = me.class_list().add_1("on");
+                let _ = me.set_attribute("aria-checked", "true");
+            }
+        })
+        .c(el("span.tt2").c(el("span.rd")).c(el("span.ti").style(format!("color:{color}")).c(icon(glyph))).c(el("span.tn").c(title)).c(el("small").c(count)))
+        .c(el("span.cl2").c(chips))
+        .c(kp)
+    };
+    let chip = |label: String, color: String| el("span").style(format!("--mc:{color}")).c(label);
+    let base: Vec<El> = crate::board::COLUMNS.iter().map(|k| chip(t(&format!("col.{k}")), lane_color(&Lane { key: k.to_string(), status: Some(k.to_string()), title: None, color: None }))).collect();
+    let mut models = vec![item(String::new(), "#64748b", "board", t("btpl.blank"), tf("btpl.n_cols", &[("n", &base.len())]), base, None, true)];
+    for (i, tp) in list.iter().enumerate() {
+        let cols = arr(tp, "columns");
+        let n = arr(tp, "cards").len();
+        let count = if s(tp, "keep") == "none" { tf("btpl.n_cols", &[("n", &cols.len())]) } else { format!("{} · {}", tf("btpl.n_cols", &[("n", &cols.len())]), cards_n(n)) };
+        let chips: Vec<El> = cols.iter().map(|c| {
+            let opt = |k: &str| Some(s(c, k)).filter(|x| !x.is_empty());
+            chip(s(c, "title"), lane_color(&Lane { key: s(c, "key"), status: opt("status"), title: None, color: opt("color") }))
+        }).collect();
+        let (glyph, what) = match s(tp, "keep").as_str() {
+            "full" => ("clip", t("btpl.kp_full")),
+            "none" => ("cols", t("btpl.kp_none")),
+            _ => ("list", t("btpl.kp_titles")),
+        };
+        let what = if has(crate::val::get(tp, "meta"), "background") { format!("{what} · {}", t("btpl.kp_bg")) } else { what };
+        let color = crate::board::SWATCHES[(i + 2) % crate::board::SWATCHES.len()];
+        models.push(item(s(tp, "name"), color, "tpl", s(tp, "name"), count, chips, Some(el("span.kp").c(icon(glyph)).c(what)), false));
+    }
+    let team = (!has(cloud, "signed")).then(|| {
+        let url = Some(s(cloud, "cloud")).filter(|u| u.starts_with("https://")).unwrap_or_else(|| "https://anyboard.ocerne.org".into());
+        el("div")
+            .c(el("div.sx").c(icon("globe")).c(t("btpl.team")))
+            .c(el("div.lock")
+                .c(el("div.lt").c(icon("cloud")).c(t("btpl.team_title")).c(el("span").c(t("btpl.team_badge"))))
+                .c(el("p").c(t("btpl.team_body")))
+                .c(el("div.ghostm").c(el("span").c(t("btpl.team_ex1"))).c(el("span").c(t("btpl.team_ex2"))).c(el("span").c(t("btpl.team_ex3"))))
+                .c(el("a").a("href", url).a("target", "_blank").a("rel", "noopener").c(t("btpl.team_link"))))
+    });
+    let body = el("div.btm")
+        .c(el("label.lbl").a("for", "nbd-name").c(t("btpl.board_name")))
+        .c(name.clone())
+        .c(el("div.lbl").c(t("btpl.start")))
+        .c(el("div.sx").c(icon("monitor")).c(t("btpl.mine")))
+        .c(el("div.models").a("role", "radiogroup").a("aria-label", t("btpl.start")).c(models))
+        .c(team)
+        .c(el("p.note").c(t("btpl.hint_a")).c(" ").c(el("b").c(t("btpl.save"))).c(" ").c(t("btpl.hint_b")));
+    let create = el("button.btn").a("type", "button").on("click", move |_| {
+        let title = name.dyn_ref::<HtmlInputElement>().map(|x| x.value().trim().to_string()).unwrap_or_default();
+        if title.is_empty() {
+            focus(&name);
+            return toast(&t("tpl.need_name"));
+        }
+        let stem = crate::home::slug(&title);
+        let taken: Vec<String> = crate::rows().iter().map(|r| s(r, "id")).collect();
+        let id = (1..).map(|i| if i == 1 { stem.clone() } else { format!("{stem}-{i}") }).find(|k| !taken.contains(k)).unwrap_or(stem);
+        let tpl = pick.borrow().clone();
+        spawn(async move {
+            match create_board(&id, &title, Some(tpl.as_str()).filter(|x| !x.is_empty())).await {
+                Ok(_) => {
+                    panel::close(NEW);
+                    go(&format!("#/b/{}", crate::dom::enc(&id)));
+                }
+                Err(e) => toast(&tf("toast.fail", &[("err", &e.msg())])),
+            }
+        });
+    }).c(t("btpl.create"));
+    let foot = el("div.btm-acts").c(el("button.btn.g").a("type", "button").on("click", move |_| close()).c(t("ui.cancel"))).c(create);
+    panel::fill(p, head, body, Some(foot));
+    if let Some(f) = q(p, "#nbd-name") {
+        focus(&f);
+    }
 }

@@ -120,7 +120,7 @@ fn without_card() -> Route {
     with(|s| Route { card: None, ..s.route.clone() })
 }
 
-/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background, Archived and links with their favorites (on a regular board), board/table/timeline toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, For you with its count, the theme toggle, the gear of the Cloud settings and the profile button, whose menu opens under it with My deadlines (with the late count at its end). On My deadlines, the pill names it and the toggle switches between list and table.
+/// Renders the top bar: home button (the white squares of the logo), the board name, whose menu switches board, starts a new one, saves the board as a template or archives it (see `templates::name_menu`), background, Archived and links with their favorites (on a regular board), board/table/timeline toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, For you with its count, the theme toggle, the gear of the Cloud settings and the profile button, whose menu opens under it with My deadlines (with the late count at its end). On My deadlines, the pill names it and the toggle switches between list and table.
 fn render_top() {
     let (route, d, rows, view) = with(|s| (s.route.clone(), s.data.clone(), s.rows.clone(), s.view.clone()));
     let fy = rows.iter().find(|r| s(r, "kind") == "user").cloned();
@@ -134,7 +134,17 @@ fn render_top() {
     let mut parts: Vec<dom::El> = vec![el("button.logo").a("aria-label", t("top.home")).a("title", t("top.home")).on("click", |_| go("#/")).c(icon("mark"))];
     let dl = route.name == "deadlines";
     parts.push(if on_board {
-        el("button.pill").a("aria-label", t("top.switch")).on("click", |_| go("#/")).c(icon("board")).c(&title).c(el("span.chev").c(icon("chev")))
+        let t2 = title.clone();
+        el("button.pill#tb-name").a("aria-haspopup", "menu").a("aria-expanded", "false").on("click", move |e| {
+            e.stop_propagation();
+            if let Some(b) = e.current_target().and_then(|x| x.dyn_into::<Element>().ok()) {
+                let _ = b.set_attribute("aria-expanded", "true");
+                menu::open_under(&b, templates::name_menu(board(), t2.clone(), !readonly()));
+                if let Some(m) = menu::current() {
+                    let _ = m.class_list().add_1("bn");
+                }
+            }
+        }).c(icon("board")).c(&title).c(el("span.chev").c(icon("chev")))
     } else if dl {
         el("span.pill").c(icon("cal")).c(t("deadlines.title"))
     } else {
