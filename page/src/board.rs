@@ -215,7 +215,7 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     el("div").style("height:100%").c(bar).c(board).e()
 }
 
-/// Opens the right-click menu of card `id`: Open, Move to (a flyout of every column; the card's own column does nothing), Send to the agent (a flyout: any agent, then each agent named on the board's cards), Make a subcard of (no arrow: it reopens the menu at the pointer as a titled list of the board's other own cards), Copy link and Archive. Moving goes through `act.move_to`; the field changes (agent, subcard, archive) through `act.set`; Copy link puts the card's `#/b/<board>/c/<card>` address on the clipboard. Each entry carries a glyph without a coloured box; Open shows "Enter" and Copy link "Ctrl L" (pressing Ctrl+L while the menu is open copies the link and closes it); the Move to flyout opens with a "Move to" title, leads each column with a dot of its color and ends with "Other board…" (left out for a linked card, on For you and when there is no other open board), which reopens the menu at the pointer as a titled list of the other boards; choosing one sends `move_board` and the card leaves this board.
+/// Opens the right-click menu of card `id`: Open, Move to (a flyout of every column; the card's own column does nothing), Send to the agent (a flyout: any agent, then each agent named on the board's cards), Make a subcard of (no arrow: it reopens the menu at the pointer as a titled list of the board's other own cards), Copy link and Archive. Moving goes through `act.move_to`; the field changes (agent, subcard, archive) through `act.set`; Copy link puts the card's `#/b/<board>/c/<card>` address on the clipboard. Each entry carries a glyph without a coloured box; Open shows "Enter" and Copy link "Ctrl L" (pressing Ctrl+L while the menu is open copies the link and closes it); the Move to flyout opens with a "Move to" title, leads each column with a dot of its color and ends with "Other board…" (left out for a linked card, on For you, behind AnyBoard Cloud, where a guest cannot move a card to another board, and when there is no other open board), which reopens the menu at the pointer as a titled list of the other boards; choosing one sends `move_board` and the card leaves this board.
 fn card_menu(e: &web_sys::Event, id: &str, act: &Rc<BoardAct>, data: &Rc<Value>, board_id: &str) {
     use crate::menu::{dot_act, icon_act, kbd_act, Item};
     let cards = arr(data, "cards");
@@ -242,7 +242,7 @@ fn card_menu(e: &web_sys::Event, id: &str, act: &Rc<BoardAct>, data: &Rc<Value>,
             Item::Act { icon: Some("board"), tint: Some("#0891b2".into()), label: title, kbd: None, hint: None, run: Rc::new(move || crate::write(from.clone(), vec![json!({"op": "move_board", "card": id.clone(), "to": to.clone()})], msg.clone())) }
         })
         .collect();
-    if !linked && board_id != "user" && !boards.is_empty() {
+    if !linked && board_id != "user" && !crate::behind() && !boards.is_empty() {
         let boards = RefCell::new(Some(boards));
         let (px, py) = e.dyn_ref::<MouseEvent>().map(|m| (m.client_x(), m.client_y())).unwrap_or_default();
         move_items.extend([Item::Sep, Item::Act { icon: Some("board"), tint: Some("#0891b2".into()), label: t("card.other_board"), kbd: None, hint: None, run: Rc::new(move || {

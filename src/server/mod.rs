@@ -162,8 +162,8 @@ fn languages() -> Vec<String> {
     out
 }
 
-/// Returns what the page needs first: the UI language (DEVBOARD_LANG matched exactly ignoring case, else by its primary subtag, else `en`), the languages available, and the data folder with the home folder written as `~`.
-fn config(home: &std::path::Path) -> Value {
+/// Returns what the page needs first: the UI language (DEVBOARD_LANG matched exactly ignoring case, else by its primary subtag, else `en`), the languages available, the data folder with the home folder written as `~`, and `behind: true` when the server runs behind AnyBoard Cloud (`behind`; the field is absent otherwise), where the page hides what a guest cannot do (move a card to another board, save a board as a template).
+fn config(home: &std::path::Path, behind: bool) -> Value {
     let langs = languages();
     let want = std::env::var("DEVBOARD_LANG").unwrap_or_else(|_| "en".into()).to_lowercase();
     let primary = want.split('-').next().unwrap_or("").to_string();
@@ -176,7 +176,11 @@ fn config(home: &std::path::Path) -> Value {
     let data = home.to_string_lossy().into_owned();
     let h = crate::model::paths::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let shown = if !h.is_empty() && data.starts_with(&h) { format!("~{}", &data[h.len()..]) } else { data };
-    json!({"lang": lang, "langs": langs, "home": shown})
+    let mut v = json!({"lang": lang, "langs": langs, "home": shown});
+    if behind {
+        v["behind"] = json!(true);
+    }
+    v
 }
 
 /// Decodes `%XX` escapes of a URL part (invalid escapes are kept as is; the result is read as UTF-8 with replacement).
@@ -408,7 +412,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
     let home = app.home.clone();
     let p: Vec<&str> = parts.iter().map(String::as_str).collect();
     match p.as_slice() {
-        ["api", "config"] => json_resp(200, &config(&home)),
+        ["api", "config"] => json_resp(200, &config(&home, who.is_some())),
         ["api", "cloud"] if who.is_none() => blocking(move || cloud::status(&home), false).await,
         ["api", "sync", bid] => {
             let (bid, since) = (bid.to_string(), query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0));
