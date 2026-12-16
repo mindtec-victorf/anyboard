@@ -96,7 +96,7 @@ test('For you has no Archive board in its menu', async ({ open, page }) => {
   await page.click('#tb-name');
   const menu = page.locator('#ctx-menu');
   await expect(menu.getByPlaceholder('Search board…')).toBeVisible();
-  await expect(menu.locator('#ctx-menu > .mi .mi-l')).toHaveText(['Switch board', 'New board']);
+  await expect(page.locator('#ctx-menu > .mi .mi-l')).toHaveText(['Switch board', 'New board']);
   await expect(menu.getByText('Archive board')).toHaveCount(0);
   await expect(menu.getByText('Save board as template')).toHaveCount(0);
 });
@@ -118,5 +118,5 @@ test('the home background survives a reload', async ({ open, page }) => {
   await page.locator('#picker .pg button').last().click();
   await page.reload();
   await expect(page.locator('#home')).toBeVisible();
-  await expect.poll(() => page.evaluate(() => [...document.querySelectorAll('#wA, #wB')].some((w) => w.style.backgroundImage.includes('linear-gradient(135deg,#232a33')))).toBe(true);
+  await expect.poll(() => page.evaluate(() => [...document.querySelectorAll('#wA, #wB')].some((w) => w.style.backgroundImage.includes('linear-gradient(135deg, rgb(35, 42, 51)')))).toBe(true);
 });
