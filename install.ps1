@@ -53,13 +53,14 @@ if ($env:DEVBOARD_BINARY) {
 }
 $shim = Join-Path $Bin "devboard.cmd"
 Set-Content -Path $shim -Encoding oem -Value @("@echo off", "`"$exe`" %*")
+Set-Content -Path (Join-Path $Bin "anyboard.cmd") -Encoding oem -Value @("@echo off", "`"$exe`" %*")
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (-not (($userPath -split ";") -contains $Bin)) {
   [Environment]::SetEnvironmentVariable("Path", (($userPath, $Bin) | Where-Object { $_ }) -join ";", "User")
   Write-Host "devboard: added $Bin to your user PATH (open a new terminal)"
 }
 $env:Path = "$Bin;$env:Path"
-Write-Host "devboard: CLI at $exe ($(& $exe version))"
+Write-Host "devboard: CLI at $exe, also as 'anyboard' ($(& $exe version))"
 
 foreach ($agentHome in @((Join-Path $HOME ".codex"), (Join-Path $HOME ".copilot"))) {
   if (-not (Test-Path $agentHome)) { continue }

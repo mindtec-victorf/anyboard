@@ -16,10 +16,10 @@ fn pinned() -> String {
     text.lines().find_map(|l| l.strip_prefix("VERSION=")).unwrap().trim().to_string()
 }
 
-/// Runs `prog` with `args`, the extra environment `envs` and `stdin` as input, and returns (stdout, stderr, exit code).
+/// Runs `prog` with `args` (DEVBOARD_WSL=native unless `envs` says otherwise, so a WSL machine keeps the Linux binary), the extra environment `envs` and `stdin` as input, and returns (stdout, stderr, exit code).
 fn run(prog: &str, args: &[&str], envs: &[(&str, &str)], stdin: &str) -> (String, String, i32) {
     let mut c = Command::new(prog);
-    c.args(args).env_remove("DEVBOARD_BINARY").env_remove("DEVBOARD_SESSION").env_remove("CLAUDE_PLUGIN_DATA");
+    c.args(args).env_remove("DEVBOARD_BINARY").env_remove("DEVBOARD_SESSION").env_remove("CLAUDE_PLUGIN_DATA").env_remove("DEVBOARD_HOME").env("DEVBOARD_WSL", "native");
     for (k, v) in envs {
         c.env(k, v);
     }
@@ -118,4 +118,176 @@ fn launcher_downloads_verifies_and_runs_the_binary() {
     let path = format!("{}:{}", fakebin.display(), std::env::var("PATH").unwrap());
     let (out, err, code) = run("python3", &[shim, "version"], &[("PATH", &path), ("DEVBOARD_HOME", h2.to_str().unwrap())], "");
     assert_eq!((out.as_str(), code), (crate_version.as_str(), 0), "the shim prefers a cached binary over bash: {err}");
+}
+
+/// Writes an executable shell script `body` at `to`.
+fn script(to: &Path, body: &str) {
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::write(to, format!("#!/bin/sh\n{body}\n")).unwrap();
+    Command::new("chmod").args(["+x", to.to_str().unwrap()]).status().unwrap();
+}
+
+/// Returns the PATH of this process without the folders that hold a `cmd.exe`, as on a WSL with interop turned off.
+fn path_without_cmd() -> String {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| !d.join("cmd.exe").exists()).collect();
+    std::env::join_paths(dirs).unwrap().to_string_lossy().into_owned()
+}
+
+/// Builds a fake Windows side under `w`: a `cmd.exe` that prints the folder `w/win` (with the CRLF of Windows), a `wslpath` that prints its argument, and a `devboard-<version>.exe` in `w/win/.devboard/bin` that prints `windows`, its WSLENV, its DEVBOARD_WSL_DISTRO and its DEVBOARD_HOME. Returns the PATH with the fake tools first.
+fn fake_windows(w: &Path) -> String {
+    let win = w.join("win");
+    script(&win.join(format!(".devboard/bin/devboard-{}.exe", pinned())), "echo \"windows WSLENV=$WSLENV DISTRO=${DEVBOARD_WSL_DISTRO:-} HOME=${DEVBOARD_HOME:-}\"");
+    let fakebin = w.join("fakebin");
+    script(&fakebin.join("cmd.exe"), &format!("printf '%s\\r\\n' '{}'", win.display()));
+    script(&fakebin.join("wslpath"), "[ \"$1\" = -u ] && shift; echo \"$1\"");
+    format!("{}:{}", fakebin.display(), path_without_cmd())
+}
+
+/// Puts a copy of the devboard binary where the launcher keeps the Linux binary (`<w>/data/devboard-<version>`) and returns that folder, for CLAUDE_PLUGIN_DATA.
+fn linux_binary(w: &Path) -> String {
+    let data = w.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::copy(BIN, data.join(format!("devboard-{}", pinned()))).unwrap();
+    data.to_string_lossy().into_owned()
+}
+
+/// Checks that on WSL (WSL_DISTRO_NAME set, a cmd.exe on the PATH) the launcher runs the Windows binary in `<USERPROFILE>/.devboard/bin`, caches the Windows home folder, and hands DEVBOARD_WSL_DISTRO across through WSLENV without DEVBOARD_HOME; the Python entry point takes the same road.
+#[test]
+fn wsl_runs_the_windows_binary() {
+    let w = tempfile::tempdir().unwrap();
+    let w = w.path();
+    let path = fake_windows(w);
+    let cache = w.join("cache");
+    let data = linux_binary(w);
+    let home = w.join("home");
+    let envs = [
+        ("PATH", path.as_str()),
+        ("WSL_DISTRO_NAME", "Ubuntu"),
+        ("DEVBOARD_WSL", ""),
+        ("WSLENV", "WT_SESSION"),
+        ("XDG_CACHE_HOME", cache.to_str().unwrap()),
+        ("HOME", home.to_str().unwrap()),
+        ("CLAUDE_PLUGIN_DATA", data.as_str()),
+    ];
+    let launcher = root().join("scripts/devboard");
+    let (out, err, code) = run("bash", &[launcher.to_str().unwrap(), "version"], &envs, "");
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("windows "), "the launcher must run the Windows binary: {out} {err}");
+    assert!(out.contains("DISTRO=Ubuntu"), "{out}");
+    let wslenv = out.split(' ').find_map(|p| p.strip_prefix("WSLENV=")).unwrap_or_default();
+    let names: Vec<&str> = wslenv.split(':').map(|v| v.split('/').next().unwrap()).collect();
+    assert!(names.contains(&"DEVBOARD_WSL_DISTRO") && names.contains(&"WT_SESSION"), "{wslenv}");
+    assert!(!names.contains(&"DEVBOARD_HOME"), "DEVBOARD_HOME must not cross to Windows: {wslenv}");
+    let cached = std::fs::read_to_string(cache.join("devboard/winhome")).unwrap_or_default();
+    assert_eq!(cached.trim_end(), w.join("win").to_str().unwrap(), "the Windows home folder is cached");
+
+    let shim = root().join("skills/devboard/scripts/devboard.py");
+    let (out, err, code) = run("python3", &[shim.to_str().unwrap(), "version"], &envs, "");
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("windows "), "the Python entry point leaves the choice to the launcher: {out} {err}");
+}
+
+/// Checks that on WSL without interop (no cmd.exe on the PATH) the launcher keeps the Linux binary and says so in one line on stderr.
+#[test]
+fn wsl_without_interop_keeps_the_linux_binary() {
+    let w = tempfile::tempdir().unwrap();
+    let w = w.path();
+    let path = path_without_cmd();
+    let cache = w.join("cache");
+    let data = linux_binary(w);
+    let launcher = root().join("scripts/devboard");
+    let (out, err, code) = run(
+        "bash",
+        &[launcher.to_str().unwrap(), "version"],
+        &[("PATH", &path), ("WSL_DISTRO_NAME", "Ubuntu"), ("DEVBOARD_WSL", ""), ("XDG_CACHE_HOME", cache.to_str().unwrap()), ("CLAUDE_PLUGIN_DATA", &data)],
+        "",
+    );
+    assert_eq!((out.as_str(), code), (format!("devboard {}", env!("CARGO_PKG_VERSION")).as_str(), 0), "{err}");
+    assert!(err.lines().any(|l| l == "devboard: WSL sem interop; usando os dados do Linux"), "{err}");
+}
+
+/// Checks that DEVBOARD_WSL=native keeps the Linux binary on WSL even with the Windows side reachable, without any warning.
+#[test]
+fn devboard_wsl_native_keeps_the_linux_binary() {
+    let w = tempfile::tempdir().unwrap();
+    let w = w.path();
+    let path = fake_windows(w);
+    let cache = w.join("cache");
+    let data = linux_binary(w);
+    let launcher = root().join("scripts/devboard");
+    let (out, err, code) = run(
+        "bash",
+        &[launcher.to_str().unwrap(), "version"],
+        &[("PATH", &path), ("WSL_DISTRO_NAME", "Ubuntu"), ("DEVBOARD_WSL", "native"), ("XDG_CACHE_HOME", cache.to_str().unwrap()), ("CLAUDE_PLUGIN_DATA", &data)],
+        "",
+    );
+    assert_eq!((out.as_str(), code), (format!("devboard {}", env!("CARGO_PKG_VERSION")).as_str(), 0), "{err}");
+    assert!(!err.contains("WSL"), "{err}");
+}
+
+/// Checks that install.sh, run in an empty HOME from this checkout, leaves an executable `anyboard` next to `devboard` that runs the launcher.
+#[test]
+fn install_puts_a_short_command_on_the_path() {
+    let w = tempfile::tempdir().unwrap();
+    let w = w.path();
+    let bin = w.join("bin");
+    let (src, app) = (root(), w.join("app"));
+    let envs = [
+        ("HOME", w.to_str().unwrap()),
+        ("DEVBOARD_SRC", src.to_str().unwrap()),
+        ("DEVBOARD_APP", app.to_str().unwrap()),
+        ("DEVBOARD_BIN", bin.to_str().unwrap()),
+        ("DEVBOARD_BINARY", BIN),
+    ];
+    let (_, err, code) = run("sh", &[src.join("install.sh").to_str().unwrap()], &envs, "");
+    assert_eq!(code, 0, "{err}");
+    let short = bin.join("anyboard");
+    assert!(short.is_file(), "no anyboard command in {}", bin.display());
+    let (out, err, code) = run(short.to_str().unwrap(), &["version"], &envs, "");
+    assert_eq!((out.as_str(), code), (format!("devboard {}", env!("CARGO_PKG_VERSION")).as_str(), 0), "{err}");
+}
+
+/// Checks DEVBOARD_HOME and DEVBOARD_BINARY on WSL with the Windows side reachable: DEVBOARD_BINARY is run as is; a Linux DEVBOARD_HOME keeps the Linux binary and warns once that the data was not moved to Windows (with the copy command), through the launcher and the Python entry point; a DEVBOARD_HOME under /mnt/<drive> goes to the Windows binary and crosses with WSLENV's `/p`.
+#[test]
+fn wsl_keeps_the_data_named_by_devboard_home_or_binary() {
+    let w = tempfile::tempdir().unwrap();
+    let w = w.path();
+    let path = fake_windows(w);
+    let data = linux_binary(w);
+    let crate_version = format!("devboard {}", env!("CARGO_PKG_VERSION"));
+    let launcher = root().join("scripts/devboard");
+    let launcher = launcher.to_str().unwrap();
+    let shim = root().join("skills/devboard/scripts/devboard.py");
+    let shim = shim.to_str().unwrap();
+    let cache = w.join("cache");
+    let base = [("PATH", path.as_str()), ("WSL_DISTRO_NAME", "Ubuntu"), ("DEVBOARD_WSL", ""), ("XDG_CACHE_HOME", cache.to_str().unwrap()), ("CLAUDE_PLUGIN_DATA", data.as_str())];
+    let with = |extra: (&'static str, &str)| -> Vec<(&str, String)> {
+        base.iter().map(|(k, v)| (*k, v.to_string())).chain([(extra.0, extra.1.to_string())]).collect()
+    };
+    let call = |prog: &str, script: &str, envs: &[(&str, String)]| {
+        let e: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        run(prog, &[script, "version"], &e, "")
+    };
+
+    let (out, err, code) = call("bash", launcher, &with(("DEVBOARD_BINARY", BIN)));
+    assert_eq!((out.as_str(), code), (crate_version.as_str(), 0), "DEVBOARD_BINARY wins: {err}");
+    let (out, err, code) = call("python3", shim, &with(("DEVBOARD_BINARY", BIN)));
+    assert_eq!((out.as_str(), code), (crate_version.as_str(), 0), "DEVBOARD_BINARY wins in the Python entry point: {err}");
+
+    let linux_home = w.join("francis/state/devboard");
+    let envs = with(("DEVBOARD_HOME", linux_home.to_str().unwrap()));
+    let (out, err, code) = call("bash", launcher, &envs);
+    assert_eq!((out.as_str(), code), (crate_version.as_str(), 0), "a Linux DEVBOARD_HOME keeps the Linux binary: {err}");
+    assert_eq!(err.lines().filter(|l| l.contains("ainda não migraram")).count(), 1, "{err}");
+    assert!(err.contains("cp -r") && err.contains(linux_home.to_str().unwrap()), "the warning carries the copy command: {err}");
+    let (out, err, code) = call("python3", shim, &envs);
+    assert_eq!((out.as_str(), code), (crate_version.as_str(), 0), "{err}");
+    assert!(!err.contains("ainda não migraram"), "the warning comes once: {err}");
+
+    let (out, err, code) = call("bash", launcher, &with(("DEVBOARD_HOME", "/mnt/c/Users/Ana/boards")));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("windows ") && out.contains("HOME=/mnt/c/Users/Ana/boards"), "a Windows DEVBOARD_HOME goes to the Windows binary: {out}");
+    let wslenv = out.split(' ').find_map(|p| p.strip_prefix("WSLENV=")).unwrap_or_default();
+    assert!(wslenv.split(':').any(|v| v == "DEVBOARD_HOME/p"), "{wslenv}");
 }

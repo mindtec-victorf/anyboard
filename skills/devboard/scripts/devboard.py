@@ -20,6 +20,18 @@ def installed_binary(launcher: Path) -> str | None:
     return on_path
 
 
+def on_wsl() -> bool:
+    """Return whether this process runs on WSL, where scripts/devboard picks the binary (the Windows one, or the Linux one when DEVBOARD_HOME is a Linux folder or interop is off, with its warnings): DEVBOARD_WSL is not `native` and either WSL_DISTRO_NAME is set or /proc/version names Microsoft (the same rule as scripts/devboard)."""
+    if os.environ.get("DEVBOARD_WSL") == "native" or os.name == "nt":
+        return False
+    if os.environ.get("WSL_DISTRO_NAME"):
+        return True
+    try:
+        return "microsoft" in Path("/proc/version").read_text(encoding="utf-8", errors="replace").lower()
+    except OSError:
+        return False
+
+
 def usable_bash() -> str | None:
     """Return a bash that can run the launcher, skipping the WSL bridge C:\\Windows\\System32\\bash.exe, which cannot read Windows paths; None when there is none."""
     bash = shutil.which("bash")
@@ -29,10 +41,10 @@ def usable_bash() -> str | None:
 
 
 def main() -> int:
-    """Run devboard 1.x with this process's arguments, stdin and exit code, for agents whose instructions still call `python3 .../devboard.py`: DEVBOARD_BINARY when set, else a binary already installed on this machine, else the launcher scripts/devboard through bash (which downloads the binary); without any of them print how to install and return 2."""
+    """Run devboard 1.x with this process's arguments, stdin and exit code, for agents whose instructions still call `python3 .../devboard.py`: DEVBOARD_BINARY when set, else (outside WSL, see on_wsl) a binary already installed on this machine, else the launcher scripts/devboard through bash (which downloads the binary); without any of them print how to install and return 2."""
     launcher = Path(__file__).resolve().parents[3] / "scripts" / "devboard"
     env = dict(os.environ, DEVBOARD_LAUNCHER=str(launcher))
-    binary = os.environ.get("DEVBOARD_BINARY") or installed_binary(launcher)
+    binary = os.environ.get("DEVBOARD_BINARY") or (None if on_wsl() else installed_binary(launcher))
     if binary:
         return subprocess.call([binary, *sys.argv[1:]], env=env)
     bash = usable_bash()
