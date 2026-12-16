@@ -21,6 +21,7 @@ pub struct Lane {
 }
 
 pub const SWATCHES: [&str; 6] = ["#e0a526", "#d9534f", "#7b61ff", "#2f9e8f", "#3aa55d", "#8a8f98"];
+pub const CARD_SWATCHES: [&str; 6] = ["#e0a526", "#d9534f", "#7b61ff", "#2f9e8f", "#3aa55d", "#c8612b"];
 
 /// Returns the color of a column: its own color when set, else the color of the status it stands for (to do amber, blocked red, doing violet, final teal, done green, no status gray).
 pub fn lane_color(l: &Lane) -> String {

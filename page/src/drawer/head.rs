@@ -288,7 +288,7 @@ pub(super) fn bar_actions() -> Vec<El> {
         if cover_of(&d).is_some() {
             items.push(crate::menu::icon_act("x", t("capa.remove"), || save("cover", Value::Null)));
         }
-        items.extend([crate::menu::Item::Sep, crate::menu::Item::Head(t("card.color")), crate::menu::swatches(&crate::board::SWATCHES, &cur, move |c| {
+        items.extend([crate::menu::Item::Sep, crate::menu::Item::Head(t("card.color")), crate::menu::swatches(&crate::board::CARD_SWATCHES, &cur, move |c| {
             let same = c.eq_ignore_ascii_case(&now);
             save("color", if same { Value::Null } else { Value::String(c) });
         })]);
