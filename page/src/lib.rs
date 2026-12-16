@@ -469,12 +469,13 @@ fn board_actions() -> Rc<BoardAct> {
                 fields["status"] = json!(col);
             }
             let regular = fields.get("kind").is_none();
-            if regular {
+            if regular && fields.get("assignee").is_none() {
                 fields["assignee"] = json!("user");
             }
+            let md = fields.as_object_mut().and_then(|o| o.remove("md")).unwrap_or(Value::Null);
             let msg = tf("toast.added", &[("id", &n)]);
             spawn(async move {
-                if write_now(board(), vec![json!({"op": "add", "card": n.to_string(), "title": title, "fields": fields})], msg).await && regular {
+                if write_now(board(), vec![json!({"op": "add", "card": n.to_string(), "title": title, "fields": fields, "md": md})], msg).await && regular {
                     open_card(n.to_string());
                 }
             });

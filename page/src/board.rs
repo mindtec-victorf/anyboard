@@ -133,7 +133,7 @@ pub struct BoardOpts {
     pub act: Rc<BoardAct>,
 }
 
-/// Renders the board view: the filter bar (see `filters::bar`), then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns, and a click opens a card in the drawer or a link card's address (a `#/` address in this page, any other in a new tab); the count beside a column's name leaves divider and link cards out; "+ Add a card" (a dropdown of Card, Divider and Link, see `add_menu`) and the column menu (color, "Move all to…", "Collapse column", "Archive column") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. A column whose key is in `o.folded` shows only a 52 px spine (its icon, card count and name turned sideways) and a button that expands it again; folding is private to the person (see `act.fold`) and stays a drop target. Read-only boards show no drag, add or menu. An editable board ends with the "Add column" tile (see `templates::add_tile`). A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
+/// Renders the board view: the filter bar (see `filters::bar`), then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns, and a click opens a card in the drawer or a link card's address (a `#/` address in this page, any other in a new tab); the count beside a column's name leaves divider and link cards out; "+ Add a card" (the card form, see `card_form`) with its ▾ (Divider, Link and Import, see `add_menu`) and the column menu (color, "Move all to…", "Collapse column", "Archive column") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. A column whose key is in `o.folded` shows only a 52 px spine (its icon, card count and name turned sideways) and a button that expands it again; folding is private to the person (see `act.fold`) and stays a drop target. Read-only boards show no drag, add or menu. An editable board ends with the "Add column" tile (see `templates::add_tile`). A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
 pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     let user = s(&data, "kind") == "user";
     let ro = has(&data, "readonly") && !user;
@@ -157,12 +157,19 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
             });
             let head = el("div.ch").c(el("span.cdot")).c(icon(icon_of(lane.status.as_deref()))).c(el("span.cn").c(&name)).c(el("span.n").c(count)).c(menu_btn);
             let add = (!ro && !user).then(|| {
-                let (k, act) = (key.clone(), o.act.clone());
-                el("button.add").a("aria-haspopup", "menu").on("click", move |e| {
-                    if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
-                        add_menu(&b, &k, &act);
-                    }
-                }).c(t("col.add"))
+                let (k1, a1, k2, a2) = (key.clone(), o.act.clone(), key.clone(), o.act.clone());
+                let row = |e: &web_sys::Event| e.current_target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|b| b.parent_element());
+                el("div.addr")
+                    .c(el("button.add").on("click", move |e| {
+                        if let Some(r) = row(&e) {
+                            card_form(&r, &k1, &a1);
+                        }
+                    }).c(t("col.add")))
+                    .c(el("button.addv").a("aria-haspopup", "menu").a("aria-label", t("add.more")).on("click", move |e| {
+                        if let (Some(b), Some(r)) = (e.current_target().and_then(|t| t.dyn_into::<Element>().ok()), row(&e)) {
+                            add_menu(&b, &r, &k2, &a2);
+                        }
+                    }).c(icon("chev")))
             });
             let cards: Vec<Element> = cs
                 .iter()
@@ -380,14 +387,14 @@ fn key_of(e: &web_sys::Event) -> String {
     key(e)
 }
 
-/// Opens the "Add" dropdown under button `btn` of column `col`: Card, Divider and Link, each a glyph without a box and a short line saying what it is (the choice opens `add_form` for that kind in place of the button), then "Import from another board" (see `import::item`).
-fn add_menu(btn: &Element, col: &str, act: &Rc<BoardAct>) {
+/// Opens the dropdown of the ▾ beside "+ Add a card" under button `btn` of column `col`: Divider and Link, each a glyph without a box and a short line saying what it is (the choice opens `add_form` for that kind in place of the add row `row`), then "Import from another board" (see `import::item`).
+fn add_menu(btn: &Element, row: &Element, col: &str, act: &Rc<BoardAct>) {
     use crate::menu::hint_act;
-    let mut items: Vec<_> = [("card", "", "add.card", "add.card_hint"), ("split", "divider", "add.divider", "add.divider_hint"), ("chain", "link", "add.link", "add.link_hint")]
+    let mut items: Vec<_> = [("split", "divider", "add.divider", "add.divider_hint"), ("chain", "link", "add.link", "add.link_hint")]
         .into_iter()
         .map(|(ic, kind, label, hint)| {
-            let (b, k, act) = (btn.clone(), col.to_string(), act.clone());
-            hint_act(ic, t(label), t(hint), move || add_form(&b, &k, &act, kind))
+            let (r, k, act) = (row.clone(), col.to_string(), act.clone());
+            hint_act(ic, t(label), t(hint), move || add_form(&r, &k, &act, kind))
         })
         .collect();
     items.extend([crate::menu::Item::Sep, crate::import::item()]);
@@ -397,7 +404,77 @@ fn add_menu(btn: &Element, col: &str, act: &Rc<BoardAct>) {
     }
 }
 
-/// Replaces "+ Add a card" with an inline form for a card of `kind` in column `col`: one title field for a card ("") or a divider, or an address field and an optional name for a link (an address without a scheme gets `https://`; with no name the title is its host). Enter adds it through `act.add`; Esc, or leaving the form with every field empty, brings the button back.
+/// Replaces the add row `row` of column `col` with the card form: title, description, who the card is for (you by default) and a due date with an optional time. Enter in any field (Shift+Enter breaks a line in the description) or the Create button adds the card through `act.add` with the description as its text, when the title is not empty; Esc, or leaving the form with title and description empty, brings the row back.
+fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
+    let opt = |v: &str, l: &str| el("option").a("value", v).flag("selected", v == "user").c(t(l));
+    let form = el("div.addf.full")
+        .c(el("input.at").a("aria-label", t("col.add_title")).a("placeholder", t("col.add_title")))
+        .c(el("textarea.ad").a("rows", "2").a("aria-label", t("drawer.description")).a("placeholder", t("add.desc")))
+        .c(el("div.ar")
+            .c(el("label.chip.for").c(icon("user")).c(el("select.aw").a("aria-label", t("f.for")).c(vec![opt("user", "assign.user"), opt("agent", "assign.agent"), opt("", "assign.none")])))
+            .c(el("label.chip.due").c(icon("cal")).c(el("input.ay").a("type", "date").a("aria-label", t("f.due"))).c(el("input.ah").a("type", "time").a("aria-label", t("f.due_time")))))
+        .c(el("div.ar").c(el("span.hint").c(t("add.hint"))).c(el("button.ok").a("type", "button").c(t("add.create"))))
+        .e();
+    let get: Rc<dyn Fn(&str) -> String> = {
+        let f = form.clone();
+        Rc::new(move |c| f.query_selector(c).ok().flatten().and_then(|e| prop(e.as_ref(), "value").as_string()).unwrap_or_default().trim().to_string())
+    };
+    let back: Rc<dyn Fn()> = {
+        let (form, row) = (form.clone(), row.clone());
+        Rc::new(move || {
+            let _ = form.replace_with_with_node_1(&row);
+        })
+    };
+    let submit: Rc<dyn Fn()> = {
+        let (get, act, k) = (get.clone(), act.clone(), col.to_string());
+        Rc::new(move || {
+            let title = get(".at");
+            if title.is_empty() {
+                return;
+            }
+            let (who, day, hm, md) = (get(".aw"), get(".ay"), get(".ah"), get(".ad"));
+            let mut fields = json!({"assignee": if who.is_empty() { Value::Null } else { json!(who) }});
+            if !day.is_empty() {
+                fields["due"] = json!(if hm.is_empty() { day } else { format!("{day}T{hm}") });
+            }
+            if !md.is_empty() {
+                fields["md"] = json!(md);
+            }
+            (act.add)(k.clone(), title, fields);
+        })
+    };
+    let (b1, s1) = (back.clone(), submit.clone());
+    listen(&form, "keydown", false, move |e| match key(&e).as_str() {
+        "Escape" => {
+            e.stop_propagation();
+            b1();
+        }
+        "Enter" if !e.dyn_ref::<web_sys::KeyboardEvent>().is_some_and(|k| k.shift_key()) => {
+            e.prevent_default();
+            s1();
+        }
+        _ => {}
+    });
+    if let Some(ok) = form.query_selector(".ok").ok().flatten() {
+        listen(&ok, "click", false, move |_| submit());
+    }
+    let f2 = form.clone();
+    listen(&form, "focusout", false, move |_| {
+        let (b, g, f) = (back.clone(), get.clone(), f2.clone());
+        set_timeout(0, move || {
+            let inside = crate::dom::doc().active_element().is_some_and(|a| f.contains(Some(&a)));
+            if !inside && g(".at").is_empty() && g(".ad").is_empty() {
+                b();
+            }
+        });
+    });
+    let _ = row.replace_with_with_node_1(&form);
+    if let Some(i) = form.query_selector(".at").ok().flatten() {
+        focus(&i);
+    }
+}
+
+/// Replaces the add row with an inline form for a card of `kind` in column `col`: one title field for a card ("") or a divider, or an address field and an optional name for a link (an address without a scheme gets `https://`; with no name the title is its host). Enter adds it through `act.add`; Esc, or leaving the form with every field empty, brings the button back.
 fn add_form(btn: &Element, col: &str, act: &Rc<BoardAct>, kind: &'static str) {
     let keys: &[&str] = match kind {
         "divider" => &["add.divider_title"],

@@ -3,7 +3,7 @@ import { test, expect, api } from '../fixtures.mjs';
 test('Import from another board, in the Add menu, lists the other boards over a short prompt that Copy prompt copies; picking a board opens the card picker in a side panel', async ({ open, page }) => {
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await open('#/b/checkout');
-  await page.click('.col[data-col="todo"] .add');
+  await page.click('.col[data-col="todo"] .addv');
   await page.hover('#ctx-menu.addm .sub > .mi');
   const fly = page.locator('#ctx-menu .imp');
   await expect(fly).toBeVisible();
@@ -42,7 +42,7 @@ test('the import panel lists the top cards of the source board with search and c
   const tops = src.cards.filter((c) => !ids.has(c.parent));
   const under = (id) => src.cards.filter((c) => c.parent === id).flatMap((c) => [c, ...under(c.id)]);
   await open('#/b/checkout');
-  await page.click('.col[data-col="todo"] .add');
+  await page.click('.col[data-col="todo"] .addv');
   await page.click('#ctx-menu.addm .sub > .mi');
   await page.locator('#ctx-menu .ip-b').click();
   const side = page.locator('aside#import.on');
@@ -85,7 +85,7 @@ test('the import foot counts in the singular for one: "1 subcard", "of the 1 che
   const add = (card, title, fields = {}) => ({ op: 'add', card, title, fields });
   await api(base, '/api/ops', { board: 'docs-site', ops: [add('80', 'Solo parent'), add('81', 'Only child', { parent: '80' }), add('83', 'Busy parent'), add('84', 'First child', { parent: '83' }), add('85', 'Second child', { parent: '83' })] });
   await open('#/b/checkout');
-  await page.click('.col[data-col="todo"] .add');
+  await page.click('.col[data-col="todo"] .addv');
   await page.click('#ctx-menu.addm .sub > .mi');
   await page.locator('#ctx-menu .ip-b').click();
   const side = page.locator('aside#import.on');

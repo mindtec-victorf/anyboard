@@ -118,33 +118,51 @@ test('the line on top of a column and the stripe of a colored card are straight 
   expect(card.painted, 'stripe on the left, reaching the corner, trimmed by the curve').toEqual([true, true, false]);
 });
 
-test('+ Add a card in In progress opens the Add menu; Card opens a title field; Enter creates card 8 in that column, for the person, and opens it', async ({ open, page, base }) => {
+test('+ Add a card in In progress opens the card form; title, description, who and due go in; Enter creates card 8 in that column and opens it', async ({ open, page, base }) => {
   await open('#/b/checkout');
   await page.click('.col[data-col="doing"] .add');
-  await page.locator('#ctx-menu.addm > button', { hasText: 'Card' }).click();
+  const form = page.locator('.col[data-col="doing"] .addf.full');
+  await expect(form.locator('.at')).toBeFocused();
   await page.keyboard.type('Refund flow');
-  await page.keyboard.press('Enter');
+  await form.locator('.ad').fill('Partial refunds first');
+  await form.locator('.aw').selectOption('agent');
+  await form.locator('.ay').fill('2027-03-10');
+  await form.locator('.ah').fill('14:30');
+  await form.locator('.at').press('Enter');
   await page.waitForSelector('.col[data-col="doing"] .c[data-id="8"]');
-  await expect.poll(async () => (await card(base, '8')).title).toBe('Refund flow');
-  expect((await card(base, '8')).assignee).toBe('user');
+  const c = await card(base, '8');
+  expect([c.title, c.assignee, c.due]).toEqual(['Refund flow', 'agent', '2027-03-10T14:30']);
   await expect(page.locator('#drawer h1.ttl')).toHaveText('Refund flow');
+  await expect(page.locator('#drawer')).toContainText('Partial refunds first');
   expect(page.url()).toContain('#/b/checkout/c/8');
 });
 
-test('the Add menu, anchored under + Add a card, adds a divider and a link to To do; neither counts in the column, and a click on the link opens its address', async ({ open, page, base }) => {
+test('the card form with only a title makes the card for the person; Esc brings the add row back', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  await page.click('.col[data-col="todo"] .add');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.col[data-col="todo"] .addr .add')).toBeVisible();
+  await page.click('.col[data-col="todo"] .add');
+  await page.keyboard.type('Receipts');
+  await page.locator('.col[data-col="todo"] .addf.full .ok').click();
+  await page.waitForSelector('.col[data-col="todo"] .c[data-id="8"]');
+  expect((await card(base, '8')).assignee).toBe('user');
+});
+
+test('the ▾ menu beside + Add a card, anchored under it, adds a divider and a link to To do; neither counts in the column, and a click on the link opens its address', async ({ open, page, base }) => {
   await open('#/b/checkout');
   const count = () => page.locator('.col[data-col="todo"] .ch .n').textContent();
   const before = await count();
-  await page.click('.col[data-col="todo"] .add');
+  await page.click('.col[data-col="todo"] .addv');
   const menu = page.locator('#ctx-menu.addm');
-  const [btn, box] = [await page.locator('.col[data-col="todo"] .add').boundingBox(), await menu.boundingBox()];
+  const [btn, box] = [await page.locator('.col[data-col="todo"] .addv').boundingBox(), await menu.boundingBox()];
   expect(Math.abs(box.x - btn.x) < 2 && box.y >= btn.y + btn.height, 'the menu opens under its button').toBe(true);
-  await expect(menu.locator(':scope > .mi .mi-l, :scope > .sub > .mi .mi-l')).toHaveText(['Carda task with its conversation', 'Dividersplits the column into groups', 'Linkopens a site or a file', 'Import from another boardbrings cards from this app']);
+  await expect(menu.locator(':scope > .mi .mi-l, :scope > .sub > .mi .mi-l')).toHaveText(['Dividersplits the column into groups', 'Linkopens a site or a file', 'Import from another boardbrings cards from this app']);
   await menu.locator('button', { hasText: 'Divider' }).click();
   await page.keyboard.type('Visual identity');
   await page.keyboard.press('Enter');
   await page.waitForSelector('.col[data-col="todo"] .c.cdiv[data-id="8"]');
-  await page.click('.col[data-col="todo"] .add');
+  await page.click('.col[data-col="todo"] .addv');
   await page.locator('#ctx-menu.addm > button', { hasText: 'Link' }).click();
   await page.keyboard.type('drive.google.com/campaign');
   await page.keyboard.press('Tab');

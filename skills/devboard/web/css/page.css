@@ -67,6 +67,21 @@ svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke
 .add:hover{background:rgba(9,30,66,.06)}
 .addf{margin:2px 8px 8px}
 .addf input{width:100%;border:0;border-radius:8px;padding:9px 10px;background:var(--card);box-shadow:var(--sh);outline:0}
+.addr{display:flex;align-items:center;margin:2px 8px 2px}
+.addr .add{flex:1;margin:0}
+.addv{width:28px;height:28px;display:grid;place-items:center;border-radius:8px;color:var(--muted)}
+.addv:hover{background:rgba(9,30,66,.06)}
+.addv svg{width:14px;height:14px}
+.addf.full{display:flex;flex-direction:column;gap:6px;background:var(--card);box-shadow:var(--sh);border-radius:10px;padding:8px;outline:2px solid color-mix(in srgb,#c8612b 35%,transparent)}
+.addf.full input,.addf.full textarea,.addf.full select{box-shadow:none;background:transparent;padding:4px;font:inherit;border:0;outline:0;resize:none;color:inherit;width:auto}
+.addf.full .at{font-weight:600;width:100%}
+.addf.full .ad{font-size:13px;color:var(--muted);min-height:38px;width:100%}
+.addf.full .ar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.addf.full .chip{display:inline-flex;gap:4px;align-items:center;font-size:12.5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.addf.full .chip svg{width:14px;height:14px}
+.addf.full .chip input,.addf.full .chip select{padding:2px 0;font-size:12.5px}
+.addf.full .hint{font-size:11.5px;color:var(--muted);margin-left:auto;white-space:nowrap}
+.addf.full .ok{background:#c8612b;color:#fff;border-radius:7px;padding:5px 11px;font-size:12.5px;font-weight:600}
 .cards{padding:4px 8px 8px;display:flex;flex-direction:column;gap:8px;overflow-y:auto;min-height:24px}
 .c{background:var(--card);border-radius:10px;padding:12px 12px 10px;box-shadow:var(--sh);cursor:pointer;transition:box-shadow .15s,transform .15s var(--ease);display:block;width:100%;text-align:left}
 .board.big .c{content-visibility:auto;contain-intrinsic-size:auto 120px}
