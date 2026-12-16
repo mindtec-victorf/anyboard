@@ -165,7 +165,7 @@ fn wrap(close: &Close, f: Rc<dyn Fn()>) -> Rc<dyn Fn()> {
     })
 }
 
-/// Searches for the field's text and redraws: the actions (those `typed` makes from the text first, then the fixed ones whose label holds it; at most 3 when cards matched), the cards across boards (the query language; plain words are free text, at most 12) and the boards by title or id (at most 6); the line that offers the deep search shows while there is text. With the field empty the first item comes selected. A newer search makes an older one's answer be dropped.
+/// Searches for the field's text and redraws: the actions (those `typed` makes from the text first, then the fixed ones whose label holds it; at most 3 when cards matched), the cards across boards (the query language; plain words are free text, at most 12) and the boards by title or id (at most 6); the line that offers the deep search shows while there is text. The first item comes selected, with or without text. A newer search makes an older one's answer be dropped.
 async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAction>>) {
     let q = p.input.value().trim().to_string();
     let ql = q.to_lowercase();
@@ -205,7 +205,7 @@ async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAc
     }
     let cards_label = match err { Some(e) => format!("{} — {e}", t("pal.cards")), None => t("pal.cards") };
     let _ = p.deep.toggle_attribute_with_force("hidden", q.is_empty());
-    if q.is_empty() && p.at.get().is_none() {
+    if p.at.get().is_none() {
         p.at.set(Some(0));
     }
     draw(&p, vec![(t("pal.actions"), acts, false), (cards_label, cards, true), (t("pal.boards"), boards, true)], &needle(&q), false);
@@ -248,13 +248,13 @@ async fn deep(p: Rc<Pal>, o: Rc<PalOpts>, close: Close) {
     draw(&p, vec![(head, rows, true)], &needle(&q), true);
 }
 
-/// Opens the command palette centered near the top of the window over a darkened page: typing lists actions, cards and boards (see `refresh`); it opens with the first item selected, and typing leaves nothing selected; ↑/↓ select, Enter runs the selected item or, with nothing selected, runs the deep search (see `deep`); Alt N runs the item whose hint is Alt N (the new card); Esc or a click outside closes.
+/// Opens the command palette centered near the top of the window over a darkened page: typing lists actions, cards and boards (see `refresh`); the first item is always selected; ↑/↓ select, Enter runs the selected item, Ctrl Enter (⌘ Enter) runs the deep search of the text (see `deep`); Alt N runs the item whose hint is Alt N (the new card); Esc or a click outside closes.
 pub async fn open_palette(o: PalOpts) {
     let o = Rc::new(o);
     modal(move |close| {
         let input: HtmlInputElement = el("input").a("aria-label", t("pal.label")).a("placeholder", t("pal.placeholder")).a("role", "combobox").a("aria-expanded", "true").a("aria-controls", "pal-list").a("autocomplete", "off").a("spellcheck", "false").e().unchecked_into();
         let list = el("div.list#pal-list").a("role", "listbox").e();
-        let hint = el("div.deep").a("hidden", "").c(icon("msg")).c(icon("lock")).c(icon("file")).c(el("span").c(el("b").c("Enter")).c(t("pal.deep_hint"))).e();
+        let hint = el("div.deep").a("hidden", "").c(icon("msg")).c(icon("lock")).c(icon("file")).c(el("span").c(el("b").c("Ctrl Enter")).c(t("pal.deep_hint"))).e();
         let p = Rc::new(Pal { items: RefCell::default(), at: Cell::new(None), timer: Cell::new(0), seq: Cell::new(0), input: input.clone(), list: list.clone(), deep: hint.clone() });
         let actions: Rc<Vec<PalAction>> = Rc::new(o.actions.iter().map(|a| PalAction { run: wrap(&close, a.run.clone()), ..a.clone() }).collect());
         let (p1, o1, c1, a1) = (p.clone(), o.clone(), close.clone(), actions.clone());
@@ -280,17 +280,18 @@ pub async fn open_palette(o: PalOpts) {
                     }));
                 }
                 mark(&p2);
+            } else if k == "Enter" && (prop(&e, "ctrlKey").as_bool() == Some(true) || prop(&e, "metaKey").as_bool() == Some(true)) {
+                e.prevent_default();
+                if !p2.input.value().trim().is_empty() {
+                    clear_timeout(p2.timer.get());
+                    spawn(deep(p2.clone(), o2.clone(), c2.clone()));
+                }
             } else if k == "Enter" || (prop(&e, "altKey").as_bool() == Some(true) && prop(&e, "code").as_string().as_deref() == Some("KeyN")) {
                 e.prevent_default();
                 let alt = k != "Enter";
                 let run = if alt { p2.items.borrow().iter().find(|i| i.hint == "Alt N").map(|i| i.run.clone()) } else { p2.at.get().and_then(|i| p2.items.borrow().get(i).map(|i| i.run.clone())) };
-                match run {
-                    Some(run) => run(),
-                    None if !alt && !p2.input.value().trim().is_empty() => {
-                        clear_timeout(p2.timer.get());
-                        spawn(deep(p2.clone(), o2.clone(), c2.clone()));
-                    }
-                    None => {}
+                if let Some(run) = run {
+                    run();
                 }
             }
         });
