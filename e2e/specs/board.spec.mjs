@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test, expect, api, cli, drag, SETTLED } from '../fixtures.mjs';
+import { test, expect, api, cli, drag, seedHome, SETTLED } from '../fixtures.mjs';
 
 /**
  * Returns card `id` of `board` as the API gives it.
@@ -327,4 +327,47 @@ test('Move to › Other board… lists the other open boards and moves the card 
   await expect(page.locator('.c[data-id="2"]')).toHaveCount(0);
   const moved = (await api(base, '/api/b/docs-site'))[1].cards.find((c) => c.title === before.title);
   expect((await api(base, `/api/b/docs-site/cards/${moved.id}`))[1].md).toBe(before.md);
+});
+
+const ptTest = test.extend({
+  home: async ({}, use) => {
+    const h = seedHome();
+    h.env.DEVBOARD_LANG = 'pt-BR';
+    await use(h);
+  },
+});
+
+ptTest('the due date is typed as dd/mm/yyyy in pt-BR', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  await page.click('.col[data-col="doing"] .add');
+  const form = page.locator('.col[data-col="doing"] .addf.full');
+  await form.locator('.at').fill('Prazo em português');
+  await form.locator('.ay').fill('16/12/2026');
+  await expect(form.locator('.ay')).toHaveValue('16/12/2026');
+  await form.locator('.at').press('Enter');
+  await page.waitForSelector('.col[data-col="doing"] .c[data-id="8"]');
+  expect((await card(base, '8')).due).toBe('2026-12-16');
+});
+
+test('the priority chip opens on the first click', async ({ open, page }) => {
+  await open('#/b/checkout/c/5');
+  await page.evaluate(() => {
+    window.__picked = [];
+    HTMLSelectElement.prototype.showPicker = function () { window.__picked.push(this.name); };
+  });
+  await page.locator('#drawer .chips button', { hasText: 'Priority' }).click();
+  await expect(page.locator('#drawer select[name="priority"]')).toBeFocused();
+  expect(await page.evaluate(() => window.__picked)).toEqual(['priority']);
+});
+
+test('the assignee never wraps', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.click('.col[data-col="doing"] .add');
+  const chip = page.locator('.col[data-col="doing"] .addf.full .chip.for');
+  const one = (await chip.boundingBox()).height;
+  await page.locator('.col[data-col="doing"] .addf.full .aw').selectOption('agent');
+  await expect(chip.locator('svg use')).toHaveAttribute('href', '#i-bot');
+  expect((await chip.boundingBox()).height).toBe(one);
+  expect(await chip.evaluate((c) => getComputedStyle(c).whiteSpace)).toBe('nowrap');
+  expect(await chip.locator('select option:checked').innerText()).toBe('Agent');
 });

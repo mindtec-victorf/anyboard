@@ -5,6 +5,7 @@ mod board;
 mod card;
 mod cloud;
 mod compose;
+mod datefield;
 mod deadlines;
 mod dom;
 mod drawer;
