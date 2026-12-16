@@ -66,9 +66,14 @@ pub async fn send_to_agent(board: &str, card: &str) -> Result<Value, ApiErr> {
     send("POST", &format!("/api/b/{}/cards/{}/agent", enc(board), enc(card)), &[("X-Board", "1")], None).await
 }
 
-/// Creates a board through `POST /api/boards`; a 400 carries `body.error` for an invalid or taken id.
-pub async fn create_board(id: &str, title: &str) -> Result<Value, ApiErr> {
-    post("/api/boards", &json!({"id": id, "title": title})).await
+/// Creates a board through `POST /api/boards`, from the board template of this machine named `template` when given; a 400 carries `body.error` for an invalid or taken id or an unknown template.
+pub async fn create_board(id: &str, title: &str, template: Option<&str>) -> Result<Value, ApiErr> {
+    post("/api/boards", &json!({"id": id, "title": title, "template": template})).await
+}
+
+/// Archives board `id` (or brings it back with `on` false) through `POST /api/boards/<id>/archive`.
+pub async fn archive_board(id: &str, on: bool) -> Result<Value, ApiErr> {
+    post(&format!("/api/boards/{}/archive", enc(id)), &json!({"archived": on})).await
 }
 
 /// Puts a board in a home-screen group through `POST /api/boards/<id>/group`; None goes back to the automatic group (its repository folder). Returns the board metadata.
