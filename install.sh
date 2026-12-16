@@ -16,8 +16,9 @@ fi
 mkdir -p "$BIN"
 chmod +x "$APP/scripts/devboard" 2>/dev/null || true
 ln -sf "$APP/scripts/devboard" "$BIN/devboard"
+ln -sf "$APP/scripts/devboard" "$BIN/anyboard"
 "$BIN/devboard" version >/dev/null || { echo "devboard: could not install the devboard binary" >&2; exit 1; }
-echo "devboard: CLI at $BIN/devboard ($("$BIN/devboard" version))"
+echo "devboard: CLI at $BIN/devboard and $BIN/anyboard ($("$BIN/devboard" version))"
 
 for agent_home in "$HOME/.codex" "$HOME/.copilot"; do
   [ -d "$agent_home" ] || continue
