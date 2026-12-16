@@ -584,7 +584,7 @@ fn shut(s: &Element) {
     listen(s, "animationend", false, move |_| gone.remove());
 }
 
-/// Wires drag and drop. While a card is dragged it leaves its column and a gap as tall as the card stands where it will land: in its own place at first, then, over a column, before the card at the drop index (see `drop_index`), the old gap closing as the new one opens. A drop puts the card in the gap at once and saves the move: in another column the card goes there with a rank between its new neighbours; in the same column only the rank changes. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column. The end of the drag, dropped or not, takes every gap away and shows the card again.
+/// Wires drag and drop. While a card is dragged (from the task after `dragstart`, since a page that changes the DOM inside `dragstart` cancels the drag in Chromium) it leaves its column and a gap as tall as the card stands where it will land: in its own place at first, then, over a column, before the card at the drop index (see `drop_index`), the old gap closing as the new one opens. A drop puts the card in the gap at once and saves the move: in another column the card goes there with a rank between its new neighbours; in the same column only the rank changes. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column. The end of the drag, dropped or not, takes every gap away and shows the card again.
 fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
     let drag: Rc<RefCell<Option<String>>> = Rc::default();
     let gap: Gap = Rc::default();
@@ -595,18 +595,22 @@ fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
             let id = c1.get_attribute("data-id").unwrap_or_default();
             *d1.borrow_mut() = Some(id.clone());
             let _ = c1.class_list().add_1("dragging");
-            if let Some(list) = c1.parent_element() {
-                let h = c1.get_bounding_client_rect().height();
-                t1.set(h);
-                let at = qsa(&list, ".c").iter().position(|x| x == &c1).unwrap_or(0);
-                let s = slot(h, false);
-                let _ = c1.before_with_node_1(&s);
-                *g1.borrow_mut() = Some((list, at, s));
-                let c = c1.clone();
-                set_timeout(0, move || {
-                    let _ = c.class_list().add_1("lift");
-                });
-            }
+            t1.set(c1.get_bounding_client_rect().height());
+            let (c, d, g, t) = (c1.clone(), d1.clone(), g1.clone(), t1.clone());
+            set_timeout(0, move || {
+                let Some(list) = c.parent_element() else { return };
+                if d.borrow().is_none() {
+                    return;
+                }
+                let _ = c.class_list().add_1("lift");
+                if g.borrow().is_some() {
+                    return;
+                }
+                let at = qsa(&list, ".c").iter().position(|x| x == &c).unwrap_or(0);
+                let s = slot(t.get(), false);
+                let _ = c.before_with_node_1(&s);
+                *g.borrow_mut() = Some((list, at, s));
+            });
             if let Some(dt) = e.dyn_ref::<DragEvent>().and_then(|d| d.data_transfer()) {
                 let _ = dt.set_data("text/plain", &id);
                 dt.set_effect_allowed("move");
