@@ -693,11 +693,23 @@ pub fn append_board_event(ctx: &WriteCtx, board: &str, kind: &str, payload: Map<
     Ok(ctx.tx.last_insert_rowid())
 }
 
-/// Inserts one event (as compact JSON, or the given original `line`) into the history and updates the projections it affects: open messages and answers, the active claim, and the current attachments.
+/// Inserts one event (as compact JSON, or the given original `line`) into the history and updates the projections it affects: open messages and answers, the active claim, and the current attachments. A new event (no `line`) whose compact JSON is already in the history of that card gets `"again": k` added, with k the smallest number from 1 that makes its line unique there, so two identical actions in the same second stay two events through a sync; a given `line` is stored as it is.
 pub fn insert_event(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value>, line: Option<&str>) -> Result<()> {
     let text = match line {
         Some(l) => l.to_string(),
-        None => json_text(&Value::Object(ev.clone())),
+        None => {
+            let mut text = json_text(&Value::Object(ev.clone()));
+            let mut copy = ev.clone();
+            for k in 1.. {
+                let known: Option<i64> = conn.query_row("SELECT 1 FROM events WHERE board = ?1 AND card = ?2 AND line = ?3", params![board, cid, text], |r| r.get(0)).optional().map_err(sql_err)?;
+                if known.is_none() {
+                    break;
+                }
+                copy.insert("again".into(), json!(k));
+                text = json_text(&Value::Object(copy.clone()));
+            }
+            text
+        }
     };
     let s = |k: &str| ev.get(k).and_then(Value::as_str).map(str::to_string);
     conn.execute(
