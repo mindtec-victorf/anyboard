@@ -152,6 +152,7 @@ cloudHome('connect opens the consent in a new tab', async ({ open, page, context
   await page.locator('#settings button.btn', { hasText: 'Connect to the Cloud' }).click();
   const tab = await popup;
   await tab.waitForURL(/\/oauth\/authorize/);
+  expect(await tab.evaluate(() => window.opener)).toBeNull();
 });
 
 cloudHome('connect shows the link when the popup is blocked', async ({ open, page }) => {

@@ -98,10 +98,13 @@ fn watch() {
     });
 }
 
-/// Runs Cloud action `action` with `body` (see `api::cloud`), then shows the new status; a failure becomes a toast. Signing in, when the server does not open the browser itself (`opens` false), opens a blank tab in the click so the browser lets it, which `follow` sends to the consent page.
+/// Runs Cloud action `action` with `body` (see `api::cloud`), then shows the new status; a failure becomes a toast. Signing in, when the server does not open the browser itself (`opens` false), opens a blank tab in the click so the browser lets it, which `follow` sends to the consent page; the tab's `opener` is cleared so the Cloud page cannot reach this one.
 fn act(action: String, body: Value) {
     if action == "login" && !has(&status(), "opens") {
         let tab = window().open_with_url_and_target("about:blank", "_blank").ok().flatten();
+        if let Some(w) = &tab {
+            let _ = w.set_opener(&wasm_bindgen::JsValue::NULL);
+        }
         CONSENT.with(|t| *t.borrow_mut() = tab);
     }
     spawn(async move {
