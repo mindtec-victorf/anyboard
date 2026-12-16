@@ -61,6 +61,22 @@ fn portable(line: &&str) -> bool {
     ev["kind"] != "attach" || (ev["mode"] != "link" && ev["name"].as_str().is_some_and(plain))
 }
 
+/// Returns board metadata `meta` (JSON text) to store over board `bid`: unchanged without `only`; with `only`, its `links` keep the stored links that point to boards outside `only`, which the sender can neither see nor remove.
+fn keep_hidden_links(conn: &rusqlite::Connection, bid: &str, meta: &str, only: Option<&[String]>) -> Result<String> {
+    let Some(only) = only else { return Ok(meta.to_string()) };
+    let stored: String = conn.query_row("SELECT meta_json FROM boards WHERE id = ?1", [bid], |r| r.get(0)).map_err(sql_err)?;
+    let stored: Value = serde_json::from_str(&stored).unwrap_or_default();
+    let hidden: Vec<Value> = stored["links"].as_array().into_iter().flatten().filter(|l| l.as_str().and_then(|l| l.split_once(':')).is_some_and(|(b, _)| !only.iter().any(|x| x == b))).cloned().collect();
+    if hidden.is_empty() {
+        return Ok(meta.to_string());
+    }
+    let mut m: Value = serde_json::from_str(meta).unwrap_or_default();
+    let mut links = m["links"].as_array().cloned().unwrap_or_default();
+    links.extend(hidden);
+    m["links"] = Value::Array(links);
+    Ok(m.to_string())
+}
+
 /// Returns the time of a card's `updated` field in seconds, 0 when missing or unreadable.
 fn updated(card: &Map<String, Value>) -> f64 {
     card.get("updated").and_then(Value::as_str).and_then(crate::model::time::parse_ts).unwrap_or(0.0)
@@ -82,6 +98,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
     }
     let empty = Vec::new();
     let list = |v: Option<&Value>| v.and_then(Value::as_array).unwrap_or(&empty).clone();
+    let only = db.only.clone();
     db.write(|ctx| {
         let before = max_seq(&ctx.tx)?;
         if !exists {
@@ -98,6 +115,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
         }
         if board_new && exists {
             if let Some(m) = &meta {
+                let m = keep_hidden_links(&ctx.tx, bid, m, only.as_deref())?;
                 ctx.tx.execute("UPDATE boards SET meta_json = ?2 WHERE id = ?1", params![bid, m]).map_err(sql_err)?;
             }
         }
