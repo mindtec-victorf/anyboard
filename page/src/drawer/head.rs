@@ -119,7 +119,7 @@ pub(super) fn edit_field(k: &'static str) {
     }
 }
 
-/// Returns the input chip for field `k`: a select of the three priorities (high, medium, low; a priority of 3 or more shows as low) or none, a date and an optional time for due (see `due_value`; a picked date saves with the time beside it, a picked time saves once there is a date), text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels.
+/// Returns the input chip for field `k`: a select of the three priorities (high, medium, low; a priority of 3 or more shows as low) or none, a date typed in the page language's order (see `datefield::date_field`) and an optional time for due (see `due_value`; a picked date saves with the time beside it, a picked time saves once there is a date), text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels.
 pub(super) fn editor(k: &str) -> El {
     let x = st();
     let cur = field(&x.d, k).clone();
@@ -154,9 +154,15 @@ pub(super) fn editor(k: &str) -> El {
     let due = k == "due";
     let (day, hm) = text(&cur).split_once('T').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((text(&cur), String::new()));
     let d1 = done.clone();
-    let mut input = el("input").a("name", k).a("value", if due { day } else { text(&cur) }).a("aria-label", t(&format!("f.{k}"))).a("type", if due { "date" } else { "text" })
+    let base = if due { crate::datefield::date_field(&day, &t("f.due")) } else { el("input").a("value", text(&cur)).a("aria-label", t(&format!("f.{k}"))).a("type", "text") };
+    let mut input = base.a("name", k)
         .on("keydown", move |e| match key(&e).as_str() {
-            "Enter" if due => d1(due_value()),
+            "Enter" if due => {
+                let v = due_value();
+                if !v.is_empty() || target_value(&e).trim().is_empty() {
+                    d1(v);
+                }
+            }
             "Enter" => d1(target_value(&e).trim().to_string()),
             "Escape" => {
                 e.stop_propagation();
@@ -183,7 +189,20 @@ pub(super) fn editor(k: &str) -> El {
         return el("span.chip.edit").c(el("span").c(t(&format!("f.{k}")))).c(input.on("blur", blur));
     }
     let d2 = done.clone();
-    input = input.on("change", move |_| d2(due_value())).on("blur", blur.clone());
+    let d5 = done.clone();
+    input = input
+        .on("input", move |e| {
+            let v = due_value();
+            if !v.is_empty() && crate::datefield::page_iso(&target_value(&e)).is_some() {
+                d5(v);
+            }
+        })
+        .on("change", move |e| {
+            if target_value(&e).trim().is_empty() {
+                d2(String::new());
+            }
+        })
+        .on("blur", blur.clone());
     let d3 = done.clone();
     let d4 = done.clone();
     let time = el("input").a("name", "due_time").a("type", "time").a("value", hm).a("aria-label", t("f.due_time"))
@@ -209,7 +228,7 @@ pub(super) fn editor(k: &str) -> El {
 /// Returns the due date typed in the chip being edited: `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM` when the time field has a time too, or empty when there is no date.
 fn due_value() -> String {
     let get = |n: &str| crate::dom::qs(&format!("#drawer .chips [name=\"{n}\"]")).map(|e| prop(&e, "value").as_string().unwrap_or_default()).unwrap_or_default();
-    let (day, hm) = (get("due"), get("due_time"));
+    let (day, hm) = (crate::datefield::page_iso(&get("due")).unwrap_or_default(), get("due_time"));
     if day.is_empty() || hm.is_empty() { day } else { format!("{day}T{hm}") }
 }
 

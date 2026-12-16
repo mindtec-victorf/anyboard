@@ -78,7 +78,7 @@ test("editing a chip after an agent changed the card is refused: the page says s
   await open('#/b/checkout/c/5');
   await page.locator('#drawer .chips button', { hasText: 'Due' }).click();
   await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '5', changes: { estimate: '50h' } }] });
-  await page.fill('#drawer input[name="due"]', '2027-01-31');
+  await page.fill('#drawer input[name="due"]', '01/31/2027');
   await page.waitForFunction("() => document.getElementById('toast').textContent.includes('changed')");
   const c = await card(base, '5');
   expect(c.estimate).toBe('50h');
@@ -89,7 +89,7 @@ test('the due chip takes a date and an optional time: the date saves alone, the 
   await open('#/b/checkout/c/5');
   await page.locator('#drawer .chips button', { hasText: 'Due' }).click();
   await expect(page.locator('#drawer input[name="due_time"]')).toHaveAttribute('type', 'time');
-  await page.fill('#drawer input[name="due"]', '2027-01-31');
+  await page.fill('#drawer input[name="due"]', '01/31/2027');
   await expect.poll(async () => (await card(base, '5')).due).toBe('2027-01-31');
   await page.locator('#drawer .chips button', { hasText: 'Due: 2027-01-31' }).click();
   await page.fill('#drawer input[name="due_time"]', '18:30');

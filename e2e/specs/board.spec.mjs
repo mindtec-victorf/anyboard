@@ -126,7 +126,7 @@ test('+ Add a card in In progress opens the card form; title, description, who a
   await page.keyboard.type('Refund flow');
   await form.locator('.ad').fill('Partial refunds first');
   await form.locator('.aw').selectOption('agent');
-  await form.locator('.ay').fill('2027-03-10');
+  await form.locator('.ay').fill('03/10/2027');
   await form.locator('.ah').fill('14:30');
   await form.locator('.at').press('Enter');
   await page.waitForSelector('.col[data-col="doing"] .c[data-id="8"]');
