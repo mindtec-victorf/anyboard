@@ -492,7 +492,7 @@ fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
         let (b, g, f) = (back.clone(), get.clone(), f2.clone());
         set_timeout(0, move || {
             let inside = crate::dom::doc().active_element().is_some_and(|a| f.contains(Some(&a)));
-            if !inside && g(".at").is_empty() && g(".ad").is_empty() {
+            if !inside && crate::menu::current().is_none() && g(".at").is_empty() && g(".ad").is_empty() {
                 b();
             }
         });

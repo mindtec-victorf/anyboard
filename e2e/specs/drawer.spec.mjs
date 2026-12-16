@@ -105,7 +105,7 @@ test('the due chip takes a date and an optional time: the date saves alone, the 
 test('the priority chip is a dropdown that saves on choice', async ({ open, page, base }) => {
   await open('#/b/checkout/c/5');
   const want = Math.min((await card(base, '5')).priority ?? 0, 3) % 3 + 1;
-  await page.locator('#drawer .chips button.pv-dd', { hasText: 'Priority' }).click();
+  await page.locator('#drawer .chips button.pv-dd[title$="Priority"]').click();
   await page.locator('#ctx-menu button.mi').nth(want - 1).click();
   await expect(page.locator('#drawer .chips .pr')).toBeVisible();
   await expect.poll(async () => (await card(base, '5')).priority).toBe(want);

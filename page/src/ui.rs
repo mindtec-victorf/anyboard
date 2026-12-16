@@ -175,6 +175,7 @@ fn dropdown_of(label: &str, current: &str, options: Vec<(String, String)>, face:
                             let _ = btn.set_attribute("value", &v);
                             cv.set_text_content(None);
                             let _ = cv.append_child(&shown(&v));
+                            crate::dom::focus(&btn);
                             pick(v.clone());
                         }),
                 ));

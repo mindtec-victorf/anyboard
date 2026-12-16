@@ -352,7 +352,7 @@ ptTest('the due date is typed as dd/mm/yyyy in pt-BR', async ({ open, page, base
 
 test('the priority chip opens its menu on the first click', async ({ open, page }) => {
   await open('#/b/checkout/c/5');
-  await page.locator('#drawer .chips button.pv-dd', { hasText: 'Priority' }).click();
+  await page.locator('#drawer .chips button.pv-dd[title$="Priority"]').click();
   await expect(page.locator('#ctx-menu')).toBeVisible();
 });
 
