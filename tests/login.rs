@@ -494,6 +494,7 @@ fn a_failed_sign_in_from_the_page_shows_why() {
 }
 
 /// Writes an executable script in `dir` that creates `dir/opened` and returns its path, to stand for the browser.
+#[cfg(unix)]
 fn marker_browser(dir: &Path) -> String {
     use std::os::unix::fs::PermissionsExt;
     let sh = dir.join("browser.sh");
@@ -503,6 +504,7 @@ fn marker_browser(dir: &Path) -> String {
 }
 
 /// Starts the sign-in through a page server run with `embedded`, waits for its `start`, and returns the status and whether the marker browser ran.
+#[cfg(unix)]
 fn start_with(embedded: bool) -> (Value, bool) {
     let t = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
@@ -523,6 +525,7 @@ fn start_with(embedded: bool) -> (Value, bool) {
     (c, b.path().join("opened").exists())
 }
 
+#[cfg(unix)]
 #[test]
 fn the_server_opens_no_browser_for_the_page() {
     let (c, opened) = start_with(false);
@@ -530,6 +533,7 @@ fn the_server_opens_no_browser_for_the_page() {
     assert!(!opened, "the server opened a browser");
 }
 
+#[cfg(unix)]
 #[test]
 fn the_app_opens_the_browser_itself() {
     let (c, opened) = start_with(true);

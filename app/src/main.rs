@@ -17,6 +17,7 @@ fn main() {
             std::env::set_var("DEVBOARD_LANG", l);
         }
     }
+    std::env::set_var("DEVBOARD_EMBEDDED", "1");
     let home = devboard::store::db::home();
     let port = match devboard::server::spawn(home.clone()) {
         Ok(p) => p,
