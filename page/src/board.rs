@@ -1,5 +1,5 @@
 use crate::card::{render_card, CardOpts};
-use crate::dom::{el, enc, focus, icon, key, listen, prop, qsa, set_timeout, window, El};
+use crate::dom::{el, enc, focus, icon, key, listen, prop, qsa, set_timeout, target_value, window, El};
 use crate::i18n::{t, tf};
 use crate::val::{arr, get, has, n, s};
 use serde_json::{json, Value};
@@ -382,6 +382,11 @@ fn rename(key: &str, act: &Rc<BoardAct>) {
     input.select();
 }
 
+/// Returns the glyph of who a card is for: the robot for an agent (any, or a named one), the person otherwise.
+pub(crate) fn who_icon(who: &str) -> &'static str {
+    if who.starts_with("agent") { "bot" } else { "user" }
+}
+
 /// Returns the key of a keyboard event.
 fn key_of(e: &web_sys::Event) -> String {
     key(e)
@@ -404,15 +409,20 @@ fn add_menu(btn: &Element, row: &Element, col: &str, act: &Rc<BoardAct>) {
     }
 }
 
-/// Replaces the add row `row` of column `col` with the card form: title, description, who the card is for (you by default) and a due date with an optional time. Enter in any field (Shift+Enter breaks a line in the description) or the Create button adds the card through `act.add` with the description as its text, when the title is not empty; Esc, or leaving the form with title and description empty, brings the row back.
+/// Replaces the add row `row` of column `col` with the card form: title, description, who the card is for (you by default; the glyph turns into the robot for an agent) and a due date (see `datefield::date_field`) with an optional time; a date typed but not complete or not real keeps the form open on it. Enter in any field (Shift+Enter breaks a line in the description) or the Create button adds the card through `act.add` with the description as its text, when the title is not empty; Esc, or leaving the form with title and description empty, brings the row back.
 fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
     let opt = |v: &str, l: &str| el("option").a("value", v).flag("selected", v == "user").c(t(l));
     let form = el("div.addf.full")
         .c(el("input.at").a("aria-label", t("col.add_title")).a("placeholder", t("col.add_title")))
         .c(el("textarea.ad").a("rows", "2").a("aria-label", t("drawer.description")).a("placeholder", t("add.desc")))
         .c(el("div.ar")
-            .c(el("label.chip.for").c(icon("user")).c(el("select.aw").a("aria-label", t("f.for")).c(vec![opt("user", "assign.user"), opt("agent", "assign.agent"), opt("", "assign.none")])))
-            .c(el("label.chip.due").c(icon("cal")).c(el("input.ay").a("type", "date").a("aria-label", t("f.due"))).c(el("input.ah").a("type", "time").a("aria-label", t("f.due_time")))))
+            .c(el("label.chip.for").c(icon("user")).c(el("select.aw").a("aria-label", t("f.for")).on("change", |e| {
+                let href = format!("#i-{}", who_icon(&target_value(&e)));
+                if let Some(u) = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|s| s.parent_element()).and_then(|l| l.query_selector("use").ok().flatten()) {
+                    let _ = u.set_attribute("href", &href);
+                }
+            }).c(vec![opt("user", "assign.user"), opt("agent", "assign.agent"), opt("", "assign.none")])))
+            .c(el("label.chip.due").c(icon("cal")).c(crate::datefield::date_field("", &t("f.due")).cls("ay")).c(el("input.ah").a("type", "time").a("aria-label", t("f.due_time")))))
         .c(el("div.ar").c(el("span.hint").c(t("add.hint"))).c(el("button.ok").a("type", "button").c(t("add.create"))))
         .e();
     let get: Rc<dyn Fn(&str) -> String> = {
@@ -426,13 +436,21 @@ fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
         })
     };
     let submit: Rc<dyn Fn()> = {
-        let (get, act, k) = (get.clone(), act.clone(), col.to_string());
+        let (get, act, k, f) = (get.clone(), act.clone(), col.to_string(), form.clone());
         Rc::new(move || {
             let title = get(".at");
             if title.is_empty() {
                 return;
             }
-            let (who, day, hm, md) = (get(".aw"), get(".ay"), get(".ah"), get(".ad"));
+            let typed = get(".ay");
+            let day = crate::datefield::page_iso(&typed).unwrap_or_default();
+            if day.is_empty() && !typed.is_empty() {
+                if let Some(i) = f.query_selector(".ay").ok().flatten() {
+                    focus(&i);
+                }
+                return;
+            }
+            let (who, hm, md) = (get(".aw"), get(".ah"), get(".ad"));
             let mut fields = json!({"assignee": if who.is_empty() { Value::Null } else { json!(who) }});
             if !day.is_empty() {
                 fields["due"] = json!(if hm.is_empty() { day } else { format!("{day}T{hm}") });

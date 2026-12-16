@@ -38,7 +38,7 @@ pub(super) fn chips() -> El {
         choices.push(el("option").a("value", &to).flag("selected", true).c(for_label(&to)));
     }
     let you = to == "user" || to.starts_with("user:");
-    out = out.c(el("label.chip.for").cls(if you { "you" } else { "" }).c(crate::dom::icon("user")).c(el("select").a("aria-label", t("f.for")).flag("disabled", ro).on("change", |e| {
+    out = out.c(el("label.chip.for").cls(if you { "you" } else { "" }).c(crate::dom::icon(crate::board::who_icon(&to))).c(el("select").a("aria-label", t("f.for")).flag("disabled", ro).on("change", |e| {
         let v = target_value(&e);
         save("assignee", if v.is_empty() { Value::Null } else { Value::String(v) });
     }).c(choices)));
@@ -110,16 +110,21 @@ pub(super) fn chips() -> El {
     out
 }
 
-/// Starts editing field `k` of the open card in the chip row and focuses its input.
+/// Starts editing field `k` of the open card in the chip row and focuses its input; when the field is a select (priority) its choices open at once, so the click on the chip is the only click needed (the chip is swapped for the select, which a second click used to open).
 pub(super) fn edit_field(k: &'static str) {
     upd(|s| s.edit = Some(k.into()));
     render();
     if let Some(i) = crate::dom::qs(&format!("#drawer .chips [name=\"{k}\"]")) {
         focus(&i);
+        if i.tag_name() == "SELECT" {
+            if let Ok(f) = js_sys::Reflect::get(&i, &"showPicker".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) {
+                let _ = f.call0(&i);
+            }
+        }
     }
 }
 
-/// Returns the input chip for field `k`: a select of the three priorities (high, medium, low; a priority of 3 or more shows as low) or none, a date and an optional time for due (see `due_value`; a picked date saves with the time beside it, a picked time saves once there is a date), text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels.
+/// Returns the input chip for field `k`: a select of the three priorities (high, medium, low; a priority of 3 or more shows as low) or none, a date typed in the page language's order (see `datefield::date_field`) and an optional time for due (see `due_value`; a picked date saves with the time beside it, a picked time saves once there is a date), text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels.
 pub(super) fn editor(k: &str) -> El {
     let x = st();
     let cur = field(&x.d, k).clone();
@@ -154,9 +159,15 @@ pub(super) fn editor(k: &str) -> El {
     let due = k == "due";
     let (day, hm) = text(&cur).split_once('T').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((text(&cur), String::new()));
     let d1 = done.clone();
-    let mut input = el("input").a("name", k).a("value", if due { day } else { text(&cur) }).a("aria-label", t(&format!("f.{k}"))).a("type", if due { "date" } else { "text" })
+    let base = if due { crate::datefield::date_field(&day, &t("f.due")) } else { el("input").a("value", text(&cur)).a("aria-label", t(&format!("f.{k}"))).a("type", "text") };
+    let mut input = base.a("name", k)
         .on("keydown", move |e| match key(&e).as_str() {
-            "Enter" if due => d1(due_value()),
+            "Enter" if due => {
+                let v = due_value();
+                if !v.is_empty() || target_value(&e).trim().is_empty() {
+                    d1(v);
+                }
+            }
             "Enter" => d1(target_value(&e).trim().to_string()),
             "Escape" => {
                 e.stop_propagation();
@@ -183,7 +194,20 @@ pub(super) fn editor(k: &str) -> El {
         return el("span.chip.edit").c(el("span").c(t(&format!("f.{k}")))).c(input.on("blur", blur));
     }
     let d2 = done.clone();
-    input = input.on("change", move |_| d2(due_value())).on("blur", blur.clone());
+    let d5 = done.clone();
+    input = input
+        .on("input", move |e| {
+            let v = due_value();
+            if !v.is_empty() && crate::datefield::page_iso(&target_value(&e)).is_some() {
+                d5(v);
+            }
+        })
+        .on("change", move |e| {
+            if target_value(&e).trim().is_empty() {
+                d2(String::new());
+            }
+        })
+        .on("blur", blur.clone());
     let d3 = done.clone();
     let d4 = done.clone();
     let time = el("input").a("name", "due_time").a("type", "time").a("value", hm).a("aria-label", t("f.due_time"))
@@ -209,7 +233,7 @@ pub(super) fn editor(k: &str) -> El {
 /// Returns the due date typed in the chip being edited: `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM` when the time field has a time too, or empty when there is no date.
 fn due_value() -> String {
     let get = |n: &str| crate::dom::qs(&format!("#drawer .chips [name=\"{n}\"]")).map(|e| prop(&e, "value").as_string().unwrap_or_default()).unwrap_or_default();
-    let (day, hm) = (get("due"), get("due_time"));
+    let (day, hm) = (crate::datefield::page_iso(&get("due")).unwrap_or_default(), get("due_time"));
     if day.is_empty() || hm.is_empty() { day } else { format!("{day}T{hm}") }
 }
 
@@ -295,7 +319,7 @@ fn upload_cover() {
     pick.click();
 }
 
-/// Returns the buttons a writable card adds to the drawer bar (the page CSS puts them after Full width): the cover button, which opens the cover choices under it (see `cover_items`), and ···, which opens "Change cover" (or "Add cover") with the same choices, "Remove cover" when the card has a cover, then the section "Card color" with the six board swatches (a click sets the color; a click on the current one clears it). A read-only card gets none.
+/// Returns the buttons a writable card adds to the drawer bar (the page CSS puts them after Full width): the cover button, which opens the cover choices under it (see `cover_items`), and ···, which lists "Change cover" (or "Add cover"; a click on it opens the same choices at once under the button, with no flyout), "Remove cover" when the card has a cover, then the section "Card color" with the six board swatches (a click sets the color; a click on the current one clears it). A read-only card gets none.
 pub(super) fn bar_actions() -> Vec<El> {
     let x = st();
     if x.o.readonly {
@@ -316,7 +340,8 @@ pub(super) fn bar_actions() -> Vec<El> {
         let d = st().d.clone();
         let cur = s(&d, "color");
         let now = cur.clone();
-        let mut items = vec![crate::menu::Item::Sub { icon: Some("img"), label: t(if cover_of(&d).is_some() { "capa.change" } else { "capa.add" }), hint: None, items: cover_items() }];
+        let under = b.clone();
+        let mut items = vec![crate::menu::icon_act("img", t(if cover_of(&d).is_some() { "capa.change" } else { "capa.add" }), move || crate::menu::open_under_end(&under, cover_items()))];
         if cover_of(&d).is_some() {
             items.push(crate::menu::icon_act("x", t("capa.remove"), || save("cover", Value::Null)));
         }

@@ -78,7 +78,8 @@ svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke
 .addf.full .ad{font-size:13px;color:var(--muted);min-height:38px;width:100%}
 .addf.full .ar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .addf.full .chip{display:inline-flex;gap:4px;align-items:center;font-size:12.5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
-.addf.full .chip svg{width:14px;height:14px}
+.addf.full .chip{white-space:nowrap;min-width:0;max-width:100%}
+.addf.full .chip svg{width:14px;height:14px;flex:none}
 .addf.full .chip input,.addf.full .chip select{padding:2px 0;font-size:12.5px}
 .addf.full .hint{font-size:11.5px;color:var(--muted);margin-left:auto;white-space:nowrap}
 .addf.full .ok{background:#c8612b;color:#fff;border-radius:7px;padding:5px 11px;font-size:12.5px;font-weight:600}
@@ -250,6 +251,7 @@ button.chip:hover,label.chip:hover,a.chip:hover{background:var(--hover)}
 .chip .cv{overflow:hidden;text-overflow:ellipsis;min-width:0}
 button.chip{max-width:320px;font:inherit;font-size:12.5px;cursor:pointer}
 .chip.tg{max-width:200px;padding-right:4px}.chip.tg .x{border:0;background:none;color:inherit;opacity:.8;cursor:pointer;font-size:14px;line-height:1;width:18px;height:18px;border-radius:9px;padding:0}.chip.tg .x:hover{background:rgba(0,0,0,.18);color:inherit;opacity:1}
+.chip.for select,.addf.full .chip.for select{min-width:0;max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chip.edit select{border:0;background:var(--card);color:var(--text);border-radius:9px;height:22px;padding:0 6px;font:inherit}
 .chip.par{color:var(--focus);text-decoration:none}
 .subs .cl a{color:inherit;text-decoration:none}.subs .cl a:hover{text-decoration:underline}.subs .num{color:var(--muted)}

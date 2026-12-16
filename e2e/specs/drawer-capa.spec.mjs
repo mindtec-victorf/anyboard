@@ -68,3 +68,15 @@ test('the ··· menu changes and removes the cover and picks the card color; th
   await expect.poll(async () => (await card(base, '3')).cover ?? null).toBeNull();
   await page.waitForSelector('#drawer.on .dbar:not(.cov)');
 });
+
+test('Change cover opens the cover choices at once', async ({ open, page, base }) => {
+  await attachPng(base, '3', 'capa.png');
+  await open('#/b/checkout/c/3');
+  await page.waitForSelector('#drawer.on .dbar');
+  await page.click('#drawer .dbar button.dmenu');
+  await expect(page.locator('#ctx-menu .sub')).toHaveCount(0);
+  await page.locator('#ctx-menu .mi', { hasText: 'Add cover' }).click();
+  const menu = page.locator('#ctx-menu');
+  await expect(menu.locator('.mi', { hasText: 'capa.png' })).toBeVisible();
+  await expect(menu.locator('.mi', { hasText: 'Upload image…' })).toBeVisible();
+});
