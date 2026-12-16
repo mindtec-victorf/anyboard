@@ -85,6 +85,23 @@ test("editing a chip after an agent changed the card is refused: the page says s
   expect(c.due).not.toBe('2027-01-31');
 });
 
+test('the due chip takes a date and an optional time: the date saves alone, the time joins it, and the card on the board shows the time', async ({ open, page, base }) => {
+  await open('#/b/checkout/c/5');
+  await page.locator('#drawer .chips button', { hasText: 'Due' }).click();
+  await expect(page.locator('#drawer input[name="due_time"]')).toHaveAttribute('type', 'time');
+  await page.fill('#drawer input[name="due"]', '2027-01-31');
+  await expect.poll(async () => (await card(base, '5')).due).toBe('2027-01-31');
+  await page.locator('#drawer .chips button', { hasText: 'Due: 2027-01-31' }).click();
+  await page.fill('#drawer input[name="due_time"]', '18:30');
+  await expect.poll(async () => (await card(base, '5')).due).toBe('2027-01-31T18:30');
+  await expect(page.locator('#drawer .chips button', { hasText: 'Due: 2027-01-31 18:30' })).toBeVisible();
+  await expect(page.locator('.c[data-id="5"] .rdue')).toContainText('18:30');
+  await page.locator('#drawer .chips button', { hasText: 'Due: 2027-01-31 18:30' }).click();
+  await expect(page.locator('#drawer input[name="due_time"]')).toHaveValue('18:30');
+  await page.fill('#drawer input[name="due_time"]', '');
+  await expect.poll(async () => (await card(base, '5')).due).toBe('2027-01-31');
+});
+
 test('the priority chip edits in place as High, Medium or Low and saves on choice', async ({ open, page, base }) => {
   await open('#/b/checkout/c/5');
   const want = Math.min((await card(base, '5')).priority ?? 0, 3) % 3 + 1;

@@ -1,5 +1,6 @@
 use crate::error::{BoardError, Result};
 use serde_json::{Map, Value};
+use crate::model::card::due_key;
 
 const KEYS: &str = "for, is, col, tag, p, due, claimed, parent, board, has, re";
 const RE_MAX: usize = 200;
@@ -94,8 +95,8 @@ fn term(key: &str, v: &str) -> Result<Term> {
     Ok(match key {
         "for" => Term::For(if v == "me" { "user".into() } else { v.to_string() }),
         "is" => match v {
-            "blocked" | "waiting" | "open" | "claimed" | "done" | "archived" => Term::Is(v.into()),
-            _ => return Err(bad(key, v, "blocked, waiting, open, claimed, done, archived")),
+            "blocked" | "waiting" | "open" | "claimed" | "done" | "archived" | "late" => Term::Is(v.into()),
+            _ => return Err(bad(key, v, "blocked, waiting, open, claimed, done, archived, late")),
         },
         "col" => Term::Col(v.into()),
         "tag" => Term::Tag(fold(v)),
@@ -127,7 +128,7 @@ fn term(key: &str, v: &str) -> Result<Term> {
     })
 }
 
-/// Parses a query: words are ANDed, `-word` negates, `key:value` filters on for, is, col (the column or the status it stands for), tag, p, due, claimed, parent (subtasks of a card), board, has and re (a case-insensitive regular expression of at most 200 characters over the same texts as free words; values may be `"quoted"`), and other words are free text. Aliases: `for:me` = `for:user`; `p:high` = `p:1`, `p:medium` = `p:2`, `p:low` = `p:>=3`. Fails with `unknown filter '<key>' (...)` for an unknown key and `unknown value '<v>' for <key>: (...)` for a value a key does not take.
+/// Parses a query: words are ANDed, `-word` negates, `key:value` filters on for, is, col (the column or the status it stands for), tag, p, due, claimed, parent (subtasks of a card), board, has and re (a case-insensitive regular expression of at most 200 characters over the same texts as free words; values may be `"quoted"`), and other words are free text. `due:` takes a date `YYYY-MM-DD`, compared with the card's day, or a local date and time `YYYY-MM-DDTHH:MM`, compared with the card's moment, a due date without a time lasting to the end of its day; `is:late` holds once a card's due moment has passed. Aliases: `for:me` = `for:user`; `p:high` = `p:1`, `p:medium` = `p:2`, `p:low` = `p:>=3`. Fails with `unknown filter '<key>' (...)` for an unknown key and `unknown value '<v>' for <key>: (...)` for a value a key does not take.
 pub fn parse(q: &str) -> Result<Query> {
     let mut terms = Vec::new();
     for w in words(q) {
@@ -195,13 +196,15 @@ fn holds(t: &Term, board: &str, c: &Map<String, Value>, md: &str) -> bool {
             "open" => crate::store::read::state_of(c) != Some("done"),
             "claimed" => c.get("claimed_by").is_some_and(|v| !v.is_null()),
             "archived" => c.get("archived").is_some_and(|v| v == &Value::Bool(true)),
+            "late" => c.get("due").and_then(Value::as_str).is_some_and(|due| due_key(due).as_str() <= crate::model::time::now().get(..16).unwrap_or("")),
             _ => crate::store::read::state_of(c) == Some("done"),
         },
         Term::Col(col) => text(c, "column") == col || crate::store::read::state_of(c) == Some(col.as_str()),
         Term::Parent(p) => text(c, "parent") == p,
         Term::Tag(tag) => c.get("tags").and_then(Value::as_array).is_some_and(|ts| ts.iter().any(|x| x.as_str().is_some_and(|x| fold(x) == *tag))),
         Term::Prio(cm, n) => c.get("priority").and_then(Value::as_i64).is_some_and(|p| compare(cm, p, *n)),
-        Term::Due(cm, d) => c.get("due").and_then(Value::as_str).is_some_and(|due| compare(cm, due, d.as_str())),
+        Term::Due(cm, d) if d.len() == 10 => c.get("due").and_then(Value::as_str).is_some_and(|due| compare(cm, due.get(..10).unwrap_or(due), d.as_str())),
+        Term::Due(cm, d) => c.get("due").and_then(Value::as_str).is_some_and(|due| compare(cm, due_key(due), due_key(d))),
         Term::Claimed(a) => c.get("claimed_by").and_then(|v| v.get("agent")).and_then(Value::as_str) == Some(a.as_str()),
         Term::Board(b) => board == b,
         Term::Has(h) if h == "files" => num(c, "files_count") > 0,
