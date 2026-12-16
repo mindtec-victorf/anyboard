@@ -233,14 +233,15 @@ fn install_puts_a_short_command_on_the_path() {
     let w = tempfile::tempdir().unwrap();
     let w = w.path();
     let bin = w.join("bin");
+    let (src, app) = (root(), w.join("app"));
     let envs = [
         ("HOME", w.to_str().unwrap()),
-        ("DEVBOARD_SRC", root().to_str().unwrap()),
-        ("DEVBOARD_APP", w.join("app").to_str().unwrap()),
+        ("DEVBOARD_SRC", src.to_str().unwrap()),
+        ("DEVBOARD_APP", app.to_str().unwrap()),
         ("DEVBOARD_BIN", bin.to_str().unwrap()),
         ("DEVBOARD_BINARY", BIN),
     ];
-    let (_, err, code) = run("sh", &[root().join("install.sh").to_str().unwrap()], &envs, "");
+    let (_, err, code) = run("sh", &[src.join("install.sh").to_str().unwrap()], &envs, "");
     assert_eq!(code, 0, "{err}");
     let short = bin.join("anyboard");
     assert!(short.is_file(), "no anyboard command in {}", bin.display());
