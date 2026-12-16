@@ -180,6 +180,11 @@ async fn move_to(status: String) {
     (x.o.on_changed)();
 }
 
+/// Returns the text key that says why sending a card to an agent failed with HTTP `status`: 409 is `agent.no_folder`, 403 is `toast.unavailable`, anything else is `toast.fail`.
+fn fail_key(status: u16) -> &'static str {
+    todo!()
+}
+
 /// Opens a terminal with the agent on the open card (its source board and id) and says where, or why it could not.
 async fn to_agent() {
     let x = st();
@@ -225,5 +230,15 @@ fn render() {
     crate::dom::add(&drawer, Kid::List(vec![head.into(), body]));
     if let (Some(d), Some(c)) = (draft, by_id("compose")) {
         c.unchecked_into::<HtmlTextAreaElement>().set_value(&d);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_refusal_is_shown_as_unavailable() {
+        assert_eq!(super::fail_key(403), "toast.unavailable");
+        assert_eq!(super::fail_key(500), "toast.fail");
+        assert_eq!(super::fail_key(409), "agent.no_folder");
     }
 }
