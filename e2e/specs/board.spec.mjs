@@ -363,7 +363,7 @@ test('the assignee never wraps', async ({ open, page }) => {
   const one = (await chip.boundingBox()).height;
   await page.locator('.col[data-col="doing"] .addf.full .aw').click();
   await page.locator('#ctx-menu button.mi', { hasText: 'Agent' }).click();
-  await expect(chip.locator('svg use')).toHaveAttribute('href', '#i-bot');
+  await expect(chip.locator('svg use').first()).toHaveAttribute('href', '#i-bot');
   expect((await chip.boundingBox()).height).toBeCloseTo(one, 0);
   expect(await chip.evaluate((c) => getComputedStyle(c).whiteSpace)).toBe('nowrap');
   await expect(chip.locator('.cv')).toHaveText('Agent');
@@ -387,6 +387,6 @@ test('a dropdown opens the page menu', async ({ open, page }) => {
   expect(await page.locator('#ctx-menu button.mi').allInnerTexts()).toEqual(['High', 'Medium', 'Low', 'None']);
   await page.locator('#ctx-menu button.mi', { hasText: 'Medium' }).click();
   await expect(page.locator('#ctx-menu')).toHaveCount(0);
-  await expect(form.locator('.ap')).toHaveValue('2');
+  await expect(form.locator('.ap')).toHaveAttribute('value', '2');
   await expect(form.locator('.ap .pr.medium')).toBeVisible();
 });
