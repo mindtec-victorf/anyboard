@@ -561,3 +561,27 @@ fn ops_archive_and_restore_a_status_column_keeps_its_cards() {
     assert_eq!(req(&s, "GET", "/api/b/p/archived", None).1, json!({"columns": [], "cards": []}));
     assert!(req(&s, "GET", "/api/b/p", None).1["cards"].as_array().unwrap().iter().any(|c| c["column"] == "todo"));
 }
+
+#[test]
+fn a_card_entering_an_archived_status_column_reopens_it() {
+    let s = start();
+    ops(&s, "p", json!([{"op": "column", "key": "todo", "archived": true}]));
+    let (code, body) = ops(&s, "p", json!([{"op": "add", "card": "3", "title": "C"}]));
+    assert_eq!(code, 200, "{body}");
+    let b = req(&s, "GET", "/api/b/p", None).1;
+    let ids: Vec<&str> = b["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"3"), "{b}");
+    assert!(b["board"]["lanes"].to_string().contains("\"todo\""), "{b}");
+    assert_eq!(req(&s, "GET", "/api/b/p/archived", None).1["columns"], json!([]));
+}
+
+#[test]
+fn an_ask_on_a_card_in_an_archived_column_shows_in_for_you() {
+    let s = start();
+    ops(&s, "p", json!([{"op": "column", "key": "todo", "archived": true}]));
+    let (code, body) = ops(&s, "p", json!([{"op": "ask", "card": "2", "text": "ok?"}]));
+    assert_eq!(code, 200, "{body}");
+    let u = req(&s, "GET", "/api/b/user", None).1;
+    assert!(u["cards"].as_array().unwrap().iter().any(|c| c["id"] == "p:2"), "{u}");
+    assert!(req(&s, "GET", "/api/b/p", None).1["cards"].as_array().unwrap().iter().any(|c| c["id"] == "2"));
+}
