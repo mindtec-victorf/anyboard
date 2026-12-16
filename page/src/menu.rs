@@ -311,14 +311,15 @@ fn track_flyouts(m: &Element) {
     });
 }
 
-/// Places menu `m` at viewport point (`x`, `y`) inside the window, sends its flyouts left when it sits in the right half, and focuses its first button that does not open a flyout (the menu itself when every entry does), so opening a menu never expands a flyout.
+/// Places menu `m` at viewport point (`x`, `y`) inside the window, sends its flyouts left when it sits in the right half, and focuses its first button that neither opens a flyout nor sits in one (the menu itself when every entry does), so opening a menu never expands a flyout.
 fn settle(m: &Element, x: f64, y: f64) {
     place(m, x, y);
     clamp(m, x, y);
     if m.get_bounding_client_rect().left() > vw() / 2.0 {
         let _ = m.class_list().add_1("lf");
     }
-    focus(&q(m, "button:not(.has-sub)").unwrap_or_else(|| m.clone()));
+    let first = m.query_selector_all("button:not(.has-sub)").ok().and_then(|l| (0..l.length()).filter_map(|i| l.item(i)).filter_map(|n| n.dyn_into::<Element>().ok()).find(|b| b.closest(".fly").ok().flatten().is_none()));
+    focus(&first.unwrap_or_else(|| m.clone()));
 }
 
 /// Returns the DOM of one menu entry; see `Item`.

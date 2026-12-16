@@ -36,16 +36,16 @@ test('the pointer can cross to the flyout diagonally', async ({ open, page }) =>
   await page.locator('.c[data-id="2"]').click({ button: 'right' });
   const head = page.locator('#ctx-menu.cardm .has-sub', { hasText: 'Move to' });
   await head.hover();
-  const fly = '#ctx-menu .sub:has(> .has-sub:text("Move to")) > .fly';
-  await expect(page.locator(fly)).toBeVisible();
+  const flyer = page.locator('#ctx-menu .sub', { hasText: 'Move to' }).first().locator(':scope > .fly');
+  await expect(flyer).toBeVisible();
   const from = await centre(page, '#ctx-menu.cardm .has-sub');
-  const to = (await page.locator(fly).boundingBox());
+  const to = await flyer.boundingBox();
   const [tx, ty] = [to.x + 30, to.y + to.height - 12];
   for (let i = 1; i <= 8; i++) {
     await page.mouse.move(from.x + ((tx - from.x) * i) / 8, from.y + ((ty - from.y) * i) / 8);
     await page.waitForTimeout(40);
   }
-  await expect(page.locator(fly)).toBeVisible();
+  await expect(flyer).toBeVisible();
   await expect(page.locator('#ctx-menu .fly:visible')).toHaveCount(1);
 });
 
