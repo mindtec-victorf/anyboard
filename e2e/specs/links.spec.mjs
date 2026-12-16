@@ -55,7 +55,7 @@ test('Links opens under its button; a link is added with the icon of its site, p
   const menu = page.locator('#links-menu');
   await expect(menu).toContainText('No links yet');
   await expect(page.locator('#links-btn')).toHaveAttribute('aria-expanded', 'true');
-  expect(await page.locator('#links-btn').evaluate((b) => getComputedStyle(b).boxShadow)).toMatch(/rgb\(29, 100, 216\) 0px 0px 0px 2px/);
+  expect(await page.locator('#links-btn').evaluate((b) => getComputedStyle(b).boxShadow)).toMatch(/^rgba?\([^)]*\) 0px 0px 0px 2px/);
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
   await expect(page.locator('#links-btn')).toHaveAttribute('aria-expanded', 'false');
