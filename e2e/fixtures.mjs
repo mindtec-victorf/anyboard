@@ -91,21 +91,41 @@ export async function api(base, path, body) {
 }
 
 /**
- * Drags `src` onto `dst` with real mouse steps (down, ten moves, up): it scrolls `dst` into view, waits until animations have finished, and only then measures both ends; `dy` is the drop point from the top of `dst`, its middle by default.
+ * Drags `src` onto `dst` with real mouse steps (down, ten moves, up). It scrolls `dst` into view and waits until animations have finished; measures an element only once two readings 50 ms apart agree (up to 20 tries, else throws); presses on the middle of `src` and throws unless that point is over `src`; after the ten moves it measures `dst` again and, while the pointer is not over `dst` (the board scrolled or shifted during the drag), moves to the new point (up to 3 tries, else throws) before releasing. `dy` is the drop point from the top of `dst`, its middle by default.
  * @param {import('@playwright/test').Page} page
  * @param {string} src
  * @param {string} dst
  * @param {number} [dy]
  */
 export async function drag(page, src, dst, dy) {
+  const stable = async (sel) => {
+    let prev = '';
+    for (let i = 0; i < 20; i++) {
+      const b = await page.locator(sel).boundingBox();
+      if (JSON.stringify(b) === prev) return b;
+      prev = JSON.stringify(b);
+      await page.waitForTimeout(50);
+    }
+    throw new Error(`drag: ${sel} kept moving for 1 s`);
+  };
+  const over = (sel, x, y) => page.evaluate(([s, px, py]) => !!document.querySelector(s)?.contains(document.elementFromPoint(px, py)), [sel, x, y]);
   await page.waitForFunction(SETTLED);
   await page.locator(dst).scrollIntoViewIfNeeded();
   await page.waitForFunction(SETTLED);
-  const a = await page.locator(src).boundingBox();
-  const b = await page.locator(dst).boundingBox();
-  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  const a = await stable(src);
+  const [ax, ay] = [a.x + a.width / 2, a.y + a.height / 2];
+  if (!(await over(src, ax, ay))) throw new Error(`drag: the point (${ax}, ${ay}) is not over ${src}`);
+  await page.mouse.move(ax, ay);
   await page.mouse.down();
+  const b = await stable(dst);
   await page.mouse.move(b.x + 20, b.y + (dy ?? b.height / 2), { steps: 10 });
+  for (let i = 0; ; i++) {
+    const c = await stable(dst);
+    const [x, y] = [c.x + 20, c.y + (dy ?? c.height / 2)];
+    if (await over(dst, x, y)) break;
+    if (i === 3) throw new Error(`drag: the point (${x}, ${y}) is not over ${dst}`);
+    await page.mouse.move(x, y, { steps: 3 });
+  }
   await page.mouse.up();
 }
 
