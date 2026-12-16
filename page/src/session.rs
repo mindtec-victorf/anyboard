@@ -77,6 +77,13 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn recents_keep_the_last_five_without_repeats() {
+        assert_eq!(visit(vec!["a".into(), "b".into()], "b"), ["b", "a"]);
+        let l = ["1", "2", "3", "4", "5", "6"].iter().fold(vec![], |l, b| visit(l, b));
+        assert_eq!(l, ["6", "5", "4", "3", "2"]);
+    }
+
+    #[test]
     fn app_session_opens_in_the_app() {
         let (place, w) = ways(&json!({"agent": "claude-3402a324", "session": "3402a324", "host": "local_abc"})).unwrap();
         assert_eq!(place, "back.app");

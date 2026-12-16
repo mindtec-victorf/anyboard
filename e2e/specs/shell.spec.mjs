@@ -75,3 +75,48 @@ test('the top bar has no loose theme or gear button', async ({ open, page }) => 
   await expect(page.locator('#top button[aria-label="Light or dark theme"]')).toHaveCount(0);
   await expect(page.locator('#top .gear')).toHaveCount(0);
 });
+
+test('the board name menu lists the recent boards', async ({ open, page }) => {
+  await open('#/b/docs-site');
+  await open('#/b/checkout');
+  await page.click('#tb-name');
+  const menu = page.locator('#ctx-menu');
+  await expect(menu.getByPlaceholder('Search board…')).toBeVisible();
+  await expect(menu.locator('.rec .mh')).toHaveText('Recent');
+  await expect(menu.locator('.rec button')).toHaveText(['Docs site refresh']);
+  await menu.getByPlaceholder('Search board…').fill('acme');
+  await expect(menu.locator('.rec button')).toHaveText(['Acme Checkout · v2 launch']);
+  await menu.getByPlaceholder('Search board…').fill('docs');
+  await menu.locator('.rec button').click();
+  await expect(page).toHaveURL(/#\/b\/docs-site$/);
+});
+
+test('For you has no Archive board in its menu', async ({ open, page }) => {
+  await open('#/for-you');
+  await page.click('#tb-name');
+  const menu = page.locator('#ctx-menu');
+  await expect(menu.getByPlaceholder('Search board…')).toBeVisible();
+  await expect(menu.locator('#ctx-menu > .mi .mi-l')).toHaveText(['Switch board', 'New board']);
+  await expect(menu.getByText('Archive board')).toHaveCount(0);
+  await expect(menu.getByText('Save board as template')).toHaveCount(0);
+});
+
+test('the home has a background picker', async ({ open, page }) => {
+  await open('#/');
+  await page.click('#tb-bg');
+  const picker = page.locator('#picker');
+  await expect(picker.locator('h4')).toHaveText('Background');
+  await expect(picker.locator('.up')).toHaveCount(0);
+  await picker.locator('.pg button').last().click();
+  await expect(page.locator('#wA, #wB').first()).toBeAttached();
+  expect(await page.evaluate(() => localStorage.getItem('devboard.home.bg'))).toContain('gradient');
+});
+
+test('the home background survives a reload', async ({ open, page }) => {
+  await open('#/');
+  await page.click('#tb-bg');
+  await page.locator('#picker .pg button').last().click();
+  await page.reload();
+  await expect(page.locator('#home')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => [...document.querySelectorAll('#wA, #wB')].some((w) => w.style.backgroundImage.includes('linear-gradient(135deg,#232a33')))).toBe(true);
+});
