@@ -31,21 +31,22 @@ pub fn col_hex(key: &str) -> String {
     lane_color(&lane.unwrap_or(Lane { key: key.into(), status: Some(key.into()), title: None, color: None }))
 }
 
-/// Returns a `YYYY-MM-DD` due date as `DD/MM` (the text as is when it is not one).
-fn day_month(due: &str) -> String {
+/// Returns a `YYYY-MM-DD` date, or a time that starts with one, as `DD/MM` (the text as is when it is not one).
+pub fn day_month(due: &str) -> String {
     match (due.get(5..7), due.get(8..10)) {
         (Some(m), Some(d)) if due.as_bytes().get(4) == Some(&b'-') => format!("{d}/{m}"),
         _ => due.to_string(),
     }
 }
 
-/// Returns the sortable columns of the table: `Card · Column · Priority · Due · Held by`, with Board first when the cards come from several boards. Card shows the muted id before the title; Column is a badge in the column's color; Due shows day/month with the full date as its tooltip; agents in Held by show with their icon. Each column is (key, label, sort value, cell content).
+/// Returns the columns of the table: the muted `#id` under an empty header, then the sortable `Card · Column · Priority · Due · Held by`, with Board first when the cards come from several boards; Column is a badge in the column's color; Due shows day/month with the full date as its tooltip; agents in Held by show with their icon. Each column is (key, label, sort value, cell content).
 fn columns(with_board: bool) -> Vec<Col> {
     let mut cols: Vec<Col> = vec![
-        ("title", t("tbl.card"), |c| Sv::S(s(c, "title").to_lowercase()), |c| {
+        ("id", String::new(), |c| Sv::N(s(c, "id").parse().unwrap_or(f64::MAX)), |c| {
             let id = if has(c, "source_id") { s(c, "source_id") } else { s(c, "id") };
-            el("span.cardcell").c(el("span.num").c(format!("#{id}"))).c(s(c, "title")).into()
+            el("span.num").c(format!("#{id}")).into()
         }),
+        ("title", t("tbl.card"), |c| Sv::S(s(c, "title").to_lowercase()), |c| s(c, "title").into()),
         ("column", t("tbl.column"), |c| Sv::S(col_name(&s(c, "column")).to_lowercase()), |c| {
             let k = s(c, "column");
             el("span.colbadge").style(format!("background:{}", col_hex(&k))).c(col_name(&k)).into()
@@ -80,12 +81,12 @@ pub struct TableOpts {
     pub open: Rc<dyn Fn(String)>,
 }
 
-/// Renders the table view of a board's cards (filtered by `only`), by due date until a header is clicked; a header click sorts by that column ascending, a second click descending. A row click or Enter on a row opens the card.
+/// Renders the table view of a board's regular cards (filtered by `only`; divider and link cards are left out), by due date until a header is clicked; a header click sorts by that column ascending, a second click descending. A row click or Enter on a row opens the card.
 pub fn render_table(data: &Value, o: TableOpts) -> Element {
     lanes_of(data);
     let cols = columns(s(data, "kind") == "user");
     let by = o.sort.clone().unwrap_or(("due".into(), 1));
-    let mut rows: Vec<&Value> = arr(data, "cards").iter().filter(|c| o.only.as_ref().is_none_or(|x| x.contains(&s(c, "id")))).collect();
+    let mut rows: Vec<&Value> = arr(data, "cards").iter().filter(|c| !has(c, "kind") && o.only.as_ref().is_none_or(|x| x.contains(&s(c, "id")))).collect();
     {
         let (k, dir) = &by;
         if let Some(col) = cols.iter().find(|c| c.0 == k) {
@@ -103,6 +104,9 @@ pub fn render_table(data: &Value, o: TableOpts) -> Element {
             let dir = o.sort.as_ref().map(|s| s.1).unwrap_or(1);
             let (cb, k) = (o.on_sort.clone(), c.0.to_string());
             let next = if on && dir == 1 { -1 } else { 1 };
+            if c.1.is_empty() {
+                return el("th");
+            }
             el("th").ao("aria-sort", on.then_some(if dir == 1 { "ascending" } else { "descending" }))
                 .c(el("button").on("click", move |_| cb(k.clone(), next)).c(c.1.clone()).c(if on { if dir == 1 { " ↑" } else { " ↓" } } else { "" }))
         })
