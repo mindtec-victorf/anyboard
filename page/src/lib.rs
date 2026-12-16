@@ -158,12 +158,14 @@ fn render_top() {
     });
     if let Some(d) = d.as_ref().filter(|d| on_board && s(d, "kind") == "board") {
         let bg = get(get(d, "board"), "background").clone();
-        parts.push(el("button.pill").on("click", move |_| {
+        parts.push(el("button.pill").a("aria-haspopup", "dialog").on("click", move |e| {
+            e.stop_propagation();
+            let Some(anchor) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
             let done: Rc<dyn Fn()> = Rc::new(|| {
                 close_picker();
                 refresh();
             });
-            spawn(toggle_picker(board(), bg.clone(), done));
+            spawn(toggle_picker(anchor, board(), bg.clone(), done));
         }).c(icon("img")).c(t("bg.title")));
         parts.push(el("button.pill#tb-arch").a("aria-haspopup", "dialog").on("click", |e| {
             e.stop_propagation();

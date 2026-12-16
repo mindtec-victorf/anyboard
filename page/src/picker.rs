@@ -119,12 +119,10 @@ pub async fn apply_background(bg: &Value, board: &str) {
     img.set_src(&url);
 }
 
-/// Opens or closes the background picker of a board: built-in photos, gradients and "+ Upload"; a choice writes a `background` op (or uploads the image) and calls `done`.
-pub async fn toggle_picker(board: String, current: Value, done: Rc<dyn Fn()>) {
-    let Some(panel) = by_id("picker") else { return };
-    if panel.class_list().contains("on") {
-        return close_picker();
-    }
+/// Opens, or closes when it is open, the background picker of a board as a popover under `anchor` (see `menu::popover`, so it closes on a click outside, on Esc and on a route change): built-in photos, gradients and "+ Upload"; a choice writes a `background` op (or uploads the image) and calls `done`.
+pub async fn toggle_picker(anchor: web_sys::Element, board: String, current: Value, done: Rc<dyn Fn()>) {
+    let Some((panel, _)) = crate::menu::popover(&anchor, "picker", &t("bg.title")) else { return };
+    let _ = panel.class_list().add_1("picker");
     let pick = {
         let (board, done) = (board.clone(), done.clone());
         Rc::new(move |value: Value| {
@@ -185,11 +183,9 @@ pub async fn toggle_picker(board: String, current: Value, done: Rc<dyn Fn()>) {
     }
 }
 
-/// Closes the background picker.
+/// Closes the background picker popover when it is open.
 pub fn close_picker() {
-    if let Some(p) = by_id("picker") {
-        let _ = p.class_list().remove_1("on");
-    }
+    crate::menu::close_id("picker");
 }
 
 #[cfg(test)]
