@@ -591,3 +591,14 @@ fn a_board_template_with_content_keeps_each_card_text() {
     assert!(req(&s, "GET", &format!("/api/b/q/cards/{b}"), None).1["md"].as_str().unwrap().contains("- [ ] a"));
     assert_eq!(req(&s, "GET", &format!("/api/b/p/cards/{a}"), None).1["md"], req(&s, "GET", &format!("/api/b/q/cards/{b}"), None).1["md"]);
 }
+
+#[test]
+fn a_background_id_with_a_path_never_reaches_a_board_template() {
+    let s = start();
+    let (code, _) = ops(&s, "p", json!([{"op": "background", "value": {"kind": "upload", "id": "../x"}}]));
+    assert_eq!(code, 400);
+    assert_eq!(ops(&s, "p", json!([{"op": "save_board_template", "name": "../x", "background": true}])).0, 200);
+    let list = req(&s, "GET", "/api/board-templates", None).1;
+    assert!(list[0].get("bg_file").is_none(), "{list}");
+    assert!(!s.home.join("x").exists() && !s.home.parent().unwrap().join("x").exists());
+}

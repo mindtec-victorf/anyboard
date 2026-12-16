@@ -18,6 +18,21 @@ pub fn list(db: &Db) -> Result<Vec<Value>> {
     Ok(raw.and_then(|r| serde_json::from_str::<Vec<Value>>(&r).ok()).unwrap_or_default())
 }
 
+/// Returns the file name a template named `name` keeps its uploaded background under: the first 12 hex digits of the sha1 of the name, `_bg.` and `ext` (one of the image extensions), so nothing taken from the board or the name reaches the path.
+fn bg_name(name: &str, ext: &str) -> String {
+    use sha1::{Digest, Sha1};
+    let h: String = Sha1::digest(name.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}_bg.{ext}", &h[..12])
+}
+
+/// Returns the extension of `file` when it is a background file name a template may name: one plain path component (not empty, no `/`, `\` or `..`) ending in an image extension (png, jpg, jpeg, webp, gif, avif); None otherwise.
+fn bg_ext(file: &str) -> Option<&str> {
+    if file.is_empty() || file.contains(['/', '\\']) || file.contains("..") {
+        return None;
+    }
+    file.rsplit_once('.').map(|(_, e)| e).filter(|e| BG_EXTS.contains(e))
+}
+
 /// Saves board `b` as the personal board template `name` (trimmed, at most 80 characters) on this machine, replacing a template of that name: its columns in order (name, color, status and so the glyph, automation) and tag colors always; per `keep` no card (`none`), every card that is not archived and sits in a column that is not archived with its title and column (`titles`, the cards then get the board's default text, which the template keeps), or also its text and the names of its attachments (`full`, copied again from the card when the template is used); with `background` the board background, an uploaded one copied under `<home>/_board_templates/`. Returns the template. Fails with `template needs a name`, `template name is too long (80 characters at most)`, `cards must be none, titles or full` or the read-only error.
 pub fn save(db: &mut Db, b: &AnyBoard, name: &str, keep: &str, background: bool) -> Result<Value> {
     let tb = b.writable()?.clone();
@@ -76,9 +91,8 @@ pub fn save(db: &mut Db, b: &AnyBoard, name: &str, keep: &str, background: bool)
     let mut t = json!({"name": name, "board": tb.id, "keep": keep, "columns": columns, "cards": cards, "card_md": card_md});
     if let Some(bg) = tb.meta.get("background").filter(|_| background) {
         if bg.get("kind").and_then(Value::as_str) == Some("upload") {
-            let bid = bg.get("id").and_then(Value::as_str).unwrap_or_default();
             if let Some(ext) = BG_EXTS.iter().find(|e| tb.dir.join(format!("_bg.{e}")).is_file()) {
-                let file = format!("{bid}.{ext}");
+                let file = bg_name(name, ext);
                 std::fs::create_dir_all(db.home.join(DIR))?;
                 std::fs::copy(tb.dir.join(format!("_bg.{ext}")), db.home.join(DIR).join(&file))?;
                 t["bg_file"] = json!(file);
@@ -109,8 +123,8 @@ pub fn create(db: &mut Db, id: &str, title: &str, name: &str, by: &str) -> Resul
         meta.insert(k.clone(), v.clone());
     }
     if let Some(f) = t.get("bg_file").and_then(Value::as_str) {
-        let ext = f.rsplit('.').next().unwrap_or("png");
-        if std::fs::copy(home.join(DIR).join(f), tb.dir.join(format!("_bg.{ext}"))).is_err() {
+        let copied = bg_ext(f).is_some_and(|ext| std::fs::copy(home.join(DIR).join(f), tb.dir.join(format!("_bg.{ext}"))).is_ok());
+        if !copied {
             meta.remove("background");
         }
     }
@@ -146,4 +160,19 @@ pub fn create(db: &mut Db, id: &str, title: &str, name: &str, by: &str) -> Resul
         }
     }
     Board::open(&db.conn, &home, id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_file_names_stay_inside_the_templates_folder() {
+        for bad in ["../../etc", "../x.png", "a/b.png", "a\\b.png", "", "x.exe", ".."] {
+            assert_eq!(bg_ext(bad), None, "{bad}");
+        }
+        assert_eq!(bg_ext("0a1b2c3d4e5f_bg.jpg"), Some("jpg"));
+        let n = bg_name("../x", "png");
+        assert!(bg_ext(&n) == Some("png") && n.len() == 19, "{n}");
+    }
 }
