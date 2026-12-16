@@ -727,12 +727,12 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 
 [data-theme=dark] .veil:has(>.pal){background:rgba(0,0,0,.6)}
 .pal .it small .pdot{flex:none;width:7px;height:7px;border-radius:50%}
-#ctx-menu.avm{width:288px;padding:6px;border-radius:12px;box-shadow:0 0 0 1px rgba(15,15,15,.05),0 5px 10px rgba(15,15,15,.1),0 15px 40px rgba(15,15,15,.2)}
-#ctx-menu.avm hr{margin:4px 0}
-#ctx-menu.avm button.mi{height:34px;padding:0 10px}
-#ctx-menu.avm .mi-i{color:var(--muted)}
-#ctx-menu.avm .mi-i svg{width:16px;height:16px}
-#ctx-menu.avm .mi-i[data-i=logout],#ctx-menu.avm button.mi:has([data-i=logout]){color:#c9372c}
+#ctx-menu:has(>.mwho){width:288px;padding:6px;border-radius:12px;box-shadow:0 0 0 1px rgba(15,15,15,.05),0 5px 10px rgba(15,15,15,.1),0 15px 40px rgba(15,15,15,.2)}
+#ctx-menu:has(>.mwho) hr{margin:4px 0}
+#ctx-menu:has(>.mwho) button.mi{height:34px;padding:0 10px}
+#ctx-menu:has(>.mwho) .mi-i{color:var(--muted)}
+#ctx-menu:has(>.mwho) .mi-i svg{width:16px;height:16px}
+#ctx-menu:has(>.mwho) .mi-i[data-i=logout],#ctx-menu:has(>.mwho) button.mi:has([data-i=logout]){color:#c9372c}
 .menu .mwho{display:flex;align-items:center;gap:12px;padding:10px 10px 12px}
 .menu .mwho .mav{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;overflow:hidden;background:#7b61ff;color:#fff;font-size:17px;font-weight:600}
 .menu .mwho .mav svg{width:22px;height:22px}

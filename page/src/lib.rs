@@ -196,9 +196,6 @@ fn render_top() {
                 None => menu::icon_act("cal", t("deadlines.title"), || go("#/prazos")),
             };
             menu::open_under_end(&b, cloud::profile_items(item));
-            if let Some(m) = menu::current() {
-                let _ = m.class_list().add_1("avm");
-            }
         }
     }).c(cloud::avatar()));
     if let Some(top) = by_id("top") {
