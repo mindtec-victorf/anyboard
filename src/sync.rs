@@ -5,10 +5,21 @@ use crate::store::db::{sql_err, Db};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const LIMIT: u64 = 64 << 20;
-const COOLDOWN: u64 = 30;
+const RETRY: Duration = Duration::from_secs(30);
+const QUIET: Duration = Duration::from_millis(1500);
+const MAX_WAIT: Duration = Duration::from_secs(5);
+const PULL: Duration = Duration::from_secs(60);
+const SILENT: Duration = Duration::from_secs(70);
+const TICK: Duration = Duration::from_secs(1);
 pub(crate) const FAILED: &str = "sync.failed";
 pub const REFUSED: &str = "cloud: the Cloud refused the key (401)";
 
@@ -368,27 +379,194 @@ pub fn forget(home: &Path, bid: &str) -> Result<()> {
     })
 }
 
-/// Keeps the boards of `settings` in sync from a thread of its own, for the page server and the app: every minute it sends the boards with events waiting, and on the first round and every fifth after it, it also asks for what changed on the Cloud. After a round with a failure it tries again in 30 seconds, asking too; the work waits here until a round reaches the Cloud.
-pub fn watch(home: std::path::PathBuf) {
+/// Returns the open `<home>/sync.lock` once this process holds the sender lock of data root `home` on it: an OS lock that one process at a time holds and that ends with that process. Tries every 50 ms for up to `patience`; returns None when another process keeps it, or when the file cannot be opened.
+fn sender(home: &Path, patience: Duration) -> Option<std::fs::File> {
+    std::fs::create_dir_all(home).ok()?;
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(home.join("sync.lock")).ok()?;
+    let end = Instant::now() + patience;
+    loop {
+        if f.try_lock().is_ok() {
+            return Some(f);
+        }
+        if Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Returns the newest event number of data root `home`, 0 when it cannot be read.
+fn newest(home: &Path) -> i64 {
+    Db::open_ro(home).ok().flatten().and_then(|db| max_seq(&db.conn).ok()).unwrap_or(0)
+}
+
+/// Returns once no event has been written in data root `home` for `QUIET`, or once `MAX_WAIT` has passed since `first`, checking every 100 ms.
+fn quiet(home: &Path, first: Instant) {
+    let (mut last, mut at) = (newest(home), Instant::now());
+    while at.elapsed() < QUIET && first.elapsed() < MAX_WAIT {
+        std::thread::sleep(Duration::from_millis(100));
+        let n = newest(home);
+        if n != last {
+            (last, at) = (n, Instant::now());
+        }
+    }
+}
+
+/// Returns how often the pump asks the Cloud for its changes while there is no event stream: `DEVBOARD_SYNC_PULL_MS` milliseconds when set to a number, else `PULL`.
+fn pull_every() -> Duration {
+    std::env::var("DEVBOARD_SYNC_PULL_MS").ok().and_then(|v| v.trim().parse().ok()).map_or(PULL, Duration::from_millis)
+}
+
+/// Follows the event stream of the Cloud at `url` (`GET /api/sync/events`, signed as `signed` does) for data root `home`: while it is open `live` is set, and `wake` gets a message when it opens and for each `data:` line {board, seq} whose board is in the automatic sync (see `settings`); `: ping` comments only keep it open. The stream has no overall time limit, but `SILENT` with nothing read drops it. Returns Ok(true) once an open stream ends, Ok(false) when the Cloud has no stream (it answers 404 or 405, or anything but `text/event-stream`), and fails when it cannot be reached or refuses.
+fn follow(home: &Path, url: &str, key: Option<&str>, wake: &Sender<()>, live: &AtomicBool) -> Result<bool> {
+    crate::login::tls();
+    let at = format!("{}/api/sync/events", url.trim_end_matches('/'));
+    let http: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(5))).timeout_per_read(Some(SILENT)).build().into();
+    let open = signed(home, url, key, |k| match http.get(&at).header("Authorization", &format!("Bearer {k}")).header("Accept", "text/event-stream").call() {
+        Ok(r) => Ok(Some(r)),
+        Err(ureq::Error::StatusCode(404 | 405)) => Ok(None),
+        Err(ureq::Error::StatusCode(401)) => Err(BoardError::Io(REFUSED.into())),
+        Err(e) => Err(BoardError::Io(format!("cloud: {e}"))),
+    })?;
+    let stream = |r: &ureq::http::Response<ureq::Body>| r.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("text/event-stream"));
+    let Some(resp) = open.filter(stream) else { return Ok(false) };
+    live.store(true, Ordering::SeqCst);
+    let _ = wake.send(());
+    for line in std::io::BufReader::new(resp.into_body().into_reader()).lines() {
+        let Ok(line) = line else { break };
+        let Some(data) = line.strip_prefix("data:") else { continue };
+        let board = serde_json::from_str::<Value>(data.trim()).ok().and_then(|v| v["board"].as_str().map(str::to_string));
+        if board.is_some_and(|b| settings(home).is_some_and(|s| s.2.contains(&b))) {
+            let _ = wake.send(());
+        }
+    }
+    live.store(false, Ordering::SeqCst);
+    Ok(true)
+}
+
+/// Keeps the Cloud's event stream of data root `home` open from a thread of its own (see `follow`): after an open stream ends it connects again in 5 seconds; after a failed connection it waits 5 seconds, doubling up to 60, back to 5 once a stream opens. A Cloud address with no stream is not asked again while the process runs. With no Cloud settings it looks again every 5 seconds.
+fn listen(home: PathBuf, wake: Sender<()>, live: Arc<AtomicBool>) {
     std::thread::spawn(move || {
-        let mut ok = true;
-        for turn in 0u64.. {
-            ok = round(&home, !ok || turn % 5 == 0);
-            std::thread::sleep(std::time::Duration::from_secs(if ok { 60 } else { COOLDOWN }));
+        let (first, longest) = (Duration::from_secs(5), Duration::from_secs(60));
+        let (mut gone, mut wait) = (BTreeSet::new(), first);
+        loop {
+            let pause = match settings(&home) {
+                Some((url, key, _)) if !gone.contains(&url) => match follow(&home, &url, key.as_deref(), &wake, &live) {
+                    Ok(true) => {
+                        wait = first;
+                        first
+                    }
+                    Ok(false) => {
+                        gone.insert(url);
+                        first
+                    }
+                    Err(_) => {
+                        let w = wait;
+                        wait = (wait * 2).min(longest);
+                        w
+                    }
+                },
+                _ => first,
+            };
+            std::thread::sleep(pause);
         }
     });
 }
 
-/// Sends right away what was just written on a synced board, so an agent's work reaches the Cloud with no page or app running: one round that only sends (see `round`). After a failure, calls in the next 30 seconds do nothing, so working offline costs one attempt each half minute.
+/// Whether this process holds the sender lock through `pump`.
+static PUMPING: AtomicBool = AtomicBool::new(false);
+
+/// Keeps the boards of `settings` in sync from threads of their own, for the page server, the app and the MCP server, as the one sender of data root `home`. It first waits until it holds the sender lock (checking every second while another process keeps it), then sends and asks the Cloud for its changes in one round (see `round`). From then on it checks the newest event number every second and, when it changed, waits for `QUIET` with no new event (at most `MAX_WAIT`) and sends all of it in one round. It asks the Cloud for its changes when the Cloud's event stream opens or names a synced board (see `listen`), and every `PULL` (see `pull_every`) while no stream is open. After a round that fails it sends nothing new until `RETRY` has passed, then tries again, asking too; an event stream that opens tries again at once.
+pub fn pump(home: PathBuf) {
+    std::thread::spawn(move || {
+        let _lock = loop {
+            if let Some(l) = sender(&home, Duration::ZERO) {
+                break l;
+            }
+            std::thread::sleep(TICK);
+        };
+        PUMPING.store(true, Ordering::SeqCst);
+        let (wake, asked) = std::sync::mpsc::channel();
+        let live = Arc::new(AtomicBool::new(false));
+        listen(home.clone(), wake, live.clone());
+        let every = pull_every();
+        let mut seen = newest(&home);
+        let mut ok = round(&home, true);
+        let (mut tried, mut pulled) = (Instant::now(), Instant::now());
+        loop {
+            let mut ask = asked.recv_timeout(TICK.min(every)).is_ok();
+            while asked.try_recv().is_ok() {
+                ask = true;
+            }
+            let pull = ask || (!live.load(Ordering::SeqCst) && pulled.elapsed() >= every) || (!ok && tried.elapsed() >= RETRY);
+            let send = ok && newest(&home) != seen;
+            if !pull && !send {
+                continue;
+            }
+            if send {
+                quiet(&home, Instant::now());
+            }
+            seen = newest(&home);
+            ok = round(&home, pull);
+            tried = Instant::now();
+            if pull {
+                pulled = tried;
+            }
+        }
+    });
+}
+
+/// Sends what waits on the synced boards of data root `home` as its one sender, for `devboard sync --drain`: takes the sender lock, waiting up to `QUIET` for it and doing nothing when another process keeps it; waits for `QUIET` with no new event (at most `MAX_WAIT`); sends one round (see `round`) and lets the lock go. When the round reached the Cloud and something was written since it started, it does all of it again.
+pub fn drain(home: &Path) {
+    while let Some(lock) = sender(home, QUIET) {
+        quiet(home, Instant::now());
+        let sent = newest(home);
+        let ok = round(home, false);
+        drop(lock);
+        if !ok || newest(home) == sent {
+            break;
+        }
+    }
+}
+
+/// Hands what was just written on a synced board to the one sender of data root `home`, without reaching the network: does nothing when no board syncs, when the last round failed less than `RETRY` ago, or when another process holds the sender lock (the app, `serve`, an MCP server or a drain, which sends it within `QUIET`). Otherwise it starts `devboard sync --drain` (see `drain`) as a detached process with no input or output, which this process does not wait for, and returns at once; from a process whose `pump` holds the lock, the drain takes over once this process ends.
 pub fn nudge(home: &Path) {
     if settings(home).is_none() {
         return;
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let Ok(Some(db)) = Db::open_ro(home) else { return };
-    if cursor(&db, FAILED).is_ok_and(|at| now - at < COOLDOWN as i64) {
+    if cursor(&db, FAILED).is_ok_and(|at| now - at < RETRY.as_secs() as i64) {
         return;
     }
     drop(db);
-    round(home, false);
+    if !PUMPING.load(Ordering::SeqCst) && sender(home, Duration::ZERO).is_none() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let mut c = std::process::Command::new(exe);
+    c.args(["sync", "--drain"]).env("DEVBOARD_HOME", home).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    detach(&mut c);
+    let _ = c.spawn();
+}
+
+/// Makes command `c` start in a process group of its own, so a Ctrl+C on this terminal does not stop it.
+#[cfg(unix)]
+fn detach(c: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    c.process_group(0);
+}
+
+/// Makes command `c` start detached from this console, in a process group of its own, and keeps this process's standard handles out of it, so whoever reads this process's output does not wait for it.
+#[cfg(windows)]
+fn detach(c: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    for h in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        unsafe {
+            SetHandleInformation(GetStdHandle(h), HANDLE_FLAG_INHERIT, 0);
+        }
+    }
+    c.creation_flags(0x0000_0008 | 0x0000_0200);
 }
