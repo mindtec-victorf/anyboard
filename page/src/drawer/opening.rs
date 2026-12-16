@@ -228,7 +228,7 @@ pub(super) fn link_search(x: &St) -> El {
     el("div.vpick").c(input).c(El(res))
 }
 
-/// Returns a description edit as two items: the version it replaced (number `n`, with who wrote it and when, from `from`: the edit before it or the card's creation), whose right click opens the comment menu (see `talk::comment_menu`: Reply quotes it, Set as description writes that text back as a new edit, Copy text) and which shows Set as description and Copy text on hover; then who edited and when, with the lines it took out and the lines it added.
+/// Returns a description edit as two items: the version it replaced (number `n`, with who wrote it and when, from `from`: the edit before it or the card's creation), summed up in one line (see `one_line`, the full text on hover), whose right click opens the comment menu (see `talk::comment_menu`: Reply quotes it, Set as description writes that text back as a new edit, Copy text) and which shows Set as description and Copy text on hover; then who edited and when, with the lines it took out and the lines it added.
 pub(super) fn version(e: &Value, n: usize, from: Option<&Value>, ro: bool) -> El {
     let was = s(e, "was");
     let set: Rc<dyn Fn()> = {
@@ -252,7 +252,7 @@ pub(super) fn version(e: &Value, n: usize, from: Option<&Value>, ro: bool) -> El
     }).collect::<Vec<_>>());
     let by0 = from.map(|f| s(f, "by")).unwrap_or_default();
     let (b2, w2) = (by0.clone(), was.clone());
-    let old = el("div.vold").c(render_md(&was, true)).on("contextmenu", move |ev| super::talk::comment_menu(&ev, &b2, &w2, None, Vec::new(), ro));
+    let old = el("div.vold.one").a("title", one_line(&was)).c(crate::md::inline(&one_line(&was))).on("contextmenu", move |ev| super::talk::comment_menu(&ev, &b2, &w2, None, Vec::new(), ro));
     let when0 = from.map(|f| ago(&s(f, "ts"))).unwrap_or_default();
     let head = el("div.m").c(el("b").c(who(&by0))).c(format!(" · {when0} · {}", tf("drawer.version", &[("n", &n)]))).c(tools);
     let by = s(e, "by");
@@ -260,6 +260,22 @@ pub(super) fn version(e: &Value, n: usize, from: Option<&Value>, ro: bool) -> El
     el("div.ver")
         .c(el("div.vr").c(face(&by0)).c(el("div").c(head).c(old)))
         .c(el("div.vr").c(face(&by)).c(el("div").c(edit).c(text_diff(&was, &s(e, "md")))))
+}
+
+/// Returns Markdown `md` as one line: its non-blank lines joined by spaces, without heading or quote marks, each list item led by "•" in place of its marker (and checkbox).
+fn one_line(md: &str) -> String {
+    md.lines()
+        .map(|l| l.trim().trim_start_matches(['#', '>']).trim())
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let item = ["- ", "* ", "+ "].iter().find_map(|m| l.strip_prefix(m));
+            match item {
+                Some(i) => format!("• {}", i.trim_start_matches("[ ] ").trim_start_matches("[x] ").trim_start_matches("[X] ")),
+                None => l.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Returns the lines of `was` that `now` no longer has (struck out) followed by the lines `now` added, blank lines left out and each shown without its heading, list or quote mark.
@@ -282,4 +298,14 @@ pub(super) fn add_subcard(title: String) {
     let next = crate::data().map(|b| arr(&b, "cards").iter().filter_map(|c| s(c, "id").parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1).unwrap_or(1);
     let parent = target(&x.board, &x.d).1;
     write_later(vec![json!({"op": "add", "card": next.to_string(), "title": title, "fields": {"parent": parent, "assignee": "user"}})]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_line;
+
+    #[test]
+    fn one_line_flattens_markdown() {
+        assert_eq!(one_line("## Goal\n\nShow the oven.\n\n- Wide shot\n* [x] Close-up\n> quoted"), "Goal Show the oven. • Wide shot • Close-up quoted");
+    }
 }

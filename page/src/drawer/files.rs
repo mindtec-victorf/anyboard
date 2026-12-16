@@ -119,7 +119,10 @@ pub(super) fn files() -> Vec<El> {
             }).c(t("arch.restore"))
         })
     };
-    let gone = |v: &Value, k: &str| tf("arch.gone", &[("who", &who(&s(&v[k], "by"))), ("ago", &ago(&s(&v[k], "ts")))]);
+    let gone = |v: &Value, k: &str| {
+        let (by, day) = (s(&v[k], "by"), crate::table::day_month(&s(&v[k], "ts")));
+        if is_me(&by) { tf("arch.gone_me", &[("day", &day)]) } else { tf("arch.gone", &[("who", &who(&by)), ("day", &day)]) }
+    };
     let mut kept = Vec::new();
     for k in kept_kids() {
         let id = s(&k, "id");

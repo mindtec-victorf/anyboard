@@ -694,7 +694,7 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .tablewrap:not(.tl) th{position:sticky;top:0;z-index:1;background:var(--card)}
 .tablewrap:not(.tl) th button{padding:11px 14px}
 .tablewrap:not(.tl) td{background:var(--card);padding:10px 14px}
-.cardcell .num{display:inline-block;min-width:30px;color:var(--muted)}
+#table td:has(>.num){width:1%;white-space:nowrap;color:var(--muted)}
 .colbadge{display:inline-flex;align-items:center;font-size:12px;font-weight:600;color:#fff;border-radius:999px;padding:1px 10px;white-space:nowrap}
 
 
@@ -818,3 +818,11 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 #settings .adv summary::-webkit-details-marker{display:none}
 #settings .adv summary svg{width:14px;height:14px;rotate:-90deg;transition:rotate .15s ease}
 #settings .adv[open] summary svg{rotate:0deg}
+
+.col{background:color-mix(in srgb,var(--cc,transparent) 18%,var(--col))}
+.col.fold{align-self:stretch}
+.tabs .k{background:none;padding:0;font-size:inherit;font-weight:inherit}
+.tabs .k::before{content:"· "}
+.pill[aria-expanded=true]{box-shadow:0 0 0 2px var(--focus),var(--sh)}
+.addc[aria-expanded=true]{border-color:var(--focus)}
+.vold.one{max-height:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
