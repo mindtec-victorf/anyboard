@@ -86,7 +86,7 @@ test("on For you, reordering a column stores the person's order and leaves the s
   console.log('L12BEFORE', JSON.stringify(before));
   await page.evaluate(() => {
     window.__l12 = [];
-    for (const t of ['dragstart', 'drop', 'dragend']) document.addEventListener(t, (e) => window.__l12.push(`${t} ${e.target?.className} col=${e.target?.closest?.('.col')?.dataset.col} y=${e.clientY}`), true);
+    for (const t of ['dragstart', 'dragenter', 'dragover', 'dragleave', 'drop', 'dragend']) document.addEventListener(t, (e) => { const l = `${t} ${e.target?.className} col=${e.target?.closest?.('.col')?.dataset.col} y=${e.clientY} prevented=${e.defaultPrevented} effect=${e.dataTransfer?.dropEffect}`; if (window.__l12.at(-1) !== l) window.__l12.push(l); }, false);
     const f = window.fetch;
     window.fetch = (u, o) => { window.__l12.push(`fetch ${o?.method || 'GET'} ${u} ${o?.body || ''}`.slice(0, 300)); return f(u, o); };
   });
