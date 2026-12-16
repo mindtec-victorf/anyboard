@@ -56,3 +56,12 @@ test('when a photo cannot be downloaded, the board shows its gradient and no cre
   await page.waitForFunction(wallShows("bg.startsWith('linear-gradient')"));
   expect(await page.innerText('#credit')).toBe('');
 });
+
+test('leaving the board closes the background popover', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.locator('button.pill', { hasText: 'Background' }).click();
+  await page.waitForSelector('#picker.on');
+  await page.click('button.logo');
+  await page.waitForSelector('#home');
+  await expect(page.locator('#picker')).toHaveCount(0);
+});
