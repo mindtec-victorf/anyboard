@@ -542,6 +542,8 @@
  "btpl.new_board": "New board",
  "btpl.save": "Save board as template",
  "btpl.save_hint": "columns, colors and, if you want, the cards",
+ "btpl.recent": "Recent",
+ "btpl.search": "Search board…",
  "btpl.archive": "Archive board",
  "btpl.archived": "Board {board} archived",
  "btpl.one_card": "1 card",

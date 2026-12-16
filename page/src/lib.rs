@@ -114,6 +114,11 @@ fn readonly() -> bool {
     data().is_some_and(|d| has(&d, "readonly") && s(&d, "kind") != "user")
 }
 
+/// Returns whether the shown board is For you, whose menu offers neither saving as a template nor archiving.
+fn for_you() -> bool {
+    data().is_some_and(|d| s(&d, "kind") == "user")
+}
+
 /// Applies the saved theme (light or dark) or, with none saved, follows the system.
 fn apply_theme() {
     let dark = window().match_media("(prefers-color-scheme: dark)").ok().flatten().is_some_and(|m| m.matches());
@@ -147,7 +152,7 @@ fn render_top() {
             e.stop_propagation();
             if let Some(b) = e.current_target().and_then(|x| x.dyn_into::<Element>().ok()) {
                 let _ = b.set_attribute("aria-expanded", "true");
-                menu::open_under(&b, templates::name_menu(board(), t2.clone(), !readonly(), !behind()));
+                menu::open_under(&b, templates::name_menu(board(), t2.clone(), !readonly() && !for_you(), !behind()));
                 if let Some(m) = menu::current() {
                     let _ = m.class_list().add_1("bn");
                 }
@@ -158,6 +163,17 @@ fn render_top() {
     } else {
         el("span.pill").c(icon("board")).c(t("home.title"))
     });
+    if route.name == "home" {
+        parts.push(el("button.pill#tb-bg").a("aria-haspopup", "dialog").on("click", |e| {
+            e.stop_propagation();
+            let Some(anchor) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+            let done: Rc<dyn Fn()> = Rc::new(|| {
+                close_picker();
+                refresh();
+            });
+            spawn(toggle_picker(anchor, picker::HOME.into(), picker::home_background(), done));
+        }).c(icon("img")).c(t("bg.title")));
+    }
     if let Some(d) = d.as_ref().filter(|d| on_board && s(d, "kind") == "board") {
         let bg = get(get(d, "board"), "background").clone();
         parts.push(el("button.pill").a("aria-haspopup", "dialog").on("click", move |e| {
@@ -275,7 +291,7 @@ fn draw(enter: bool) {
     let node = if route.name == "home" {
         let Some(h) = with(|s| s.home.clone()) else { return };
         doc().set_title(&format!("{} · devboard", t("home.title")));
-        spawn(async { apply_background(&Value::Null, "home").await });
+        spawn(async { apply_background(&picker::home_background(), "home").await });
         render_home(&h, HomeOpts {
             show_archived: with(|s| s.show_archived),
             toggle_archived: Rc::new(|| {
@@ -287,7 +303,7 @@ fn draw(enter: bool) {
         })
     } else if route.name == "deadlines" {
         doc().set_title(&format!("{} · devboard", t("deadlines.title")));
-        spawn(async { apply_background(&Value::Null, "home").await });
+        spawn(async { apply_background(&picker::home_background(), "home").await });
         let table = (view_of(PRAZOS_VIEW) == "table").then(|| {
             render_table(&deadlines::payload(), TableOpts {
                 only: None,
@@ -305,6 +321,9 @@ fn draw(enter: bool) {
         let Some(d) = data() else { return };
         let title = if route.name == "foryou" { t("home.for_you") } else { Some(s(get(&d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board) };
         doc().set_title(&format!("{title} · devboard"));
+        if s(&d, "kind") == "board" {
+            session::remember(&board());
+        }
         let (bg, b) = (get(get(&d, "board"), "background").clone(), board());
         spawn(async move { apply_background(&bg, &b).await });
         if view == "table" {
