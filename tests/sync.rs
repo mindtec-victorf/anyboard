@@ -696,3 +696,242 @@ fn the_batch_route_checks_each_board_of_a_guest() {
     assert!(bare(&home, &["show", "1", "--board", "p", "--events", "0"]).contains("lote em p"));
     assert!(!bare(&home, &["show", "1", "--board", "q", "--events", "0"]).contains("lote em q"));
 }
+
+struct Live {
+    url: String,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
+    down: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    streams: std::sync::Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+}
+
+impl Live {
+    /// Starts a fake Cloud in front of the real one at `real`, serving every connection on a thread of its own: `seen` logs (method and path, JSON body) of each request, or `DOWN` for one dropped while `down` is set; `POST /api/sync` is answered after `delay`; `GET /api/sync/events` is a held event stream, kept in `streams`, when `stream` is set, else 404; every other request goes to the real Cloud.
+    fn start(real: &str, delay: std::time::Duration, stream: bool) -> Live {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let live = Live { url: format!("http://{}", listener.local_addr().unwrap()), seen: Default::default(), down: Default::default(), streams: Default::default() };
+        let (real, seen, down, streams) = (real.trim_start_matches("http://").to_string(), live.seen.clone(), live.down.clone(), live.streams.clone());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let (real, seen, down, streams) = (real.clone(), seen.clone(), down.clone(), streams.clone());
+                std::thread::spawn(move || {
+                    let mut conn = conn.unwrap();
+                    if down.load(std::sync::atomic::Ordering::SeqCst) {
+                        seen.lock().unwrap().push(("DOWN".into(), serde_json::Value::Null));
+                        return;
+                    }
+                    let (first, headers, body) = read_message(&mut BufReader::new(conn.try_clone().unwrap()));
+                    let mut parts = first.split(' ');
+                    let (method, path) = (parts.next().unwrap().to_string(), parts.next().unwrap().to_string());
+                    seen.lock().unwrap().push((format!("{method} {path}"), serde_json::from_slice(&body).unwrap_or_default()));
+                    if path == "/api/sync/events" {
+                        if stream {
+                            write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n: ping\n\n").unwrap();
+                            streams.lock().unwrap().push(conn);
+                        } else {
+                            let _ = write!(conn, "HTTP/1.1 404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        }
+                        return;
+                    }
+                    if method == "POST" && path == "/api/sync" {
+                        std::thread::sleep(delay);
+                    }
+                    let auth = headers.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.clone()).unwrap_or_default();
+                    let mut up = std::net::TcpStream::connect(&real).unwrap();
+                    write!(up, "{method} {path} HTTP/1.1\r\nHost: {real}\r\nConnection: close\r\nX-Board: 1\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+                    up.write_all(&body).unwrap();
+                    let (status, _, back) = read_message(&mut BufReader::new(up));
+                    let code = status.split(' ').nth(1).unwrap().to_string();
+                    let _ = write!(conn, "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", back.len());
+                    let _ = conn.write_all(&back);
+                });
+            }
+        });
+        live
+    }
+
+    /// Returns how many requests of the log are `what` (method and path).
+    fn count(&self, what: &str) -> usize {
+        self.seen.lock().unwrap().iter().filter(|(p, _)| p == what).count()
+    }
+
+    /// Writes `line` and a blank line to every open event stream.
+    fn emit(&self, line: &str) {
+        for s in self.streams.lock().unwrap().iter_mut() {
+            let _ = write!(s, "{line}\n\n");
+        }
+    }
+}
+
+/// Runs the devboard CLI on data root `home` with the Cloud at `url`, `boards` as `DEVBOARD_CLOUD_BOARDS` and the test key, failing the test when the command fails.
+fn cli(home: &Path, url: &str, boards: &str, args: &[&str]) -> String {
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(args)
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_CLOUD_URL", url)
+        .env("DEVBOARD_CLOUD_KEY", "ab_live_test")
+        .env("DEVBOARD_CLOUD_BOARDS", boards)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// Starts `devboard serve --port 0` on data root `home` with the Cloud at `url`, `boards` as `DEVBOARD_CLOUD_BOARDS`, the test key and the extra variables `env`.
+fn pumping(home: &Path, url: &str, boards: &str, env: &[(&str, &str)]) -> Srv {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+    c.args(["serve", "--port", "0"])
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_CLOUD_URL", url)
+        .env("DEVBOARD_CLOUD_KEY", "ab_live_test")
+        .env("DEVBOARD_CLOUD_BOARDS", boards)
+        .envs(env.iter().copied())
+        .stdout(Stdio::null());
+    Srv(c.spawn().unwrap())
+}
+
+/// Returns whether `check` turns true within `secs` seconds, checking every 50 ms.
+fn until(secs: f64, mut check: impl FnMut() -> bool) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(secs);
+    while std::time::Instant::now() < end {
+        if check() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    check()
+}
+
+/// Returns whether card 1 of board s on data root `home` shows `text`, false while the board or the card is missing.
+fn shows(home: &Path, text: &str) -> bool {
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard")).args(["show", "1", "--board", "s", "--events", "0"]).env_remove("DEVBOARD_CLOUD_URL").env("DEVBOARD_HOME", home).output().unwrap();
+    String::from_utf8_lossy(&o.stdout).contains(text)
+}
+
+/// Returns whether a process holds the sync sender lock of data root `home`, by trying to take it.
+fn sending(home: &Path) -> bool {
+    std::fs::OpenOptions::new().write(true).open(home.join("sync.lock")).is_ok_and(|f| f.try_lock().is_err())
+}
+
+/// Returns whether a `devboard sync --drain` of data root `home` is running on this machine, read from /proc (always false where there is none).
+fn draining(home: &Path) -> bool {
+    let want = format!("DEVBOARD_HOME={}", home.display());
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|p| {
+        let cmd = std::fs::read(p.path().join("cmdline")).unwrap_or_default();
+        let env = std::fs::read(p.path().join("environ")).unwrap_or_default();
+        cmd.split(|b| *b == 0).any(|a| a == b"--drain") && env.split(|b| *b == 0).any(|a| a == want.as_bytes())
+    })
+}
+
+#[test]
+fn cli_returns_without_waiting_for_the_cloud() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let live = Live::start(&real, std::time::Duration::from_secs(10), false);
+    bare(&a, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    let start = std::time::Instant::now();
+    cli(&a, &live.url, "s", &["note", "1", "sem esperar a rede", "--board", "s"]);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_millis(300), "the CLI waited {took:?}");
+    assert!(until(20.0, || shows(&cloud, "sem esperar a rede")), "{:?}", live.seen.lock().unwrap());
+}
+
+#[test]
+fn a_burst_goes_out_in_one_request() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let live = Live::start(&real, std::time::Duration::ZERO, false);
+    bare(&a, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    for i in 0..20 {
+        cli(&a, &live.url, "s", &["note", "1", &format!("rajada {i}"), "--board", "s"]);
+    }
+    assert!(until(15.0, || live.count("POST /api/sync") > 0), "{:?}", live.seen.lock().unwrap());
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let seen = live.seen.lock().unwrap().clone();
+    let posts: Vec<&serde_json::Value> = seen.iter().filter(|(p, _)| p.starts_with("POST /api/sync")).map(|(_, b)| b).collect();
+    assert_eq!(posts.len(), 1, "{seen:?}");
+    assert_eq!(posts[0].to_string().matches("rajada ").count(), 20, "{}", posts[0]);
+    assert!(shows(&cloud, "rajada 19"));
+}
+
+#[test]
+fn only_one_sender_at_a_time() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let live = Live::start(&real, std::time::Duration::ZERO, false);
+    bare(&a, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    cli(&a, &live.url, "s", &["note", "1", "sem app", "--board", "s"]);
+    if cfg!(target_os = "linux") {
+        assert!(until(1.0, || draining(&a)), "with no app running the CLI starts a sender");
+    }
+    assert!(until(15.0, || shows(&cloud, "sem app")));
+    assert!(until(10.0, || !sending(&a)));
+    let _app = pumping(&a, &live.url, "s", &[]);
+    assert!(until(10.0, || sending(&a)), "the server takes the sender lock");
+    cli(&a, &live.url, "s", &["note", "1", "com app", "--board", "s"]);
+    if cfg!(target_os = "linux") {
+        assert!(!until(1.5, || draining(&a)), "with a server running the CLI starts no sender");
+    }
+    assert!(until(15.0, || shows(&cloud, "com app")), "the server sends it");
+}
+
+#[test]
+fn offline_keeps_the_queue() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let live = Live::start(&real, std::time::Duration::ZERO, false);
+    live.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    bare(&a, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    cli(&a, &live.url, "s", &["note", "1", "sem rede", "--board", "s"]);
+    assert!(until(15.0, || live.count("DOWN") > 0));
+    assert!(until(15.0, || !sending(&a)));
+    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 3 events pending"));
+    live.down.store(false, std::sync::atomic::Ordering::SeqCst);
+    live.seen.lock().unwrap().clear();
+    cli(&a, &live.url, "s", &["sync", "--drain"]);
+    assert_eq!(live.count("POST /api/sync"), 1, "{:?}", live.seen.lock().unwrap());
+    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 0 events pending"));
+    assert!(shows(&cloud, "sem rede"));
+}
+
+#[test]
+fn a_cloud_event_pulls_at_once() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let live = Live::start(&real, std::time::Duration::ZERO, true);
+    bare(&a, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    let _app = pumping(&a, &live.url, "s", &[]);
+    assert!(until(15.0, || !live.streams.lock().unwrap().is_empty() && live.count("POST /api/sync") > 0), "{:?}", live.seen.lock().unwrap());
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let before = live.count("POST /api/sync");
+    live.emit(r#"data: {"board":"s","seq":9}"#);
+    assert!(until(2.0, || live.count("POST /api/sync") > before), "{:?}", live.seen.lock().unwrap());
+}
+
+#[test]
+fn a_cloud_without_the_stream_is_polled() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let live = Live::start(&real, std::time::Duration::ZERO, false);
+    bare(&a, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    let _app = pumping(&a, &live.url, "s", &[("DEVBOARD_SYNC_PULL_MS", "500")]);
+    assert!(until(15.0, || live.count("GET /api/sync/events") > 0 && live.count("POST /api/sync") > 0), "{:?}", live.seen.lock().unwrap());
+    let before = live.count("POST /api/sync");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(live.count("POST /api/sync") >= before + 3, "{:?}", live.seen.lock().unwrap());
+}
