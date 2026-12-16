@@ -6,6 +6,26 @@ use serde_json::Value;
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
+const RECENTS: &str = "devboard.recents";
+const RECENTS_MAX: usize = 5;
+
+/// Returns the recent-boards list after a visit to `board`: `board` first, the others after it in their order without it repeated, at most five.
+pub fn visit(list: Vec<String>, board: &str) -> Vec<String> {
+    std::iter::once(board.to_string()).chain(list.into_iter().filter(|b| b != board)).take(RECENTS_MAX).collect()
+}
+
+/// Returns the recent boards of this browser, the latest first, read from `localStorage` (empty when none was saved or the saved value is not a list of ids).
+pub fn recents() -> Vec<String> {
+    crate::dom::local_get(RECENTS).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+}
+
+/// Remembers a visit to `board` in the recent-boards list of this browser (see `visit`).
+pub fn remember(board: &str) {
+    if let Ok(v) = serde_json::to_string(&visit(recents(), board)) {
+        crate::dom::local_set(RECENTS, &v);
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Go {
     Open(String),

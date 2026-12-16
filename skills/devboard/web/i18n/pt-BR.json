@@ -540,6 +540,8 @@
  "btpl.new_board": "Novo quadro",
  "btpl.save": "Salvar quadro como modelo",
  "btpl.save_hint": "colunas, cores e, se quiser, os cards",
+ "btpl.recent": "Recentes",
+ "btpl.search": "Buscar quadro…",
  "btpl.archive": "Arquivar quadro",
  "btpl.archived": "Quadro {board} arquivado",
  "btpl.one_card": "1 card",

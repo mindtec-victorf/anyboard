@@ -841,6 +841,8 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 
 .menu.bn{width:300px}
 .menu.bn .mi-i[data-i=board]{color:#2563eb}.menu.bn .mi-i[data-i=plus]{color:#16a34a}.menu.bn .mi-i[data-i=tpl]{color:#7b61ff}.menu.bn .mi-i[data-i=archive]{color:#64748b}
+.menu.bn .bsw input{display:block;width:calc(100% - 4px);margin:2px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text);font:inherit}
+.menu.bn .rec{max-height:260px;overflow:auto}
 #tb-name[aria-expanded=true]{box-shadow:0 0 0 2px var(--focus),var(--sh)}
 .tile.nb{background:rgba(255,255,255,.18);backdrop-filter:blur(10px);box-shadow:inset 0 0 0 2px rgba(255,255,255,.7);display:grid;place-items:center;color:#fff;font-weight:600;font-size:15px;text-align:center}
 .tile.nb::after{display:none}

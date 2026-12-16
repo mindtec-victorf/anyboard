@@ -176,9 +176,58 @@ fn empty_view(panel: &Element, board: &str, close: &Rc<dyn Fn()>) -> Vec<El> {
 const SAVE: &str = "btpl";
 const NEW: &str = "nbd";
 
-/// Returns the items of the menu under the name of board `board` (titled `title`): Switch board (the home, what a click on the name did before), New board (the home with the new board panel open, see `new_board`), then, when `writable`, Save board as template (see `save_panel`; left out unless `templatable`, which a guest of AnyBoard Cloud is not) and Archive board (archives it and goes home).
+/// Returns the top of the name menu: a "Search board…" field and, under it, the recent boards of this browser other than `board` (see `session::recents`) under "Recent"; typing lists every active board whose title contains the text instead, and Enter opens the first. Choosing a board closes the menu and opens it.
+fn switcher(board: &str) -> El {
+    let list = el("div.rec").e();
+    let rows: Vec<serde_json::Value> = crate::rows().into_iter().filter(|r| s(r, "kind") == "board" && !has(r, "archived")).collect();
+    let title_of = |r: &serde_json::Value| Some(s(r, "title")).filter(|x| !x.is_empty()).unwrap_or_else(|| s(r, "id"));
+    let current = board.to_string();
+    let fill = {
+        let (list, rows) = (list.clone(), rows.clone());
+        Rc::new(move |text: &str| {
+            let text = text.trim().to_lowercase();
+            let recent = crate::session::recents();
+            let shown: Vec<&serde_json::Value> = if text.is_empty() {
+                recent.iter().filter(|id| **id != current).filter_map(|id| rows.iter().find(|r| s(r, "id") == *id)).collect()
+            } else {
+                rows.iter().filter(|r| title_of(r).to_lowercase().contains(&text)).collect()
+            };
+            let mut kids: Vec<El> = vec![];
+            if text.is_empty() && !shown.is_empty() {
+                kids.push(el("div.mh").c(t("btpl.recent")));
+            }
+            for r in shown {
+                let id = s(r, "id");
+                kids.push(el("button.mi").a("type", "button").on("click", move |_| {
+                    crate::menu::close();
+                    go(&format!("#/b/{}", crate::dom::enc(&id)));
+                }).c(el("span.mi-i").data("i", "board").c(icon("board"))).c(el("span.mi-l").c(title_of(r))));
+            }
+            list.replace_children_with_node_0();
+            crate::dom::add(&list, kids.into());
+        })
+    };
+    fill("");
+    let (f1, l1) = (fill.clone(), list.clone());
+    let input = el("input.bsr").a("type", "search").a("placeholder", t("btpl.search")).a("aria-label", t("btpl.search")).on("input", move |e| {
+        if let Some(i) = e.current_target().and_then(|x| x.dyn_into::<HtmlInputElement>().ok()) {
+            f1(&i.value());
+        }
+    }).on("keydown", move |e| {
+        if key(&e) == "Enter" {
+            if let Some(b) = q(&l1, "button") {
+                b.unchecked_ref::<web_sys::HtmlElement>().click();
+            }
+        }
+    });
+    el("div.bsw").c(input).c(list)
+}
+
+/// Returns the items of the menu under the name of board `board` (titled `title`): the board search with the recent boards (see `switcher`), Switch board (the home, what a click on the name did before), New board (the home with the new board panel open, see `new_board`), then, when `writable`, Save board as template (see `save_panel`; left out unless `templatable`, which a guest of AnyBoard Cloud is not) and Archive board (archives it and goes home).
 pub fn name_menu(board: String, title: String, writable: bool, templatable: bool) -> Vec<Item> {
     let mut items = vec![
+        Item::Raw(switcher(&board)),
+        Item::Sep,
         crate::menu::kbd_act("board", t("top.switch"), t("top.home"), || go("#/")),
         crate::menu::icon_act("plus", t("btpl.new_board"), || {
             go("#/");
