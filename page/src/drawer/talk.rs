@@ -407,7 +407,12 @@ pub(super) fn people() -> Vec<String> {
     mentionable().into_iter().filter(|w| w.kind == "user").map(|w| w.id).collect()
 }
 
-/// Returns who and what a message can mention: the people (`user:<name>`) and agents that wrote on the open card or hold, or are named on, a card of the board shown, and the boards of the home that are not archived.
+/// Returns the handles of the members of the space, as AnyBoard Cloud sent them (see `/api/config`); empty outside it.
+fn members() -> Vec<String> {
+    crate::with(|s| s.people.clone())
+}
+
+/// Returns who and what a message can mention: the people (`user:<name>`, and the handles of the space's members behind AnyBoard Cloud) and agents that wrote on the open card or hold, or are named on, a card of the board shown, and the boards of the home that are not archived.
 pub(super) fn mentionable() -> Vec<crate::compose::Who> {
     use crate::compose::Who;
     let x = st();
@@ -423,15 +428,22 @@ pub(super) fn mentionable() -> Vec<crate::compose::Who> {
             names.push(s(field(c, "claimed_by"), "agent"));
         }
     }
+    let members = members();
     let mut out: Vec<Who> = Vec::new();
     for n in names {
         let (kind, id) = match n.strip_prefix("user:") {
             Some(p) => ("user", p.to_string()),
+            None if members.contains(&n) => ("user", n.clone()),
             None if is_me(&n) || ["", "agent", "sync"].contains(&n.as_str()) => continue,
             None => ("agent", n.strip_prefix("agent:").unwrap_or(&n).to_string()),
         };
         if !id.is_empty() && !out.iter().any(|w| w.kind == kind && w.id == id) {
             out.push(Who { kind, label: id.clone(), id });
+        }
+    }
+    for m in members {
+        if !out.iter().any(|w| w.kind == "user" && w.id == m) {
+            out.push(Who { kind: "user", label: m.clone(), id: m });
         }
     }
     for r in crate::rows() {

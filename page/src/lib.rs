@@ -71,6 +71,7 @@ struct S {
     pending: bool,
     undrawn: bool,
     behind: bool,
+    people: Vec<String>,
 }
 
 thread_local! {
@@ -839,7 +840,10 @@ pub fn start() {
     track_holding();
     spawn(async {
         let cfg = api::get("/api/config").await.unwrap_or_default();
-        upd(|s| s.behind = has(&cfg, "behind"));
+        upd(|s| {
+            s.behind = has(&cfg, "behind");
+            s.people = arr(&cfg, "people").iter().map(val::text).collect();
+        });
         i18n::load(&s(&cfg, "lang")).await;
         load_builtins().await;
         keys::install_keys(keys::Keys {
