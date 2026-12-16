@@ -84,7 +84,15 @@ test("on For you, reordering a column stores the person's order and leaves the s
   page.on('console', (m) => console.log('L12CONSOLE', m.type(), m.text()));
   page.on('pageerror', (e) => console.log('L12PAGEERROR', String(e)));
   console.log('L12BEFORE', JSON.stringify(before));
+  await page.evaluate(() => {
+    window.__l12 = [];
+    for (const t of ['dragstart', 'drop', 'dragend']) document.addEventListener(t, (e) => window.__l12.push(`${t} ${e.target?.className} col=${e.target?.closest?.('.col')?.dataset.col} y=${e.clientY}`), true);
+    const f = window.fetch;
+    window.fetch = (u, o) => { window.__l12.push(`fetch ${o?.method || 'GET'} ${u} ${o?.body || ''}`.slice(0, 300)); return f(u, o); };
+  });
   await drag(page, `${col} .c[data-id="${before[1]}"]`, `${col} .c[data-id="${before[0]}"]`, 4);
+  await page.waitForTimeout(1000);
+  console.log('L12PROBE', JSON.stringify(await page.evaluate(() => window.__l12.filter((x) => !x.startsWith('fetch GET')))));
   await page.waitForFunction(`() => document.querySelector('${col} .c').dataset.id === '${before[1]}'`);
   await page.waitForTimeout(500);
   console.log('L12AFTER', JSON.stringify((await api(base, '/api/b/user'))[1].cards.map((c) => [c.id, c.column])));

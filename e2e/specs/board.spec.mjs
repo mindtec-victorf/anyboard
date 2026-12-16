@@ -331,12 +331,20 @@ test('dragging opens a gap where the card will land', async ({ open, page, base 
   await open('#/b/checkout');
   const first = await page.locator('.col[data-col="doing"] .cards > .c').first().getAttribute('data-id');
   const h = (await page.locator('.c[data-id="6"]').boundingBox()).height;
+  await page.evaluate(() => {
+    window.__l12 = [];
+    for (const t of ['dragstart', 'drop', 'dragend']) document.addEventListener(t, (e) => window.__l12.push(`${t} ${e.target?.className} col=${e.target?.closest?.('.col')?.dataset.col} y=${e.clientY}`), true);
+    const f = window.fetch;
+    window.fetch = (u, o) => { window.__l12.push(`fetch ${o?.method || 'GET'} ${u} ${o?.body || ''}`.slice(0, 300)); return f(u, o); };
+  });
   const gap = await grab(page, '.c[data-id="6"]', `.col[data-col="doing"] .c[data-id="${first}"]`, 4);
   await expect(gap).toHaveCount(1);
   await expect.poll(() => gap.evaluate((e) => e.nextElementSibling?.dataset.id)).toBe(first);
   await page.waitForFunction(SETTLED);
   expect(Math.round((await gap.boundingBox()).height)).toBe(Math.round(h));
   await page.mouse.up();
+  await page.waitForTimeout(1000);
+  console.log('L12PROBE', JSON.stringify(await page.evaluate(() => window.__l12.filter((x) => !x.startsWith('fetch GET')))));
   await page.waitForFunction(`() => document.querySelector('.col[data-col="doing"] .c')?.dataset.id === '6'`);
   await expect.poll(async () => (await card(base, '6')).column).toBe('doing');
   await expect(page.locator('#board .slot')).toHaveCount(0);
