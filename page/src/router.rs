@@ -60,11 +60,14 @@ pub fn go_to(r: &Route) {
     go(&hash_of(r));
 }
 
-/// Calls `f` with the parsed route now and after every hash change.
+/// Calls `f` with the parsed route now and after every hash change; every hash change first closes the open menu and popovers (see `menu::close_all`).
 pub fn on_route(f: impl Fn(Route) + 'static) {
     let f = std::rc::Rc::new(f);
     let g = f.clone();
-    listen(&window(), "hashchange", false, move |_| g(parse(&current())));
+    listen(&window(), "hashchange", false, move |_| {
+        crate::menu::close_all();
+        g(parse(&current()));
+    });
     f(parse(&current()));
 }
 

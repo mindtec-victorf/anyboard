@@ -100,6 +100,19 @@ pub fn close() {
     dismiss(MENU);
 }
 
+/// Closes the open menu and every popover (`#ctx-menu` and each panel mounted by `popover`), with their listeners. The router calls it on every route change so nothing outlives the screen it was opened on.
+pub fn close_all() {
+    let all: Vec<Close> = OPEN.with(|o| o.borrow().iter().map(|(_, _, c)| c.clone()).collect());
+    for c in all {
+        c();
+    }
+}
+
+/// Closes the menu or popover `#<id>` when one is open.
+pub fn close_id(id: &str) {
+    dismiss(id);
+}
+
 /// Closes the open menu unless the person has clicked or typed inside it since it opened (a flyout being worked in, like Import); popovers stay. The page calls it before it redraws, so an untouched menu never outlives the view it was opened on.
 pub fn close_idle() {
     if current().is_some_and(|m| !m.has_attribute("data-busy")) {
@@ -127,7 +140,7 @@ pub fn popover(anchor: &Element, id: &str, label: &str) -> Option<(Element, Clos
     Some((p, close))
 }
 
-/// Closes the menu or popover `#<id>` when one is open.
+/// Closes the menu or popover `#<id>` when one is open, or removes a bare node with that id.
 fn dismiss(id: &str) {
     let found = OPEN.with(|o| o.borrow().iter().find(|(k, _, _)| k == id).map(|(_, _, c)| c.clone()));
     match found {
