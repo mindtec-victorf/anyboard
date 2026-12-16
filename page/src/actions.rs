@@ -24,8 +24,11 @@ async fn ask_deliver(agent: &str, card: &Value) -> bool {
 }
 
 /// Returns the board a write about `card` belongs to: its own board (`source_board`) when it shows in For you (`view` is `user`), else `view`.
-pub fn target_board(view: &str, _card: &Value) -> String {
-    view.to_string()
+pub fn target_board(view: &str, card: &Value) -> String {
+    match s(card, "source_board") {
+        b if view == "user" && !b.is_empty() => b,
+        _ => view.to_string(),
+    }
 }
 
 /// Moves a card to a column (and rank, when given) on `board` (`user` for For you). When an agent holds the card and the move goes to Done, asks first (see `ask_deliver`) and, on yes, sends the move again with `force`. Returns the server answer, or None when the person said no.
