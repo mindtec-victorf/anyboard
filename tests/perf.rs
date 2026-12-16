@@ -114,7 +114,7 @@ fn perf_overview_50_boards() {
 }
 
 
-/// Runs one typical agent round over MCP (read what is pending, take a card, note on it, conclude it) and prints `calls=<n> ms=<t>`; also appends that line to `$GITHUB_STEP_SUMMARY` when set.
+/// Runs one typical agent round over MCP (read what is pending, take a card, note on it, conclude it) and writes `calls=<n> ms=<t>` straight to stderr (so the test harness does not capture it); also appends that line to `$GITHUB_STEP_SUMMARY` when set.
 #[test]
 fn a_round_is_measured() {
     let t = tempfile::tempdir().unwrap();
@@ -151,7 +151,7 @@ fn a_round_is_measured() {
     let calls = answers.len();
     assert!(calls >= 1);
     let line = format!("calls={calls} ms={ms}");
-    eprintln!("{line}");
+    writeln!(std::io::stderr(), "{line}").unwrap();
     if let Ok(p) = std::env::var("GITHUB_STEP_SUMMARY") {
         let mut f = std::fs::OpenOptions::new().append(true).create(true).open(p).unwrap();
         writeln!(f, "a_round_is_measured: {line}").unwrap();
