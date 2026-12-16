@@ -15,13 +15,20 @@ const ids = (page, sel) => page.locator(sel).evaluateAll((els) => els.map((e) =>
  * @param {import('@playwright/test').Page} page
  * @returns {Promise<string[]>}
  */
-const dues = (page) => page.locator('#table tr.r td:nth-child(4) span[title]').evaluateAll((els) => els.map((e) => e.title));
+const dues = (page) => page.locator('#table tr.r td:nth-child(5) span[title]').evaluateAll((els) => els.map((e) => e.title));
 
-test('the table sorts by a header ascending, then descending, and the view survives a reload', async ({ open, page }) => {
+test('the table shows the card number in a column of its own, leaves divider and link cards out, sorts by a header ascending, then descending, and the view survives a reload', async ({ open, page, base }) => {
+  await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'add', card: '90', title: 'Design section', fields: { kind: 'divider' } }, { op: 'add', card: '91', title: 'Shared folder', fields: { kind: 'link', url: 'https://example.com/folder' } }] });
+  const [, board] = await api(base, '/api/b/checkout');
   await open('#/b/checkout');
   await page.click('#tb-table');
   await page.waitForSelector('#table tr.r');
-  expect((await page.locator('#table th').allInnerTexts()).slice(0, 5)).toEqual(['Card', 'Column', 'Priority', 'Due', 'Held by']);
+  expect((await page.locator('#table th').allInnerTexts()).slice(0, 6)).toEqual(['', 'Card', 'Column', 'Priority', 'Due', 'Held by']);
+  await expect(page.locator('#table tr.r')).toHaveCount(board.cards.filter((c) => !c.kind).length);
+  await expect(page.locator('#table tr.r', { hasText: 'Design section' })).toHaveCount(0);
+  await expect(page.locator('#table tr.r', { hasText: 'Shared folder' })).toHaveCount(0);
+  const first = page.locator('#table tr.r').first();
+  await expect(first.locator('td').nth(0)).toHaveText(`#${await first.getAttribute('data-id')}`);
   await page.locator('#table th button', { hasText: 'Due' }).click();
   let due = await dues(page);
   expect(due).toEqual([...due].sort());

@@ -10,9 +10,9 @@ use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlInputElement, HtmlSelectElement};
 
-/// Returns the "Add column" tile that ends the board; a click opens the column templates panel under it.
+/// Returns the "Add column" tile that ends the board; a click opens the column templates panel under it, and the tile says `aria-expanded` (a blue dashed outline) while the panel is open.
 pub fn add_tile(board: String) -> El {
-    el("button.addc#add-col").a("aria-haspopup", "dialog").on("click", move |e| {
+    el("button.addc#add-col").a("aria-haspopup", "dialog").a("aria-expanded", crate::dom::by_id("tpl").is_some().to_string()).on("click", move |e| {
         e.stop_propagation();
         if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
             toggle(&b, board.clone());
@@ -60,7 +60,7 @@ fn send(board: &str, op: Value, ok: impl Fn(&Value) -> String + 'static, close: 
     });
 }
 
-/// Returns the list view: one entry per template (its glyph and the side stripe of its card titles in the template's color: its own, else the one of its status, see `lane_color`; name and card count), then the two other ways to add a column.
+/// Returns the list view: one entry per template (the glyph of the status it keeps, the one its column shows on the board, else the template glyph; and the side stripe of its card titles in the template's color: its own, else the one of its status, see `lane_color`; name and card count), then the two other ways to add a column.
 fn list_view(panel: &Element, board: &str, list: &[Value], close: &Rc<dyn Fn()>) -> Vec<El> {
     let mut out = vec![el("div.h").c(t("tpl.title"))];
     if list.is_empty() {
@@ -77,7 +77,7 @@ fn list_view(panel: &Element, board: &str, list: &[Value], close: &Rc<dyn Fn()>)
         let n = cards.len();
         out.push(el("button.it").a("title", tf("tpl.from_board", &[("board", &s(tp, "board"))])).on("click", move |_| {
             send(&b, op.clone(), move |op| tf("tpl.added", &[("col", &s(&op["from"], "template")), ("n", &n)]), close.clone());
-        }).c(el("span.tt2").c(el("span.ti").style(format!("color:{color}")).c(icon("tpl"))).c(el("span.tn").c(&name)).c(el("small").c(tf("tpl.cards", &[("n", &n)]))))
+        }).c(el("span.tt2").c(el("span.ti").style(format!("color:{color}")).c(icon(opt("status").map_or("tpl", |st| crate::board::icon_of(Some(&st)))))).c(el("span.tn").c(&name)).c(el("small").c(tf("tpl.cards", &[("n", &n)]))))
             .c((!chips.is_empty()).then(|| el("span.cl2").style(format!("--mc:{color}")).c(chips))));
     }
     out.push(el("hr"));

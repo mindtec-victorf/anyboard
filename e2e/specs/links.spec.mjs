@@ -50,9 +50,16 @@ test('+ Link searches every board and links the card; the linked card opens and 
 test('Links opens under its button; a link is added with the icon of its site, pinned on top, opened and removed', async ({ open, page, base }) => {
   await page.context().route('https://www.figma.com/**', (r) => r.fulfill({ body: 'figma' }));
   await open('#/b/checkout');
+  await expect(page.locator('#links-btn')).toHaveAttribute('aria-expanded', 'false');
   await page.click('#links-btn');
   const menu = page.locator('#links-menu');
   await expect(menu).toContainText('No links yet');
+  await expect(page.locator('#links-btn')).toHaveAttribute('aria-expanded', 'true');
+  expect(await page.locator('#links-btn').evaluate((b) => getComputedStyle(b).boxShadow)).toMatch(/^rgba?\([^)]*\) 0px 0px 0px 2px/);
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator('#links-btn')).toHaveAttribute('aria-expanded', 'false');
+  await page.click('#links-btn');
   await expect(page.locator('.veil.on, .scrim')).toHaveCount(0);
   const btn = await page.locator('#links-btn').boundingBox();
   const box = await menu.boundingBox();

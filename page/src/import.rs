@@ -79,6 +79,11 @@ pub fn item() -> Item {
     Item::Sub { icon: Some("import"), label: t("import.item"), hint: Some(t("import.item_hint")), items: vec![Item::Raw(body)] }
 }
 
+/// Returns the text of key `one` when `n` is 1, else the text of key `many` with `{n}` filled in.
+fn count(n: usize, one: &str, many: &str) -> String {
+    if n == 1 { t(one) } else { tf(many, &[("n", &n)]) }
+}
+
 /// Opens side panel `#import` on board `from_id` (titled `from`, glyph in `color`) and fills it with that board's cards as read from the server, so only a board the person may open answers (see `draw`); it says why when the cards do not load, and draws nothing when the panel was closed meanwhile. The cards go into the current board, in its first column until the person picks another.
 fn open(from_id: String, from: String, color: String) {
     let Some(d) = crate::data() else { return };
@@ -132,7 +137,7 @@ fn under<'a>(all: &'a [Value], id: &str) -> Vec<&'a Value> {
     out
 }
 
-/// Redraws the import panel `p` from `st`. Head: the bar (see `bar`); "Go into [column] of <this board>" with the target column to pick (its color dot before it); a card search (title or `#id`) and a source column filter, "All columns" first; the "Cards" tab with the count of top cards (cards that are no subcard of another card of the board). Body: a row that checks or unchecks every card shown, with "K of N selected" (half checked when some are), then one row per top card that matches: checkbox, `#id`, title with "N subcards" under it when it has some, and a pill in its source column's color. Foot: the "Bring the subcards" switch, with how many subcards the checked cards have, and "Import N cards", off with none checked. While cards are checked, a dashed "N cards come in here" box tops the target column of the board (see `ghost`). Typing in the search keeps the focus in it.
+/// Redraws the import panel `p` from `st`. Head: the bar (see `bar`); "Go into [column] of <this board>" with the target column to pick (its color dot before it); a card search (title or `#id`) and a source column filter, "All columns" first; the "Cards" tab with the count of top cards (cards that are no subcard of another card of the board). Body: a row that checks or unchecks every card shown, with "K of N selected" (half checked when some are), then one row per top card that matches: checkbox, `#id`, title with "N subcards" under it when it has some, and a pill in its source column's color. Foot: the "Bring the subcards" switch, with how many subcards the checked cards have, and "Import N cards", off with none checked. Counts of one take the singular ("1 subcard", "of the 1 checked card", "Import 1 card"). While cards are checked, a dashed "N cards come in here" box tops the target column of the board (see `ghost`). Typing in the search keeps the focus in it.
 fn draw(p: &Element, st: &Rc<RefCell<Pick>>) {
     let x = st.borrow();
     let ids: HashSet<String> = x.cards.iter().map(|c| s(c, "id")).collect();
@@ -216,7 +221,7 @@ fn draw(p: &Element, st: &Rc<RefCell<Pick>>) {
             el("label.im-r")
                 .c(Element::from(b))
                 .c(el("span.num").c(format!("#{id}")))
-                .c(el("span.t").c(s(c, "title")).c((subs > 0).then(|| el("small").c(tf("import.n_subs", &[("n", &subs)])))))
+                .c(el("span.t").c(s(c, "title")).c((subs > 0).then(|| el("small").c(count(subs, "import.n_sub_one", "import.n_subs")))))
                 .c(lane.map(|l| el("span.im-cc").style(format!("background:{}", lane_color(l))).c(src_name(l))))
         })
         .collect();
@@ -246,8 +251,8 @@ fn draw(p: &Element, st: &Rc<RefCell<Pick>>) {
         })
     };
     let foot = el("div.im-ft")
-        .c(el("label.im-sw").c(sw).c(el("span").c(t("import.take_subs")).c((more > 0).then(|| el("small").c(tf("import.subs_of", &[("n", &more), ("k", &with_subs.len())]))))))
-        .c(go.c(icon("import")).c(tf("import.go", &[("n", &k)])));
+        .c(el("label.im-sw").c(sw).c(el("span").c(t("import.take_subs")).c((more > 0).then(|| el("small").c(tf(if with_subs.len() == 1 { "import.subs_of_one" } else { "import.subs_of" }, &[("subs", &count(more, "import.n_sub_one", "import.n_subs")), ("k", &with_subs.len())]))))))
+        .c(go.c(icon("import")).c(count(k, "import.go_one", "import.go")));
     let (dest, n) = (x.dest.clone(), k);
     drop(x);
     crate::panel::fill(p, head, body, Some(foot));
@@ -260,7 +265,7 @@ fn ghost(dest: &str, n: usize) {
         g.remove();
     }
     let Some(cards) = (n > 0).then(|| qs(&format!(".col[data-col=\"{dest}\"] .cards"))).flatten() else { return };
-    let g = el("div.im-ghost").c(icon("import")).c(tf("import.ghost", &[("n", &n)])).e();
+    let g = el("div.im-ghost").c(icon("import")).c(count(n, "import.ghost_one", "import.ghost")).e();
     let _ = cards.insert_before(&g, cards.first_child().as_ref());
 }
 

@@ -70,7 +70,7 @@ pub fn open(e: &web_sys::Event, items: Vec<Item>) {
     open_at(x, y, items);
 }
 
-/// Opens a menu of `items` (element `#ctx-menu`, fixed on the page body) with its top-left at viewport point (`x`, `y`), nudged back inside the window. An `Act` runs its action and closes the menu; a `Sub` opens a flyout of its items on hover (to the left when the menu sits in the right half of the window); a `Head` is a muted section title; Esc, a click elsewhere or `close` closes it. Only one menu lives at a time: opening one closes the other. The first entry takes the focus.
+/// Opens a menu of `items` (element `#ctx-menu`, fixed on the page body) with its top-left at viewport point (`x`, `y`), nudged back inside the window. An `Act` runs its action and closes the menu; a `Sub` opens a flyout of its items on hover (to the left when the menu sits in the right half of the window), puts the focus in the flyout's first field when it has one, and stays lit while its flyout is open; a `Head` is a muted section title; Esc, a click elsewhere or `close` closes it. Only one menu lives at a time: opening one closes the other. The first entry takes the focus.
 pub fn open_at(x: i32, y: i32, items: Vec<Item>) {
     let m = show(items, None);
     settle(&m, x as f64, y as f64);
@@ -107,7 +107,7 @@ pub fn close_idle() {
     }
 }
 
-/// Opens a panel that is not a menu (a list with its own buttons) under `anchor`: `div#<id>[role=dialog]` labelled `label`, fixed on the page body, its left edge on the anchor's and kept inside the window, and returns it empty, focused, with its close. When `#<id>` is open already it closes it and returns None (the anchor toggles it). Esc inside it closes it and gives the focus back to `anchor`; a click outside closes it, a click inside does not. The panel's own class (its width) can be added after it opens.
+/// Opens a panel that is not a menu (a list with its own buttons) under `anchor`: `div#<id>[role=dialog]` labelled `label`, fixed on the page body, its left edge on the anchor's and kept inside the window, and returns it empty, focused, with its close; `anchor` says `aria-expanded` true while it is open. When `#<id>` is open already it closes it and returns None (the anchor toggles it). Esc inside it closes it and gives the focus back to `anchor`; a click outside closes it, a click inside does not. The panel's own class (its width) can be added after it opens.
 pub fn popover(anchor: &Element, id: &str, label: &str) -> Option<(Element, Close)> {
     if by_id(id).is_some() {
         dismiss(id);
@@ -116,6 +116,7 @@ pub fn popover(anchor: &Element, id: &str, label: &str) -> Option<(Element, Clos
     let r = anchor.get_bounding_client_rect();
     let p = el("div").a("role", "dialog").a("aria-label", label).a("tabindex", "-1").style(format!("position:fixed;left:{}px;top:{}px", r.left(), r.bottom() + 6.0)).e();
     let close = mount(&p, id, Some(anchor.clone()));
+    let _ = anchor.set_attribute("aria-expanded", "true");
     focus(&p);
     let p2 = p.clone();
     set_timeout(0, move || {
@@ -139,15 +140,19 @@ fn dismiss(id: &str) {
     }
 }
 
-/// Puts `node` on the page body as `#<id>`, closing whatever held that id, and returns its close, which removes the node and its outside-click listener. Esc inside the node closes it and focuses `back` when given; a click inside it stays there and marks it `data-busy` (see `close_idle`), as typing in it does; a click anywhere else closes it.
+/// Puts `node` on the page body as `#<id>`, closing whatever held that id, and returns its close, which removes the node and its outside-click listener. Esc inside the node closes it and focuses `back` when given; closing sets `aria-expanded` false on `back` (or, once a redraw replaced it, on the element with its id) when it carries that attribute; a click inside it stays there and marks it `data-busy` (see `close_idle`), as typing in it does; a click anywhere else closes it.
 fn mount(node: &Element, id: &str, back: Option<Element>) -> Close {
     dismiss(id);
     let _ = node.set_attribute("id", id);
     let held: Rc<RefCell<JsValue>> = Rc::default();
     let close: Close = {
-        let (n, held) = (node.clone(), held.clone());
+        let (n, held, b) = (node.clone(), held.clone(), back.clone());
         Rc::new(move || {
             n.remove();
+            let live = b.as_ref().and_then(|b| if b.is_connected() || b.id().is_empty() { Some(b.clone()) } else { by_id(&b.id()).map(Element::from) });
+            if let Some(b) = live.filter(|b| b.has_attribute("aria-expanded")) {
+                let _ = b.set_attribute("aria-expanded", "false");
+            }
             let f = held.replace(JsValue::UNDEFINED);
             if !f.is_undefined() {
                 let _ = window().remove_event_listener_with_callback("click", f.unchecked_ref());
@@ -238,7 +243,11 @@ fn row(it: Item) -> El {
                 head = head.c(el("span.mi-i").data("i", ic).c(icon(ic)));
             }
             head = head.c(el("span.mi-l").c(&label).c(hint.map(|h| el("small").c(h)))).c(el("span.mi-c").c(icon("chev")));
-            el("div.sub").c(head).c(fly)
+            el("div.sub").on("mouseenter", |e| {
+                if let Some(f) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|s| crate::dom::q(&s, ".fly input")) {
+                    focus(&f);
+                }
+            }).c(head).c(fly)
         }
     }
 }
