@@ -672,10 +672,22 @@ fn the_batch_route_checks_each_board_of_a_guest() {
     let _srv = Srv(child);
     let addr = line.split("http://").nth(1).unwrap().split('/').next().unwrap().to_string();
     let note = |text: &str| serde_json::json!({"since": 0, "cards": [{"id": "1", "events": [serde_json::json!({"ts": "2026-01-01T10:00:00+00:00", "by": "ana", "kind": "note", "note": text}).to_string()]}]});
-    let body = serde_json::json!({"boards": {"p": note("lote em p"), "q": note("lote em q")}}).to_string();
-    let mut c = std::net::TcpStream::connect(&addr).unwrap();
-    write!(c, "POST /api/sync HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nX-Board: 1\r\nAuthorization: Bearer {token}\r\nX-AnyBoard-User: ana\r\nX-AnyBoard-Role: editor\r\nX-AnyBoard-Boards: p\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-    let (status, _, back) = read_message(&mut BufReader::new(c));
+    let push = |role: &str, boards: &str, body: serde_json::Value| {
+        let body = body.to_string();
+        let mut c = std::net::TcpStream::connect(&addr).unwrap();
+        write!(c, "POST /api/sync HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nX-Board: 1\r\nAuthorization: Bearer {token}\r\nX-AnyBoard-User: ana\r\nX-AnyBoard-Role: {role}\r\nX-AnyBoard-Boards: {boards}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        read_message(&mut BufReader::new(c))
+    };
+    for role in ["viewer", "commenter"] {
+        let (status, _, back) = push(role, "p,q", serde_json::json!({"boards": {"p": note("lote do leitor"), "q": note("lote do leitor")}}));
+        assert!(status.contains(" 200 "), "{role}: {status}");
+        let back: serde_json::Value = serde_json::from_slice(&back).unwrap();
+        assert!(back["boards"]["p"]["cards"].is_array(), "{role}: a reader still gets the changes: {back}");
+    }
+    for b in ["p", "q"] {
+        assert!(!bare(&home, &["show", "1", "--board", b, "--events", "0"]).contains("lote do leitor"), "a reader writes nothing through the batch");
+    }
+    let (status, _, back) = push("editor", "p", serde_json::json!({"boards": {"p": note("lote em p"), "q": note("lote em q")}}));
     assert!(status.contains(" 200 "), "{status}: {}", String::from_utf8_lossy(&back));
     let back: serde_json::Value = serde_json::from_slice(&back).unwrap();
     assert_eq!(back["boards"]["q"]["status"], 404, "{back}");
