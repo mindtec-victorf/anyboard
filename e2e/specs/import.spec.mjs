@@ -4,9 +4,14 @@ test('Import from another board, in the Add menu, lists the other boards over a 
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await open('#/b/checkout');
   await page.click('.col[data-col="todo"] .add');
-  await page.click('#ctx-menu.addm .sub > .mi');
+  await page.hover('#ctx-menu.addm .sub > .mi');
   const fly = page.locator('#ctx-menu .imp');
   await expect(fly).toBeVisible();
+  await expect(fly.locator('.ip-q')).toBeFocused();
+  await page.mouse.move(0, 0);
+  await expect(fly).toBeVisible();
+  const lit = (sel) => page.locator(sel).evaluate((e) => getComputedStyle(e).backgroundColor);
+  expect(await lit('#ctx-menu.addm .sub > .mi')).not.toBe('rgba(0, 0, 0, 0)');
   await expect(fly.locator('.ip-b .mi-l')).toHaveText([/^Docs site refresh/]);
   await expect(fly.locator('.ip-h')).toHaveText('From another tool?');
   await expect(fly.locator('.ip-c')).toHaveCount(0);
@@ -57,6 +62,8 @@ test('the import panel lists the top cards of the source board with search and c
   await side.locator('.im-col select').selectOption('');
   await expect(rows).toHaveCount(tops.length);
   await rows.nth(0).locator('input').check();
+  await expect(side.locator('.im-go')).toHaveText('Import 1 card');
+  await expect(page.locator('.col[data-col="todo"] .cards > .im-ghost')).toHaveText('1 card comes in here');
   await rows.nth(1).locator('input').check();
   await expect(side.locator('.im-all')).toHaveText(`2 of ${tops.length} selected`);
   await expect(side.locator('.im-go')).toHaveText('Import 2 cards');
@@ -72,4 +79,24 @@ test('the import panel lists the top cards of the source board with search and c
   expect(added.map((c) => c.title).sort()).toEqual(want.sort());
   expect(added.every((c) => c.column === 'todo')).toBe(true);
   expect((await api(base, '/api/b/docs-site'))[1].cards.length).toBe(src.cards.length);
+});
+
+test('the import foot counts in the singular for one: "1 subcard", "of the 1 checked card", "Import 1 card"', async ({ open, page, base }) => {
+  const add = (card, title, fields = {}) => ({ op: 'add', card, title, fields });
+  await api(base, '/api/ops', { board: 'docs-site', ops: [add('80', 'Solo parent'), add('81', 'Only child', { parent: '80' }), add('83', 'Busy parent'), add('84', 'First child', { parent: '83' }), add('85', 'Second child', { parent: '83' })] });
+  await open('#/b/checkout');
+  await page.click('.col[data-col="todo"] .add');
+  await page.click('#ctx-menu.addm .sub > .mi');
+  await page.locator('#ctx-menu .ip-b').click();
+  const side = page.locator('aside#import.on');
+  const solo = side.locator('.im-r', { hasText: 'Solo parent' });
+  const busy = side.locator('.im-r', { hasText: 'Busy parent' });
+  await expect(solo.locator('small')).toHaveText('1 subcard');
+  await expect(busy.locator('small')).toHaveText('2 subcards');
+  await solo.locator('input').check();
+  await expect(side.locator('.im-sw small')).toHaveText('+1 subcard of the 1 checked card');
+  await expect(side.locator('.im-go')).toHaveText('Import 1 card');
+  await busy.locator('input').check();
+  await expect(side.locator('.im-sw small')).toHaveText('+3 subcards of the 2 checked cards');
+  await expect(side.locator('.im-go')).toHaveText('Import 2 cards');
 });
