@@ -430,9 +430,10 @@ pub fn handle(msg: &Value, session: &mut Session) -> Option<Value> {
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
-/// Serves MCP over stdio: one JSON-RPC message per line on stdin, one answer per line on stdout, until stdin closes. After each answer, what waits on a synced board goes to the Cloud (see `sync::nudge`). A line that is not JSON gets error -32700.
+/// Serves MCP over stdio: one JSON-RPC message per line on stdin, one answer per line on stdout, until stdin closes. While it runs, it is the one sender of the data folder when no other process is (see `sync::pump`), and when stdin closes it hands what still waits to a detached sender (see `sync::nudge`). A line that is not JSON gets error -32700.
 pub fn stdio() -> crate::error::Result<()> {
     let mut session = Session::default();
+    crate::sync::pump(crate::store::db::home());
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -446,9 +447,8 @@ pub fn stdio() -> crate::error::Result<()> {
             let mut o = std::io::stdout().lock();
             let _ = writeln!(o, "{a}");
             let _ = o.flush();
-            drop(o);
-            crate::sync::nudge(&crate::store::db::home());
         }
     }
+    crate::sync::nudge(&crate::store::db::home());
     Ok(())
 }

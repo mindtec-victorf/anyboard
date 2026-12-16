@@ -1026,7 +1026,11 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             Some(url) => out(&format!("signed out of {url}; to end this access on the Cloud too, revoke devboard in Minha conta > Agentes conectados\n")),
             None => out("not signed in to AnyBoard Cloud\n"),
         },
-        Cmd::Sync { c, cloud, key, status, every } => {
+        Cmd::Sync { c, cloud, key, status, every, drain } => {
+            if drain {
+                crate::sync::drain(&ctx.home);
+                return Ok(());
+            }
             let get = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
             let boards = match c.board.clone() {
                 Some(b) => vec![b],
