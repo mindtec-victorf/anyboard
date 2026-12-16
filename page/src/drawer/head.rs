@@ -319,7 +319,7 @@ fn upload_cover() {
     pick.click();
 }
 
-/// Returns the buttons a writable card adds to the drawer bar (the page CSS puts them after Full width): the cover button, which opens the cover choices under it (see `cover_items`), and ···, which opens "Change cover" (or "Add cover") with the same choices, "Remove cover" when the card has a cover, then the section "Card color" with the six board swatches (a click sets the color; a click on the current one clears it). A read-only card gets none.
+/// Returns the buttons a writable card adds to the drawer bar (the page CSS puts them after Full width): the cover button, which opens the cover choices under it (see `cover_items`), and ···, which lists "Change cover" (or "Add cover"; a click on it opens the same choices at once under the button, with no flyout), "Remove cover" when the card has a cover, then the section "Card color" with the six board swatches (a click sets the color; a click on the current one clears it). A read-only card gets none.
 pub(super) fn bar_actions() -> Vec<El> {
     let x = st();
     if x.o.readonly {
@@ -340,7 +340,8 @@ pub(super) fn bar_actions() -> Vec<El> {
         let d = st().d.clone();
         let cur = s(&d, "color");
         let now = cur.clone();
-        let mut items = vec![crate::menu::Item::Sub { icon: Some("img"), label: t(if cover_of(&d).is_some() { "capa.change" } else { "capa.add" }), hint: None, items: cover_items() }];
+        let under = b.clone();
+        let mut items = vec![crate::menu::icon_act("img", t(if cover_of(&d).is_some() { "capa.change" } else { "capa.add" }), move || crate::menu::open_under_end(&under, cover_items()))];
         if cover_of(&d).is_some() {
             items.push(crate::menu::icon_act("x", t("capa.remove"), || save("cover", Value::Null)));
         }
