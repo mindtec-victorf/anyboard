@@ -668,3 +668,22 @@ fn move_board_takes_the_card_with_its_text_comments_and_files_and_archives_it_on
     assert_eq!(ops(&s, "p", json!([{"op": "move_board", "card": "2", "to": "../q"}])).0, 400);
     assert!(card(&s, "2")["archived"].is_null());
 }
+
+#[test]
+fn a_board_template_keeps_the_automatic_photo_when_the_board_has_no_background() {
+    let s = start();
+    assert_eq!(ops(&s, "p", json!([{"op": "save_board_template", "name": "Auto", "background": true, "auto_background": "p3"}])).0, 200);
+    let list = req(&s, "GET", "/api/board-templates", None).1;
+    assert_eq!(list[0]["meta"]["background"], json!({"kind": "builtin", "id": "p3"}), "{list}");
+    assert_eq!(req(&s, "POST", "/api/boards", Some(json!({"id": "q", "title": "Q", "template": "Auto"}))).0, 201);
+    assert_eq!(req(&s, "GET", "/api/b/q", None).1["board"]["background"], json!({"kind": "builtin", "id": "p3"}));
+    assert_eq!(ops(&s, "p", json!([{"op": "save_board_template", "name": "Sem", "background": false, "auto_background": "p3"}])).0, 200);
+    let list = req(&s, "GET", "/api/board-templates", None).1;
+    assert!(list[1]["meta"].get("background").is_none(), "{list}");
+    assert_eq!(ops(&s, "p", json!([{"op": "background", "value": {"kind": "builtin", "id": "p1"}}])).0, 200);
+    assert_eq!(ops(&s, "p", json!([{"op": "save_board_template", "name": "Dela", "background": true, "auto_background": "p3"}])).0, 200);
+    let list = req(&s, "GET", "/api/board-templates", None).1;
+    assert_eq!(list[2]["meta"]["background"], json!({"kind": "builtin", "id": "p1"}), "{list}");
+    let (code, body) = ops(&s, "p", json!([{"op": "save_board_template", "name": "Mau", "background": true, "auto_background": "../x"}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("op 1: auto_background must be a built-in background id")));
+}

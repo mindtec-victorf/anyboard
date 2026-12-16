@@ -215,7 +215,7 @@ fn cards_n(n: usize) -> String {
     if n == 1 { t("btpl.one_card") } else { tf("tpl.cards", &[("n", &n)]) }
 }
 
-/// Opens side panel `#btpl` that saves board `board` (titled `title`, the shown board) as a personal board template of this machine: the template name (the board title until the person types one); its columns, which always go, each with its glyph, color, name and card count; what to do with the cards (none, only titles, checked first, or with content and attachments); with a background chosen, whether to keep it, with a thumbnail; where it is kept (this computer only; sharing with the team is AnyBoard Cloud). "Save template" sends `save_board_template`, says so and closes the panel; Cancel closes it.
+/// Opens side panel `#btpl` that saves board `board` (titled `title`, the shown board) as a personal board template of this machine: the template name (the board title until the person types one); its columns, which always go, each with its glyph, color, name and card count; what to do with the cards (none, only titles, checked first, or with content and attachments); whether to keep the background, with a thumbnail, also when the board shows the automatic photo (then the template keeps that photo, sent as `auto_background`); where it is kept (this computer only; sharing with the team is AnyBoard Cloud). "Save template" sends `save_board_template`, says so and closes the panel; Cancel closes it.
 fn save_panel(board: String, title: String) {
     let Some(d) = crate::data() else { return };
     let cards: Vec<Value> = arr(&d, "cards").iter().filter(|c| !has(c, "archived")).cloned().collect();
@@ -231,7 +231,8 @@ fn save_panel(board: String, title: String) {
     let scope = |v: &str, label: String, hint: String, on: bool| {
         el("label.sc").c(el("input").a("type", "radio").a("name", "btpl-cards").a("value", v).flag("checked", on)).c(el("span").c(el("span").c(label)).c(el("small").c(hint)))
     };
-    let look = (!bg.is_null()).then(|| {
+    let auto = bg.is_null().then(|| crate::picker::auto_pick(&board)).flatten();
+    let look = (!bg.is_null() || auto.is_some()).then(|| {
         el("div").c(sec("img", "#0891b2", t("btpl.look"))).c(el("label.chk").c(el("input#btpl-bg").a("type", "checkbox").flag("checked", true)).c(t("btpl.bg")).c(el("span.thumb").style(format!("background-image:{}", crate::picker::background_css(&bg, &board, Some(600))))))
     });
     let body = el("div.btm")
@@ -253,7 +254,10 @@ fn save_panel(board: String, title: String) {
         }
         let keep = q(&p2, "input[name=btpl-cards]:checked").and_then(|x| x.dyn_into::<HtmlInputElement>().ok()).map(|x| x.value()).unwrap_or_else(|| "titles".into());
         let with_bg = q(&p2, "#btpl-bg").and_then(|x| x.dyn_into::<HtmlInputElement>().ok()).is_some_and(|x| x.checked());
-        let op = json!({"op": "save_board_template", "name": n, "cards": keep, "background": with_bg});
+        let mut op = json!({"op": "save_board_template", "name": n, "cards": keep, "background": with_bg});
+        if let Some(id) = &auto {
+            op["auto_background"] = json!(id);
+        }
         let b = board.clone();
         spawn(async move {
             match ops(&b, vec![op]).await {

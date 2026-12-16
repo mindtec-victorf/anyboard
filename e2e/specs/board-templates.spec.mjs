@@ -20,7 +20,7 @@ test('the board name opens its menu: Switch board, New board, Save board as temp
   await expect(page.locator('.tile.nb')).toHaveText('New board');
 });
 
-test('Save board as template keeps the columns and card titles, and New board on the home creates a board from it with the same columns and cards', async ({ open, page, base }) => {
+test('Save board as template keeps the columns, card titles and the automatic photo as the background, and New board on the home creates a board from it with the same columns and cards', async ({ open, page, base }) => {
   await open('#/b/checkout');
   const before = await cards(base, 'checkout');
   expect(before.length).toBeGreaterThan(0);
@@ -30,6 +30,7 @@ test('Save board as template keeps the columns and card titles, and New board on
   await expect(panel.locator('.dbar .ttl')).toHaveText('Save board as template');
   await expect(panel.locator('input[value=titles]')).toBeChecked();
   await expect(panel.locator('.sc', { hasText: 'Cards with titles only' }).locator('small')).toHaveText(`${before.length} cards, each in its column, with the board's default text`);
+  await expect(panel.locator('#btpl-bg')).toBeChecked();
   await panel.locator('#btpl-name').fill('Launch kit');
   await panel.getByRole('button', { name: 'Save template' }).click();
   await expect(page.locator('#toast')).toHaveText('Template Launch kit saved. It shows in New board.');
@@ -51,5 +52,10 @@ test('Save board as template keeps the columns and card titles, and New board on
   expect(await cards(base, 'from-launch-kit')).toEqual(before);
   const lanes = async (b) => (await api(base, `/api/b/${b}`))[1].board.lanes ?? null;
   expect(await lanes('from-launch-kit')).toEqual(await lanes('checkout'));
+  const credits = (await api(base, '/backgrounds/credits.json'))[1];
+  const sum = [...'checkout'].reduce((a, c) => a + c.charCodeAt(0), 0);
+  const tpl = (await api(base, '/api/board-templates'))[1].find((t) => t.name === 'Launch kit');
+  expect(tpl.meta.background).toEqual({ kind: 'builtin', id: credits[sum % credits.length].id });
+  expect((await api(base, '/api/b/from-launch-kit'))[1].board.background).toEqual(tpl.meta.background);
   for (const [title] of before) await expect(page.locator('.c', { hasText: title }).first()).toBeVisible();
 });

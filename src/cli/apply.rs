@@ -42,7 +42,7 @@ pub enum Op {
     Unbookmark { url: String },
     NewColumn { title: Option<String>, from: Option<(String, String)> },
     SaveTemplate { key: String, name: String, content: bool },
-    SaveBoardTemplate { name: String, keep: String, background: bool },
+    SaveBoardTemplate { name: String, keep: String, background: bool, auto: Option<String> },
 }
 
 impl Op {
@@ -195,7 +195,7 @@ fn plan_board_op(kind: &str, o: &Map<String, Value>) -> Result<Op> {
     Ok(Op::Background { value: json!({"kind": k, "id": id}) })
 }
 
-/// Validates a template page op: new_column {title?, from?: {board, template}} (title or from; the column template must exist), save_template {key, name, content?: true/false} or save_board_template {name, cards?: none|titles|full (titles when missing), background?: true/false}.
+/// Validates a template page op: new_column {title?, from?: {board, template}} (title or from; the column template must exist), save_template {key, name, content?: true/false} or save_board_template {name, cards?: none|titles|full (titles when missing), background?: true/false, auto_background?: the id of the built-in photo the page shows on a board with no background}.
 fn plan_template_op(db: &Db, kind: &str, o: &Map<String, Value>) -> Result<Op> {
     if kind == "save_board_template" {
         let keep = match o.get("cards") {
@@ -208,7 +208,12 @@ fn plan_template_op(db: &Db, kind: &str, o: &Map<String, Value>) -> Result<Op> {
             Some(Value::Bool(b)) => *b,
             Some(_) => return Err(BoardError::Usage("background must be true/false".into())),
         };
-        return Ok(Op::SaveBoardTemplate { name: need_text(o, kind, "name")?, keep, background });
+        let auto = match o.get("auto_background") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) if crate::model::ids::is_id(id) => Some(id.clone()),
+            Some(_) => return Err(BoardError::Usage("auto_background must be a built-in background id".into())),
+        };
+        return Ok(Op::SaveBoardTemplate { name: need_text(o, kind, "name")?, keep, background, auto });
     }
     if kind == "save_template" {
         let content = match o.get("content") {
@@ -541,8 +546,8 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             (Op::SaveTemplate { key, name, content }, _) => {
                 crate::cli::column_templates::save(db, board, &key, &name, content, by)?;
             }
-            (Op::SaveBoardTemplate { name, keep, background }, _) => {
-                crate::cli::board_templates::save(db, board, &name, &keep, background)?;
+            (Op::SaveBoardTemplate { name, keep, background, auto }, _) => {
+                crate::cli::board_templates::save(db, board, &name, &keep, background, auto.as_deref())?;
             }
             _ => return Err(BoardError::Usage("op has no card".into())),
         }

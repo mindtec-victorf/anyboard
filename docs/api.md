@@ -187,7 +187,8 @@ Board templates are personal and stay on this machine (the `board_templates` ent
 synced). `{"op": "save_board_template", "name": "<template>", "cards": "titles", "background": true}` keeps the board as
 one (replacing one of the same name): its columns and tag colors always; `cards` is `none`, `titles` (the default: each
 card's title and column, the cards get the board's default text) or `full` (also each card's text and attachments);
-`background` keeps the background too. `POST /api/boards` with `{"id", "title", "template": "<template>"}` creates a
+`background` keeps the background too, and on a board with no background chosen `"auto_background": "<id>"` names the
+built-in photo the page shows for it, which the template then keeps as the background. `POST /api/boards` with `{"id", "title", "template": "<template>"}` creates a
 board from it with those columns and one new card per template card (ids 1, 2…).
 
 `POST /api/boards/<board>/group` (same `X-Board: 1` header) with `{"group": "Clients"}` puts the board in that group on the home

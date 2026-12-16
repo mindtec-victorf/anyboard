@@ -48,6 +48,11 @@ fn gradient_of(bg: &Value, board: &str) -> &'static str {
     GRADIENTS[code_sum(board) % GRADIENTS.len()].1
 }
 
+/// Returns the id of the built-in photo a board with no background shows, picked from the board id, or None while the built-in list is not loaded or empty.
+pub fn auto_pick(board: &str) -> Option<String> {
+    BUILTINS.with(|b| b.borrow().as_ref().filter(|l| !l.is_empty()).map(|l| s(&l[code_sum(board) % l.len()], "id")))
+}
+
 /// Returns the CSS `background-image` value of a board background `bg` (null for none): a built-in photo (downloaded and cached by the server on first use) or the board's uploaded image, each over the board's gradient so the gradient shows when the image is missing; a chosen gradient alone; or, with nothing chosen, a built-in photo picked from the board id. `width` 600 asks for the small built-in variant used by tiles and the picker.
 pub fn background_css(bg: &Value, board: &str, width: Option<u32>) -> String {
     let under = gradient_of(bg, board);
@@ -56,8 +61,7 @@ pub fn background_css(bg: &Value, board: &str, width: Option<u32>) -> String {
         "upload" => format!("url(\"/api/b/{}/background?v={}\"), {under}", enc(board), enc(&s(bg, "id"))),
         "gradient" => under.to_string(),
         _ => {
-            let pick = BUILTINS.with(|b| b.borrow().as_ref().filter(|l| !l.is_empty()).map(|l| s(&l[code_sum(board) % l.len()], "id")));
-            match pick {
+            match auto_pick(board) {
                 Some(id) => background_css(&json!({"kind": "builtin", "id": id}), board, width),
                 None => under.to_string(),
             }
