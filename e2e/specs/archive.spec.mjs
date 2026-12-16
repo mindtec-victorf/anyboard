@@ -8,7 +8,7 @@ test('the ··· menu archives the Review column with its card, right-click arch
   await open('#/b/checkout');
 
   await page.click('.col[data-col="todo"] .dots');
-  await expect(page.locator('#ctx-menu button', { hasText: 'Archive column' })).toHaveCount(0);
+  await expect(page.locator('#ctx-menu button', { hasText: 'Archive column' })).toHaveCount(1);
   await page.keyboard.press('Escape');
   await page.click('.col[data-col="review"] .dots');
   await expect(page.locator('#ctx-menu > .mi').nth(2)).toHaveText(/Archive column\s*leaves the board with its 1 cards/);

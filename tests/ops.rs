@@ -428,8 +428,6 @@ fn ops_archive_and_restore_a_column_and_a_card() {
     assert_eq!(a["columns"], json!([{"key": "review", "status": "doing", "color": "#7b61ff", "archived": true}]), "{a}");
     let ids: Vec<&str> = a["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
     assert_eq!(ids, vec!["1", "2"], "{a}");
-    let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "todo", "archived": true}]));
-    assert_eq!((code, body["error"].as_str()), (400, Some("cannot archive a base column while no other column is default for todo")));
     let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "review", "archived": "yes"}]));
     assert_eq!((code, body["error"].as_str()), (400, Some("op 1: archived must be true/false")));
     let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "review", "archived": false}, {"op": "set", "card": "1", "changes": {"archived": false}}]));
@@ -601,4 +599,45 @@ fn a_background_id_with_a_path_never_reaches_a_board_template() {
     let list = req(&s, "GET", "/api/board-templates", None).1;
     assert!(list[0].get("bg_file").is_none(), "{list}");
     assert!(!s.home.join("x").exists() && !s.home.parent().unwrap().join("x").exists());
+}
+
+#[test]
+fn ops_archive_and_restore_a_status_column_keeps_its_cards() {
+    let s = start();
+    let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "todo", "archived": true}]));
+    assert_eq!(code, 200, "{body}");
+    let b = req(&s, "GET", "/api/b/p", None).1;
+    assert!(!b["board"]["lanes"].to_string().contains("\"todo\""), "{b}");
+    assert!(b["cards"].as_array().unwrap().iter().all(|c| c["column"] != "todo"), "{b}");
+    let a = req(&s, "GET", "/api/b/p/archived", None).1;
+    assert_eq!(a["columns"].as_array().unwrap().iter().map(|c| c["key"].as_str().unwrap()).collect::<Vec<_>>(), vec!["todo"], "{a}");
+    assert!(!a["cards"].as_array().unwrap().is_empty(), "{a}");
+    let (code, body) = ops(&s, "p", json!([{"op": "column", "key": "todo", "archived": false}]));
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(req(&s, "GET", "/api/b/p/archived", None).1, json!({"columns": [], "cards": []}));
+    assert!(req(&s, "GET", "/api/b/p", None).1["cards"].as_array().unwrap().iter().any(|c| c["column"] == "todo"));
+}
+
+#[test]
+fn a_card_entering_an_archived_status_column_reopens_it() {
+    let s = start();
+    ops(&s, "p", json!([{"op": "column", "key": "todo", "archived": true}]));
+    let (code, body) = ops(&s, "p", json!([{"op": "add", "card": "3", "title": "C"}]));
+    assert_eq!(code, 200, "{body}");
+    let b = req(&s, "GET", "/api/b/p", None).1;
+    let ids: Vec<&str> = b["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"3"), "{b}");
+    assert!(b["board"]["lanes"].to_string().contains("\"todo\""), "{b}");
+    assert_eq!(req(&s, "GET", "/api/b/p/archived", None).1["columns"], json!([]));
+}
+
+#[test]
+fn an_ask_on_a_card_in_an_archived_column_shows_in_for_you() {
+    let s = start();
+    ops(&s, "p", json!([{"op": "column", "key": "todo", "archived": true}]));
+    let (code, body) = ops(&s, "p", json!([{"op": "ask", "card": "2", "text": "ok?"}]));
+    assert_eq!(code, 200, "{body}");
+    let u = req(&s, "GET", "/api/b/user", None).1;
+    assert!(u["cards"].as_array().unwrap().iter().any(|c| c["id"] == "p:2"), "{u}");
+    assert!(req(&s, "GET", "/api/b/p", None).1["cards"].as_array().unwrap().iter().any(|c| c["id"] == "2"));
 }
