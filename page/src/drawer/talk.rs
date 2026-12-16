@@ -1,10 +1,5 @@
 use super::*;
 
-/// Returns whether `by` is the person (`human`, `user` or `user:…`) rather than an agent.
-pub(super) fn is_person(by: &str) -> bool {
-    by == "human" || by == "user" || by.starts_with("user:")
-}
-
 /// Returns whether `by` is the person using this page (`human` or `user`) rather than someone named.
 pub(super) fn is_me(by: &str) -> bool {
     by == "human" || by == "user"
@@ -12,7 +7,7 @@ pub(super) fn is_me(by: &str) -> bool {
 
 /// Returns the avatar of whoever wrote something: the person's own for the person, the initial of the name for `user:<name>` (see `compose::person`), else the agent's.
 pub(super) fn face(by: &str) -> El {
-    if is_me(by) { avatar(None, None) } else if is_person(by) { crate::compose::person(&who(by)) } else { avatar(Some(by), None) }
+    if is_me(by) { avatar(None, None) } else if crate::ui::is_person(by, &people()) { crate::compose::person(&who(by)) } else { avatar(Some(by), None) }
 }
 
 /// Returns the display name of a writer: "You" for the person, the name of `user:<name>`, else the agent's name without `agent:`.
@@ -407,7 +402,17 @@ pub(super) fn composer() -> El {
     el("div.compose").c(quote_el).c(bar).c(Element::from(area)).c(Element::from(pick)).c(el("div.acts").c(el("button.btn").on("click", send).c(t("ask.send"))))
 }
 
-/// Returns who and what a message can mention: the people (`user:<name>`) and agents that wrote on the open card or hold, or are named on, a card of the board shown, and the boards of the home that are not archived.
+/// Returns the ids of the people `mentionable` offers, the list `ui::is_person` checks an author against.
+pub(super) fn people() -> Vec<String> {
+    mentionable().into_iter().filter(|w| w.kind == "user").map(|w| w.id).collect()
+}
+
+/// Returns the handles of the members of the space, as AnyBoard Cloud sent them (see `/api/config`); empty outside it.
+fn members() -> Vec<String> {
+    crate::with(|s| s.people.clone())
+}
+
+/// Returns who and what a message can mention: the people (`user:<name>`, and the handles of the space's members behind AnyBoard Cloud) and agents that wrote on the open card or hold, or are named on, a card of the board shown, and the boards of the home that are not archived.
 pub(super) fn mentionable() -> Vec<crate::compose::Who> {
     use crate::compose::Who;
     let x = st();
@@ -423,15 +428,22 @@ pub(super) fn mentionable() -> Vec<crate::compose::Who> {
             names.push(s(field(c, "claimed_by"), "agent"));
         }
     }
+    let members = members();
     let mut out: Vec<Who> = Vec::new();
     for n in names {
         let (kind, id) = match n.strip_prefix("user:") {
             Some(p) => ("user", p.to_string()),
+            None if members.contains(&n) => ("user", n.clone()),
             None if is_me(&n) || ["", "agent", "sync"].contains(&n.as_str()) => continue,
             None => ("agent", n.strip_prefix("agent:").unwrap_or(&n).to_string()),
         };
         if !id.is_empty() && !out.iter().any(|w| w.kind == kind && w.id == id) {
             out.push(Who { kind, label: id.clone(), id });
+        }
+    }
+    for m in members {
+        if !out.iter().any(|w| w.kind == "user" && w.id == m) {
+            out.push(Who { kind: "user", label: m.clone(), id: m });
         }
     }
     for r in crate::rows() {
