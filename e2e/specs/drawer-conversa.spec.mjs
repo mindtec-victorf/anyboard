@@ -47,3 +47,43 @@ test('a tall image in a comment stays 160 px high at its own proportion; a click
   await page.mouse.click(5, 5);
   await expect(full).toHaveCount(0);
 });
+
+const texts = async (base) => (await api(base, '/api/b/checkout/cards/6'))[1].messages.map((m) => m.text);
+
+test('Enter sends the comment', async ({ open, page, base }) => {
+  await open('#/b/checkout/c/6');
+  await page.fill('#compose', 'enviado no enter');
+  await page.press('#compose', 'Enter');
+  await expect.poll(() => texts(base)).toContain('enviado no enter');
+  await expect(page.locator('#compose')).toHaveValue('');
+});
+
+test('Shift+Enter breaks the line', async ({ open, page, base }) => {
+  await open('#/b/checkout/c/6');
+  const before = (await texts(base)).length;
+  await page.fill('#compose', 'linha 1');
+  await page.press('#compose', 'Shift+Enter');
+  await page.keyboard.type('linha 2');
+  await expect(page.locator('#compose')).toHaveValue('linha 1\nlinha 2');
+  expect((await texts(base)).length).toBe(before);
+});
+
+test('Enter picks the mention when the list is open', async ({ open, page, base }) => {
+  await open('#/b/checkout/c/6');
+  const before = (await texts(base)).length;
+  await page.fill('#compose', 'olha ');
+  await page.click('#drawer .tb button[aria-label="Mention a person or agent"]');
+  await page.keyboard.type('claude-m');
+  await expect(page.locator('#mention-list button')).toHaveCount(1);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#mention-list')).toHaveCount(0);
+  await expect(page.locator('#compose')).toHaveValue(/@\[claude-main\]\(agent:claude-main\)/);
+  expect((await texts(base)).length).toBe(before);
+});
+
+test('Ctrl+Enter still sends', async ({ open, page, base }) => {
+  await open('#/b/checkout/c/6');
+  await page.fill('#compose', 'enviado no ctrl enter');
+  await page.press('#compose', 'Control+Enter');
+  await expect.poll(() => texts(base)).toContain('enviado no ctrl enter');
+});

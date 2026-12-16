@@ -1,5 +1,5 @@
 use crate::card::avatar;
-use crate::dom::{by_id, el, icon, key, listen, El};
+use crate::dom::{by_id, el, icon, key, listen, prop, El};
 use crate::i18n::t;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -282,6 +282,18 @@ pub fn wire_mentions(a: &HtmlTextAreaElement, all: Rc<dyn Fn() -> Vec<Who>>) {
         draw2();
     });
     listen(a, "blur", false, move |_| close());
+}
+
+/// Makes Enter in text area `a` send (`send`), and Shift+Enter break the line as usual. It does nothing while the mention list picked the key (see `wire_mentions`, which must run first) or while an input method is composing.
+pub fn enter_sends(a: &HtmlTextAreaElement, send: Rc<dyn Fn()>) {
+    listen(a, "keydown", false, move |e| {
+        let flag = |k: &str| prop(&e, k).as_bool().unwrap_or(false);
+        if key(&e) != "Enter" || e.default_prevented() || flag("shiftKey") || flag("isComposing") {
+            return;
+        }
+        e.prevent_default();
+        send();
+    });
 }
 
 #[cfg(test)]
