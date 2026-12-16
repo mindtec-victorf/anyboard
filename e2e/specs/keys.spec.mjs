@@ -128,3 +128,69 @@ test("the palette's veil draws no pseudo-element of its own, so a card's working
   const marks = await page.evaluate("['::before', '::after'].map(p => getComputedStyle(document.getElementById('veil'), p).content)");
   expect(marks).toEqual(['none', 'none']);
 });
+
+/**
+ * Types `q` in the palette of the checkout board, delays every deep search answer by `ms` and runs the deep search with Ctrl Enter.
+ * @param {import('@playwright/test').Page} page
+ * @param {(path: string) => Promise<any>} open
+ * @param {string} q
+ * @param {number} ms
+ * @returns {Promise<void>}
+ */
+const deepAfter = async (page, open, q, ms) => {
+  await page.route('**/api/search?deep=1*', async (r) => {
+    await new Promise((done) => setTimeout(done, ms));
+    await r.continue();
+  });
+  await open('#/b/checkout');
+  await page.keyboard.press('Control+k');
+  await page.waitForSelector('.pal input');
+  await page.keyboard.type(q);
+  await page.locator('.pal .deep').waitFor();
+  await page.keyboard.press('Control+Enter');
+};
+
+test('a slow deep search shows loading', async ({ open, page }) => {
+  await deepAfter(page, open, 'passkey', 600);
+  await expect(page.locator('.pal .stat')).toBeVisible();
+  await expect(page.locator('.pal .wait')).toBeVisible();
+  await expect(page.locator('.pal .wait')).toContainText('passkey');
+  await page.locator('.pal .it', { hasText: 'Which domain should the passkey use?' }).waitFor();
+  await expect(page.locator('.pal .stat')).toHaveCount(0);
+  await expect(page.locator('.pal .wait')).toHaveCount(0);
+});
+
+test('a fast deep search shows no loading', async ({ open, page }) => {
+  await page.addInitScript(() => {
+    window.__loading = 0;
+    new MutationObserver(() => { if (document.querySelector('.pal .stat, .pal .wait')) window.__loading++; }).observe(document, { subtree: true, childList: true });
+  });
+  await deepAfter(page, open, 'passkey', 20);
+  await page.locator('.pal .it', { hasText: 'Which domain should the passkey use?' }).waitFor();
+  expect(await page.evaluate('window.__loading')).toBe(0);
+});
+
+test('a new search replaces the list of the old one', async ({ open, page }) => {
+  await deepAfter(page, open, 'passkey', 20);
+  const hit = page.locator('.pal .it', { hasText: 'Which domain should the passkey use?' });
+  await hit.waitFor();
+  await page.fill('.pal input', 'wallet');
+  await page.locator('.pal .it', { hasText: 'Mobile wallet' }).first().waitFor();
+  await expect(hit).toHaveCount(0);
+});
+
+test('the copy button keeps its width', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.click('#links-btn');
+  const menu = page.locator('#links-menu');
+  await menu.getByRole('button', { name: 'Add link' }).click();
+  await page.fill('#lk-url', 'https://example.test/a');
+  await page.fill('#lk-name', 'Example');
+  await page.keyboard.press('Enter');
+  const manage = menu.locator('.ft .alt');
+  await expect(manage.locator('.on')).toHaveText('Manage');
+  const before = (await manage.boundingBox()).width;
+  await manage.click();
+  await expect(manage.locator('.on')).toHaveText('Done');
+  expect((await manage.boundingBox()).width).toBe(before);
+});

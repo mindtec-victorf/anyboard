@@ -1,4 +1,4 @@
-use crate::dom::{brand_icon, by_id, clear_timeout, el, icon, modal, now, parse_date, set_timeout};
+use crate::dom::{brand_icon, by_id, clear_timeout, el, icon, El, modal, now, parse_date, set_timeout};
 use crate::i18n::{t, tf};
 use crate::val::{self, has, s};
 use serde_json::Value;
@@ -32,6 +32,11 @@ pub fn agent_icon(agent: &str) -> Element {
     let s = brand_icon(&path, bright(&hex).then(|| format!("#{hex}")).as_deref());
     let _ = s.set_attribute("class", "ai");
     s
+}
+
+/// Returns the label of a button whose text changes (as "Manage" and "Done"): every variant is stacked in one grid cell and only variant `on` is visible, so the button is as wide as its longest variant and never moves its neighbours when the text swaps (the `swap` class in `page.css`).
+pub fn swap(variants: &[String], on: usize) -> El {
+    variants.iter().enumerate().fold(el("span.swap"), |e, (i, v)| e.c(el("span").cls(if i == on { "on" } else { "" }).c(v)))
 }
 
 /// Shows a short message at the bottom of the screen for 3.5 s.

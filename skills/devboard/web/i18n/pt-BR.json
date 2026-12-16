@@ -355,6 +355,8 @@
  "pal.placeholder": "Buscar cards, quadros e ações…",
  "pal.result_one": "1 resultado",
  "pal.results": "{n} resultados",
+ "pal.searching": "Buscando…",
+ "pal.searching_in": "Procurando “{q}” em comentários, eventos e anexos…",
  "pal.try": "tente: for:me · is:blocked · p:high",
  "panel.back": "Voltar",
  "prio.high": "Alta",

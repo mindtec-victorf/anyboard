@@ -355,6 +355,8 @@
  "pal.placeholder": "Search cards, boards and actions…",
  "pal.result_one": "1 result",
  "pal.results": "{n} results",
+ "pal.searching": "Searching…",
+ "pal.searching_in": "Searching “{q}” in comments, events and attachments…",
  "pal.try": "try: for:me · is:blocked · p:high",
  "panel.back": "Back",
  "prio.high": "High",
