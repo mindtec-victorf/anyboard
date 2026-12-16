@@ -88,7 +88,7 @@ test('signed in, the account shows with its photo, a board switched on syncs, th
     await expect(page.locator('#settings .stt b')).toHaveText('Everything matches the Cloud');
     await page.click('#cloud-sync');
     await expect(page.locator('#cloud .ti')).toContainText('Everything matches the Cloud');
-    await expect(page.locator('#cloud .it')).toContainText('Acme Checkout · v2 launch');
+    await expect(page.locator('#cloud .it', { hasText: 'Acme Checkout · v2 launch' })).toHaveCount(1);
     await page.click('#cloud .cl-lk');
     await expect(page.locator('#cloud.on')).toHaveCount(0);
     await expect(page.getByRole('tab', { name: 'Cloud' })).toHaveAttribute('aria-selected', 'true');
