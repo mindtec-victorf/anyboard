@@ -330,8 +330,7 @@ test('dragging opens a gap where the card will land', async ({ open, page, base 
   const gap = await grab(page, '.c[data-id="6"]', `.col[data-col="doing"] .c[data-id="${first}"]`, 4);
   await expect(gap).toHaveCount(1);
   await expect.poll(() => gap.evaluate((e) => e.nextElementSibling?.dataset.id)).toBe(first);
-  await page.waitForFunction(SETTLED);
-  expect(Math.round((await gap.boundingBox()).height)).toBe(Math.round(h));
+  await expect.poll(async () => Math.round((await gap.boundingBox())?.height ?? 0)).toBe(Math.round(h));
   await page.mouse.up();
   await page.waitForFunction(`() => document.querySelector('.col[data-col="doing"] .c')?.dataset.id === '6'`);
   await expect.poll(async () => (await card(base, '6')).column).toBe('doing');
