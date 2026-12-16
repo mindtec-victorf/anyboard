@@ -53,8 +53,9 @@ jobs:
       - name: Drag 20x (temporary, L12)
         if: always()
         run: |
-          R=.anye2e/runs/$(cat .anye2e/runs/latest)
-          ANYE2E_CONTEXT=$PWD/$R/context.json npx playwright test -c $R/playwright.config.js --repeat-each=20 --retries=0 -g "drag card 6 to Final at 1440px|dragging opens a gap where the card will land"
+          sed -i "s/if (shard) args.push('--shard', shard);/args.push('--repeat-each=20', '--retries=0', '-g', 'drag card 6 to Final at 1440px|dragging opens a gap where the card will land');/" node_modules/anye2e/packages/core/src/runner/playwright.js
+          grep -n "repeat-each" node_modules/anye2e/packages/core/src/runner/playwright.js
+          npx anye2e run --all
   app:
     runs-on: windows-latest
     steps:

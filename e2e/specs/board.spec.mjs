@@ -27,6 +27,8 @@ const draws = (page) => page.evaluate("Number(document.getElementById('view').da
  * @returns {Promise<import('@playwright/test').Locator>}
  */
 async function grab(page, src, dst, dy) {
+  page.on('console', (m) => console.log('L12CONSOLE', m.type(), m.text()));
+  page.on('pageerror', (e) => console.log('L12PAGEERROR', String(e)));
   await page.waitForFunction(SETTLED);
   await page.locator(dst).scrollIntoViewIfNeeded();
   await page.waitForFunction(SETTLED);
@@ -35,6 +37,8 @@ async function grab(page, src, dst, dy) {
   await page.mouse.down();
   const b = await page.locator(dst).boundingBox();
   await page.mouse.move(b.x + 20, b.y + (dy ?? b.height / 2), { steps: 10 });
+  await page.waitForTimeout(300);
+  console.log('L12DIAG', await page.evaluate(() => JSON.stringify({ slots: [...document.querySelectorAll('.slot')].map((x) => [x.className, x.closest('.col')?.dataset.col, x.style.height]), held: [...document.querySelectorAll('.lift,.dragging,.col.drop')].map((c) => `${c.dataset.id || c.dataset.col}:${c.className}`) })));
   const col = await page.locator(dst).evaluate((e) => e.closest('.col').dataset.col);
   return page.locator(`.col[data-col="${col}"] .cards > .slot:not(.shut)`);
 }
