@@ -1,11 +1,18 @@
-use crate::dom::{el, enc, icon, parse_date, El};
+use crate::dom::{el, enc, icon, parse_date, El, Kid};
 use crate::i18n::{t, tf};
 use crate::router::go;
-use crate::val::{arr, has, s};
-use serde_json::Value;
+use crate::table::col_hex;
+use crate::ui::agent_icon;
+use crate::val::{get, s};
+use serde_json::{json, Value};
+use std::cell::RefCell;
 
 const DAY: f64 = 86_400_000.0;
 const GROUPS: [&str; 4] = ["late", "today", "week", "later"];
+
+thread_local! {
+    static CARDS: RefCell<Vec<Value>> = RefCell::default();
+}
 
 /// Returns the group of a due date `days` away from today when today is weekday `dow` (0 = Sunday): 0 late, 1 today, 2 this week (up to Sunday), 3 later.
 fn group(days: i64, dow: u32) -> usize {
@@ -21,15 +28,42 @@ fn group(days: i64, dow: u32) -> usize {
     }
 }
 
-/// Returns a due date `YYYY-MM-DD` as day and month in the page language ("16/12", "12/16").
+/// Returns how many whole days from today the due date `due` (`YYYY-MM-DD`, or a time that starts with one) is, negative when it is past; None when it is not a date.
+fn days(due: &str) -> Option<i64> {
+    let now = js_sys::Date::new_0();
+    let today = js_sys::Date::new_with_year_month_day(now.get_full_year(), now.get_month() as i32, now.get_date() as i32).get_time();
+    let ms = parse_date(&format!("{}T00:00:00", due.get(..10).unwrap_or(due)));
+    ms.is_finite().then(|| ((ms - today) / DAY).round() as i64)
+}
+
+/// Returns the group index of a card (see `group`), or 3 (later) when its due date is not a date.
+fn group_of(c: &Value) -> usize {
+    days(&s(c, "due")).map(|d| group(d, js_sys::Date::new_0().get_day())).unwrap_or(3)
+}
+
+/// Returns how long is left until the due date `due` in the page language: "4 d late", "today" or "in 2 d"; empty when it is not a date.
+pub fn left(due: &str) -> String {
+    match days(due) {
+        Some(d) if d < 0 => tf("deadlines.ago", &[("n", &-d)]),
+        Some(0) => t("deadlines.due_today"),
+        Some(d) => tf("deadlines.in", &[("n", &d)]),
+        None => String::new(),
+    }
+}
+
+/// Returns a due date `YYYY-MM-DD` as the short weekday and day/month in the page language ("sex 11/12", "Fri 12/11").
 fn short(due: &str) -> String {
     let lang = crate::dom::doc().document_element().and_then(|e| e.get_attribute("lang")).unwrap_or_default();
-    let opts = js_sys::Object::new();
-    let _ = js_sys::Reflect::set(&opts, &"day".into(), &"2-digit".into());
-    let _ = js_sys::Reflect::set(&opts, &"month".into(), &"2-digit".into());
-    let f = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::of1(&lang.into()), &opts).format();
-    let d = js_sys::Date::new(&format!("{due}T00:00:00").into());
-    f.call1(&wasm_bindgen::JsValue::NULL, &d).ok().and_then(|v| v.as_string()).unwrap_or_else(|| due.to_string())
+    let d = js_sys::Date::new(&format!("{}T00:00:00", due.get(..10).unwrap_or(due)).into());
+    let fmt = |kv: &[(&str, &str)]| {
+        let opts = js_sys::Object::new();
+        for (k, v) in kv {
+            let _ = js_sys::Reflect::set(&opts, &(*k).into(), &(*v).into());
+        }
+        let f = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::of1(&lang.as_str().into()), &opts).format();
+        f.call1(&wasm_bindgen::JsValue::NULL, &d).ok().and_then(|v| v.as_string()).unwrap_or_default()
+    };
+    format!("{} {}", fmt(&[("weekday", "short")]).trim_end_matches('.'), fmt(&[("day", "2-digit"), ("month", "2-digit")]))
 }
 
 /// Returns the dot color of board `id`: one of six fixed colors picked by the sum of its characters, so a board keeps its color on every row.
@@ -37,35 +71,142 @@ fn board_dot(id: &str) -> &'static str {
     ["#2f9e8f", "#2563eb", "#7b61ff", "#c8612b", "#0891b2", "#d9534f"][id.bytes().map(usize::from).sum::<usize>() % 6]
 }
 
-/// Returns one row: the due date, the title, the source board with its color dot and the For you column; a click opens the card on its own board.
-fn row(c: &Value, g: &str) -> El {
-    let to = format!("#/b/{}/c/{}", enc(&s(c, "source_board")), enc(&s(c, "source_id")));
-    let col = s(c, "column");
-    el("button.dl-r").a("type", "button").data("id", s(c, "id")).on("click", move |_| go(&to))
-        .c(el("span.dl-d").cls(g).c(icon("cal")).c(short(&s(c, "due"))))
-        .c(el("span.dl-t").c(s(c, "title")))
-        .c(el("span.dl-s").c(el("i.dl-dot").style(format!("background:{}", board_dot(&s(c, "source_board"))))).c(s(c, "source_title")))
-        .c(el("span.dl-c").cls(&col).c(t(&format!("col.{col}"))))
+/// Loads every open card with a due date from the boards of this machine (the search `has:due -is:done`, archived boards left out) and keeps them, each with id `<board>:<card>`, source_board, source_id, source_title (the board title from the last `/api/boards` answer) and its status as `column`, soonest first; a failed search keeps the last ones.
+pub async fn load() {
+    let Ok(found) = crate::api::search("has:due -is:done").await else { return };
+    let rows = crate::rows();
+    let title = |b: &str| rows.iter().find(|r| s(r, "id") == b).map(|r| s(r, "title")).filter(|x| !x.is_empty()).unwrap_or_else(|| b.to_string());
+    let mut cards: Vec<Value> = found
+        .iter()
+        .map(|f| {
+            let (b, mut c) = (s(f, "board"), get(f, "card").clone());
+            let id = s(&c, "id");
+            let col = if s(&c, "state").is_empty() { s(&c, "column") } else { s(&c, "state") };
+            if let Some(o) = c.as_object_mut() {
+                o.insert("id".into(), json!(format!("{b}:{id}")));
+                o.insert("source_board".into(), json!(b));
+                o.insert("source_id".into(), json!(id));
+                o.insert("source_title".into(), json!(title(&b)));
+                o.insert("column".into(), json!(col));
+            }
+            c
+        })
+        .collect();
+    cards.sort_by(|a, b| s(a, "due").cmp(&s(b, "due")));
+    CARDS.with(|x| *x.borrow_mut() = cards);
 }
 
-/// Renders My deadlines from the For you payload `d` (the cards that are for the person, see `userboard::cards`): the cards with a due date in four groups (late, today, this week up to Sunday, later), soonest first, each group with its count; empty groups are left out.
-pub fn render(d: &Value) -> web_sys::Element {
-    let now = js_sys::Date::new_0();
-    let today = js_sys::Date::new_with_year_month_day(now.get_full_year(), now.get_month() as i32, now.get_date() as i32).get_time();
-    let mut cards: Vec<(f64, &Value)> = arr(d, "cards").iter().filter(|c| has(c, "due")).map(|c| (parse_date(&format!("{}T00:00:00", s(c, "due"))), c)).filter(|(ms, _)| ms.is_finite()).collect();
-    cards.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut parts: Vec<El> = vec![el("div.dl-h").c(el("span.dl-b").c(icon("cal"))).c(el("h2").c(t("deadlines.title"))).c(el("small").c(t("deadlines.sub")))];
-    for (i, g) in GROUPS.iter().enumerate() {
-        let rows: Vec<El> = cards.iter().filter(|(ms, _)| group(((ms - today) / DAY).round() as i64, now.get_day()) == i).map(|(_, c)| row(c, g)).collect();
-        if !rows.is_empty() {
-            parts.push(el("div.dl-g").cls(*g).c(tf(&format!("deadlines.{g}"), &[("n", &rows.len())])));
-            parts.extend(rows);
+/// Returns the loaded cards as a table payload: kind `deadlines` and the cards (see `load`).
+pub fn payload() -> Value {
+    json!({"kind": "deadlines", "cards": CARDS.with(|x| x.borrow().clone())})
+}
+
+/// Returns how many loaded cards fall in each group: late, today, this week, later.
+fn counts() -> [usize; 4] {
+    let mut n = [0; 4];
+    CARDS.with(|x| x.borrow().iter().for_each(|c| n[group_of(c)] += 1));
+    n
+}
+
+/// Returns the text of `n` late cards ("2 late"), or None when there are none.
+pub fn late_text() -> Option<String> {
+    let n = counts()[0];
+    (n > 0).then(|| if n == 1 { t("deadlines.n_late_one") } else { tf("deadlines.n_late", &[("n", &n)]) })
+}
+
+/// Opens card `<board>:<card>` on its own board.
+pub fn open(id: &str) {
+    let (b, c) = id.split_once(':').unwrap_or((id, ""));
+    go(&format!("#/b/{}/c/{}", enc(b), enc(c)));
+}
+
+/// Returns the home tile of My deadlines: the late count as its badge and, under the title, the counts of today, this week and later (the empty text without cards); a click opens `#/prazos`.
+pub fn tile() -> El {
+    let n = counts();
+    let parts: Vec<String> = [(1, "today"), (2, "week"), (3, "later")].iter().filter(|(i, _)| n[*i] > 0).map(|(i, k)| tf(&format!("deadlines.n_{k}"), &[("n", &n[*i])])).collect();
+    let sub = if n.iter().sum::<usize>() == 0 { t("deadlines.empty") } else { parts.join(" · ") };
+    el("button.tile.dl").data("route", "#/prazos").on("click", |_| go("#/prazos"))
+        .c(late_text().map(|x| el("span.tag.r").c(x)))
+        .c(el("div.in").c(el("b").c(t("deadlines.title"))).c(el("small").c(sub)))
+}
+
+/// Returns the pill of a due date in the color of its group `g`.
+fn pill(due: &str, g: &str) -> El {
+    el("span.due").cls(g).c(icon("cal")).c(short(due))
+}
+
+/// Returns who a card is with: `user` when it is for the person, else the name of the agent it is for (`agent:<name>@<repo>` gives `<name>`) or, for nobody, of the agent holding it; empty when it is with no one.
+pub fn who(c: &Value) -> String {
+    let a = match s(c, "assignee") {
+        a if a.is_empty() => s(get(c, "claimed_by"), "agent"),
+        a => a,
+    };
+    a.strip_prefix("agent:").unwrap_or(&a).split('@').next().unwrap_or_default().to_string()
+}
+
+/// Returns who a card is with (see `who`): "With you" for the person, else the agent's name, capitalized, with its icon; nothing when it is with no one. The list and the table both show it.
+pub fn with(c: &Value) -> Kid {
+    let name = who(c);
+    if name == "user" {
+        return el("span.wh").c(el("span.av.me").c(icon("user"))).c(el("b").c(t("deadlines.with_you"))).into();
+    }
+    if name.is_empty() {
+        return Kid::Skip;
+    }
+    let shown: String = name.chars().take(1).flat_map(char::to_uppercase).chain(name.chars().skip(1)).collect();
+    el("span.wh").c(agent_icon(&name)).c(el("span").c(t("deadlines.with")).c(" ").c(el("b").c(shown))).into()
+}
+
+/// Returns one row of the list: the due date pill, the title with how long is left, the source board with its color dot, the column badge in its color and who the card is with; a click opens the card on its own board.
+fn row(c: &Value, g: &str) -> El {
+    let (id, due, col) = (s(c, "id"), s(c, "due"), s(c, "column"));
+    let to = id.clone();
+    el("div.pz-r").a("role", "button").a("tabindex", "0").data("id", &id).on("click", move |_| open(&to))
+        .c(pill(&due, g))
+        .c(el("span.pz-t").c(el("b").c(s(c, "title"))).c(el("small").c(left(&due))))
+        .c(el("span.bd").c(el("i").style(format!("background:{}", board_dot(&s(c, "source_board"))))).c(el("span").c(s(c, "source_title"))))
+        .c(el("span").c(el("span.colbadge").style(format!("background:{}", col_hex(&col))).c(crate::board::col_name(&col))))
+        .c(with(c))
+}
+
+/// Renders My deadlines: the title, how many cards have a due date and the late, today and this week counts; then `table` when given, else the cards of every board with a due date in four groups (late, today, this week up to Sunday, later), soonest first, each with its count (empty groups are left out); and a last line saying that the AnyBoard Cloud also brings the deadlines the team gave in other boards, with a link to the Cloud settings.
+pub fn render(table: Option<web_sys::Element>) -> web_sys::Element {
+    let cards = CARDS.with(|x| x.borrow().clone());
+    let n = counts();
+    let total = cards.len();
+    let sub = if total == 1 { t("deadlines.sub_one") } else { tf("deadlines.sub", &[("n", &total)]) };
+    let sum: Vec<El> = [(0, "late", "#d9534f"), (1, "today", "#e0a526"), (2, "week", "#2563eb")]
+        .iter()
+        .filter(|(i, ..)| n[*i] > 0)
+        .map(|(i, k, c)| el("span").c(el("i").style(format!("background:{c}"))).c(if *i == 0 { late_text().unwrap_or_default() } else { tf(&format!("deadlines.n_{k}"), &[("n", &n[*i])]) }))
+        .collect();
+    let head = el("div.pg-h").c(el("div.hero").c(el("h2").c(t("deadlines.title"))).c(el("p").c(sub))).c(el("div.sum").c(sum));
+    let foot = el("div.pz-foot").c(icon("cloud")).c(t("deadlines.cloud")).c(el("a").a("href", "#").on("click", |e| {
+        e.prevent_default();
+        crate::cloud::open_settings("cloud");
+    }).c(t("deadlines.cloud_link")));
+    let mut body: Vec<Kid> = Vec::new();
+    match table {
+        Some(tb) => {
+            let _ = tb.class_list().add_1("pz-tbl");
+            body.push(tb.into());
+        }
+        None => {
+            crate::board::lanes_of(&Value::Null);
+            for (i, g) in GROUPS.iter().enumerate() {
+                let rows: Vec<El> = cards.iter().filter(|c| group_of(c) == i).map(|c| row(c, g)).collect();
+                if !rows.is_empty() {
+                    body.push(el("div.pz-g").cls(*g).c(el("span").c(t(&format!("deadlines.{g}")))).c(el("small").c(rows.len().to_string())).into());
+                    body.push(el("div.pz-l").c(rows).into());
+                }
+            }
+            if total == 0 {
+                body.push(el("p.pz-e").c(t("deadlines.empty")).into());
+            }
         }
     }
-    if cards.is_empty() {
-        parts.push(el("p.dl-e").c(t("deadlines.empty")));
-    }
-    el("section.home#home").c(el("div.dl").a("role", "region").a("aria-label", t("deadlines.title")).c(parts)).e()
+    body.push(foot.into());
+    el("section.home#prazos").c(head).c(el("div.pz-wrap").a("role", "region").a("aria-label", t("deadlines.title")).c(body)).e()
 }
 
 #[cfg(test)]

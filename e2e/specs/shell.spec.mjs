@@ -34,5 +34,5 @@ test('icons of items have no background box; only the section icon (.sec-i) does
 test('the avatar menu, with no Cloud connected, lists only My deadlines', async ({ open, page }) => {
   await open('#/');
   await page.click('#profile');
-  await expect(page.locator('#ctx-menu [role=menuitem]')).toHaveText(['My deadlines']);
+  await expect(page.locator('#ctx-menu [role=menuitem]')).toHaveText([/^My deadlines/]);
 });
