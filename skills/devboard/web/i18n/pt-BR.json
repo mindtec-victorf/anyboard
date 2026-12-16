@@ -499,5 +499,6 @@
  "ajustes.dark": "Escuro",
  "ajustes.system": "Do sistema",
  "ajustes.key": "Chave da pessoa ou do agente",
- "ajustes.no_key": "Sem chave: o app entra com o login do navegador"
+ "ajustes.no_key": "Sem chave: o app entra com o login do navegador",
+ "ajustes.advanced": "Avançado"
 }

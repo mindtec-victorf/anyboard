@@ -134,21 +134,36 @@ fn initials(name: &str) -> String {
     }
 }
 
-/// Returns the initials of the person signed in to the Cloud, None when not signed in or the status carries no name.
-pub fn avatar_initials() -> Option<String> {
-    let c = status();
-    Some(initials(&s(&c, "name"))).filter(|i| has(&c, "signed") && !i.is_empty())
+/// Returns the account of the Cloud status `c` (see `GET /api/cloud`): {name, email, photo}, null when not signed in or the Cloud did not say.
+fn account(c: &Value) -> Value {
+    if has(c, "signed") { c["account"].clone() } else { Value::Null }
 }
 
-/// Returns the items of the avatar menu: with the Cloud connected, the person's name and email on top (the Cloud address when the status carries no name), then My account and Notices (each opens the Cloud in a new tab), `deadlines` and Sign out (which disconnects); not connected, `deadlines` alone.
+/// Returns the avatar of the person signed in to the Cloud, the same in the top bar, the avatar menu and Settings: the profile photo when the Cloud has one, else the initials of the name, else the person glyph.
+pub fn avatar() -> El {
+    let a = account(&status());
+    let photo = s(&a, "photo");
+    let i = initials(&s(&a, "name"));
+    let m = el("span.mav");
+    if !photo.is_empty() {
+        m.c(el("img").a("src", photo).a("alt", ""))
+    } else if !i.is_empty() {
+        m.c(el("b").c(i))
+    } else {
+        m.c(icon("user"))
+    }
+}
+
+/// Returns the items of the avatar menu: with the Cloud connected, the person's avatar (see `avatar`), name and email on top (the Cloud address when the Cloud gave no name), then My account and Notices (each opens the Cloud in a new tab), `deadlines` and Sign out (which disconnects); not connected, `deadlines` alone.
 pub fn profile_items(deadlines: Item) -> Vec<Item> {
     let c = status();
     if !has(&c, "signed") {
         return vec![deadlines];
     }
     let url = s(&c, "cloud");
-    let name = Some(s(&c, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| host(&url));
-    let who = el("div.mwho").c(el("span.mav").c(initials(&name))).c(el("div").c(el("b").c(name)).c(el("small").c(s(&c, "email"))));
+    let a = account(&c);
+    let name = Some(s(&a, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| host(&url));
+    let who = el("div.mwho").c(avatar()).c(el("div").c(el("b").c(name)).c(el("small").c(s(&a, "email"))));
     let open = |u: String| move || {
         let _ = window().open_with_url_and_target(&u, "_blank");
     };
@@ -353,7 +368,7 @@ fn pop(c: &Value) -> Vec<El> {
     ]
 }
 
-/// Returns the Cloud tab of the settings: signed out, the address and "Connect to the Cloud" (with the wait for the browser and the last error); signed in, the sync state with "Try now", the address, the key in use (masked, or that the browser login signs) with the account and "Disconnect", and a switch per board that puts it in the automatic sync.
+/// Returns the Cloud tab of the settings: signed out, the address and "Connect to the Cloud" (with the wait for the browser and the last error); signed in, the sync state with "Try now", the account on one line (avatar, name and e-mail; the Cloud address when the Cloud gave none), the address, a switch per board that puts it in the automatic sync, and Advanced, closed unless it was open in the panel being redrawn, with the key in use (masked, or that the browser login signs) and "Disconnect".
 fn settings(c: &Value) -> Vec<El> {
     let cloud = s(c, "cloud");
     let mut out = vec![];
@@ -383,12 +398,12 @@ fn settings(c: &Value) -> Vec<El> {
         out.push(el("div.stt").cls(cls).c(head_icon(if cls == "off" { "cloud-off" } else { "cloud" }, color)).c(el("div").c(el("b").c(title)).c(el("small").c(sub)))
             .c(el("button.btn").on("click", |_| act("sync".into(), json!({}))).c(icon("sync")).c(t("cloud.retry"))));
     }
+    let a = account(c);
+    let connected = tf("cloud.connected", &[("cloud", &host(&cloud))]);
+    let name = [s(&a, "name"), s(&a, "email")].into_iter().find(|v| !v.is_empty()).unwrap_or_else(|| host(&cloud));
+    let mail = Some(s(&a, "email")).filter(|m| !m.is_empty() && *m != name).unwrap_or_else(|| connected.clone());
+    out.push(el("div.acc").c(avatar()).c(el("div").c(el("b").c(name)).c(el("small").c(mail))));
     out.extend(address);
-    out.push(el("div.hd").c(head_icon("key", "#7b61ff")).c(t("ajustes.key")));
-    let key = s(c, "key");
-    out.push(el("div.fld").c(if key.is_empty() { el("span.v.none").c(t("ajustes.no_key")) } else { el("span.v").c(key) }));
-    out.push(el("div.acct").c(el("span.who").c(icon("check")).c(tf("cloud.connected", &[("cloud", &host(&cloud))])))
-        .c(el("button.cl-lk").on("click", |_| act("logout".into(), json!({}))).c(t("cloud.disconnect"))));
     out.push(el("div.hd").c(head_icon("sync", "#16a34a")).c(t("cloud.boards")));
     let boards = arr(c, "boards");
     if boards.is_empty() {
@@ -406,6 +421,13 @@ fn settings(c: &Value) -> Vec<El> {
                     act(path.clone(), json!({"on": !on}));
                 })));
     }
+    let key = s(c, "key");
+    let adv_open = by_id("settings").and_then(|p| q(&p, ".adv[open]")).is_some();
+    out.push(el("details.adv").flag("open", adv_open).c(el("summary").c(icon("chev")).c(t("ajustes.advanced")))
+        .c(el("div.hd").c(head_icon("key", "#7b61ff")).c(t("ajustes.key")))
+        .c(el("div.fld").c(if key.is_empty() { el("span.v.none").c(t("ajustes.no_key")) } else { el("span.v").c(key) }))
+        .c(el("div.acct").c(el("span.who").c(icon("check")).c(connected))
+            .c(el("button.cl-lk").on("click", |_| act("logout".into(), json!({}))).c(t("cloud.disconnect")))));
     out
 }
 

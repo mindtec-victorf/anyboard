@@ -35,13 +35,17 @@ test('the other tabs show the language and data folder, the theme switch and how
   await expect(page.locator('#settings .fld .v').last()).toHaveText(`${base}/mcp`);
 });
 
-test('signed in, a board switched on syncs, the indicator says Synced and Disconnect signs out', async ({ home, open, page }) => {
+const PHOTO = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+test('signed in, the account shows with its photo, a board switched on syncs, the indicator says Synced and Disconnect, under Advanced, signs out', async ({ home, open, page }) => {
   const cloud = createServer((req, res) => {
     req.resume();
     req.on('end', () => {
-      const ok = req.url.startsWith('/api/sync/') && req.headers.authorization === 'Bearer ab_oat_e2e';
+      const signed = req.headers.authorization === 'Bearer ab_oat_e2e';
+      const me = req.method === 'GET' && req.url === '/api/me';
+      const ok = signed && (me || req.url.startsWith('/api/sync/'));
       res.writeHead(ok ? 200 : 401, { 'Content-Type': 'application/json' });
-      res.end(ok ? '{"seq":0,"cards":[]}' : '{}');
+      res.end(!ok ? '{}' : me ? JSON.stringify({ name: 'Ana Souza', email: 'ana@x.com', photo: PHOTO, spaces: [1] }) : '{"seq":0,"cards":[]}');
     });
   });
   await new Promise((ok) => cloud.listen(0, '127.0.0.1', ok));
@@ -53,6 +57,15 @@ test('signed in, a board switched on syncs, the indicator says Synced and Discon
     await open('#/b/checkout');
     await page.click('#cloud-gear');
     await page.waitForSelector('#settings.on');
+    await expect(page.locator('#settings .acc b')).toHaveText('Ana Souza');
+    await expect(page.locator('#settings .acc small')).toHaveText('ana@x.com');
+    await expect(page.locator('#settings .acc .mav img')).toHaveAttribute('src', PHOTO);
+    await expect(page.locator('#profile .mav img')).toHaveAttribute('src', PHOTO);
+    await expect(page.locator('#settings .hd')).toHaveText(['Cloud address', 'Boards that sync', 'Person or agent key']);
+    await expect(page.locator('#settings .adv')).not.toHaveAttribute('open', '');
+    await expect(page.locator('#settings .fld .v.none')).toBeHidden();
+    await expect(page.locator('#settings button', { hasText: 'Disconnect' })).toBeHidden();
+    await page.locator('#settings .adv summary').click();
     await expect(page.locator('#settings .who')).toHaveText(`Connected to ${url.slice(7)}`);
     await expect(page.locator('#settings .fld .v.none')).toHaveText('No key: the app signs in with the browser login');
     const sw = page.getByRole('switch', { name: 'Acme Checkout · v2 launch' });
@@ -67,8 +80,11 @@ test('signed in, a board switched on syncs, the indicator says Synced and Discon
     await page.click('#cloud .cl-lk');
     await expect(page.locator('#cloud.on')).toHaveCount(0);
     await expect(page.getByRole('tab', { name: 'Cloud' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#settings .adv')).toHaveAttribute('open', '');
     await page.locator('#settings button', { hasText: 'Disconnect' }).click();
     await expect(page.locator('#settings button.btn', { hasText: 'Connect to the Cloud' })).toBeVisible();
+    await expect(page.locator('#settings .acc')).toHaveCount(0);
+    await expect(page.locator('#profile .mav img')).toHaveCount(0);
     await expect(page.locator('#cloud-sync')).toHaveCount(0);
     expect(await page.content()).not.toContain('ab_oat_e2e');
   } finally {
@@ -91,6 +107,7 @@ keyed('signed in with an agent key, Cloud shows the key masked and never the who
   await open('#/b/checkout');
   await page.click('#cloud-gear');
   await page.waitForSelector('#settings.on');
+  await page.locator('#settings .adv summary').click();
   await expect(page.locator('#settings .fld .v').nth(1)).toHaveText(`ab_${'\u2022'.repeat(20)}7f3c`);
   expect(await page.content()).not.toContain('secret');
 });
