@@ -85,6 +85,7 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | `GET /api/b/<board>/timeline` | Cards with a due date as Timeline rows: `{id, title, column, start, end, started, color}` (start: when the card started, or was created when `started` is false; end: its due date) |
 | `GET /api/b/<board>/archived` | What the board archived: `{columns: [...], cards: [...]}`, the archived columns as stored and the archived cards, those of archived columns included |
 | `GET /api/b/<board>/inbox` · `/requests` · `/claims` | Messages for agents · for the person · active claims |
+| `GET /api/board-templates` | The board templates of this machine (never synced; 404 behind AnyBoard Cloud): `[{name, board, keep: none\|titles\|full, columns: [{key, title, status?, color?}], cards: [{title, column, md?, card?, files?}], meta, card_md, bg_file?}]` |
 | `GET /api/templates` | The column templates of every board: `[{board, name, status?, color?, content, cards: [{title, md?, card?, files?}]}]` |
 | `GET /api/search?q=<query>` | `[{board, card}]`, same query words as `search` |
 | `GET /api/search?q=<query>&deep=1` | `[{board, card, found}]`, the deep search of `search --deep`: also messages and replies, events and attachment names; `found` says where, as `[{in: title\|content\|message\|event\|file, text, by?, field?}]`: `by` is who wrote the message or event, `field` the card field the event changed |
@@ -176,6 +177,13 @@ template (replacing one of the same name on the board): its status, color and th
 `content` also each card's text and attachments. `{"op": "new_column", "title": "<name>", "from": {"board": "<board>",
 "template": "<template>"}}` adds a column at the end of the board with one new card per template card (next free
 numeric ids); without `from` it adds an empty free column named `title`. Existing cards and columns stay as they are.
+
+Board templates are personal and stay on this machine (the `board_templates` entry of the home `meta` table, never
+synced). `{"op": "save_board_template", "name": "<template>", "cards": "titles", "background": true}` keeps the board as
+one (replacing one of the same name): its columns and tag colors always; `cards` is `none`, `titles` (the default: each
+card's title and column, the cards get the board's default text) or `full` (also each card's text and attachments);
+`background` keeps the background too. `POST /api/boards` with `{"id", "title", "template": "<template>"}` creates a
+board from it with those columns and one new card per template card (ids 1, 2…).
 
 `POST /api/boards/<board>/group` (same `X-Board: 1` header) with `{"group": "Clients"}` puts the board in that group on the home
 page; `{"group": ""}` returns it to the automatic group (its repository folder).

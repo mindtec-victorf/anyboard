@@ -546,3 +546,48 @@ fn ops_save_a_column_as_template_and_add_a_column_from_it_keeping_every_card() {
     let (code, body) = ops(&s, "p", json!([{"op": "new_column"}]));
     assert_eq!((code, body["error"].as_str()), (400, Some("op 1: new_column needs title or from")));
 }
+
+#[test]
+fn ops_save_the_board_as_a_template_and_create_a_board_from_it() {
+    let s = start();
+    dev(&s.home, &["column", "rev", "--board", "p", "--title", "Revisão", "--status", "doing", "--color", "#d9534f"]);
+    dev(&s.home, &["move", "2", "rev", "--board", "p"]);
+    assert_eq!(ops(&s, "p", json!([{"op": "tag_color", "tag": "bug", "color": "#7b61ff"}])).0, 200);
+    let (code, body) = ops(&s, "p", json!([{"op": "save_board_template", "name": "Base"}, {"op": "save_board_template", "name": "Vazio", "cards": "none"}]));
+    assert_eq!(code, 200, "{body}");
+    let list = req(&s, "GET", "/api/board-templates", None).1;
+    assert_eq!((list[0]["name"].as_str(), list[0]["keep"].as_str(), list[1]["keep"].as_str()), (Some("Base"), Some("titles"), Some("none")), "{list}");
+    let p = req(&s, "GET", "/api/b/p", None).1;
+    let (code, body) = req(&s, "POST", "/api/boards", Some(json!({"id": "q", "title": "Q", "template": "Base"})));
+    assert_eq!((code, body["id"].as_str()), (201, Some("q")), "{body}");
+    let q = req(&s, "GET", "/api/b/q", None).1;
+    assert_eq!(q["board"]["title"], "Q");
+    assert_eq!(q["board"]["lanes"], p["board"]["lanes"]);
+    assert_eq!(q["board"]["tag_colors"], json!({"bug": "#7b61ff"}));
+    let cards = |b: &Value| {
+        let mut v: Vec<(String, String)> = b["cards"].as_array().unwrap().iter().map(|c| (c["title"].as_str().unwrap().into(), c["column"].as_str().unwrap().into())).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(cards(&q), cards(&p));
+    let first = req(&s, "GET", "/api/b/q/cards/1", None).1;
+    assert!(!first["md"].as_str().unwrap_or("").contains("- [ ] a"), "{first}");
+    assert_eq!(req(&s, "POST", "/api/boards", Some(json!({"id": "r", "title": "R", "template": "Vazio"}))).0, 201);
+    assert_eq!(req(&s, "GET", "/api/b/r", None).1["cards"], json!([]));
+    let (code, body) = req(&s, "POST", "/api/boards", Some(json!({"id": "x", "title": "X", "template": "Nada"})));
+    assert_eq!((code, body["error"].as_str()), (400, Some("no board template \"Nada\"")));
+    assert_eq!(req(&s, "GET", "/api/b/x", None).0, 404);
+    let (code, body) = ops(&s, "p", json!([{"op": "save_board_template", "name": "Base", "cards": "all"}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("op 1: cards must be none, titles or full")));
+}
+
+#[test]
+fn a_board_template_with_content_keeps_each_card_text() {
+    let s = start();
+    assert_eq!(ops(&s, "p", json!([{"op": "save_board_template", "name": "Cheio", "cards": "full"}])).0, 200);
+    assert_eq!(req(&s, "POST", "/api/boards", Some(json!({"id": "q", "title": "Q", "template": "Cheio"}))).0, 201);
+    let src = |b: &str| req(&s, "GET", &format!("/api/b/{b}"), None).1["cards"].as_array().unwrap().iter().find(|c| c["title"] == "A").unwrap()["id"].as_str().unwrap().to_string();
+    let (a, b) = (src("p"), src("q"));
+    assert!(req(&s, "GET", &format!("/api/b/q/cards/{b}"), None).1["md"].as_str().unwrap().contains("- [ ] a"));
+    assert_eq!(req(&s, "GET", &format!("/api/b/p/cards/{a}"), None).1["md"], req(&s, "GET", &format!("/api/b/q/cards/{b}"), None).1["md"]);
+}

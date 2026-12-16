@@ -1,5 +1,6 @@
 pub mod apply;
 pub mod args;
+pub mod board_templates;
 pub mod column_templates;
 pub mod commands;
 pub mod fmt;

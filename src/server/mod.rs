@@ -375,7 +375,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     }
 }
 
-/// Serves GET routes (see the HTTP API section of the compatibility contract). With a guest, a board it may not open answers 404, the board list, the search and the live events leave those boards out, and For you (`user`) shows only cards of the boards it may open (a card of another board answers 404).
+/// Serves GET routes (see the HTTP API section of the compatibility contract). With a guest, a board it may not open answers 404, the board list, the search and the live events leave those boards out, and For you (`user`) shows only cards of the boards it may open (a card of another board answers 404); `/api/board-templates` (the board templates of this machine, see `board_templates::list`) answers 404 to a guest.
 async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: HeaderMap, who: Option<Arc<Guest>>) -> Response {
     let hidden = |bid: &str| who.as_ref().is_some_and(|g| !g.sees(bid));
     let board_of = match parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -435,6 +435,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             Ok((200, json!(seen)))
         }, false)
         .await,
+        ["api", "board-templates"] if who.is_none() => blocking(move || Ok((200, json!(crate::cli::board_templates::list(&ro(&home)?)?))), false).await,
         ["api", "templates"] => blocking(move || {
             let sees = |b: &str| who.as_ref().is_none_or(|g| g.sees(b));
             Ok((200, json!(crate::cli::column_templates::list(&ro(&home)?, &sees)?)))
@@ -610,7 +611,7 @@ async fn download(home: PathBuf, bid: String, cid: String, name: String, headers
     b.body(Body::from_stream(stream)).expect("response")
 }
 
-/// Serves POST routes: MCP at `/mcp`, the Cloud sign-in of this machine (`/api/cloud/...`, see `cloud::post`; 404 behind AnyBoard Cloud), board creation (`/api/boards` with {id, title}: 201 {id}), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, a commenter on everything but card messages, replies and reactions (also inside `/api/ops`), and anyone on For you (`user`), whose cards are written on their own board.
+/// Serves POST routes: MCP at `/mcp`, the Cloud sign-in of this machine (`/api/cloud/...`, see `cloud::post`; 404 behind AnyBoard Cloud), board creation (`/api/boards` with {id, title, template?}: 201 {id}; with `template`, from that board template of this machine, see `board_templates::create`), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, a commenter on everything but card messages, replies and reactions (also inside `/api/ops`), a guest gets 404 on a board from a template and 403 on `save_board_template` (board templates belong to this machine), and anyone on For you (`user`), whose cards are written on their own board.
 async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<Guest>>) -> Response {
     let by = who.as_ref().map_or_else(|| "human".to_string(), |g| g.user.clone());
     if let Some(g) = &who {
@@ -702,7 +703,8 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
                     let only_comments = body.get("ops").and_then(Value::as_array).is_some_and(|ops| {
                         ops.iter().all(|o| matches!(o.get("op").and_then(Value::as_str), Some("message" | "reply" | "react")))
                     });
-                    if (g.role == Role::Commenter && !only_comments) || body.get("board").and_then(Value::as_str) == Some(crate::store::board::USER_BOARD) {
+                    let personal = body.get("ops").and_then(Value::as_array).into_iter().flatten().any(|o| o.get("op").and_then(Value::as_str) == Some("save_board_template"));
+                    if (g.role == Role::Commenter && !only_comments) || personal || body.get("board").and_then(Value::as_str) == Some(crate::store::board::USER_BOARD) {
                         return err(403, "your role cannot do this on this board");
                     }
                     let from_unseen = body.get("ops").and_then(Value::as_array).into_iter().flatten().filter_map(|o| o.pointer("/from/board").and_then(Value::as_str)).any(|b| !g.sees(b));
@@ -722,13 +724,16 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_BODY).await else { return err(400, "body is not JSON") };
         let Ok(Value::Object(o)) = serde_json::from_slice::<Value>(&bytes) else { return err(400, "body must be an object") };
         let text = |k: &str| o.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
-        let (id, title) = (text("id"), text("title"));
+        let (id, title, template) = (text("id"), text("title"), text("template"));
         if id.is_empty() || title.is_empty() {
             return err(400, "id and title are required");
         }
+        if !template.is_empty() && who.is_some() {
+            return err(404, "not found");
+        }
         return blocking(move || {
             let mut db = Db::open_rw(&home)?;
-            let b = crate::store::board::Board::init(&mut db, &id, &title, &[], None, &home)?;
+            let b = if template.is_empty() { crate::store::board::Board::init(&mut db, &id, &title, &[], None, &home)? } else { crate::cli::board_templates::create(&mut db, &id, &title, &template, &by)? };
             Ok((201, json!({"id": b.id})))
         }, true)
         .await;
