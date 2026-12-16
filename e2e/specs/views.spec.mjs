@@ -80,8 +80,13 @@ test("on For you, reordering a column stores the person's order and leaves the s
   const col = '.col[data-col="blocked"]';
   const before = await ids(page, `${col} .c`);
   expect(before).toHaveLength(2);
+  page.on('request', (r) => { if (r.method() !== 'GET') console.log('L12REQ', r.method(), r.url(), r.postData()); });
+  page.on('console', (m) => console.log('L12CONSOLE', m.type(), m.text()));
+  console.log('L12BEFORE', JSON.stringify(before));
   await drag(page, `${col} .c[data-id="${before[1]}"]`, `${col} .c[data-id="${before[0]}"]`, 4);
   await page.waitForFunction(`() => document.querySelector('${col} .c').dataset.id === '${before[1]}'`);
+  await page.waitForTimeout(500);
+  console.log('L12AFTER', JSON.stringify((await api(base, '/api/b/user'))[1].cards.map((c) => [c.id, c.column])));
   await expect.poll(async () => {
     const order = (await api(base, '/api/b/user'))[1].cards.map((c) => c.id);
     return order.indexOf(before[1]) < order.indexOf(before[0]);
