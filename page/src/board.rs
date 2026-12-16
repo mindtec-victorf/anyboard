@@ -584,7 +584,7 @@ fn shut(s: &Element) {
     listen(s, "animationend", false, move |_| gone.remove());
 }
 
-/// Wires drag and drop. From the task after `dragstart` on, the dragged card leaves its column and a gap as tall as the card stands where it will land: in its own place at first, then, over a column, before the card at the drop index (see `drop_index`), the old gap closing as the new one opens. A drop on any column puts the card in the gap at once and saves the move to the gap's column and index (to the column under the pointer and its drop index when no gap is open): in another column the card goes there with a rank between its new neighbours; in the same column only the rank changes. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column. The end of the drag, dropped or not, takes every gap and every column highlight away and shows the card again.
+/// Wires drag and drop. From the task after `dragstart` on, the dragged card leaves its column and a gap as tall as the card stands where it will land: in its own place at first, then, over a column, before the card at the drop index (see `drop_index`), the old gap closing as the new one opens. Every column takes a dragged card wherever the pointer enters it, the gap included. A drop on any column puts the card in the gap at once and saves the move to the gap's column and index (to the column under the pointer and its drop index when no gap is open): in another column the card goes there with a rank between its new neighbours; in the same column only the rank changes. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column. The end of the drag, dropped or not, takes every gap and every column highlight away and shows the card again.
 fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
     let drag: Rc<RefCell<Option<String>>> = Rc::default();
     let gap: Gap = Rc::default();
@@ -650,6 +650,12 @@ fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
             let next: Option<web_sys::Node> = qsa(&list, ".c").into_iter().filter(|x| x.get_attribute("data-id").as_deref() != Some(id.as_str())).nth(i).map(Into::into);
             let _ = list.insert_before(&s, next.as_ref());
             *g = Some((list, i, s));
+        });
+        let d4 = drag.clone();
+        listen(&col, "dragenter", false, move |e| {
+            if d4.borrow().is_some() {
+                e.prevent_default();
+            }
         });
         let c2 = col.clone();
         listen(&col, "dragleave", false, move |e| {
