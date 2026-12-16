@@ -421,6 +421,7 @@
  "toast.column_renamed": "Coluna renomeada",
  "toast.saved": "Pronto",
  "toast.fail": "Não deu: {err}",
+ "toast.unavailable": "Indisponível",
  "toast.move_conflict": "A IA alterou este card; ele voltou para o lugar certo.",
  "toast.move_fail": "Não deu para mover: {err}",
  "toast.moved": "Movido para {col}.",
