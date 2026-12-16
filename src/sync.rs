@@ -222,13 +222,18 @@ pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usiz
     Ok((sent, got))
 }
 
-/// Syncs board `bid` with the Cloud at `url` like `once`, signed with agent key `key` when given, else with the access token of `devboard login` (see `login::access`), which is renewed before it expires and renewed once more, with the sync tried again, when the Cloud refuses it (HTTP 401). Fails like `once`, and with a usage error when there is no key and no login for `url`.
+/// Syncs board `bid` with the Cloud at `url` like `once`, signed as `signed` does. Fails like `once`, and with a usage error when there is no key and no login for `url`.
 pub fn run(home: &Path, bid: &str, url: &str, key: Option<&str>) -> Result<(usize, usize)> {
+    signed(home, url, key, |k| once(home, bid, url, k))
+}
+
+/// Returns what `call` gives with the credential of this machine for the Cloud at `url`: agent key `key` when given, else the access token of `devboard login` (see `login::access`), which is renewed before it expires and renewed once more, with `call` tried again, when `call` fails with exactly `REFUSED`. Fails like `call`, and with a usage error when there is no key and no login for `url`.
+pub fn signed<T>(home: &Path, url: &str, key: Option<&str>, call: impl Fn(&str) -> Result<T>) -> Result<T> {
     if let Some(k) = key {
-        return once(home, bid, url, k);
+        return call(k);
     }
-    match once(home, bid, url, &crate::login::access(home, url, false)?) {
-        Err(BoardError::Io(m)) if m == REFUSED => once(home, bid, url, &crate::login::access(home, url, true)?),
+    match call(&crate::login::access(home, url, false)?) {
+        Err(BoardError::Io(m)) if m == REFUSED => call(&crate::login::access(home, url, true)?),
         r => r,
     }
 }

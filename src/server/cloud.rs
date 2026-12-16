@@ -3,8 +3,11 @@ use crate::store::db::{sql_err, Db};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 static LOGIN: Mutex<Value> = Mutex::new(Value::Null);
+static ACCOUNT: Mutex<Option<(Instant, String, Value)>> = Mutex::new(None);
+const ACCOUNT_TTL: Duration = Duration::from_secs(60);
 
 /// Returns the sign-in in progress or last finished from the page: {connecting, start: the loopback address that opens the consent page while connecting, error: why the last one failed}.
 fn login_state() -> Value {
@@ -18,7 +21,7 @@ fn set_login(v: Value) {
     }
 }
 
-/// Returns the Cloud of `home` for the page, without any token: {cloud: the address of the login, else of `DEVBOARD_CLOUD_URL`, else the default Cloud; signed: whether this machine is signed in; connecting, start and error of a sign-in started here; failed: when the last sync round failed (epoch seconds, 0 for never); key: the agent key of `DEVBOARD_CLOUD_KEY` masked (see `mask`), "" without one; boards: [{id, title, on: whether it syncs on its own, pending: events still to send, at: when it last synced (epoch seconds, 0 for never)}] for every board of the data root}.
+/// Returns the Cloud of `home` for the page, without any token: {cloud: the address of the login, else of `DEVBOARD_CLOUD_URL`, else the default Cloud; signed: whether this machine is signed in; connecting, start and error of a sign-in started here; failed: when the last sync round failed (epoch seconds, 0 for never); key: the agent key of `DEVBOARD_CLOUD_KEY` masked (see `mask`), "" without one; account: who the Cloud sees for this machine, see `account`; boards: [{id, title, on: whether it syncs on its own, pending: events still to send, at: when it last synced (epoch seconds, 0 for never)}] for every board of the data root}.
 pub fn status(home: &Path) -> Result<(u16, Value)> {
     let login = crate::login::saved(home)?;
     let env = std::env::var("DEVBOARD_CLOUD_URL").ok().map(|v| v.trim().trim_end_matches('/').to_string()).filter(|v| !v.is_empty());
@@ -38,10 +41,48 @@ pub fn status(home: &Path) -> Result<(u16, Value)> {
         }
     }
     let l = login_state();
+    let key = std::env::var("DEVBOARD_CLOUD_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
     Ok((200, json!({
         "cloud": cloud, "signed": login.is_some(), "connecting": l["connecting"] == true, "start": l["start"], "error": l["error"],
-        "failed": failed, "key": std::env::var("DEVBOARD_CLOUD_KEY").map(|k| mask(k.trim())).unwrap_or_default(), "boards": boards,
+        "failed": failed, "key": key.as_deref().map(mask).unwrap_or_default(), "account": account(home, &cloud, key.as_deref(), login.is_some()), "boards": boards,
     })))
+}
+
+/// Returns the account the Cloud at `url` sees for this machine, read from its `GET /api/me` with agent key `key`, else with the login when `signed` (see `sync::signed`), as `account_of` keeps it; null without a key or a login, and when the Cloud cannot be reached or refuses. The answer, failures included, is kept in memory for a minute per Cloud and credential, so the page polling `status` reaches the Cloud at most once a minute; `post` forgets it on logout.
+fn account(home: &Path, url: &str, key: Option<&str>, signed: bool) -> Value {
+    if key.is_none() && !signed {
+        return Value::Null;
+    }
+    let id = format!("{url}\n{}", key.unwrap_or("login"));
+    if let Some((_, _, v)) = ACCOUNT.lock().ok().and_then(|a| a.clone()).filter(|(at, i, _)| *i == id && at.elapsed() < ACCOUNT_TTL) {
+        return v;
+    }
+    crate::login::tls();
+    let me = format!("{}/api/me", url.trim_end_matches('/'));
+    let http: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(5))).timeout_global(Some(Duration::from_secs(10))).build().into();
+    let read = |tok: &str| -> Result<Value> {
+        let mut r = http.get(&me).header("Authorization", &format!("Bearer {tok}")).call().map_err(|e| match e {
+            ureq::Error::StatusCode(401) => BoardError::Io(crate::sync::REFUSED.into()),
+            e => BoardError::Io(format!("cloud: {e}")),
+        })?;
+        r.body_mut().with_config().limit(4 << 20).read_json().map_err(|e| BoardError::Io(format!("cloud: {e}")))
+    };
+    let v = crate::sync::signed(home, url, key, read).map(|v| account_of(&v)).unwrap_or(Value::Null);
+    if let Ok(mut a) = ACCOUNT.lock() {
+        *a = Some((Instant::now(), id, v.clone()));
+    }
+    v
+}
+
+/// Returns the account of a Cloud `/api/me` answer `v` as the page may show it: {name, email: strings or null, photo: a `data:` URI of a PNG, JPEG, GIF or WebP image in base64, else null}; anything else of the answer is left out, and an answer without a name or an e-mail gives null.
+fn account_of(v: &Value) -> Value {
+    let text = |k: &str| v[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let photo = v["photo"].as_str().filter(|p| ["png", "jpeg", "gif", "webp"].iter().any(|t| p.starts_with(&format!("data:image/{t};base64,")))).filter(|p| p.bytes().skip(p.find(',').unwrap_or(0) + 1).all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)));
+    let (name, email) = (text("name"), text("email"));
+    if name.is_none() && email.is_none() {
+        return Value::Null;
+    }
+    json!({"name": name, "email": email, "photo": photo})
 }
 
 /// Returns key `k` with only its first three and last four characters showing and twenty dots between them, so the page can tell which key is in use without ever holding it; a key shorter than 16 characters shows as dots alone, "" stays "".
@@ -84,6 +125,9 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
         ["logout"] => {
             crate::login::logout(&home)?;
             set_login(Value::Null);
+            if let Ok(mut a) = ACCOUNT.lock() {
+                *a = None;
+            }
         }
         ["sync"] => {
             crate::sync::round(&home, true);
@@ -91,7 +135,7 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
         ["boards", bid] => match body.get("on").and_then(Value::as_bool) {
             Some(true) => {
                 let url = status(&home)?.1["cloud"].as_str().unwrap_or_default().to_string();
-                let key = std::env::var("DEVBOARD_CLOUD_KEY").ok().filter(|k| !k.trim().is_empty());
+                let key = std::env::var("DEVBOARD_CLOUD_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
                 crate::sync::run(&home, bid, &url, key.as_deref())?;
             }
             Some(false) => crate::sync::forget(&home, bid)?,
@@ -104,7 +148,18 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use super::mask;
+    use super::{account_of, mask};
+    use serde_json::json;
+
+    #[test]
+    fn the_account_keeps_name_email_and_an_inline_image_only() {
+        let v = json!({"name": " Ana ", "email": "ana@x.com", "photo": "data:image/png;base64,iVBORw0K+/=", "spaces": [1], "key": "ab_live_x"});
+        assert_eq!(account_of(&v), json!({"name": "Ana", "email": "ana@x.com", "photo": "data:image/png;base64,iVBORw0K+/="}));
+        for bad in ["/cloud/api/photo/1?v=2", "data:image/svg+xml;base64,PHN2Zz4=", "data:image/png;base64,a\"onerror=x", "https://x/a.png"] {
+            assert_eq!(account_of(&json!({"name": "Ana", "photo": bad}))["photo"], json!(null), "{bad}");
+        }
+        assert_eq!(account_of(&json!({"error": "sign in first"})), json!(null));
+    }
 
     #[test]
     fn a_key_shows_only_its_ends() {

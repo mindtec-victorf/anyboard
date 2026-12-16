@@ -803,3 +803,18 @@ body:has(#settings.on) #cloud-gear{background:#1d2125;color:#fff}
 .im-ghost{border:2px dashed #c8612b;border-radius:10px;padding:12px;margin-bottom:8px;color:#c8612b;font-weight:600;font-size:13px;display:flex;align-items:center;gap:8px;background:color-mix(in srgb,var(--card) 70%,transparent)}
 .im-ghost svg{width:16px;height:16px;flex:none}
 body:not(:has(#import.on)) .im-ghost{display:none}
+
+.mav{overflow:hidden}
+.mav img{display:block;width:100%;height:100%;object-fit:cover}
+#profile{overflow:hidden}
+#profile .mav{display:grid;place-items:center;width:100%;height:100%;font-size:12px}
+#profile .mav b{font-weight:700}
+#settings .acc{display:flex;align-items:center;gap:12px;margin-top:18px}
+#settings .acc .mav{flex:none;display:grid;place-items:center;width:36px;height:36px;border-radius:50%;background:#7b61ff;color:#fff;font-size:13px}
+#settings .acc .mav svg{width:18px;height:18px}
+#settings .acc b{display:block;font-size:14px}
+#settings .adv{margin-top:18px}
+#settings .adv summary{display:inline-flex;align-items:center;gap:6px;cursor:pointer;list-style:none;font-weight:600;font-size:12.5px;color:var(--muted)}
+#settings .adv summary::-webkit-details-marker{display:none}
+#settings .adv summary svg{width:14px;height:14px;rotate:-90deg;transition:rotate .15s ease}
+#settings .adv[open] summary svg{rotate:0deg}
