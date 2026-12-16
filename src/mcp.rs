@@ -326,7 +326,7 @@ fn batch(a: &Map<String, Value>, session: &Session) -> Value {
     result(out, false)
 }
 
-/// Runs tool `name` as the matching CLI command on a thread of this process and returns its MCP result: the command's text, with `isError` set and the error line appended when the command failed. The writer is the `by` argument, else `DEVBOARD_AGENT`, else the session's client name, else `agent`. A remote caller (see `Remote`) writes as its own user whatever `by` says, sees only its boards (the command runs with `Db::only`, so searches and linked cards of other boards stay out too) and is refused what `allowed` refuses.
+/// Runs tool `name` as the matching CLI command on a thread of this process and returns its MCP result: the command's text (for `create_board`, `board <id> created` without the folder), with `isError` set and the error line appended when the command failed. The writer is the `by` argument, else `DEVBOARD_AGENT`, else the session's client name, else `agent`. A remote caller (see `Remote`) writes as its own user whatever `by` says, sees only its boards (the command runs with `Db::only`, so searches and linked cards of other boards stay out too) and is refused what `allowed` refuses.
 fn call(name: &str, a: &Map<String, Value>, session: &Session) -> Value {
     if let Some(r) = &session.remote {
         if let Err(m) = allowed(name, a, r) {
@@ -388,6 +388,10 @@ fn call(name: &str, a: &Map<String, Value>, session: &Session) -> Value {
             out.push_str(&e.render());
             true
         }
+    };
+    let out = match out.split_once(" created at ") {
+        Some((head, _)) if name == "create_board" => format!("{head} created\n"),
+        _ => out,
     };
     let out = if out.trim().is_empty() { "ok".to_string() } else { out };
     json!({"content": [{"type": "text", "text": out}], "isError": failed})
