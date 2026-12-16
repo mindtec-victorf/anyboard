@@ -1,12 +1,12 @@
 use crate::error::{BoardError, Result};
-use crate::model::paths::{is_within, resolve_path};
+use crate::model::paths::{expand_user, is_within, resolve_path};
 use crate::model::text::quoted;
 use crate::special::AnyBoard;
 use crate::store::board::Board;
 use crate::store::db::{sql_err, Db};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 
 /// Returns (id, kind) for every regular board in the database and every rollout ledger, sorted by id; an absent database has no boards.
@@ -41,7 +41,7 @@ pub fn archived(db: Option<&Db>) -> Result<HashSet<String>> {
     Ok(state.into_iter().filter(|(_, a)| *a).map(|(b, _)| b).collect())
 }
 
-/// Returns the board whose repos contain `cwd` (the folder itself or any folder under it, compared by whole path components): the deepest repo wins, ties go to the first id in sorted order, archived boards and boards that fail to load are skipped; None when no board matches.
+/// Returns the board whose repos (a WSL path in its Windows form, see `expand_user`) contain `cwd` (the folder itself or any folder under it, compared by whole path components): the deepest repo wins, ties go to the first id in sorted order, archived boards and boards that fail to load are skipped; None when no board matches.
 pub fn resolve(db: Option<&Db>, cwd: &Path) -> Result<Option<String>> {
     let Some(d) = db else { return Ok(None) };
     let here = resolve_path(&cwd.to_string_lossy(), cwd);
@@ -55,7 +55,7 @@ pub fn resolve(db: Option<&Db>, cwd: &Path) -> Result<Option<String>> {
         let Ok(b) = Board::open(&d.conn, &d.home, &bid) else { continue };
         for r in b.meta.get("repos").and_then(Value::as_array).cloned().unwrap_or_default() {
             let Some(r) = r.as_str() else { continue };
-            let rp = PathBuf::from(r);
+            let rp = expand_user(r);
             let parts = rp.components().count() as i64;
             if is_within(&here, &rp) && parts > depth {
                 best = Some(bid.clone());

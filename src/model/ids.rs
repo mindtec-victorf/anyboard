@@ -1,5 +1,5 @@
 use crate::error::{BoardError, Result};
-use crate::model::paths::{is_within, resolve_path};
+use crate::model::paths::{expand_user, is_within, resolve_path};
 use crate::model::text::quoted;
 use std::path::Path;
 
@@ -139,7 +139,7 @@ pub fn normalize_assignee(value: &str, cwd: &Path) -> Result<String> {
     Ok(format_assignee(&parse_assignee(value, cwd)?))
 }
 
-/// Returns whether a card assigned to `value` belongs to agent `agent` working in `cwd`: the assignee must be an agent; a name in it must equal `agent` when `agent` is given; a repo in it must equal `cwd` or contain it. Missing or unparsable values return false.
+/// Returns whether a card assigned to `value` belongs to agent `agent` working in `cwd`: the assignee must be an agent; a name in it must equal `agent` when `agent` is given; a repo in it (a WSL path in its Windows form, see `expand_user`) must equal `cwd` or contain it. Missing or unparsable values return false.
 pub fn assignee_for(value: Option<&str>, cwd: &Path, agent: Option<&str>) -> bool {
     let Some(v) = value.filter(|v| !v.is_empty()) else { return false };
     let Ok(a) = parse_assignee(v, cwd) else { return false };
@@ -153,7 +153,7 @@ pub fn assignee_for(value: Option<&str>, cwd: &Path, agent: Option<&str>) -> boo
     }
     if let Some(r) = &a.repo {
         let here = resolve_path(&cwd.to_string_lossy(), cwd);
-        if !is_within(&here, Path::new(r)) {
+        if !is_within(&here, &expand_user(r)) {
             return false;
         }
     }

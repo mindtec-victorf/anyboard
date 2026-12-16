@@ -1,7 +1,12 @@
 use std::path::{Component, Path, PathBuf};
 
-/// Returns `p` with a leading `~` or `~/` replaced by the user's home directory (`HOME`, or `USERPROFILE` on Windows); other paths are returned unchanged.
+/// Returns `p` with a leading `~` or `~/` replaced by the user's home directory (`HOME`, or `USERPROFILE` on Windows); in a Windows build started from WSL (`DEVBOARD_WSL_DISTRO` set) an absolute POSIX path becomes its Windows form (see `from_wsl`); other paths are returned unchanged.
 pub fn expand_user(p: &str) -> PathBuf {
+    if cfg!(windows) {
+        if let Some(w) = from_wsl(p, std::env::var("DEVBOARD_WSL_DISTRO").ok().as_deref()) {
+            return w;
+        }
+    }
     if p == "~" || p.starts_with("~/") || p.starts_with("~\\") {
         if let Some(h) = home_dir() {
             return if p.len() == 1 { h } else { h.join(&p[2..]) };
@@ -18,7 +23,7 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Returns the absolute form of `p` without requiring it to exist: `~` is expanded, a relative path is joined to `cwd`, the longest existing prefix is canonicalised (symlinks resolved) and the remaining components are appended with `.` dropped and `..` removing the previous component.
+/// Returns the absolute form of `p` without requiring it to exist: `~` is expanded and a WSL path translated (see `expand_user`), a relative path is joined to `cwd`, the longest existing prefix is canonicalised (symlinks resolved) and the remaining components are appended with `.` dropped and `..` removing the previous component.
 pub fn resolve_path(p: &str, cwd: &Path) -> PathBuf {
     let expanded = expand_user(p);
     let abs = if expanded.is_absolute() { expanded } else { cwd.join(expanded) };
@@ -52,13 +57,14 @@ pub fn resolve_path(p: &str, cwd: &Path) -> PathBuf {
     }
 }
 
-/// Returns `p` without the Windows `\\?\` verbatim prefix that `canonicalize` adds; other paths are returned unchanged.
+/// Returns `p` without the Windows verbatim prefix that `canonicalize` adds: `\\?\C:\x` becomes `C:\x` and `\\?\UNC\server\share\x` becomes `\\server\share\x`; other paths are returned unchanged.
 pub fn strip_verbatim(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
     if let Some(rest) = s.strip_prefix(r"\\?\") {
-        if !rest.starts_with("UNC\\") {
-            return PathBuf::from(rest);
-        }
+        return match rest.strip_prefix("UNC\\") {
+            Some(unc) => PathBuf::from(format!(r"\\{unc}")),
+            None => PathBuf::from(rest),
+        };
     }
     p
 }
@@ -79,8 +85,15 @@ pub fn is_within(child: &Path, parent: &Path) -> bool {
 
 /// Returns the Windows form of the WSL path `p` for the distro `distro`: `/mnt/<drive>/rest` becomes `<DRIVE>:\rest`, any other absolute POSIX path becomes `\\wsl.localhost\<distro>\rest`; None when `distro` is None or empty, or `p` does not start with `/`.
 pub fn from_wsl(p: &str, distro: Option<&str>) -> Option<PathBuf> {
-    let _ = (p, distro);
-    None
+    let distro = distro.filter(|d| !d.is_empty())?;
+    let rest = p.strip_prefix('/')?;
+    let mut parts = rest.split('/').filter(|s| !s.is_empty());
+    if parts.next() == Some("mnt") {
+        if let Some(drive) = parts.next().filter(|d| d.len() == 1 && d.chars().all(|c| c.is_ascii_alphabetic())) {
+            return Some(PathBuf::from(format!(r"{}:\{}", drive.to_ascii_uppercase(), parts.collect::<Vec<_>>().join("\\"))));
+        }
+    }
+    Some(PathBuf::from(format!(r"\\wsl.localhost\{distro}\{}", rest.replace('/', "\\"))))
 }
 
 #[cfg(test)]
