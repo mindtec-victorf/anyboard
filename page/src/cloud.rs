@@ -196,7 +196,7 @@ fn settings_open() -> bool {
 }
 
 /// Opens the Settings side panel on tab `tab` (`general`, `look`, `cloud` or `agents`), closing the indicator's dropdown, and reads the page configuration the General tab shows the first time.
-fn open_settings(tab: &'static str) {
+pub(crate) fn open_settings(tab: &'static str) {
     close();
     TAB.with(|t| *t.borrow_mut() = tab);
     panel::open("settings", &t("cloud.settings"));

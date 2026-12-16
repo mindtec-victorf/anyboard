@@ -39,8 +39,8 @@ pub fn day_month(due: &str) -> String {
     }
 }
 
-/// Returns the columns of the table: the muted `#id` under an empty header, then the sortable `Card · Column · Priority · Due · Held by`, with Board first when the cards come from several boards; Column is a badge in the column's color; Due shows day/month with the full date as its tooltip; agents in Held by show with their icon. Each column is (key, label, sort value, cell content).
-fn columns(with_board: bool) -> Vec<Col> {
+/// Returns the columns of the table for a payload of kind `kind`: the muted `#id` under an empty header, then the sortable `Card · Column · Priority · Due · Held by`, with Board first when the cards come from several boards (For you and My deadlines) and Left last on My deadlines (how long until the due date, see `deadlines::left`); Column is a badge in the column's color; Due shows day/month with the full date as its tooltip; agents in Held by show with their icon. Each column is (key, label, sort value, cell content).
+fn columns(kind: &str) -> Vec<Col> {
     let mut cols: Vec<Col> = vec![
         ("id", String::new(), |c| Sv::N(s(c, "id").parse().unwrap_or(f64::MAX)), |c| {
             let id = if has(c, "source_id") { s(c, "source_id") } else { s(c, "id") };
@@ -67,7 +67,10 @@ fn columns(with_board: bool) -> Vec<Col> {
             }
         }),
     ];
-    if with_board {
+    if kind == "deadlines" {
+        cols.push(("left", t("deadlines.left"), |c| Sv::S(s(c, "due")), |c| el("span.left").c(crate::deadlines::left(&s(c, "due"))).into()));
+    }
+    if kind == "user" || kind == "deadlines" {
         cols.insert(0, ("board", t("f.board"), |c| Sv::S(s(c, "source_title")), |c| s(c, "source_title").into()));
     }
     cols
@@ -84,7 +87,7 @@ pub struct TableOpts {
 /// Renders the table view of a board's regular cards (filtered by `only`; divider and link cards are left out), by due date until a header is clicked; a header click sorts by that column ascending, a second click descending. A row click or Enter on a row opens the card.
 pub fn render_table(data: &Value, o: TableOpts) -> Element {
     lanes_of(data);
-    let cols = columns(s(data, "kind") == "user");
+    let cols = columns(&s(data, "kind"));
     let by = o.sort.clone().unwrap_or(("due".into(), 1));
     let mut rows: Vec<&Value> = arr(data, "cards").iter().filter(|c| !has(c, "kind") && o.only.as_ref().is_none_or(|x| x.contains(&s(c, "id")))).collect();
     {

@@ -120,7 +120,7 @@ fn without_card() -> Route {
     with(|s| Route { card: None, ..s.route.clone() })
 }
 
-/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background, Archived and links with their favorites (on a regular board), board/table/timeline toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, For you with its count, the theme toggle, the gear of the Cloud settings and the profile button, whose menu opens under it with My deadlines.
+/// Renders the top bar: home button (the white squares of the logo), board switcher (to home), background, Archived and links with their favorites (on a regular board), board/table/timeline toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, For you with its count, the theme toggle, the gear of the Cloud settings and the profile button, whose menu opens under it with My deadlines (with the late count at its end). On My deadlines, the pill names it and the toggle switches between list and table.
 fn render_top() {
     let (route, d, rows, view) = with(|s| (s.route.clone(), s.data.clone(), s.rows.clone(), s.view.clone()));
     let fy = rows.iter().find(|r| s(r, "kind") == "user").cloned();
@@ -132,8 +132,11 @@ fn render_top() {
     };
     let mac = window().navigator().platform().unwrap_or_default().starts_with("Mac");
     let mut parts: Vec<dom::El> = vec![el("button.logo").a("aria-label", t("top.home")).a("title", t("top.home")).on("click", |_| go("#/")).c(icon("mark"))];
+    let dl = route.name == "deadlines";
     parts.push(if on_board {
         el("button.pill").a("aria-label", t("top.switch")).on("click", |_| go("#/")).c(icon("board")).c(&title).c(el("span.chev").c(icon("chev")))
+    } else if dl {
+        el("span.pill").c(icon("cal")).c(t("deadlines.title"))
     } else {
         el("span.pill").c(icon("board")).c(t("home.title"))
     });
@@ -154,12 +157,14 @@ fn render_top() {
         }).c(icon("archive")).c(t("arch.title")));
         parts.extend(links::top(board(), get(d, "board"), Rc::new(refresh)));
     }
+    let btn = |id: &str, v: &'static str, label: String, ic: &str, on: bool| {
+        el("button").a("id", id).cls(if on { "on" } else { "" }).a("aria-pressed", if on { "true" } else { "false" }).a("aria-label", label).on("click", move |_| set_view(v)).c(icon(ic))
+    };
+    if dl {
+        parts.push(el("div.icons").a("role", "group").a("aria-label", t("top.view")).c(btn("tb-list", "board", t("deadlines.list"), "list", view != "table")).c(btn("tb-table", "table", t("tab.table"), "table", view == "table")));
+    }
     if on_board {
-        let btn = |id: &str, v: &'static str, label: String, ic: &str| {
-            let on = view == v;
-            el("button").a("id", id).cls(if on { "on" } else { "" }).a("aria-pressed", if on { "true" } else { "false" }).a("aria-label", label).on("click", move |_| set_view(v)).c(icon(ic))
-        };
-        parts.push(el("div.icons").a("role", "group").a("aria-label", t("top.view")).c(btn("tb-board", "board", t("tab.board"), "board")).c(btn("tb-table", "table", t("tab.table"), "table")).c(btn("tb-timeline", "timeline", t("tab.timeline"), "timeline")));
+        parts.push(el("div.icons").a("role", "group").a("aria-label", t("top.view")).c(btn("tb-board", "board", t("tab.board"), "board", view == "board")).c(btn("tb-table", "table", t("tab.table"), "table", view == "table")).c(btn("tb-timeline", "timeline", t("tab.timeline"), "timeline", view == "timeline")));
     }
     parts.extend(cloud::indicator());
     parts.push(el("button.search").on("click", |_| palette()).a("aria-label", t("pal.label")).c(icon("search")).c(t("top.search")).c(el("kbd").c(if mac { "⌘K" } else { "Ctrl K" })));
@@ -173,7 +178,11 @@ fn render_top() {
     parts.push(cloud::gear());
     parts.push(el("button.me#profile").a("aria-label", t("top.profile")).a("aria-haspopup", "menu").on("click", |e| {
         if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
-            menu::open_under_end(&b, cloud::profile_items(menu::icon_act("cal", t("deadlines.title"), || go("#/deadlines"))));
+            let item = match deadlines::late_text() {
+                Some(late) => menu::kbd_act("cal", t("deadlines.title"), late, || go("#/prazos")),
+                None => menu::icon_act("cal", t("deadlines.title"), || go("#/prazos")),
+            };
+            menu::open_under_end(&b, cloud::profile_items(item));
         }
     }).c(cloud::avatar()));
     if let Some(top) = by_id("top") {
@@ -192,12 +201,18 @@ fn set_view(v: &str) {
     draw(true);
 }
 
-/// Loads what the current route needs: the home rows, or the board with its open requests (and the filter's matches). Returns false when a board came back as it was already loaded (cards, requests and board list) and no filter is set, true otherwise.
+/// Loads what the current route needs: the home rows and the cards with a due date (see `deadlines::load`), those cards alone on My deadlines, or the board with its open requests (and the filter's matches). Returns false when a board came back as it was already loaded (cards, requests and board list) and no filter is set, true otherwise.
 async fn fetch_route() -> Result<bool, api::ApiErr> {
     let rows = api::get("/api/boards").await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
     let mut changed = with(|s| s.rows != rows);
     upd(|s| s.rows = rows);
+    if with(|s| s.route.name == "deadlines") {
+        deadlines::load().await;
+        upd(|s| s.data = None);
+        return Ok(true);
+    }
     if with(|s| s.route.name == "home") {
+        deadlines::load().await;
         let h = load_home().await?;
         upd(|s| {
             s.home = Some(Rc::new(h));
@@ -248,7 +263,19 @@ fn draw(enter: bool) {
     } else if route.name == "deadlines" {
         doc().set_title(&format!("{} · devboard", t("deadlines.title")));
         spawn(async { apply_background(&Value::Null, "home").await });
-        deadlines::render(&data().expect("For you data"))
+        let table = (view == "table").then(|| {
+            render_table(&deadlines::payload(), TableOpts {
+                only: None,
+                sort: with(|s| s.sort.clone()),
+                selected: None,
+                on_sort: Rc::new(|k, dir| {
+                    upd(|s| s.sort = Some((k, dir)));
+                    draw(false);
+                }),
+                open: Rc::new(|id| deadlines::open(&id)),
+            })
+        });
+        deadlines::render(table)
     } else {
         let Some(d) = data() else { return };
         let title = if route.name == "foryou" { t("home.for_you") } else { Some(s(get(&d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board) };

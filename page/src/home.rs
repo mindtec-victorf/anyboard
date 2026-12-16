@@ -67,7 +67,7 @@ fn last(g: &str) -> &str {
     g.split(['\\', '/']).rfind(|x| !x.is_empty()).unwrap_or(g)
 }
 
-/// Renders the home: a greeting with what waits for the person and how many agents work (just the greeting, then the first-run panel, while there is no active board), the For you tile first, then the boards grouped by their first repository folder (named by its last folder name, or by the whole path when two groups share that name; "Other" without one), rollouts in their own group, and archived boards behind "Show archived (n)". Each tile shows its background, title, counts and badges (agents working, for you, read only); a right click on a regular board's tile asks for its home group.
+/// Renders the home: a greeting with what waits for the person and how many agents work (just the greeting, then the first-run panel, while there is no active board), the For you tile first with the My deadlines tile beside it (see `deadlines::tile`, left out on first run), then the boards grouped by their first repository folder (named by its last folder name, or by the whole path when two groups share that name; "Other" without one), rollouts in their own group, and archived boards behind "Show archived (n)". Each tile shows its background, title, counts and badges (agents working, for you, read only); a right click on a regular board's tile asks for its home group.
 pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     let user = d.rows.iter().find(|r| s(r, "kind") == "user");
     let boards: Vec<&Value> = d.rows.iter().filter(|r| s(r, "kind") != "user").collect();
@@ -102,7 +102,7 @@ pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     let mut parts: Vec<Kid> = vec![
         el("div.hero").c(el("h2").c(greet)).c(el("p").c(summary)).into(),
         first.then(|| welcome(o.open.clone())).into(),
-        el("div.tiles").c(tile(&fy, d, &o, None)).into(),
+        el("div.tiles").c(tile(&fy, d, &o, None)).c((!first).then(crate::deadlines::tile)).into(),
     ];
     for (g, rows) in &groups {
         parts.push(el("div.grp").a("title", g).c(name(g)).into());

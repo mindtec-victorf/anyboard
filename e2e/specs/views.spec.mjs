@@ -57,7 +57,7 @@ test('the timeline draws a card from (due − estimate) to its due date, and a c
 
 test('home shows For you first, a group per repository folder, and the archived board only after Show archived', async ({ open, page }) => {
   await open('#/');
-  const tiles = await page.locator('.tile').evaluateAll((els) => els.map((e) => e.dataset.board));
+  const tiles = await page.locator('.tile[data-board]').evaluateAll((els) => els.map((e) => e.dataset.board));
   expect(tiles[0]).toBe('user');
   expect(new Set(tiles.slice(1))).toEqual(new Set(['checkout', 'docs-site']));
   const groups = await page.locator('.grp').allInnerTexts();
