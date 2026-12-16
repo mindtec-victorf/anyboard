@@ -174,3 +174,28 @@ cloudHome('connect shows the link when the popup is blocked', async ({ open, pag
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute('href', /^http:\/\/127\.0\.0\.1:\d+\//);
 });
+
+test('the cloud address is under Advanced', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await settings(page);
+  await page.waitForSelector('#settings.on');
+  await expect(page.locator('#settings button.btn', { hasText: 'Connect to the Cloud' })).toBeVisible();
+  await expect(page.locator('#settings .fld .v')).toBeHidden();
+  await expect(page.locator('#settings .adv')).not.toHaveAttribute('open', '');
+  await page.locator('#settings .adv summary').click();
+  await expect(page.locator('#settings .fld .v')).toHaveText('https://anyboard.ocerne.org');
+});
+
+test('nothing is sent before signing in', async ({ open, page }) => {
+  const outside = [];
+  page.on('request', (r) => {
+    if (!/^(http:\/\/127\.0\.0\.1[:/]|data:|blob:|about:)/.test(r.url())) outside.push(r.url());
+  });
+  await open('#/b/checkout');
+  await settings(page);
+  await page.waitForSelector('#settings.on');
+  await page.getByRole('tab', { name: 'Agents' }).click();
+  await page.getByRole('tab', { name: 'Cloud' }).click();
+  await page.waitForTimeout(500);
+  expect(outside).toEqual([]);
+});
