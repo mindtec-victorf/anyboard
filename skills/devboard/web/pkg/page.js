@@ -693,6 +693,10 @@ function __wbg_get_imports() {
         __wbg_setData_ee4b069576146f33: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
             arg0.setData(getStringFromWasm0(arg1, arg2), getStringFromWasm0(arg3, arg4));
         }, arguments); },
+        __wbg_setDate_0d5099503cd50b2d: function(arg0, arg1) {
+            const ret = arg0.setDate(arg1 >>> 0);
+            return ret;
+        },
         __wbg_setHours_2eaebf1b39ef0c37: function(arg0, arg1) {
             const ret = arg0.setHours(arg1 >>> 0);
             return ret;

@@ -20,7 +20,7 @@ on the command line:
 | `boards` | List the boards (`all: true` includes archived ones) |
 | `summary` | One line per card of a board |
 | `show` | A card in full: fields, text, messages, latest events |
-| `search` | Find cards across boards (`for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id>`, free text) |
+| `search` | Find cards across boards (`for:user is:blocked is:late tag:x p:1 col:doing claimed:<agent> board:<id> due:<YYYY-MM-DD[THH:MM]>`, free text) |
 | `inbox` | Messages people left for the agents on a board |
 | `requests` | Questions agents left for the person (one board, or all) |
 | `update` | Write a batch of ops; all apply or none do |
@@ -82,7 +82,7 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | `GET /api/b/<board>/cards/<card>?events=N` | One card in full (0 = every event) |
 | `GET /api/b/<board>/history?limit=N` | The board's timeline, newest first |
 | `GET /api/b/<board>/pending` | Blocked and waiting cards |
-| `GET /api/b/<board>/timeline` | Cards with a due date as Timeline rows: `{id, title, column, start, end, started, color}` (start: when the card started, or was created when `started` is false; end: its due date) |
+| `GET /api/b/<board>/timeline` | Cards with a due date as Timeline rows: `{id, title, column, start, end, started, color}` (start: when the card started, or was created when `started` is false; end: its due date, `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`) |
 | `GET /api/b/<board>/archived` | What the board archived: `{columns: [...], cards: [...]}`, the archived columns as stored and the archived cards, those of archived columns included |
 | `GET /api/b/<board>/inbox` · `/requests` · `/claims` | Messages for agents · for the person · active claims |
 | `GET /api/board-templates` | The board templates of this machine (never synced; 404 behind AnyBoard Cloud): `[{name, board, keep: none\|titles\|full, columns: [{key, title, status?, color?}], cards: [{title, column, md?, card?, files?}], meta, card_md, bg_file?}]` |
@@ -142,6 +142,11 @@ opens the address (`http://`, `https://`, or a board or card of the page as `#/b
 counts in a column's card count, in the board's counts and progress on the home page, or as a subtask. On the command line:
 `devboard add 31 --title "Visual identity" --kind divider` and `devboard add 32 --title Folder --kind link --url https://...`;
 `set --kind ""` makes it a regular card again.
+
+A card's `due` is a date `"2026-12-20"` or a local date and time `"2026-12-20T18:00"`; any other text is refused with
+`due must be a date YYYY-MM-DD or a local date and time YYYY-MM-DDTHH:MM`. A date alone lasts to the end of that day, so it
+sorts after every time of its day. In search, `due:<2026-12-20` compares days and `due:<2026-12-20T18:00` compares
+moments; `is:late` finds the cards whose due moment has passed. On the command line: `devboard set 30 --due 2026-12-20T18:00`.
 
 Two kinds of ops change a card beyond its fields:
 

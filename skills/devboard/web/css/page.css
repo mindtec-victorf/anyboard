@@ -908,3 +908,5 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 [data-theme=dark] .pz-foot a{color:#7aa7ff}
 .pz-wrap .tablewrap.pz-tbl{margin:0;max-height:none}
 .pz-tbl .left{color:var(--muted)}
+
+.chip.edit input[type=time]{width:112px;margin-left:4px}

@@ -79,3 +79,17 @@ test('the avatar menu item My deadlines shows the late count and opens #/prazos'
   await expect(page.locator('#ctx-menu')).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'My deadlines' })).toBeVisible();
 });
+
+test('a deadline of today with a time shows "by HH:MM", in the list and the table, and is late once its time has passed', async ({ home, open, page }) => {
+  cli(home.env, 'set', '5', '--due', `${day(0)}T23:59`, '--board', 'checkout');
+  cli(home.env, 'set', '7', '--due', `${day(0)}T00:00`, '--board', 'checkout');
+  await open('#/prazos');
+  const panel = page.getByRole('region', { name: 'My deadlines' });
+  await expect(panel.locator('.pz-g.today + .pz-l .pz-r[data-id="checkout:5"] .pz-t small')).toHaveText('by 23:59');
+  await expect(panel.locator('.pz-g.late + .pz-l .pz-r[data-id="checkout:7"] .pz-t small')).toHaveText('was due at 00:00');
+  await page.click('#tb-table');
+  const row = page.locator('#table.pz-tbl tr.r[data-id="checkout:5"]');
+  await expect(row).toContainText('23:59');
+  await expect(row.locator('.left')).toHaveText('by 23:59');
+  await page.click('#tb-list');
+});

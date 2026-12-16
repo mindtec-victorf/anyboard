@@ -61,7 +61,7 @@ pub struct Fields {
     pub estimate: Option<String>,
     #[arg(long, help = "time spent so far, such as 12h37 or 3d")]
     pub spent: Option<String>,
-    #[arg(long, help = "YYYY-MM-DD")]
+    #[arg(long, help = "YYYY-MM-DD, or YYYY-MM-DDTHH:MM for a local time; a date alone lasts to the end of the day")]
     pub due: Option<String>,
     #[arg(long)]
     pub situation: Option<String>,
