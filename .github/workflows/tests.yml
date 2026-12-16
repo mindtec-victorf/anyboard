@@ -50,6 +50,9 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           npx anye2e run --all
+      - name: Drag 20x (temporary, L12)
+        if: always()
+        run: npx playwright test -c e2e/playwright.config.mjs --repeat-each=20 --retries=0 -g "drag card 6 to Final at 1440px|dragging opens a gap where the card will land"
   app:
     runs-on: windows-latest
     steps:
