@@ -187,7 +187,7 @@ fn local_changes(conn: &rusqlite::Connection, bid: &str, cid: &str, since: i64, 
 }
 
 /// Returns the newest event number of the data root, 0 when there is none.
-fn max_seq(conn: &rusqlite::Connection) -> Result<i64> {
+pub(crate) fn max_seq(conn: &rusqlite::Connection) -> Result<i64> {
     conn.query_row("SELECT coalesce(max(seq), 0) FROM events", [], |r| r.get(0)).map_err(sql_err)
 }
 
