@@ -70,6 +70,7 @@ struct S {
     holding: bool,
     pending: bool,
     undrawn: bool,
+    behind: bool,
 }
 
 thread_local! {
@@ -101,6 +102,11 @@ pub(crate) fn rows() -> Vec<Value> {
     with(|s| s.rows.clone())
 }
 
+/// Returns whether the server runs behind AnyBoard Cloud (`/api/config` carries `behind`), where a guest cannot move a card to another board nor save a board as a template.
+pub(crate) fn behind() -> bool {
+    with(|s| s.behind)
+}
+
 /// Returns whether the current board takes no writes (a read-only board other than For you).
 fn readonly() -> bool {
     data().is_some_and(|d| has(&d, "readonly") && s(&d, "kind") != "user")
@@ -120,7 +126,7 @@ fn without_card() -> Route {
     with(|s| Route { card: None, ..s.route.clone() })
 }
 
-/// Renders the top bar: home button (the white squares of the logo), the board name, whose menu switches board, starts a new one, saves the board as a template or archives it (see `templates::name_menu`), background, Archived and links with their favorites (on a regular board), board/table/timeline toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, For you with its count, the theme toggle, the gear of the Cloud settings and the profile button, whose menu opens under it with My deadlines (with the late count at its end). On My deadlines, the pill names it and the toggle switches between list and table.
+/// Renders the top bar: home button (the white squares of the logo), the board name, whose menu switches board, starts a new one, saves the board as a template (not behind AnyBoard Cloud) or archives it (see `templates::name_menu`), background, Archived and links with their favorites (on a regular board), board/table/timeline toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, For you with its count, the theme toggle, the gear of the Cloud settings and the profile button, whose menu opens under it with My deadlines (with the late count at its end). On My deadlines, the pill names it and the toggle switches between list and table.
 fn render_top() {
     let (route, d, rows, view) = with(|s| (s.route.clone(), s.data.clone(), s.rows.clone(), s.view.clone()));
     let fy = rows.iter().find(|r| s(r, "kind") == "user").cloned();
@@ -139,7 +145,7 @@ fn render_top() {
             e.stop_propagation();
             if let Some(b) = e.current_target().and_then(|x| x.dyn_into::<Element>().ok()) {
                 let _ = b.set_attribute("aria-expanded", "true");
-                menu::open_under(&b, templates::name_menu(board(), t2.clone(), !readonly()));
+                menu::open_under(&b, templates::name_menu(board(), t2.clone(), !readonly(), !behind()));
                 if let Some(m) = menu::current() {
                     let _ = m.class_list().add_1("bn");
                 }
@@ -831,6 +837,7 @@ pub fn start() {
     track_holding();
     spawn(async {
         let cfg = api::get("/api/config").await.unwrap_or_default();
+        upd(|s| s.behind = has(&cfg, "behind"));
         i18n::load(&s(&cfg, "lang")).await;
         load_builtins().await;
         keys::install_keys(keys::Keys {

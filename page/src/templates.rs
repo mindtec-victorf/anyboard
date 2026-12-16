@@ -176,8 +176,8 @@ fn empty_view(panel: &Element, board: &str, close: &Rc<dyn Fn()>) -> Vec<El> {
 const SAVE: &str = "btpl";
 const NEW: &str = "nbd";
 
-/// Returns the items of the menu under the name of board `board` (titled `title`): Switch board (the home, what a click on the name did before), New board (the home with the new board panel open, see `new_board`), then, when `writable`, Save board as template (see `save_panel`) and Archive board (archives it and goes home).
-pub fn name_menu(board: String, title: String, writable: bool) -> Vec<Item> {
+/// Returns the items of the menu under the name of board `board` (titled `title`): Switch board (the home, what a click on the name did before), New board (the home with the new board panel open, see `new_board`), then, when `writable`, Save board as template (see `save_panel`; left out unless `templatable`, which a guest of AnyBoard Cloud is not) and Archive board (archives it and goes home).
+pub fn name_menu(board: String, title: String, writable: bool, templatable: bool) -> Vec<Item> {
     let mut items = vec![
         crate::menu::kbd_act("board", t("top.switch"), t("top.home"), || go("#/")),
         crate::menu::icon_act("plus", t("btpl.new_board"), || {
@@ -188,7 +188,9 @@ pub fn name_menu(board: String, title: String, writable: bool) -> Vec<Item> {
     if writable {
         let (b, tt) = (board.clone(), title.clone());
         items.push(Item::Sep);
-        items.push(crate::menu::hint_act("tpl", t("btpl.save"), t("btpl.save_hint"), move || save_panel(b.clone(), tt.clone())));
+        if templatable {
+            items.push(crate::menu::hint_act("tpl", t("btpl.save"), t("btpl.save_hint"), move || save_panel(b.clone(), tt.clone())));
+        }
         items.push(crate::menu::icon_act("archive", t("btpl.archive"), move || {
             let (b, tt) = (board.clone(), title.clone());
             spawn(async move {
