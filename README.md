@@ -243,7 +243,7 @@ Every command has `--help`. Exit codes: `0` ok, `1` problems found, `2` usage er
 
 | Variable | Default | What it sets |
 |---|---|---|
-| `DEVBOARD_HOME` | `~/.devboard` | Where boards are stored (on WSL it does not reach the Windows devboard, which uses `%USERPROFILE%\.devboard`) |
+| `DEVBOARD_HOME` | `~/.devboard` | Where boards are stored. On WSL a Linux folder keeps the Linux devboard (see [WSL](#storage-upgrades-and-going-back)); a `/mnt/<drive>/...` folder is handed to the Windows devboard |
 | `DEVBOARD_WSL` | — | `native` keeps the Linux devboard and its own data on WSL instead of the Windows one |
 | `DEVBOARD_AGENT` | — | The agent's name, used for claims and to sign changes |
 | `DEVBOARD_AGENT_CMD` | `claude` | The agent the card's robot button opens in a new terminal, in the board's repository folder, with the card as its request (`codex`, `claude --model opus`…) |
@@ -335,9 +335,13 @@ Put it in `~/.devboard/rollouts/<name>/STATUS.json`, or run `devboard link-rollo
 - **WSL:** on WSL the launcher runs the Windows devboard (`devboard.exe` in `%USERPROFILE%\.devboard\bin`), so the
   CLI, the desktop app and the sign-in to the Cloud share one data folder, `%USERPROFILE%\.devboard`. Paths you pass
   from WSL (`--repo .`, `attach /home/...`) are translated to their Windows form. Without Windows interop the launcher
-  says so in one line and keeps the Linux data. `DEVBOARD_WSL=native` keeps the Linux devboard on purpose.
+  says so in one line and keeps the Linux data. `DEVBOARD_WSL=native` keeps the Linux devboard on purpose, and so
+  does `DEVBOARD_BINARY`. A `DEVBOARD_HOME` on the Linux side also keeps the Linux devboard and its data, with a
+  one-time notice until you move them; a `DEVBOARD_HOME` under `/mnt/<drive>/` is passed to the Windows devboard.
+  The launcher hands `DEVBOARD_LAUNCHER` across `WSLENV` untranslated (no `/p`), so the command the hook prints
+  (`bash /home/.../scripts/devboard`) still runs inside WSL.
   **Moving your WSL boards to Windows:** stop `devboard serve` and the app, then copy `devboard.db` and the board
-  folders from the old data folder to the Windows one, for example
+  folders from the old data folder to the Windows one and unset `DEVBOARD_HOME`, for example
   `cp -r ~/.devboard/. "$(wslpath -u "$(cmd.exe /c 'echo %USERPROFILE%' | tr -d '\r')")/.devboard/"`.
 - **Shared folders:** a data folder on a network share, a synced folder, or used from both Windows and WSL
   (`/mnt/c/...`) works: devboard detects it and switches to a slower, lock-protected mode. Force it with

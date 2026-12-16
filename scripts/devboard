@@ -33,14 +33,27 @@ if [ "${DEVBOARD_WSL:-}" != native ] && [ "$(uname -s)" = Linux ] && { [ -n "${W
       if [ -n "$winhome" ]; then mkdir -p "$(dirname "$winhome_cache")"; printf '%s\n' "$winhome" > "$winhome_cache"; fi
     fi
   fi
-  [ -n "$winhome" ] || echo "devboard: WSL sem interop; usando os dados do Linux" >&2
+  if [ -z "$winhome" ]; then
+    echo "devboard: WSL sem interop; usando os dados do Linux" >&2
+  else
+    case "${DEVBOARD_HOME:-}" in
+      ''|/mnt/[a-zA-Z]|/mnt/[a-zA-Z]/*) ;;
+      *)
+        warned="${XDG_CACHE_HOME:-$HOME/.cache}/devboard/home-warned"
+        if [ ! -e "$warned" ]; then
+          echo "devboard: os dados do WSL ($DEVBOARD_HOME) ainda não migraram para o Windows; usando o devboard do Linux. Para migrar, com o serve e o app parados: cp -r \"$DEVBOARD_HOME/.\" \"$winhome/.devboard/\" e tire o DEVBOARD_HOME" >&2
+          mkdir -p "$(dirname "$warned")"; : > "$warned"
+        fi
+        winhome= ;;
+    esac
+  fi
 fi
 
 if [ -n "$winhome" ]; then
   os=pc-windows-msvc; ext=.exe
   cache="$winhome/.devboard/bin"
   DEVBOARD_WSL_DISTRO="${WSL_DISTRO_NAME:-}"
-  WSLENV="${WSLENV:+$WSLENV:}DEVBOARD_WSL_DISTRO:DEVBOARD_SESSION:DEVBOARD_AGENT:DEVBOARD_LANG:DEVBOARD_LAUNCHER:CLAUDE_CODE_HOST_SESSION_ID:CLAUDE_CODE_REMOTE_SESSION_ID:CLAUDE_PLUGIN_ROOT/p"
+  WSLENV="${WSLENV:+$WSLENV:}DEVBOARD_WSL_DISTRO:DEVBOARD_SESSION:DEVBOARD_AGENT:DEVBOARD_LANG:DEVBOARD_LAUNCHER:CLAUDE_CODE_HOST_SESSION_ID:CLAUDE_CODE_REMOTE_SESSION_ID:CLAUDE_PLUGIN_ROOT/p${DEVBOARD_HOME:+:DEVBOARD_HOME/p}"
   export DEVBOARD_WSL_DISTRO WSLENV
 else
   case "$(uname -s)" in

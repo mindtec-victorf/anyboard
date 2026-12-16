@@ -21,7 +21,7 @@ def installed_binary(launcher: Path) -> str | None:
 
 
 def on_wsl() -> bool:
-    """Return whether this process runs on WSL with the Windows devboard in charge: DEVBOARD_WSL is not `native` and either WSL_DISTRO_NAME is set or /proc/version names Microsoft (the same rule as scripts/devboard)."""
+    """Return whether this process runs on WSL, where scripts/devboard picks the binary (the Windows one, or the Linux one when DEVBOARD_HOME is a Linux folder or interop is off, with its warnings): DEVBOARD_WSL is not `native` and either WSL_DISTRO_NAME is set or /proc/version names Microsoft (the same rule as scripts/devboard)."""
     if os.environ.get("DEVBOARD_WSL") == "native" or os.name == "nt":
         return False
     if os.environ.get("WSL_DISTRO_NAME"):
