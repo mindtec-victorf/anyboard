@@ -368,7 +368,7 @@ fn pop(c: &Value) -> Vec<El> {
     ]
 }
 
-/// Returns the Cloud tab of the settings: signed out, the address and "Connect to the Cloud" (with the wait for the browser and the last error); signed in, the sync state with "Try now", the account on one line (avatar, name and e-mail; the Cloud address when the Cloud gave none), the address, a switch per board that puts it in the automatic sync, and Advanced, closed unless it was open in the panel being redrawn, with the key in use (masked, or that the browser login signs) and "Disconnect".
+/// Returns the Cloud tab of the settings: signed out, the address and "Connect to the Cloud" (with the wait for the browser and the last error); signed in, the sync state with "Try now", the account on one line (avatar, name and e-mail; the Cloud address when the Cloud gave none), the address, a switch per board that puts it in the automatic sync (its board glyph, without a box, colored by its position from the column palette), and Advanced, closed unless it was open in the panel being redrawn, with the key in use (masked, or that the browser login signs) and "Disconnect".
 fn settings(c: &Value) -> Vec<El> {
     let cloud = s(c, "cloud");
     let mut out = vec![];
@@ -409,10 +409,12 @@ fn settings(c: &Value) -> Vec<El> {
     if boards.is_empty() {
         out.push(el("p.hint").c(t("cloud.no_boards")));
     }
-    for b in boards {
+    for (i, b) in boards.iter().enumerate() {
         let (id, on) = (s(b, "id"), has(b, "on"));
         let path = format!("boards/{}", crate::dom::enc(&id));
-        out.push(el("div.bd").c(icon("board")).c(el("span").c(s(b, "title")).c(el("small").c(board_line(b))))
+        let glyph = icon("board");
+        let _ = glyph.set_attribute("style", &format!("color:{}", crate::board::SWATCHES[i % crate::board::SWATCHES.len()]));
+        out.push(el("div.bd").c(glyph).c(el("span").c(s(b, "title")).c(el("small").c(board_line(b))))
             .c(el("button.tg").cls(if on { "on" } else { "" }).a("role", "switch").a("aria-checked", on.to_string()).a("aria-label", s(b, "title"))
                 .on("click", move |e| {
                     if let Some(t) = e.current_target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()) {

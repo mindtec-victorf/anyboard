@@ -33,8 +33,8 @@ fn bg_ext(file: &str) -> Option<&str> {
     file.rsplit_once('.').map(|(_, e)| e).filter(|e| BG_EXTS.contains(e))
 }
 
-/// Saves board `b` as the personal board template `name` (trimmed, at most 80 characters) on this machine, replacing a template of that name: its columns in order (name, color, status and so the glyph, automation) and tag colors always; per `keep` no card (`none`), every card that is not archived and sits in a column that is not archived with its title and column (`titles`, the cards then get the board's default text, which the template keeps), or also its text and the names of its attachments (`full`, copied again from the card when the template is used); with `background` the board background, an uploaded one copied under `<home>/_board_templates/`. Returns the template. Fails with `template needs a name`, `template name is too long (80 characters at most)`, `cards must be none, titles or full` or the read-only error.
-pub fn save(db: &mut Db, b: &AnyBoard, name: &str, keep: &str, background: bool) -> Result<Value> {
+/// Saves board `b` as the personal board template `name` (trimmed, at most 80 characters) on this machine, replacing a template of that name: its columns in order (name, color, status and so the glyph, automation) and tag colors always; per `keep` no card (`none`), every card that is not archived and sits in a column that is not archived with its title and column (`titles`, the cards then get the board's default text, which the template keeps), or also its text and the names of its attachments (`full`, copied again from the card when the template is used); with `background` the board background, an uploaded one copied under `<home>/_board_templates/`, or, when the board has none, the built-in photo `auto` (the one the page shows for it), when given. Returns the template. Fails with `template needs a name`, `template name is too long (80 characters at most)`, `cards must be none, titles or full` or the read-only error.
+pub fn save(db: &mut Db, b: &AnyBoard, name: &str, keep: &str, background: bool, auto: Option<&str>) -> Result<Value> {
     let tb = b.writable()?.clone();
     let name = name.trim();
     if name.is_empty() {
@@ -101,6 +101,9 @@ pub fn save(db: &mut Db, b: &AnyBoard, name: &str, keep: &str, background: bool)
         } else {
             meta.insert("background".into(), bg.clone());
         }
+    }
+    if let Some(id) = auto.filter(|id| background && tb.meta.get("background").is_none_or(Value::is_null) && crate::model::ids::is_id(id)) {
+        meta.insert("background".into(), json!({"kind": "builtin", "id": id}));
     }
     t["meta"] = Value::Object(meta);
     let mut kept: Vec<Value> = list(db)?.into_iter().filter(|x| x.get("name").and_then(Value::as_str) != Some(name)).collect();

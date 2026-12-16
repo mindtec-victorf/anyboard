@@ -641,3 +641,49 @@ fn an_ask_on_a_card_in_an_archived_column_shows_in_for_you() {
     assert!(u["cards"].as_array().unwrap().iter().any(|c| c["id"] == "p:2"), "{u}");
     assert!(req(&s, "GET", "/api/b/p", None).1["cards"].as_array().unwrap().iter().any(|c| c["id"] == "2"));
 }
+
+#[test]
+fn move_board_takes_the_card_with_its_text_comments_and_files_and_archives_it_on_its_board() {
+    let s = start();
+    dev(&s.home, &["init", "q", "--title", "Q"]);
+    dev(&s.home, &["add", "1", "--title", "Q1", "--board", "q"]);
+    let pic = s._t.path().join("shot.png");
+    std::fs::write(&pic, b"png-bytes").unwrap();
+    assert_eq!(dev(&s.home, &["attach", "1", &pic.to_string_lossy(), "--board", "p"]).1, 0);
+    assert_eq!(ops(&s, "p", json!([{"op": "message", "card": "1", "text": "Look: ![shot.png](/api/b/p/cards/1/files/shot.png)"}])).0, 200);
+    let (code, body) = ops(&s, "p", json!([{"op": "move_board", "card": "1", "to": "q"}]));
+    assert_eq!(code, 200, "{body}");
+    let (code, moved) = req(&s, "GET", "/api/b/q/cards/2", None);
+    assert_eq!(code, 200, "{moved}");
+    assert_eq!(moved["title"], "A");
+    assert!(moved["md"].as_str().unwrap().contains("- [ ] a"), "{moved}");
+    assert_eq!(moved["messages"][0]["text"], "Look: ![shot.png](/api/b/q/cards/2/files/shot.png)");
+    assert_eq!(moved["files"][0]["name"], "shot.png");
+    assert_eq!(get_raw(&s, "/api/b/q/cards/2/files/shot.png").2, b"png-bytes");
+    assert_eq!(card(&s, "1")["archived"], true);
+    assert!(req(&s, "GET", "/api/b/p", None).1["cards"].as_array().unwrap().iter().all(|c| c["id"] != "1"));
+    let (code, body) = ops(&s, "p", json!([{"op": "move_board", "card": "2", "to": "p"}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("op 1: card \"2\" is already on board \"p\"")));
+    assert_eq!(ops(&s, "p", json!([{"op": "move_board", "card": "2", "to": "nada"}])).0, 400);
+    assert_eq!(ops(&s, "p", json!([{"op": "move_board", "card": "2", "to": "../q"}])).0, 400);
+    assert!(card(&s, "2")["archived"].is_null());
+}
+
+#[test]
+fn a_board_template_keeps_the_automatic_photo_when_the_board_has_no_background() {
+    let s = start();
+    assert_eq!(ops(&s, "p", json!([{"op": "save_board_template", "name": "Auto", "background": true, "auto_background": "p3"}])).0, 200);
+    let list = req(&s, "GET", "/api/board-templates", None).1;
+    assert_eq!(list[0]["meta"]["background"], json!({"kind": "builtin", "id": "p3"}), "{list}");
+    assert_eq!(req(&s, "POST", "/api/boards", Some(json!({"id": "q", "title": "Q", "template": "Auto"}))).0, 201);
+    assert_eq!(req(&s, "GET", "/api/b/q", None).1["board"]["background"], json!({"kind": "builtin", "id": "p3"}));
+    assert_eq!(ops(&s, "p", json!([{"op": "save_board_template", "name": "Sem", "background": false, "auto_background": "p3"}])).0, 200);
+    let list = req(&s, "GET", "/api/board-templates", None).1;
+    assert!(list[1]["meta"].get("background").is_none(), "{list}");
+    assert_eq!(ops(&s, "p", json!([{"op": "background", "value": {"kind": "builtin", "id": "p1"}}])).0, 200);
+    assert_eq!(ops(&s, "p", json!([{"op": "save_board_template", "name": "Dela", "background": true, "auto_background": "p3"}])).0, 200);
+    let list = req(&s, "GET", "/api/board-templates", None).1;
+    assert_eq!(list[2]["meta"]["background"], json!({"kind": "builtin", "id": "p1"}), "{list}");
+    let (code, body) = ops(&s, "p", json!([{"op": "save_board_template", "name": "Mau", "background": true, "auto_background": "../x"}]));
+    assert_eq!((code, body["error"].as_str()), (400, Some("op 1: auto_background must be a built-in background id")));
+}

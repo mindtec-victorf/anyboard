@@ -284,14 +284,29 @@ test('the avatar of an agent that claimed a card from a session leads back to it
   await expect(page.locator('#drawer.on')).toHaveCount(0);
 });
 
-test('the right-click menu of a card shows Enter on Open and Ctrl L on Copy link, a Move to flyout with a colored dot per column and no Another board entry; Ctrl+L closes the menu', async ({ open, page }) => {
+test('the right-click menu of a card shows Enter on Open and Ctrl L on Copy link, a Move to flyout with a colored dot per column that ends with Other board…; Ctrl+L closes the menu', async ({ open, page }) => {
   await open('#/b/checkout');
   await page.locator('.c[data-id="3"]').click({ button: 'right' });
   const menu = page.locator('#ctx-menu.cardm');
   await expect(menu.locator('.mi-k')).toHaveText(['Enter', 'Ctrl L']);
   await menu.locator('.has-sub', { hasText: 'Move to' }).hover();
   await expect(page.locator('#ctx-menu .fly .mi-d').first()).toBeVisible();
-  await expect(page.locator('#ctx-menu')).not.toContainText('Another board');
+  await expect(page.locator('#ctx-menu .fly', { hasText: 'Move to' }).locator('.mi-l').last()).toHaveText('Other board…');
   await page.keyboard.press('Control+l');
   await expect(page.locator('#ctx-menu')).toHaveCount(0);
+});
+
+test('Move to › Other board… lists the other open boards and moves the card there with its text, leaving its board', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  const before = (await api(base, '/api/b/checkout/cards/2'))[1];
+  await page.locator('.c[data-id="2"]').click({ button: 'right' });
+  await page.locator('#ctx-menu.cardm .has-sub', { hasText: 'Move to' }).hover();
+  await page.locator('#ctx-menu .fly .mi', { hasText: 'Other board…' }).first().click();
+  await expect(page.locator('#ctx-menu .mh')).toHaveText('Move to another board');
+  await expect(page.locator('#ctx-menu .mi .mi-l')).toHaveText(['Docs site refresh']);
+  await page.locator('#ctx-menu .mi', { hasText: 'Docs site refresh' }).click();
+  await expect(page.locator('#toast')).toContainText('#2 went to Docs site refresh');
+  await expect(page.locator('.c[data-id="2"]')).toHaveCount(0);
+  const moved = (await api(base, '/api/b/docs-site'))[1].cards.find((c) => c.title === before.title);
+  expect((await api(base, `/api/b/docs-site/cards/${moved.id}`))[1].md).toBe(before.md);
 });

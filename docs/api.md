@@ -158,6 +158,11 @@ Two kinds of ops change a card beyond its fields:
   event carrying the new text as `md` and the replaced one as `was`. Writing an older `was` back is how the page sets a
   previous version as the description.
 
+`{"op": "move_board", "card": "30", "to": "site"}` moves card 30 to board `site`, under the next free number there. The
+new card takes the fields (the column only when `site` has it, no parent), the text, the whole history (comments,
+replies, reactions and attachments, with their bytes) and links to its attachments pointing at the new card; card 30
+is then archived on its board with the note `moved to site/<id>`. A guest behind a gateway gets 403.
+
 `GET /api/b/<board>/cards/<card>` then adds `related_cards`, when there are any: first the cards this one names
 (`dir: "out"`), then the cards that name it (`dir: "in"`), each as `{ref, dir, board, board_title, id, title, column}`;
 a named card that is gone is `{ref, dir, missing: true}`.
@@ -187,7 +192,8 @@ Board templates are personal and stay on this machine (the `board_templates` ent
 synced). `{"op": "save_board_template", "name": "<template>", "cards": "titles", "background": true}` keeps the board as
 one (replacing one of the same name): its columns and tag colors always; `cards` is `none`, `titles` (the default: each
 card's title and column, the cards get the board's default text) or `full` (also each card's text and attachments);
-`background` keeps the background too. `POST /api/boards` with `{"id", "title", "template": "<template>"}` creates a
+`background` keeps the background too, and on a board with no background chosen `"auto_background": "<id>"` names the
+built-in photo the page shows for it, which the template then keeps as the background. `POST /api/boards` with `{"id", "title", "template": "<template>"}` creates a
 board from it with those columns and one new card per template card (ids 1, 2…).
 
 `POST /api/boards/<board>/group` (same `X-Board: 1` header) with `{"group": "Clients"}` puts the board in that group on the home

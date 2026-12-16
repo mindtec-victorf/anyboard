@@ -28,7 +28,7 @@ test('j selects the first card, l the next column, Enter opens it, Esc closes it
   await expect.poll(async () => (await api(base, `/api/b/checkout/cards/${second}`))[1].column).toBe('final');
 });
 
-test('Ctrl K opens the palette with its first item selected; typing leaves nothing selected', async ({ open, page }) => {
+test('Ctrl K opens the palette with its first item selected; typing keeps the first line selected', async ({ open, page }) => {
   await open('#/b/checkout');
   await page.keyboard.press('Control+k');
   await page.waitForSelector('.pal input');
@@ -38,23 +38,23 @@ test('Ctrl K opens the palette with its first item selected; typing leaves nothi
   await expect(page.locator('.pal input')).toHaveAttribute('aria-activedescendant', 'pal-0');
   await page.keyboard.type('passkey');
   await page.locator('.pal .it', { hasText: 'New card “passkey”' }).waitFor();
-  await expect(page.locator('.pal .it.on')).toHaveCount(0);
+  await expect(page.locator('.pal .it.on')).toHaveCount(1);
+  await expect(page.locator('.pal .it').first()).toHaveClass(/\bon\b/);
 });
 
-test('Ctrl K opens the palette; a query lists matching cards across boards, ↓ selects the first and Enter opens it', async ({ open, page }) => {
+test('Ctrl K opens the palette; a query lists matching cards across boards, the first line comes selected and Enter opens it', async ({ open, page }) => {
   await open('#/');
   await page.keyboard.press('Control+k');
   await page.waitForSelector('.pal input');
   await page.keyboard.type('fraud');
   await page.locator('.pal .it', { hasText: 'Fraud checks' }).waitFor();
-  await page.keyboard.press('ArrowDown');
   await expect(page.locator('.pal .it.on')).toContainText('Fraud checks');
   await page.keyboard.press('Enter');
   await page.waitForFunction("() => location.hash === '#/b/checkout/c/3'");
   await page.waitForSelector('#drawer.on');
 });
 
-test('Ctrl K opens a centered panel over a darkened page, with Alt N on the new card and the column dot on a card hit; Enter with nothing selected runs the deep search, and Enter opens the first hit', async ({ open, page }) => {
+test('Ctrl K opens a centered panel over a darkened page, with Alt N on the new card and the column dot on a card hit; Ctrl Enter runs the deep search, and Enter opens the first hit', async ({ open, page }) => {
   await open('#/b/checkout');
   await page.keyboard.press('Control+k');
   await page.waitForSelector('.pal input');
@@ -66,8 +66,8 @@ test('Ctrl K opens a centered panel over a darkened page, with Alt N on the new 
   await page.locator('.pal .it', { hasText: 'New card “passkey”' }).waitFor();
   await expect(page.locator('.pal .it', { hasText: 'New card “passkey”' }).locator('.k')).toHaveText('Alt N');
   await expect(page.locator('.pal .deep')).toBeVisible();
-  await expect(page.locator('.pal .it.on')).toHaveCount(0);
-  await page.keyboard.press('Enter');
+  await expect(page.locator('.pal .deep b')).toHaveText('Ctrl Enter');
+  await page.keyboard.press('Control+Enter');
   const hit = page.locator('.pal .it', { hasText: 'Which domain should the passkey use?' });
   await hit.waitFor();
   await expect(page.locator('.pal .g').first()).toHaveText('Deep search · 1 result in 1 card');

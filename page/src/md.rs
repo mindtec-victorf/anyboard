@@ -131,7 +131,14 @@ pub fn inline_tokens(line: &str) -> Vec<Tok> {
     out
 }
 
-/// Returns the inline markdown of one line as nodes: bold, italic, strike, code, links and bare http links (opening in a new tab), images of this server, and mentions as chips (a person, an agent with its glyph, a board with its glyph that opens it); everything else stays text.
+/// Shows image `src` alone over the darkened page, as large as the window allows at its own proportion; Esc, a click outside it or a click on it closes it.
+fn view_image(src: String) {
+    crate::dom::spawn(async move {
+        crate::dom::modal(move |close| el("img.full").a("src", &src).a("alt", "").on("click", move |_| close(serde_json::Value::Null)).e()).await;
+    });
+}
+
+/// Returns the inline markdown of one line as nodes: bold, italic, strike, code, links and bare http links (opening in a new tab), images of this server (a click shows one full screen, see `view_image`), and mentions as chips (a person, an agent with its glyph, a board with its glyph that opens it); everything else stays text.
 pub fn inline(line: &str) -> Vec<Kid> {
     let link = |href: &str, label: String| Kid::from(el("a").a("href", href).a("target", "_blank").a("rel", "noopener").c(label));
     inline_tokens(line)
@@ -144,7 +151,13 @@ pub fn inline(line: &str) -> Vec<Kid> {
             Tok::Url(u) => link(&u.clone(), u),
             Tok::Italic(x) => el("i").c(x).into(),
             Tok::Strike(x) => el("s").c(x).into(),
-            Tok::Image(alt, src) => el("img.shot").a("src", src).a("alt", &alt).a("title", alt).a("loading", "lazy").into(),
+            Tok::Image(alt, src) => {
+                let full = src.clone();
+                el("img.shot").a("src", src).a("alt", &alt).a("title", alt).a("loading", "lazy").on("click", move |e| {
+                    e.stop_propagation();
+                    view_image(full.clone());
+                }).into()
+            }
             Tok::Mention(k, id, label) => match k.as_str() {
                 "board" => el("a.mn.q").a("href", format!("#/b/{}", enc(&id))).c(icon("board")).c(label).into(),
                 "agent" => el("span.mn.a").a("title", &id).c(icon("bot")).c(label).into(),

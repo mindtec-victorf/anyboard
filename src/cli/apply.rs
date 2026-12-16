@@ -25,6 +25,7 @@ pub enum Op {
     Relate { card: String, to: String, on: bool },
     Text { card: String, md: String },
     Move { card: String, status: String, rank: Option<Value>, force: bool },
+    MoveBoard { card: String, to: String },
     Message { card: String, text: String },
     Reply { card: String, n: i64, text: String },
     Unsay { card: String, n: i64 },
@@ -41,7 +42,7 @@ pub enum Op {
     Unbookmark { url: String },
     NewColumn { title: Option<String>, from: Option<(String, String)> },
     SaveTemplate { key: String, name: String, content: bool },
-    SaveBoardTemplate { name: String, keep: String, background: bool },
+    SaveBoardTemplate { name: String, keep: String, background: bool, auto: Option<String> },
 }
 
 impl Op {
@@ -49,7 +50,7 @@ impl Op {
     pub fn card(&self) -> Option<&str> {
         match self {
             Op::Add { card, .. } | Op::Set { card, .. } | Op::Note { card, .. } | Op::Ask { card, .. } | Op::Check { card, .. } | Op::Relate { card, .. } | Op::Text { card, .. } => Some(card),
-            Op::Move { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Resay { card, .. } | Op::React { card, .. } | Op::Detach { card, .. } | Op::Reattach { card, .. } => Some(card),
+            Op::Move { card, .. } | Op::MoveBoard { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Resay { card, .. } | Op::React { card, .. } | Op::Detach { card, .. } | Op::Reattach { card, .. } => Some(card),
             Op::Archive { .. } | Op::Background { .. } | Op::Column { .. } | Op::TagColor { .. } | Op::UserOrder { .. } | Op::Bookmark { .. } | Op::Unbookmark { .. } => None,
             Op::NewColumn { .. } | Op::SaveTemplate { .. } | Op::SaveBoardTemplate { .. } => None,
         }
@@ -194,7 +195,7 @@ fn plan_board_op(kind: &str, o: &Map<String, Value>) -> Result<Op> {
     Ok(Op::Background { value: json!({"kind": k, "id": id}) })
 }
 
-/// Validates a template page op: new_column {title?, from?: {board, template}} (title or from; the column template must exist), save_template {key, name, content?: true/false} or save_board_template {name, cards?: none|titles|full (titles when missing), background?: true/false}.
+/// Validates a template page op: new_column {title?, from?: {board, template}} (title or from; the column template must exist), save_template {key, name, content?: true/false} or save_board_template {name, cards?: none|titles|full (titles when missing), background?: true/false, auto_background?: the id of the built-in photo the page shows on a board with no background}.
 fn plan_template_op(db: &Db, kind: &str, o: &Map<String, Value>) -> Result<Op> {
     if kind == "save_board_template" {
         let keep = match o.get("cards") {
@@ -207,7 +208,12 @@ fn plan_template_op(db: &Db, kind: &str, o: &Map<String, Value>) -> Result<Op> {
             Some(Value::Bool(b)) => *b,
             Some(_) => return Err(BoardError::Usage("background must be true/false".into())),
         };
-        return Ok(Op::SaveBoardTemplate { name: need_text(o, kind, "name")?, keep, background });
+        let auto = match o.get("auto_background") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) if crate::model::ids::is_id(id) => Some(id.clone()),
+            Some(_) => return Err(BoardError::Usage("auto_background must be a built-in background id".into())),
+        };
+        return Ok(Op::SaveBoardTemplate { name: need_text(o, kind, "name")?, keep, background, auto });
     }
     if kind == "save_template" {
         let content = match o.get("content") {
@@ -305,6 +311,18 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             Err(_) => {}
         }
     }
+    if kind.as_str() == Some("move_board") && set == OpSet::Page {
+        if !known.contains_key(&cid) {
+            return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
+        }
+        let to = need_text(o, "move_board", "to")?;
+        check_id("board", &to)?;
+        if to == board.id {
+            return Err(BoardError::Usage(format!("card {} is already on board {}", crate::model::text::quoted(&cid), crate::model::text::quoted(&to))));
+        }
+        Board::open(&db.conn, &db.home, &to)?;
+        return Ok(Op::MoveBoard { card: cid, to });
+    }
     if let Some(k @ ("move" | "message" | "reply" | "unsay" | "resay" | "react" | "detach" | "reattach")) = kind.as_str().filter(|_| set == OpSet::Page) {
         if !known.contains_key(&cid) {
             return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
@@ -393,7 +411,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             }
         }
         _ if set == OpSet::Page => Err(BoardError::Usage(format!(
-            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, message, reply, unsay, resay, react, detach, reattach, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template, save_board_template)",
+            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, move_board, message, reply, unsay, resay, react, detach, reattach, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template, save_board_template)",
             json_text(&kind)
         ))),
         _ => Err(BoardError::Usage(format!("unknown op {} (add, set, note, check, ask)", json_text(&kind)))),
@@ -474,6 +492,9 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
                 }
                 tb.move_(db, &tc, &status, by, None, src, if own { rank } else { None })?;
             }
+            (Op::MoveBoard { to, .. }, Some((tb, tc))) => {
+                crate::cli::move_card::move_card(db, &tb, &tc, &to, by)?;
+            }
             (Op::Message { text, .. }, Some((tb, tc))) => {
                 tb.message(db, &tc, &text, by, src)?;
             }
@@ -525,8 +546,8 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             (Op::SaveTemplate { key, name, content }, _) => {
                 crate::cli::column_templates::save(db, board, &key, &name, content, by)?;
             }
-            (Op::SaveBoardTemplate { name, keep, background }, _) => {
-                crate::cli::board_templates::save(db, board, &name, &keep, background)?;
+            (Op::SaveBoardTemplate { name, keep, background, auto }, _) => {
+                crate::cli::board_templates::save(db, board, &name, &keep, background, auto.as_deref())?;
             }
             _ => return Err(BoardError::Usage("op has no card".into())),
         }

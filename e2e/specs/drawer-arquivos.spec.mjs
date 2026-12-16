@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect, api, cli } from '../fixtures.mjs';
 
-test('the Files tab lists attached files, files sent in a comment and archived subcards, counts them all and restores the subcard', async ({ open, page, base, home }) => {
+test('the Files tab lists attached files, files sent in a comment and archived subcards, shows no count on the tabs and restores the subcard', async ({ open, page, base, home }) => {
   const doc = join(home.tmp, 'plan.pdf');
   const pic = join(home.tmp, 'shot.png');
   writeFileSync(doc, 'pdf');
@@ -22,7 +22,8 @@ test('the Files tab lists attached files, files sent in a comment and archived s
   await expect(sec('Attached')).not.toContainText('shot.png');
   await expect(sec('Sent in the conversation').locator('.fr')).toContainText('shot.png');
   await expect(sec('Archived').locator('.fr')).toContainText('#8');
-  await expect(page.locator('#drawer .tabs button[data-tab="files"] .k')).toHaveText('4');
+  await expect(page.locator('#drawer .tabs button[data-tab="files"]')).toHaveText('Files');
+  await expect(page.locator('#drawer .tabs button[data-tab="conversation"]')).toHaveText('Conversation');
   await sec('Archived').locator('.rs').click();
   await expect(sec('Archived')).toHaveCount(0);
   expect((await api(base, '/api/b/checkout/cards/8'))[1].archived).toBeFalsy();
