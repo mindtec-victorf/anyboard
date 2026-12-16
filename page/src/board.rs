@@ -1,5 +1,5 @@
 use crate::card::{render_card, CardOpts};
-use crate::dom::{el, enc, focus, icon, key, listen, prop, qsa, set_timeout, window, El};
+use crate::dom::{el, enc, focus, icon, key, listen, prop, qsa, set_timeout, target_value, window, El};
 use crate::i18n::{t, tf};
 use crate::val::{arr, get, has, n, s};
 use serde_json::{json, Value};
@@ -382,6 +382,11 @@ fn rename(key: &str, act: &Rc<BoardAct>) {
     input.select();
 }
 
+/// Returns the glyph of who a card is for: the robot for an agent (any, or a named one), the person otherwise.
+pub(crate) fn who_icon(who: &str) -> &'static str {
+    if who.starts_with("agent") { "bot" } else { "user" }
+}
+
 /// Returns the key of a keyboard event.
 fn key_of(e: &web_sys::Event) -> String {
     key(e)
@@ -404,14 +409,19 @@ fn add_menu(btn: &Element, row: &Element, col: &str, act: &Rc<BoardAct>) {
     }
 }
 
-/// Replaces the add row `row` of column `col` with the card form: title, description, who the card is for (you by default) and a due date (see `datefield::date_field`) with an optional time; a date typed but not complete or not real keeps the form open on it. Enter in any field (Shift+Enter breaks a line in the description) or the Create button adds the card through `act.add` with the description as its text, when the title is not empty; Esc, or leaving the form with title and description empty, brings the row back.
+/// Replaces the add row `row` of column `col` with the card form: title, description, who the card is for (you by default; the glyph turns into the robot for an agent) and a due date (see `datefield::date_field`) with an optional time; a date typed but not complete or not real keeps the form open on it. Enter in any field (Shift+Enter breaks a line in the description) or the Create button adds the card through `act.add` with the description as its text, when the title is not empty; Esc, or leaving the form with title and description empty, brings the row back.
 fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
     let opt = |v: &str, l: &str| el("option").a("value", v).flag("selected", v == "user").c(t(l));
     let form = el("div.addf.full")
         .c(el("input.at").a("aria-label", t("col.add_title")).a("placeholder", t("col.add_title")))
         .c(el("textarea.ad").a("rows", "2").a("aria-label", t("drawer.description")).a("placeholder", t("add.desc")))
         .c(el("div.ar")
-            .c(el("label.chip.for").c(icon("user")).c(el("select.aw").a("aria-label", t("f.for")).c(vec![opt("user", "assign.user"), opt("agent", "assign.agent"), opt("", "assign.none")])))
+            .c(el("label.chip.for").c(icon("user")).c(el("select.aw").a("aria-label", t("f.for")).on("change", |e| {
+                let href = format!("#i-{}", who_icon(&target_value(&e)));
+                if let Some(u) = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|s| s.parent_element()).and_then(|l| l.query_selector("use").ok().flatten()) {
+                    let _ = u.set_attribute("href", &href);
+                }
+            }).c(vec![opt("user", "assign.user"), opt("agent", "assign.agent"), opt("", "assign.none")])))
             .c(el("label.chip.due").c(icon("cal")).c(crate::datefield::date_field("", &t("f.due")).cls("ay")).c(el("input.ah").a("type", "time").a("aria-label", t("f.due_time")))))
         .c(el("div.ar").c(el("span.hint").c(t("add.hint"))).c(el("button.ok").a("type", "button").c(t("add.create"))))
         .e();

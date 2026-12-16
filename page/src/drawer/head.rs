@@ -38,7 +38,7 @@ pub(super) fn chips() -> El {
         choices.push(el("option").a("value", &to).flag("selected", true).c(for_label(&to)));
     }
     let you = to == "user" || to.starts_with("user:");
-    out = out.c(el("label.chip.for").cls(if you { "you" } else { "" }).c(crate::dom::icon("user")).c(el("select").a("aria-label", t("f.for")).flag("disabled", ro).on("change", |e| {
+    out = out.c(el("label.chip.for").cls(if you { "you" } else { "" }).c(crate::dom::icon(crate::board::who_icon(&to))).c(el("select").a("aria-label", t("f.for")).flag("disabled", ro).on("change", |e| {
         let v = target_value(&e);
         save("assignee", if v.is_empty() { Value::Null } else { Value::String(v) });
     }).c(choices)));
