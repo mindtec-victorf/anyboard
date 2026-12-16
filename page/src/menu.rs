@@ -1,8 +1,8 @@
-use crate::dom::{by_id, el, focus, icon, key, listen, set_timeout, window, El};
+use crate::dom::{by_id, clear_timeout, el, focus, icon, key, listen, q, set_timeout, window, El};
 use std::cell::RefCell;
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::Element;
+use web_sys::{Element, MouseEvent, NodeList};
 
 pub enum Item {
     Act { icon: Option<&'static str>, tint: Option<String>, label: String, kbd: Option<String>, hint: Option<String>, run: Rc<dyn Fn()> },
@@ -70,7 +70,7 @@ pub fn open(e: &web_sys::Event, items: Vec<Item>) {
     open_at(x, y, items);
 }
 
-/// Opens a menu of `items` (element `#ctx-menu`, fixed on the page body) with its top-left at viewport point (`x`, `y`), nudged back inside the window. An `Act` runs its action and closes the menu; a `Sub` opens a flyout of its items on hover (to the left when the menu sits in the right half of the window), puts the focus in the flyout's first field when it has one, and stays lit while its flyout is open; a `Head` is a muted section title; Esc, a click elsewhere or `close` closes it. Only one menu lives at a time: opening one closes the other. The first entry takes the focus.
+/// Opens a menu of `items` (element `#ctx-menu`, fixed on the page body) with its top-left at viewport point (`x`, `y`), nudged back inside the window. An `Act` runs its action and closes the menu; a `Sub` opens a flyout of its items on hover or click (see `track_flyouts`; to the left when the menu sits in the right half of the window), puts the focus in the flyout's first field when it has one, and stays lit while its flyout is open and never opens by itself; a `Head` is a muted section title; Esc, a click elsewhere or `close` closes it. Only one menu lives at a time: opening one closes the other. The first entry takes the focus.
 pub fn open_at(x: i32, y: i32, items: Vec<Item>) {
     let m = show(items, None);
     settle(&m, x as f64, y as f64);
@@ -203,27 +203,122 @@ fn mount(node: &Element, id: &str, back: Option<Element>) -> Close {
     close
 }
 
-/// Builds the menu of `items` and mounts it as `#ctx-menu` (see `mount`).
+/// Builds the menu of `items` and mounts it as `#ctx-menu` (see `mount`); its flyouts follow `track_flyouts`.
 fn show(items: Vec<Item>, back: Option<Element>) -> Element {
-    let mut m = el("div.menu").a("role", "menu");
+    let mut m = el("div.menu").a("role", "menu").a("tabindex", "-1");
     for it in items {
         m = m.c(row(it));
     }
     let m = m.e();
     mount(&m, MENU, back);
+    track_flyouts(&m);
     m
 }
 
-/// Places menu `m` at viewport point (`x`, `y`) inside the window, sends its flyouts left when it sits in the right half, and focuses its first button.
+/// Milliseconds an open flyout stays after the pointer goes to another item of its menu.
+const FLYOUT_GRACE: i32 = 150;
+
+/// Pointer state of one menu's flyouts: where the pointer was last over the open entry, and the pending close timer.
+#[derive(Default)]
+struct Track {
+    origin: (f64, f64),
+    timer: Option<i32>,
+}
+
+/// Returns whether point `p` lies inside triangle `a`, `b`, `c`.
+fn in_triangle(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> bool {
+    let side = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| (p.0 - r.0) * (q.1 - r.1) - (q.0 - r.0) * (p.1 - r.1);
+    let (d1, d2, d3) = (side(p, a, b), side(p, b, c), side(p, c, a));
+    !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+}
+
+/// Returns the `.sub` entry of menu `m` that holds `target`, if any.
+fn sub_of(m: &Element, target: &Element) -> Option<Element> {
+    target.closest(".sub").ok().flatten().filter(|s| m.contains(Some(s)))
+}
+
+/// Closes every open flyout of menu `m` but `keep`; a flyout that held the focus hands it to the menu itself, so its field stops holding the flyout open.
+fn close_subs(m: &Element, keep: Option<&Element>) {
+    let Ok(list): Result<NodeList, _> = m.query_selector_all(".sub.open") else { return };
+    for i in 0..list.length() {
+        let Some(s) = list.item(i).and_then(|n| n.dyn_into::<Element>().ok()).filter(|s| Some(s) != keep) else { continue };
+        let _ = s.class_list().remove_1("open");
+        if window().document().and_then(|d| d.active_element()).is_some_and(|a| s.contains(Some(&a))) {
+            focus(m);
+        }
+    }
+}
+
+/// Opens the flyout of `sub` in menu `m` (closing any other) and puts the focus in its first field when it has one.
+fn open_sub(m: &Element, sub: &Element) {
+    if sub.class_list().contains("open") {
+        return;
+    }
+    close_subs(m, Some(sub));
+    let _ = sub.class_list().add_1("open");
+    if let Some(f) = q(sub, ".fly input") {
+        focus(&f);
+    }
+}
+
+/// Makes the flyouts of menu `m` follow the pointer. Moving onto an entry with a flyout opens it at once; moving onto another entry closes the open one `FLYOUT_GRACE` ms later, and not while the pointer travels inside the triangle between where it left the open entry and the flyout's near edge (so a diagonal crossing, even over the entries in between, reaches it); leaving the menu altogether keeps it, and a click on an entry's head opens it (touch).
+fn track_flyouts(m: &Element) {
+    let st: Rc<RefCell<Track>> = Rc::default();
+    let (m1, st1) = (m.clone(), st.clone());
+    listen(m, "mousemove", false, move |e| {
+        let Some(ev) = e.dyn_ref::<MouseEvent>() else { return };
+        let p = (ev.client_x() as f64, ev.client_y() as f64);
+        let Some(over) = e.target().and_then(|t| t.dyn_into::<Element>().ok()).map(|t| sub_of(&m1, &t)) else { return };
+        let open = q(&m1, ".sub.open");
+        let mut s = st1.borrow_mut();
+        if let Some(id) = s.timer.take() {
+            clear_timeout(id);
+        }
+        let Some(o) = open else {
+            if let Some(v) = over {
+                open_sub(&m1, &v);
+                s.origin = p;
+            }
+            return;
+        };
+        if over.as_ref() == Some(&o) {
+            s.origin = p;
+            return;
+        }
+        let toward = q(&o, ".fly").is_some_and(|f| {
+            let r = f.get_bounding_client_rect();
+            let nx = if r.left() >= s.origin.0 { r.left() } else { r.right() };
+            in_triangle(p, s.origin, (nx, r.top()), (nx, r.bottom()))
+        });
+        if let (Some(v), false) = (over, toward) {
+            open_sub(&m1, &v);
+            s.origin = p;
+            return;
+        }
+        let (m2, st2) = (m1.clone(), st1.clone());
+        s.timer = Some(set_timeout(FLYOUT_GRACE, move || {
+            st2.borrow_mut().timer = None;
+            close_subs(&m2, None);
+        }));
+    });
+    let m3 = m.clone();
+    listen(m, "click", true, move |e| {
+        if let Some(h) = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|t| t.closest(".has-sub").ok().flatten()) {
+            if let Some(sub) = sub_of(&m3, &h) {
+                open_sub(&m3, &sub);
+            }
+        }
+    });
+}
+
+/// Places menu `m` at viewport point (`x`, `y`) inside the window, sends its flyouts left when it sits in the right half, and focuses its first button that does not open a flyout (the menu itself when every entry does), so opening a menu never expands a flyout.
 fn settle(m: &Element, x: f64, y: f64) {
     place(m, x, y);
     clamp(m, x, y);
     if m.get_bounding_client_rect().left() > vw() / 2.0 {
         let _ = m.class_list().add_1("lf");
     }
-    if let Some(first) = crate::dom::q(m, "button") {
-        focus(&first);
-    }
+    focus(&q(m, "button:not(.has-sub)").unwrap_or_else(|| m.clone()));
 }
 
 /// Returns the DOM of one menu entry; see `Item`.
@@ -256,11 +351,7 @@ fn row(it: Item) -> El {
                 head = head.c(el("span.mi-i").data("i", ic).c(icon(ic)));
             }
             head = head.c(el("span.mi-l").c(&label).c(hint.map(|h| el("small").c(h)))).c(el("span.mi-c").c(icon("chev")));
-            el("div.sub").on("mouseenter", |e| {
-                if let Some(f) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|s| crate::dom::q(&s, ".fly input")) {
-                    focus(&f);
-                }
-            }).c(head).c(fly)
+            el("div.sub").c(head).c(fly)
         }
     }
 }
@@ -283,5 +374,19 @@ fn clamp(menu: &Element, x: f64, y: f64) {
     let ny = if r.bottom() > h { (h - r.height() - 8.0).max(0.0) } else { y };
     if nx != x || ny != y {
         place(menu, nx, ny);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_safe_triangle_holds_the_diagonal_and_not_the_rest() {
+        let (a, b, c) = ((0.0, 50.0), (100.0, 0.0), (100.0, 200.0));
+        assert!(in_triangle((50.0, 60.0), a, b, c));
+        assert!(in_triangle((90.0, 150.0), a, b, c));
+        assert!(!in_triangle((50.0, 0.0), a, b, c));
+        assert!(!in_triangle((20.0, 150.0), a, b, c));
     }
 }
