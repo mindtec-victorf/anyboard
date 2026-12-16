@@ -584,7 +584,7 @@ fn shut(s: &Element) {
     listen(s, "animationend", false, move |_| gone.remove());
 }
 
-/// Wires drag and drop. While a card is dragged (from the task after `dragstart`, since a page that changes the DOM inside `dragstart` cancels the drag in Chromium) it leaves its column and a gap as tall as the card stands where it will land: in its own place at first, then, over a column, before the card at the drop index (see `drop_index`), the old gap closing as the new one opens. A drop puts the card in the gap at once and saves the move: in another column the card goes there with a rank between its new neighbours; in the same column only the rank changes. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column. The end of the drag, dropped or not, takes every gap away and shows the card again.
+/// Wires drag and drop. From the task after `dragstart` on, the dragged card leaves its column and a gap as tall as the card stands where it will land: in its own place at first, then, over a column, before the card at the drop index (see `drop_index`), the old gap closing as the new one opens. A drop puts the card in the gap at once and saves the move: in another column the card goes there with a rank between its new neighbours; in the same column only the rank changes. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column. The end of the drag, dropped or not, takes every gap away and shows the card again.
 fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
     let drag: Rc<RefCell<Option<String>>> = Rc::default();
     let gap: Gap = Rc::default();
