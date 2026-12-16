@@ -151,7 +151,7 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
                 return el("section.col.fold").data("col", &key).a("aria-label", &name).style(format!("--cc:{}", lane_color(&lane))).c(spine);
             }
             let menu_btn = (!ro && !user).then(|| {
-                let (k, act, n) = (key.clone(), o.act.clone(), archivable(&data, &key).then_some(cs.len()));
+                let (k, act, n) = (key.clone(), o.act.clone(), Some(cs.len()));
                 el("button.dots").a("aria-label", tf("col.menu", &[("col", &name)])).a("aria-haspopup", "menu").on("click", move |e| menu(&e, &k, &act, n)).c("···")
             });
             let head = el("div.ch").c(el("span.cdot")).c(icon(icon_of(lane.status.as_deref()))).c(el("span.cn").c(&name)).c(el("span.n").c(count)).c(menu_btn);
@@ -290,11 +290,6 @@ fn copy_card_link(board: &str, id: &str) {
     let link = format!("{base}#/b/{}/c/{}", enc(board), enc(id));
     crate::dom::copy(&link);
     crate::ui::toast(&t("card.link_copied"));
-}
-
-/// Returns whether column `key` of the board payload can be archived: any column but a base one, which can only when another column is default for its status.
-fn archivable(data: &Value, key: &str) -> bool {
-    !COLUMNS.contains(&key) || arr(get(data, "board"), "lanes").iter().any(|l| has(l, "default") && s(l, "status") == key)
 }
 
 /// Opens the column menu under its ··· button (see `menu::open_under_end`): "Collapse column" with "only for you" under it (private to the person), "Rename column" (see `rename`) and, when `archive` holds the column's card count, "Archive column" with a line saying it leaves the board with its cards; then the section "Column color" with the six swatches (the current one marked; a click sets it); then the section "Move all to…" with one entry per other column, led by its color.

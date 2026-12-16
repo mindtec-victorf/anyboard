@@ -128,7 +128,7 @@ pub struct Change {
     pub remove: bool,
 }
 
-/// Returns the columns with column `key` created or changed by `c`, or removed with `c.remove`. The column goes after `after` (None in `after` puts it first); without `after` a column keeps its place and a new one goes at the end. Fails with `invalid column id ...` for a bad key; `status must be one of todo, blocked, doing, final, done`; `a base column always stands for its own status`; `default needs a status`; an unknown `next` or `after` column; `column color must be a color #rrggbb (empty clears)`; `cannot archive a base column while no other column is default for <status>`; `a column cannot lead to itself`; `cannot remove a base column while no other column is default for <status>`; removing an unknown column; and `column <key> has <n> card(s); move them first` when `cards_in` is above 0.
+/// Returns the columns with column `key` created or changed by `c`, or removed with `c.remove`. The column goes after `after` (None in `after` puts it first); without `after` a column keeps its place and a new one goes at the end. Fails with `invalid column id ...` for a bad key; `status must be one of todo, blocked, doing, final, done`; `a base column always stands for its own status`; `default needs a status`; an unknown `next` or `after` column; `column color must be a color #rrggbb (empty clears)`; `a column cannot lead to itself`; `cannot remove a base column while no other column is default for <status>`; removing an unknown column; and `column <key> has <n> card(s); move them first` when `cards_in` is above 0.
 pub fn apply(mut lanes: Vec<Lane>, key: &str, c: Change, cards_in: usize) -> Result<Vec<Lane>> {
     check_id("column", key)?;
     let is_base = COLUMNS.contains(&key);
@@ -175,9 +175,6 @@ pub fn apply(mut lanes: Vec<Lane>, key: &str, c: Change, cards_in: usize) -> Res
         lane.when = w;
     }
     if let Some(a) = c.archived {
-        if a && is_base && !lanes.iter().any(|l| l.default && !l.archived && l.status.as_deref() == Some(key)) {
-            return Err(BoardError::Usage(format!("cannot archive a base column while no other column is default for {key}")));
-        }
         lane.archived = a;
     }
     if let Some(col) = c.color {

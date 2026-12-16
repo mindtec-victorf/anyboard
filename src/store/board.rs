@@ -118,6 +118,18 @@ impl Board {
         Err(BoardError::Usage(format!("status must be one of {} (or null for automatic)", keys.join(", "))))
     }
 
+    /// Restores, in a write of its own that logs the usual `columns` event by `by`, the archived column a card that is not archived itself sits in, when the card has just entered it (its column is not `was`; `None` always counts), so a new card, a status change, a move or a request to the user never disappears with the column; restoring the column does not bring back cards archived one by one. Does nothing when the card sits in a column that is not archived.
+    pub fn reopen_column_of(&self, db: &mut Db, cid: &str, was: Option<&str>, by: &str) -> Result<()> {
+        let (card, _, _) = self.read_card(&db.conn, cid)?;
+        let col = self.view(&db.conn, cid)?.get("column").and_then(Value::as_str).unwrap_or("").to_string();
+        if card.get("archived") == Some(&Value::Bool(true)) || was == Some(col.as_str()) || !self.lanes().iter().any(|l| l.archived && l.key == col) {
+            return Ok(());
+        }
+        let change = lanes::Change { title: None, status: None, default: None, next: None, when: None, after: None, color: None, archived: Some(false), remove: false };
+        self.clone().set_lane(db, &col, change, by)?;
+        Ok(())
+    }
+
     /// Creates, changes or removes column `key` (see `lanes::apply`, which counts the cards sitting in it), stores the columns as `lanes` in the board metadata and logs a `columns` board event with the key and the new columns, in one transaction. Returns the new columns.
     pub fn set_lane(&mut self, db: &mut Db, key: &str, change: lanes::Change, by: &str) -> Result<Vec<Lane>> {
         let by = check_by(by)?;
@@ -353,6 +365,7 @@ impl Board {
             self.append_event(ctx, cid, &by, "create", Some(created), None, vec![], src)?;
             Ok(())
         })?;
+        self.reopen_column_of(db, cid, None, &by)?;
         if data.get("assignee").and_then(Value::as_str) == Some("user") {
             let t = data.get("title").and_then(Value::as_str).unwrap_or("");
             crate::notify::tell_user(&self.notice_title(), &self.id, cid, t, None, &by);
@@ -375,6 +388,7 @@ impl Board {
         let by = check_by(by)?;
         let mut changes = validate_changes(changes)?;
         let note = note.map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+        let was = self.view(&db.conn, cid).ok().and_then(|v| v.get("column").and_then(Value::as_str).map(str::to_string));
         let diff = db.write(|ctx| {
             self.guard(&ctx.tx, cid, etag)?;
             let before = self.state(&ctx.tx, cid)?;
@@ -419,6 +433,7 @@ impl Board {
             self.append_event(ctx, cid, &by, kind, Some(diff.clone()), note.as_deref(), vec![], src)?;
             Ok(diff)
         })?;
+        self.reopen_column_of(db, cid, was.as_deref(), &by)?;
         let view = self.view(&db.conn, cid)?;
         if diff.get("assignee").and_then(|p| p.get(1)).and_then(Value::as_str) == Some("user") {
             let t = view.get("title").and_then(Value::as_str).unwrap_or("").to_string();
