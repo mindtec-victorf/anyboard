@@ -421,6 +421,7 @@
  "toast.column_renamed": "Column renamed",
  "toast.saved": "Saved",
  "toast.fail": "Couldn't: {err}",
+ "toast.unavailable": "Unavailable",
  "toast.move_conflict": "The agent changed this card; it went back to the right place.",
  "toast.move_fail": "Couldn't move: {err}",
  "toast.moved": "Moved to {col}.",

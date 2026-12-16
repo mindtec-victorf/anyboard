@@ -4,7 +4,11 @@ use std::process::{Command, Stdio};
 
 /// Sends `msgs` to `devboard mcp` (one JSON line each) over a fresh data folder seeded by `setup` and returns the answers in order.
 fn session(setup: &[&[&str]], msgs: &[Value]) -> Vec<Value> {
-    let t = tempfile::tempdir().unwrap();
+    session_in(&tempfile::tempdir().unwrap(), setup, msgs)
+}
+
+/// Like `session`, over the data folder `t`.
+fn session_in(t: &tempfile::TempDir, setup: &[&[&str]], msgs: &[Value]) -> Vec<Value> {
     let bin = env!("CARGO_BIN_EXE_devboard");
     for args in setup {
         assert!(Command::new(bin).args(*args).env("DEVBOARD_HOME", t.path()).env("DEVBOARD_NOTIFY", "0").status().unwrap().success());
@@ -290,4 +294,14 @@ fn search_keeps_to_the_board_it_names_and_local_links_still_show() {
     assert!(text(&a[3]).contains("Plano") && text(&a[3]).contains("SEGREDO-Q"), "{}", text(&a[3]));
     assert!(text(&a[4]).contains("Plano de Q"), "{}", text(&a[4]));
     assert!(text(&a[5]).contains("SEGREDO-Q"), "{}", text(&a[5]));
+}
+
+#[test]
+fn create_board_does_not_show_the_folder() {
+    let t = tempfile::tempdir().unwrap();
+    let a = session_in(&t, &[], &[call(1, "create_board", json!({"board": "demo", "title": "Demo"}))]);
+    let out = text(&a[0]);
+    assert_eq!(a[0]["result"]["isError"], false, "{out}");
+    assert!(out.contains("demo"), "{out}");
+    assert!(!out.contains(t.path().to_str().unwrap()), "{out}");
 }

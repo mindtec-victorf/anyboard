@@ -180,17 +180,29 @@ async fn move_to(status: String) {
     (x.o.on_changed)();
 }
 
+/// Returns the text key that says why sending a card to an agent failed with HTTP `status`: 409 is `agent.no_folder`, 403 is `toast.unavailable`, anything else is `toast.fail`.
+fn fail_key(status: u16) -> &'static str {
+    match status {
+        409 => "agent.no_folder",
+        403 => "toast.unavailable",
+        _ => "toast.fail",
+    }
+}
+
 /// Opens a terminal with the agent on the open card (its source board and id) and says where, or why it could not.
 async fn to_agent() {
     let x = st();
     let (b, c) = target(&x.board, &x.d);
     match send_to_agent(&b, &c).await {
         Ok(r) => toast(&tf("agent.opened", &[("dir", &s(&r, "dir"))])),
-        Err(e) => toast(&if e.status == 409 { t("agent.no_folder") } else { tf("toast.fail", &[("err", &e.msg())]) }),
+        Err(e) => toast(&match fail_key(e.status) {
+            "toast.fail" => tf("toast.fail", &[("err", &e.msg())]),
+            k => t(k),
+        }),
     }
 }
 
-/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent, full width, cover and ··· (see `bar_actions`), close), over the card's cover when it has one (see `dress_bar`), the field chips, the next step, the Conversation and Files tabs (no counts), and the open tab, keeping what was being written in the message box of the same card.
+/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent (not drawn behind AnyBoard Cloud: it opens a terminal on the person's own machine, which the server does not have), full width, cover and ··· (see `bar_actions`), close), over the card's cover when it has one (see `dress_bar`), the field chips, the next step, the Conversation and Files tabs (no counts), and the open tab, keeping what was being written in the message box of the same card.
 fn render() {
     let x = st();
     let d = x.d.clone();
@@ -199,7 +211,7 @@ fn render() {
         icon: None,
         title: s(&d, "title"),
         back: None,
-        actions: (!x.o.readonly).then(|| el("button.ib#to-agent").a("aria-label", t("agent.send")).a("title", t("agent.send")).on("click", |_| spawn(to_agent())).c(crate::dom::icon("bot"))).into_iter().chain(bar_actions()).collect(),
+        actions: (!x.o.readonly && !crate::behind()).then(|| el("button.ib#to-agent").a("aria-label", t("agent.send")).a("title", t("agent.send")).on("click", |_| spawn(to_agent())).c(crate::dom::icon("bot"))).into_iter().chain(bar_actions()).collect(),
         on_close: x.o.on_close.clone(),
     });
     let bar = dress_bar(bar, &x.board, &d);
@@ -225,5 +237,15 @@ fn render() {
     crate::dom::add(&drawer, Kid::List(vec![head.into(), body]));
     if let (Some(d), Some(c)) = (draft, by_id("compose")) {
         c.unchecked_into::<HtmlTextAreaElement>().set_value(&d);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_refusal_is_shown_as_unavailable() {
+        assert_eq!(super::fail_key(403), "toast.unavailable");
+        assert_eq!(super::fail_key(500), "toast.fail");
+        assert_eq!(super::fail_key(409), "agent.no_folder");
     }
 }
