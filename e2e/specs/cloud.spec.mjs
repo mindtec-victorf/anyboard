@@ -111,3 +111,57 @@ keyed('signed in with an agent key, Cloud shows the key masked and never the who
   await expect(page.locator('#settings .fld .v').nth(1)).toHaveText(`ab_${'\u2022'.repeat(20)}7f3c`);
   expect(await page.content()).not.toContain('secret');
 });
+
+/**
+ * Starts a fake Cloud whose consent page answers 200 with a marker, and returns its address and a stop function.
+ * @returns {Promise<{ url: string, stop: () => void }>}
+ */
+async function consentCloud() {
+  const srv = createServer((req, res) => {
+    req.resume();
+    const u = new URL(req.url, 'http://x');
+    const json = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (u.pathname === '/.well-known/oauth-authorization-server') {
+      const b = `http://127.0.0.1:${srv.address().port}`;
+      return json({ issuer: b, authorization_endpoint: `${b}/oauth/authorize`, token_endpoint: `${b}/oauth/token`, registration_endpoint: `${b}/oauth/register` });
+    }
+    if (u.pathname === '/oauth/register') return json({ client_id: 'c1' });
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end('<title>consent</title>');
+  });
+  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+  return { url: `http://127.0.0.1:${srv.address().port}`, stop: () => srv.close() };
+}
+
+const cloudHome = test.extend({
+  home: async ({}, use) => {
+    const c = await consentCloud();
+    const h = seedHome();
+    h.env.DEVBOARD_CLOUD_URL = c.url;
+    h.cloud = c;
+    await use(h);
+    c.stop();
+  },
+});
+
+cloudHome('connect opens the consent in a new tab', async ({ open, page, context }) => {
+  await open('#/b/checkout');
+  await page.click('#cloud-gear');
+  await page.waitForSelector('#settings.on');
+  const popup = context.waitForEvent('page');
+  await page.locator('#settings button.btn', { hasText: 'Connect to the Cloud' }).click();
+  const tab = await popup;
+  await tab.waitForURL(/\/oauth\/authorize/);
+  expect(await tab.evaluate(() => window.opener)).toBeNull();
+});
+
+cloudHome('connect shows the link when the popup is blocked', async ({ open, page }) => {
+  await page.addInitScript(() => { window.open = () => null; });
+  await open('#/b/checkout');
+  await page.click('#cloud-gear');
+  await page.waitForSelector('#settings.on');
+  await page.locator('#settings button.btn', { hasText: 'Connect to the Cloud' }).click();
+  const link = page.locator('#settings p.hint a');
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute('href', /^http:\/\/127\.0\.0\.1:\d+\//);
+});

@@ -9,6 +9,11 @@ static LOGIN: Mutex<Value> = Mutex::new(Value::Null);
 static ACCOUNT: Mutex<Option<(Instant, String, Value)>> = Mutex::new(None);
 const ACCOUNT_TTL: Duration = Duration::from_secs(60);
 
+/// Returns whether this server is the one of the desktop app (`DEVBOARD_EMBEDDED=1`), which opens the browser itself on a sign-in; any other server leaves that to the page.
+fn embedded() -> bool {
+    std::env::var("DEVBOARD_EMBEDDED").is_ok_and(|v| v == "1")
+}
+
 /// Returns the sign-in in progress or last finished from the page: {connecting, start: the loopback address that opens the consent page while connecting, error: why the last one failed}.
 fn login_state() -> Value {
     LOGIN.lock().map(|v| v.clone()).unwrap_or(Value::Null)
@@ -21,7 +26,7 @@ fn set_login(v: Value) {
     }
 }
 
-/// Returns the Cloud of `home` for the page, without any token: {cloud: the address of the login, else of `DEVBOARD_CLOUD_URL`, else the default Cloud; signed: whether this machine is signed in; connecting, start and error of a sign-in started here; failed: when the last sync round failed (epoch seconds, 0 for never); key: the agent key of `DEVBOARD_CLOUD_KEY` masked (see `mask`), "" without one; account: who the Cloud sees for this machine, see `account`; boards: [{id, title, on: whether it syncs on its own, pending: events still to send, at: when it last synced (epoch seconds, 0 for never)}] for every board of the data root}.
+/// Returns the Cloud of `home` for the page, without any token: {cloud: the address of the login, else of `DEVBOARD_CLOUD_URL`, else the default Cloud; signed: whether this machine is signed in; connecting, start, opens (whether the server opens the browser itself, see `embedded`) and error of a sign-in started here; failed: when the last sync round failed (epoch seconds, 0 for never); key: the agent key of `DEVBOARD_CLOUD_KEY` masked (see `mask`), "" without one; account: who the Cloud sees for this machine, see `account`; boards: [{id, title, on: whether it syncs on its own, pending: events still to send, at: when it last synced (epoch seconds, 0 for never)}] for every board of the data root}.
 pub fn status(home: &Path) -> Result<(u16, Value)> {
     let login = crate::login::saved(home)?;
     let env = std::env::var("DEVBOARD_CLOUD_URL").ok().map(|v| v.trim().trim_end_matches('/').to_string()).filter(|v| !v.is_empty());
@@ -43,7 +48,7 @@ pub fn status(home: &Path) -> Result<(u16, Value)> {
     let l = login_state();
     let key = std::env::var("DEVBOARD_CLOUD_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
     Ok((200, json!({
-        "cloud": cloud, "signed": login.is_some(), "connecting": l["connecting"] == true, "start": l["start"], "error": l["error"],
+        "cloud": cloud, "signed": login.is_some(), "connecting": l["connecting"] == true, "start": l["start"], "opens": embedded(), "error": l["error"],
         "failed": failed, "key": key.as_deref().map(mask).unwrap_or_default(), "account": account(home, &cloud, key.as_deref(), login.is_some()), "boards": boards,
     })))
 }
@@ -96,7 +101,7 @@ fn mask(k: &str) -> String {
     }
 }
 
-/// Starts signing in to the Cloud of `status` from a thread of its own, with the same OAuth flow as `devboard login` (see `login::login`): the browser opens on the consent page and the page follows the sign-in through `status`; once signed in, the boards sync at once. A sign-in already waiting for the browser is not started again. Answers 202 with `status`.
+/// Starts signing in to the Cloud of `status` from a thread of its own, with the same OAuth flow as `devboard login` (see `login::login`): the browser opens on the consent page when the server is the app's (see `embedded`), else the page opens it, and the page follows the sign-in through `status`; once signed in, the boards sync at once. A sign-in already waiting for the browser is not started again. Answers 202 with `status`.
 fn connect(home: PathBuf) -> Result<(u16, Value)> {
     let busy = login_state()["connecting"] == true;
     if !busy {
@@ -106,7 +111,9 @@ fn connect(home: PathBuf) -> Result<(u16, Value)> {
         std::thread::spawn(move || {
             let r = crate::login::login(&h, &url, &|start| {
                 set_login(json!({"connecting": true, "start": start}));
-                super::open_browser(start);
+                if embedded() {
+                    super::open_browser(start);
+                }
             });
             set_login(json!({"error": r.as_ref().err().map(|e| e.message())}));
             if r.is_ok() {

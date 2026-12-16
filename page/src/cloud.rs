@@ -14,6 +14,7 @@ thread_local! {
     static OPEN: RefCell<&'static str> = const { RefCell::new("") };
     static TIMER: RefCell<i32> = const { RefCell::new(0) };
     static TAB: RefCell<&'static str> = const { RefCell::new("cloud") };
+    static CONSENT: RefCell<Option<web_sys::Window>> = const { RefCell::new(None) };
     static CFG: RefCell<Value> = const { RefCell::new(Value::Null) };
 }
 
@@ -45,6 +46,22 @@ pub fn state(c: &Value) -> Option<(&'static str, i64, f64)> {
     Some((cls, waiting, last))
 }
 
+/// Points the blank tab opened for the sign-in (see `act`) at the consent page once `c` brings its `start`, and closes it when the sign-in ended without one.
+fn follow(c: &Value) {
+    CONSENT.with(|t| {
+        let start = s(c, "start");
+        if !start.is_empty() {
+            if let Some(w) = t.borrow_mut().take() {
+                let _ = w.location().set_href(&start);
+            }
+        } else if !has(c, "connecting") {
+            if let Some(w) = t.borrow_mut().take() {
+                let _ = w.close();
+            }
+        }
+    });
+}
+
 /// Reads the Cloud status again and, when it changed, redraws the top bar and the open panel.
 async fn reload() {
     let Ok(v) = api::get("/api/cloud").await else { return };
@@ -54,6 +71,7 @@ async fn reload() {
         if !prev.is_null() && !has(&prev, "signed") && has(&v, "signed") {
             toast(&tf("cloud.connected", &[("cloud", &host(&s(&v, "cloud")))]));
         }
+        follow(&v);
         crate::render_top();
         paint();
     }
@@ -80,14 +98,22 @@ fn watch() {
     });
 }
 
-/// Runs Cloud action `action` with `body` (see `api::cloud`), then shows the new status; a failure becomes a toast.
+/// Runs Cloud action `action` with `body` (see `api::cloud`), then shows the new status; a failure becomes a toast. Signing in, when the server does not open the browser itself (`opens` false), opens a blank tab in the click so the browser lets it, which `follow` sends to the consent page; the tab's `opener` is cleared so the Cloud page cannot reach this one.
 fn act(action: String, body: Value) {
+    if action == "login" && !has(&status(), "opens") {
+        let tab = window().open_with_url_and_target("about:blank", "_blank").ok().flatten();
+        if let Some(w) = &tab {
+            let _ = w.set_opener(&wasm_bindgen::JsValue::NULL);
+        }
+        CONSENT.with(|t| *t.borrow_mut() = tab);
+    }
     spawn(async move {
         match api::cloud(&action, &body).await {
             Ok(v) => {
                 if action == "logout" {
                     toast(&t("cloud.disconnected"));
                 }
+                follow(&v);
                 CLOUD.with(|c| *c.borrow_mut() = v);
                 crate::render_top();
                 paint();
@@ -380,7 +406,10 @@ fn settings(c: &Value) -> Vec<El> {
         out.extend(address);
         out.push(el("div.go").c(btn));
         if waiting && !s(c, "start").is_empty() {
-            out.push(el("p.hint").c(tf("cloud.open_hint", &[("url", &s(c, "start"))])));
+            let start = s(c, "start");
+            let hint = tf("cloud.open_hint", &[("url", &"\u{1}")]);
+            let (before, after) = hint.split_once('\u{1}').unwrap_or((&hint, ""));
+            out.push(el("p.hint").c(before).c(el("a").a("href", &start).a("target", "_blank").a("rel", "noopener").c(&start)).c(after));
         }
         if !s(c, "error").is_empty() {
             out.push(el("p.hint.err").a("role", "alert").c(tf("cloud.failed", &[("err", &s(c, "error"))])));

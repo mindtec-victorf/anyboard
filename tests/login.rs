@@ -370,18 +370,27 @@ impl Drop for Page {
     }
 }
 
-/// Starts `devboard serve --port 0` on `home` with the Cloud at `url`, no agent key, and curl as the browser, so the consent page of the fake Cloud is followed back to the loopback callback.
+/// Starts `devboard serve --port 0` on `home` with the Cloud at `url`, no agent key, curl as the browser and `DEVBOARD_EMBEDDED=1` as the desktop app sets it, so the consent page of the fake Cloud is followed back to the loopback callback.
 fn page(home: &Path, url: &str) -> Page {
+    page_with(home, url, "curl -s -L", true)
+}
+
+/// Starts `devboard serve --port 0` like `page`, with `browser` as `BROWSER` and `DEVBOARD_EMBEDDED=1` only when `embedded`.
+fn page_with(home: &Path, url: &str, browser: &str, embedded: bool) -> Page {
     use std::io::BufRead;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_devboard"))
-        .args(["serve", "--port", "0"])
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_devboard"));
+    cmd.args(["serve", "--port", "0"]).env_remove("DEVBOARD_EMBEDDED");
+    if embedded {
+        cmd.env("DEVBOARD_EMBEDDED", "1");
+    }
+    let mut child = cmd
         .env_remove("DEVBOARD_ROLLOUTS")
         .env_remove("DEVBOARD_CLOUD_BOARDS")
         .env_remove("DEVBOARD_CLOUD_KEY")
         .env("DEVBOARD_HOME", home)
         .env("DEVBOARD_NOTIFY", "0")
         .env("DEVBOARD_CLOUD_URL", url)
-        .env("BROWSER", "curl -s -L")
+        .env("BROWSER", browser)
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -482,4 +491,52 @@ fn a_failed_sign_in_from_the_page_shows_why() {
     };
     assert_eq!(c["signed"], false);
     assert!(c["error"].as_str().unwrap().contains("access_denied"), "{c}");
+}
+
+/// Writes an executable script in `dir` that creates `dir/opened` and returns its path, to stand for the browser.
+#[cfg(unix)]
+fn marker_browser(dir: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let sh = dir.join("browser.sh");
+    std::fs::write(&sh, format!("#!/bin/sh\ntouch '{}'\n", dir.join("opened").display())).unwrap();
+    std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    sh.display().to_string()
+}
+
+/// Starts the sign-in through a page server run with `embedded`, waits for its `start`, and returns the status and whether the marker browser ran.
+#[cfg(unix)]
+fn start_with(embedded: bool) -> (Value, bool) {
+    let t = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let f = fake();
+    let url = f.lock().unwrap().base.clone();
+    let p = page_with(t.path(), &url, &marker_browser(b.path()), embedded);
+    assert_eq!(ask(&p, "POST", "/api/cloud/login", json!({}), true).0, 202);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let c = loop {
+        let c = cloud(&p);
+        if c["start"].is_string() {
+            break c;
+        }
+        assert!(std::time::Instant::now() < deadline, "no start: {c}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    (c, b.path().join("opened").exists())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_server_opens_no_browser_for_the_page() {
+    let (c, opened) = start_with(false);
+    assert_eq!(c["opens"], false, "{c}");
+    assert!(!opened, "the server opened a browser");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_app_opens_the_browser_itself() {
+    let (c, opened) = start_with(true);
+    assert_eq!(c["opens"], true, "{c}");
+    assert!(opened, "the app did not open the browser");
 }
