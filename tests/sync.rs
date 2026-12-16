@@ -463,3 +463,224 @@ fn a_column_template_and_the_column_made_from_it_reach_the_other_machine() {
     let sum = ok(&a, &url, &["summary", "--board", "s"]);
     assert!(sum.contains("1 todo") && sum.contains("2 video") && sum.contains("3 gravacao-2"), "{sum}");
 }
+
+/// Reads one HTTP/1.1 message head and body from `s`: returns (the first line, the lowercase headers, the body, decoded when chunked).
+fn read_message(s: &mut impl BufRead) -> (String, Vec<(String, String)>, Vec<u8>) {
+    let mut first = String::new();
+    s.read_line(&mut first).unwrap();
+    let mut headers = Vec::new();
+    loop {
+        let mut h = String::new();
+        s.read_line(&mut h).unwrap();
+        let h = h.trim_end();
+        if h.is_empty() {
+            break;
+        }
+        let (k, v) = h.split_once(':').unwrap();
+        headers.push((k.trim().to_lowercase(), v.trim().to_string()));
+    }
+    let get = |k: &str| headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    let mut body = Vec::new();
+    if get("transfer-encoding").is_some_and(|v| v.contains("chunked")) {
+        loop {
+            let mut size = String::new();
+            s.read_line(&mut size).unwrap();
+            let n = usize::from_str_radix(size.trim(), 16).unwrap();
+            let mut chunk = vec![0; n + 2];
+            std::io::Read::read_exact(s, &mut chunk).unwrap();
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+    } else if let Some(n) = get("content-length").and_then(|v| v.parse::<usize>().ok()) {
+        body = vec![0; n];
+        std::io::Read::read_exact(s, &mut body).unwrap();
+    } else {
+        std::io::Read::read_to_end(s, &mut body).unwrap();
+    }
+    (first.trim_end().to_string(), headers, body)
+}
+
+/// Starts a fake Cloud in front of the real one at `real` and returns its address and the list of (method and path, JSON body) of every request it got. `POST /api/sync` answers `old` when given, like a Cloud that lacks the batch route; otherwise board `refuse`, when given, is taken out of the batch and answered `{error, status: 403}`. Every other request goes through unchanged.
+fn fake(real: &str, old: Option<u16>, refuse: Option<&'static str>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    let (real, log) = (real.trim_start_matches("http://").to_string(), seen.clone());
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let (first, headers, body) = read_message(&mut BufReader::new(conn.try_clone().unwrap()));
+            let mut parts = first.split(' ');
+            let (method, path) = (parts.next().unwrap().to_string(), parts.next().unwrap().to_string());
+            let mut sent: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            log.lock().unwrap().push((format!("{method} {path}"), sent.clone()));
+            let batch = method == "POST" && path == "/api/sync";
+            let (code, out) = if let (true, Some(code)) = (batch, old) {
+                (code, serde_json::json!({"error": "not found"}).to_string().into_bytes())
+            } else {
+                if let (true, Some(b)) = (batch, refuse) {
+                    sent["boards"].as_object_mut().unwrap().remove(b);
+                }
+                let fwd = if body.is_empty() { Vec::new() } else { sent.to_string().into_bytes() };
+                let auth = headers.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.clone()).unwrap_or_default();
+                let mut up = std::net::TcpStream::connect(&real).unwrap();
+                write!(up, "{method} {path} HTTP/1.1\r\nHost: {real}\r\nConnection: close\r\nX-Board: 1\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", fwd.len()).unwrap();
+                up.write_all(&fwd).unwrap();
+                let (status, _, mut back) = read_message(&mut BufReader::new(up));
+                let code: u16 = status.split(' ').nth(1).unwrap().parse().unwrap();
+                if let (true, Some(b), 200) = (batch, refuse, code) {
+                    let mut v: serde_json::Value = serde_json::from_slice(&back).unwrap();
+                    v["boards"][b] = serde_json::json!({"error": "your role cannot do this on this board", "status": 403});
+                    back = v.to_string().into_bytes();
+                }
+                (code, back)
+            };
+            let _ = write!(conn, "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", out.len());
+            let _ = conn.write_all(&out);
+        }
+    });
+    (addr, seen)
+}
+
+/// Runs `devboard boards` on data root `home` with the Cloud at `url` and `boards` as `DEVBOARD_CLOUD_BOARDS`, so the command's automatic sync round runs on those boards; fails the test when the command fails.
+fn round_on(home: &Path, url: &str, boards: &str) {
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(["boards"])
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_CLOUD_URL", url)
+        .env("DEVBOARD_CLOUD_KEY", "ab_live_test")
+        .env("DEVBOARD_CLOUD_BOARDS", boards)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+/// Creates boards s and t on data root `home` with one card each, written with no Cloud, so both have events waiting.
+fn two_boards(home: &Path) {
+    for (b, title) in [("s", "Hero"), ("t", "Banner")] {
+        bare(home, &["init", b, "--title", b]);
+        bare(home, &["add", "1", "--title", title, "--board", b]);
+    }
+}
+
+/// Returns the requests of `seen` whose method and path are `what`.
+fn requests(seen: &std::sync::Mutex<Vec<(String, serde_json::Value)>>, what: &str) -> Vec<serde_json::Value> {
+    seen.lock().unwrap().iter().filter(|(p, _)| p == what).map(|(_, b)| b.clone()).collect()
+}
+
+#[test]
+fn two_boards_go_in_one_request() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let (url, seen) = fake(&real, None, None);
+    two_boards(&a);
+    round_on(&a, &url, "s,t");
+    let batches = requests(&seen, "POST /api/sync");
+    assert_eq!(batches.len(), 1, "{:?}", seen.lock().unwrap());
+    let keys: Vec<&String> = batches[0]["boards"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["s", "t"]);
+    assert!(requests(&seen, "POST /api/sync/s").is_empty() && requests(&seen, "POST /api/sync/t").is_empty());
+    assert!(bare(&cloud, &["summary", "--board", "s"]).contains("Hero"));
+    assert!(bare(&cloud, &["summary", "--board", "t"]).contains("Banner"));
+    for b in ["s", "t"] {
+        assert!(bare(&a, &["sync", "--board", b, "--status"]).contains(&format!("{b}: 0 events pending")));
+    }
+}
+
+#[test]
+fn a_refused_board_does_not_stop_the_batch() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let (url, seen) = fake(&real, None, Some("t"));
+    two_boards(&a);
+    round_on(&a, &url, "s,t");
+    assert_eq!(requests(&seen, "POST /api/sync").len(), 1);
+    assert!(bare(&cloud, &["summary", "--board", "s"]).contains("Hero"));
+    assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 0 events pending"));
+    let refused = bare(&a, &["sync", "--board", "t", "--status"]);
+    assert!(!refused.contains("t: 0 events pending") && refused.contains("synced up to local seq 0"), "{refused}");
+}
+
+#[test]
+fn an_old_cloud_falls_back_to_one_request_per_board() {
+    for code in [404, 405, 403] {
+        let t = tempfile::tempdir().unwrap();
+        let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+        let (_srv, real) = serve(&cloud);
+        let (url, seen) = fake(&real, Some(code), None);
+        two_boards(&a);
+        round_on(&a, &url, "s,t");
+        assert_eq!(requests(&seen, "POST /api/sync").len(), 1, "{code}");
+        assert_eq!((requests(&seen, "POST /api/sync/s").len(), requests(&seen, "POST /api/sync/t").len()), (1, 1), "{code}: {:?}", seen.lock().unwrap());
+        assert!(bare(&cloud, &["summary", "--board", "s"]).contains("Hero"), "{code}");
+        assert!(bare(&cloud, &["summary", "--board", "t"]).contains("Banner"), "{code}");
+        for b in ["s", "t"] {
+            assert!(bare(&a, &["sync", "--board", b, "--status"]).contains(&format!("{b}: 0 events pending")), "{code}");
+        }
+    }
+}
+
+#[test]
+fn a_repeated_event_in_the_same_second_survives_the_sync() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    for cmd in ["archive", "restore", "archive"] {
+        at(&a, &url, "2026-01-01T11:00:00+00:00", &[cmd, "--card", "1", "--board", "s"]);
+    }
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    for (name, h) in [("cloud", &cloud), ("b", &b)] {
+        let v: serde_json::Value = serde_json::from_str(&ok(h, &url, &["show", "1", "--board", "s", "--events", "0", "--json"])).unwrap();
+        let c = v.get("card").unwrap_or(&v);
+        assert_eq!(c["archived"], true, "{name}: {v}");
+        let flips = v["events"].as_array().unwrap().iter().filter(|e| e["changes"].get("archived").is_some()).count();
+        assert_eq!(flips, 3, "{name}: {v}");
+    }
+}
+
+#[test]
+fn the_batch_route_checks_each_board_of_a_guest() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    for b in ["p", "q"] {
+        bare(&home, &["init", b, "--title", b]);
+        bare(&home, &["add", "1", "--title", "A", "--board", b]);
+    }
+    let token = "s3cret-token-for-tests-0123456789";
+    let mut child = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(["serve", "--port", "0", "--behind"])
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env_remove("DEVBOARD_CLOUD_URL")
+        .env("DEVBOARD_HOME", &home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_BEHIND_TOKEN", token)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let _srv = Srv(child);
+    let addr = line.split("http://").nth(1).unwrap().split('/').next().unwrap().to_string();
+    let note = |text: &str| serde_json::json!({"since": 0, "cards": [{"id": "1", "events": [serde_json::json!({"ts": "2026-01-01T10:00:00+00:00", "by": "ana", "kind": "note", "note": text}).to_string()]}]});
+    let body = serde_json::json!({"boards": {"p": note("lote em p"), "q": note("lote em q")}}).to_string();
+    let mut c = std::net::TcpStream::connect(&addr).unwrap();
+    write!(c, "POST /api/sync HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nX-Board: 1\r\nAuthorization: Bearer {token}\r\nX-AnyBoard-User: ana\r\nX-AnyBoard-Role: editor\r\nX-AnyBoard-Boards: p\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let (status, _, back) = read_message(&mut BufReader::new(c));
+    assert!(status.contains(" 200 "), "{status}: {}", String::from_utf8_lossy(&back));
+    let back: serde_json::Value = serde_json::from_slice(&back).unwrap();
+    assert_eq!(back["boards"]["q"]["status"], 404, "{back}");
+    assert!(back["boards"]["q"]["error"].is_string(), "{back}");
+    assert!(back["seq"].is_i64() && back["boards"]["p"]["cards"].is_array(), "{back}");
+    assert!(bare(&home, &["show", "1", "--board", "p", "--events", "0"]).contains("lote em p"));
+    assert!(!bare(&home, &["show", "1", "--board", "q", "--events", "0"]).contains("lote em q"));
+}
