@@ -157,14 +157,15 @@ fn render_top() {
         }).c(icon("archive")).c(t("arch.title")));
         parts.extend(links::top(board(), get(d, "board"), Rc::new(refresh)));
     }
-    let btn = |id: &str, v: &'static str, label: String, ic: &str, on: bool| {
-        el("button").a("id", id).cls(if on { "on" } else { "" }).a("aria-pressed", if on { "true" } else { "false" }).a("aria-label", label).on("click", move |_| set_view(v)).c(icon(ic))
+    let btn = |id: &str, key: &'static str, v: &'static str, label: String, ic: &str, on: bool| {
+        el("button").a("id", id).cls(if on { "on" } else { "" }).a("aria-pressed", if on { "true" } else { "false" }).a("aria-label", label).on("click", move |_| set_view(key, v)).c(icon(ic))
     };
     if dl {
-        parts.push(el("div.icons").a("role", "group").a("aria-label", t("top.view")).c(btn("tb-list", "board", t("deadlines.list"), "list", view != "table")).c(btn("tb-table", "table", t("tab.table"), "table", view == "table")));
+        let table = view_of(PRAZOS_VIEW) == "table";
+        parts.push(el("div.icons").a("role", "group").a("aria-label", t("top.view")).c(btn("tb-list", PRAZOS_VIEW, "board", t("deadlines.list"), "list", !table)).c(btn("tb-table", PRAZOS_VIEW, "table", t("tab.table"), "table", table)));
     }
     if on_board {
-        parts.push(el("div.icons").a("role", "group").a("aria-label", t("top.view")).c(btn("tb-board", "board", t("tab.board"), "board", view == "board")).c(btn("tb-table", "table", t("tab.table"), "table", view == "table")).c(btn("tb-timeline", "timeline", t("tab.timeline"), "timeline", view == "timeline")));
+        parts.push(el("div.icons").a("role", "group").a("aria-label", t("top.view")).c(btn("tb-board", BOARD_VIEW, "board", t("tab.board"), "board", view == "board")).c(btn("tb-table", BOARD_VIEW, "table", t("tab.table"), "table", view == "table")).c(btn("tb-timeline", BOARD_VIEW, "timeline", t("tab.timeline"), "timeline", view == "timeline")));
     }
     parts.extend(cloud::indicator());
     parts.push(el("button.search").on("click", |_| palette()).a("aria-label", t("pal.label")).c(icon("search")).c(t("top.search")).c(el("kbd").c(if mac { "⌘K" } else { "Ctrl K" })));
@@ -191,13 +192,23 @@ fn render_top() {
     }
 }
 
-/// Switches between board, table and timeline, remembering the choice.
-fn set_view(v: &str) {
-    if with(|s| s.view == v) {
+const BOARD_VIEW: &str = "devboard.view";
+const PRAZOS_VIEW: &str = "devboard.view.prazos";
+
+/// Returns the view saved under `key`: the boards' view (`BOARD_VIEW`, kept in the page state) or My deadlines' own (`PRAZOS_VIEW`, `board` for the list until the person picks the table).
+fn view_of(key: &str) -> String {
+    if key == BOARD_VIEW { with(|s| s.view.clone()) } else { local_get(key).unwrap_or_else(|| "board".into()) }
+}
+
+/// Switches the view saved under `key` (board, table or timeline for the boards; list or table for My deadlines, each with its own key so one never changes the other), remembering the choice, and redraws.
+fn set_view(key: &'static str, v: &str) {
+    if view_of(key) == v {
         return;
     }
-    upd(|s| s.view = v.to_string());
-    local_set("devboard.view", v);
+    if key == BOARD_VIEW {
+        upd(|s| s.view = v.to_string());
+    }
+    local_set(key, v);
     draw(true);
 }
 
@@ -263,7 +274,7 @@ fn draw(enter: bool) {
     } else if route.name == "deadlines" {
         doc().set_title(&format!("{} · devboard", t("deadlines.title")));
         spawn(async { apply_background(&Value::Null, "home").await });
-        let table = (view == "table").then(|| {
+        let table = (view_of(PRAZOS_VIEW) == "table").then(|| {
             render_table(&deadlines::payload(), TableOpts {
                 only: None,
                 sort: with(|s| s.sort.clone()),
@@ -801,7 +812,7 @@ fn message() {
 /// Starts the page: theme, language, keyboard, live updates and the first route.
 #[wasm_bindgen(start)]
 pub fn start() {
-    upd(|s| s.view = match local_get("devboard.view").as_deref() { Some(v @ ("table" | "timeline")) => v.into(), _ => "board".into() });
+    upd(|s| s.view = match local_get(BOARD_VIEW).as_deref() { Some(v @ ("table" | "timeline")) => v.into(), _ => "board".into() });
     apply_theme();
     if let Ok(Some(m)) = window().match_media("(prefers-color-scheme: dark)") {
         listen(&m, "change", false, |_| apply_theme());

@@ -39,7 +39,7 @@ pub fn day_month(due: &str) -> String {
     }
 }
 
-/// Returns the columns of the table for a payload of kind `kind`: the muted `#id` under an empty header, then the sortable `Card · Column · Priority · Due · Held by`, with Board first when the cards come from several boards (For you and My deadlines) and Left last on My deadlines (how long until the due date, see `deadlines::left`); Column is a badge in the column's color; Due shows day/month with the full date as its tooltip; agents in Held by show with their icon. Each column is (key, label, sort value, cell content).
+/// Returns the columns of the table for a payload of kind `kind`: the muted `#id` under an empty header, then the sortable `Card · Column · Priority · Due · Held by`, with Board first when the cards come from several boards (For you and My deadlines) and Left last on My deadlines (how long until the due date, see `deadlines::left`), where Held by shows who the card is with as the list does (see `deadlines::with`); Column is a badge in the column's color; Due shows day/month with the full date as its tooltip; agents in Held by show with their icon. Each column is (key, label, sort value, cell content).
 fn columns(kind: &str) -> Vec<Col> {
     let mut cols: Vec<Col> = vec![
         ("id", String::new(), |c| Sv::N(s(c, "id").parse().unwrap_or(f64::MAX)), |c| {
@@ -68,6 +68,10 @@ fn columns(kind: &str) -> Vec<Col> {
         }),
     ];
     if kind == "deadlines" {
+        if let Some(h) = cols.iter_mut().find(|c| c.0 == "held") {
+            h.2 = |c| Sv::S(crate::deadlines::who(c));
+            h.3 = crate::deadlines::with;
+        }
         cols.push(("left", t("deadlines.left"), |c| Sv::S(s(c, "due")), |c| el("span.left").c(crate::deadlines::left(&s(c, "due"))).into()));
     }
     if kind == "user" || kind == "deadlines" {

@@ -47,7 +47,7 @@ test('the My deadlines tile sits beside For you and opens #/prazos, which groups
   await page.waitForSelector('#drawer.on');
 });
 
-test('My deadlines switches to the board table with a Left column and back to the list', async ({ home, open, page }) => {
+test('My deadlines switches to the board table with Left and who the card is with, keeps that choice apart from the boards, and goes back to the list', async ({ home, open, page }) => {
   seed(home.env);
   await open('#/prazos');
   await page.waitForSelector('.pz-r');
@@ -57,7 +57,13 @@ test('My deadlines switches to the board table with a Left column and back to th
   await expect(table).toBeVisible();
   await expect(table.locator('th').last()).toHaveText('Left');
   await expect(table.locator('tr.r[data-id="checkout:4"]')).toContainText('3 d late');
+  await expect(table.locator('tr.r[data-id="checkout:5"]')).toContainText('With you');
   await expect(page.locator('.pz-r')).toHaveCount(0);
+  await page.goto(page.url().replace('#/prazos', '#/b/checkout'));
+  await page.waitForSelector('#view[data-route="#/b/checkout"]');
+  await expect(page.locator('#board')).toBeVisible();
+  await page.goto(page.url().replace('#/b/checkout', '#/prazos'));
+  await expect(page.locator('#table.pz-tbl')).toBeVisible();
   await page.click('#tb-list');
   await expect(page.locator('.pz-r[data-id="checkout:4"]')).toBeVisible();
 });

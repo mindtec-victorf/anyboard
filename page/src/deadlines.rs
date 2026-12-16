@@ -135,16 +135,21 @@ fn pill(due: &str, g: &str) -> El {
     el("span.due").cls(g).c(icon("cal")).c(short(due))
 }
 
-/// Returns who a card is with: "With you" when it is for the person, else the agent it is for (`agent:<name>@<repo>` shown as its name, capitalized) or, for nobody, the agent holding it, with the agent's icon; nothing when it is with no one.
-fn with(c: &Value) -> Kid {
+/// Returns who a card is with: `user` when it is for the person, else the name of the agent it is for (`agent:<name>@<repo>` gives `<name>`) or, for nobody, of the agent holding it; empty when it is with no one.
+pub fn who(c: &Value) -> String {
     let a = match s(c, "assignee") {
         a if a.is_empty() => s(get(c, "claimed_by"), "agent"),
         a => a,
     };
-    if a == "user" {
+    a.strip_prefix("agent:").unwrap_or(&a).split('@').next().unwrap_or_default().to_string()
+}
+
+/// Returns who a card is with (see `who`): "With you" for the person, else the agent's name, capitalized, with its icon; nothing when it is with no one. The list and the table both show it.
+pub fn with(c: &Value) -> Kid {
+    let name = who(c);
+    if name == "user" {
         return el("span.wh").c(el("span.av.me").c(icon("user"))).c(el("b").c(t("deadlines.with_you"))).into();
     }
-    let name = a.strip_prefix("agent:").unwrap_or(&a).split('@').next().unwrap_or_default().to_string();
     if name.is_empty() {
         return Kid::Skip;
     }
