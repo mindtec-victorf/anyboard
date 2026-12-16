@@ -293,7 +293,7 @@ pub(super) fn reply_box(m: &Value) -> El {
     let area: HtmlTextAreaElement = el("textarea#reply-box").a("aria-label", t("drawer.reply")).a("placeholder", tf("drawer.reply_hint", &[("who", &who(&s(m, "by")))])).e().unchecked_into();
     crate::compose::wire_mentions(&area, Rc::new(mentionable));
     let (a2, n) = (area.clone(), s(m, "n"));
-    let send = move |_| {
+    let send: Rc<dyn Fn()> = Rc::new(move || {
         let txt = a2.value().trim().to_string();
         if txt.is_empty() {
             return toast(&t("req.empty"));
@@ -309,13 +309,14 @@ pub(super) fn reply_box(m: &Value) -> El {
                 upd(|s| s.replying = Some(n));
             }
         });
-    };
+    });
+    crate::compose::enter_sends(&area, send.clone());
     el("div.qa").c(Element::from(area)).c(el("div.acts")
         .c(el("button.btn.g").on("click", |_| {
             upd(|s| s.replying = None);
             render();
         }).c(t("drawer.cancel")))
-        .c(el("button.btn#send-reply").on("click", send).c(t("drawer.reply"))))
+        .c(el("button.btn#send-reply").on("click", move |_| send()).c(t("drawer.reply"))))
 }
 
 /// Returns a history event as one short line: the writer's avatar, what changed, the "back to the session" button when an agent session wrote it (see `session::back_button`), and the time.
@@ -350,7 +351,7 @@ pub(super) fn composer() -> El {
     let area: HtmlTextAreaElement = el("textarea#compose").a("aria-label", t("ask.title")).a("placeholder", t("ask.placeholder")).data("card", format!("{}/{}", x.board, x.card)).e().unchecked_into();
     crate::compose::wire_mentions(&area, Rc::new(mentionable));
     let a2 = area.clone();
-    let send = move |_| {
+    let send: Rc<dyn Fn()> = Rc::new(move || {
         let txt = a2.value().trim().to_string();
         if txt.is_empty() {
             return toast(&t("ask.empty"));
@@ -370,7 +371,8 @@ pub(super) fn composer() -> El {
                 a3.set_value(&txt);
             }
         });
-    };
+    });
+    crate::compose::enter_sends(&area, send.clone());
     let a4 = area.clone();
     let pick: HtmlInputElement = el("input").a("type", "file").a("accept", "image/*").flag("hidden", true)
         .on("change", move |e| {
@@ -399,7 +401,7 @@ pub(super) fn composer() -> El {
                 render();
             }).c(crate::dom::icon("x")))
     });
-    el("div.compose").c(quote_el).c(bar).c(Element::from(area)).c(Element::from(pick)).c(el("div.acts").c(el("button.btn").on("click", send).c(t("ask.send"))))
+    el("div.compose").c(quote_el).c(bar).c(Element::from(area)).c(Element::from(pick)).c(el("div.acts").c(el("button.btn").on("click", move |_| send()).c(t("ask.send"))))
 }
 
 /// Returns the ids of the people `mentionable` offers, the list `ui::is_person` checks an author against.
