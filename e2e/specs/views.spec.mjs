@@ -82,6 +82,7 @@ test("on For you, reordering a column stores the person's order and leaves the s
   expect(before).toHaveLength(2);
   page.on('request', (r) => { if (r.method() !== 'GET') console.log('L12REQ', r.method(), r.url(), r.postData()); });
   page.on('console', (m) => console.log('L12CONSOLE', m.type(), m.text()));
+  page.on('pageerror', (e) => console.log('L12PAGEERROR', String(e)));
   console.log('L12BEFORE', JSON.stringify(before));
   await drag(page, `${col} .c[data-id="${before[1]}"]`, `${col} .c[data-id="${before[0]}"]`, 4);
   await page.waitForFunction(`() => document.querySelector('${col} .c').dataset.id === '${before[1]}'`);

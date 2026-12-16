@@ -584,7 +584,7 @@ fn shut(s: &Element) {
     listen(s, "animationend", false, move |_| gone.remove());
 }
 
-/// Wires drag and drop. From the task after `dragstart` on, the dragged card leaves its column and a gap as tall as the card stands where it will land: in its own place at first, then, over a column, before the card at the drop index (see `drop_index`), the old gap closing as the new one opens. A drop puts the card in the gap at once and saves the move: in another column the card goes there with a rank between its new neighbours; in the same column only the rank changes. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column. The end of the drag, dropped or not, takes every gap away and shows the card again.
+/// Wires drag and drop. From the task after `dragstart` on, the dragged card leaves its column and a gap as tall as the card stands where it will land: in its own place at first, then, over a column, before the card at the drop index (see `drop_index`), the old gap closing as the new one opens. A drop on any column puts the card in the gap at once and saves the move to the gap's column and index (to the column under the pointer and its drop index when no gap is open): in another column the card goes there with a rank between its new neighbours; in the same column only the rank changes. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column. The end of the drag, dropped or not, takes every gap and every column highlight away and shows the card again.
 fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
     let drag: Rc<RefCell<Option<String>>> = Rc::default();
     let gap: Gap = Rc::default();
@@ -625,6 +625,9 @@ fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
             for s in qsa(&b2, ".slot") {
                 s.remove();
             }
+            for c in qsa(&b2, ".col.drop") {
+                let _ = c.class_list().remove_1("drop");
+            }
         });
     }
     for col in qsa(board, ".col") {
@@ -662,12 +665,17 @@ fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
             let Some(id) = d3.borrow_mut().take() else { return };
             let cards = arr(&data, "cards");
             let Some(c) = cards.iter().find(|x| s(x, "id") == id) else { return };
-            let key = c3.get_attribute("data-col").unwrap_or_default();
             let y = e.dyn_ref::<MouseEvent>().map(|m| m.client_y() as f64).unwrap_or(0.0);
-            let i = drop_index(&c3, y, &id);
-            if let (Some((_, _, gs)), Some(held)) = (g3.borrow_mut().take(), q(&b3, &format!(".c[data-id=\"{}\"]", css_escape(&id)))) {
-                let _ = gs.replace_with_with_node_1(&held);
-            }
+            let held = g3.borrow_mut().take();
+            let (key, i) = match &held {
+                Some((list, at, gs)) => {
+                    if let Some(card) = q(&b3, &format!(".c[data-id=\"{}\"]", css_escape(&id))) {
+                        let _ = gs.replace_with_with_node_1(&card);
+                    }
+                    (list.closest(".col").ok().flatten().and_then(|x| x.get_attribute("data-col")).unwrap_or_default(), *at)
+                }
+                None => (c3.get_attribute("data-col").unwrap_or_default(), drop_index(&c3, y, &id)),
+            };
             let others: Vec<Value> = column_cards(&data, &key, None).into_iter().filter(|x| s(x, "id") != id).collect();
             if s(&data, "kind") == "user" {
                 if key != s(c, "column") {
