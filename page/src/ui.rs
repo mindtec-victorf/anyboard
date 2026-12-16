@@ -136,9 +136,9 @@ pub fn ago(ts: &str) -> String {
     }
 }
 
-/// Returns whether `by` is a person rather than an agent: stub awaiting its implementation.
-pub fn is_person(_by: &str, _people: &[String]) -> bool {
-    false
+/// Returns whether `by` is a person rather than an agent: `human`, `user`, `user:<name>`, or exactly one of `people` (the handles of the space's members, which AnyBoard Cloud writes as the author); an agent key such as `<handle>.<key>` is not a person.
+pub fn is_person(by: &str, people: &[String]) -> bool {
+    by == "human" || by == "user" || by.starts_with("user:") || people.iter().any(|p| p == by)
 }
 
 #[cfg(test)]
