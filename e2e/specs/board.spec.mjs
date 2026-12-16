@@ -125,7 +125,8 @@ test('+ Add a card in In progress opens the card form; title, description, who a
   await expect(form.locator('.at')).toBeFocused();
   await page.keyboard.type('Refund flow');
   await form.locator('.ad').fill('Partial refunds first');
-  await form.locator('.aw').selectOption('agent');
+  await form.locator('.aw').click();
+  await page.locator('#ctx-menu button.mi', { hasText: 'Agent' }).click();
   await form.locator('.ay').fill('03/10/2027');
   await form.locator('.ah').fill('14:30');
   await form.locator('.at').press('Enter');
@@ -349,15 +350,10 @@ ptTest('the due date is typed as dd/mm/yyyy in pt-BR', async ({ open, page, base
   expect((await card(base, '8')).due).toBe('2026-12-16');
 });
 
-test('the priority chip opens on the first click', async ({ open, page }) => {
+test('the priority chip opens its menu on the first click', async ({ open, page }) => {
   await open('#/b/checkout/c/5');
-  await page.evaluate(() => {
-    window.__picked = [];
-    HTMLSelectElement.prototype.showPicker = function () { window.__picked.push(this.name); };
-  });
-  await page.locator('#drawer .chips button', { hasText: 'Priority' }).click();
-  await expect(page.locator('#drawer select[name="priority"]')).toBeFocused();
-  expect(await page.evaluate(() => window.__picked)).toEqual(['priority']);
+  await page.locator('#drawer .chips button.pv-dd', { hasText: 'Priority' }).click();
+  await expect(page.locator('#ctx-menu')).toBeVisible();
 });
 
 test('the assignee never wraps', async ({ open, page }) => {
@@ -365,9 +361,32 @@ test('the assignee never wraps', async ({ open, page }) => {
   await page.click('.col[data-col="doing"] .add');
   const chip = page.locator('.col[data-col="doing"] .addf.full .chip.for');
   const one = (await chip.boundingBox()).height;
-  await page.locator('.col[data-col="doing"] .addf.full .aw').selectOption('agent');
+  await page.locator('.col[data-col="doing"] .addf.full .aw').click();
+  await page.locator('#ctx-menu button.mi', { hasText: 'Agent' }).click();
   await expect(chip.locator('svg use')).toHaveAttribute('href', '#i-bot');
   expect((await chip.boundingBox()).height).toBeCloseTo(one, 0);
   expect(await chip.evaluate((c) => getComputedStyle(c).whiteSpace)).toBe('nowrap');
-  expect(await chip.locator('select option:checked').innerText()).toBe('Agent');
+  await expect(chip.locator('.cv')).toHaveText('Agent');
+});
+
+test('the composer has no native select', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.click('.col[data-col="doing"] .add');
+  const form = page.locator('.col[data-col="doing"] .addf.full');
+  await expect(form.locator('.at')).toBeFocused();
+  await expect(form.locator('select')).toHaveCount(0);
+  await expect(form.locator('button.pv-dd')).toHaveCount(2);
+});
+
+test('a dropdown opens the page menu', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.click('.col[data-col="doing"] .add');
+  const form = page.locator('.col[data-col="doing"] .addf.full');
+  await form.locator('.ap').click();
+  await expect(page.locator('#ctx-menu')).toBeVisible();
+  expect(await page.locator('#ctx-menu button.mi').allInnerTexts()).toEqual(['High', 'Medium', 'Low', 'None']);
+  await page.locator('#ctx-menu button.mi', { hasText: 'Medium' }).click();
+  await expect(page.locator('#ctx-menu')).toHaveCount(0);
+  await expect(form.locator('.ap')).toHaveValue('2');
+  await expect(form.locator('.ap .pr.medium')).toBeVisible();
 });
