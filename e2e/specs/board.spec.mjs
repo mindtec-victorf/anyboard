@@ -27,8 +27,6 @@ const draws = (page) => page.evaluate("Number(document.getElementById('view').da
  * @returns {Promise<import('@playwright/test').Locator>}
  */
 async function grab(page, src, dst, dy) {
-  page.on('console', (m) => console.log('L12CONSOLE', m.type(), m.text()));
-  page.on('pageerror', (e) => console.log('L12PAGEERROR', String(e)));
   await page.waitForFunction(SETTLED);
   await page.locator(dst).scrollIntoViewIfNeeded();
   await page.waitForFunction(SETTLED);
@@ -42,8 +40,6 @@ async function grab(page, src, dst, dy) {
     const c = await page.locator(dst).boundingBox();
     await page.mouse.move(c.x + 20, c.y + (dy ?? c.height / 2), { steps: 3 });
   }
-  await page.waitForTimeout(300);
-  console.log('L12DIAG', await page.evaluate(() => JSON.stringify({ slots: [...document.querySelectorAll('.slot')].map((x) => [x.className, x.closest('.col')?.dataset.col, x.style.height]), held: [...document.querySelectorAll('.lift,.dragging,.col.drop')].map((c) => `${c.dataset.id || c.dataset.col}:${c.className}`) })));
   return page.locator(`.col[data-col="${col}"] .cards > .slot:not(.shut)`);
 }
 
@@ -331,20 +327,12 @@ test('dragging opens a gap where the card will land', async ({ open, page, base 
   await open('#/b/checkout');
   const first = await page.locator('.col[data-col="doing"] .cards > .c').first().getAttribute('data-id');
   const h = (await page.locator('.c[data-id="6"]').boundingBox()).height;
-  await page.evaluate(() => {
-    window.__l12 = [];
-    for (const t of ['dragstart', 'dragenter', 'dragover', 'dragleave', 'drop', 'dragend']) document.addEventListener(t, (e) => { const l = `${t} ${e.target?.className} col=${e.target?.closest?.('.col')?.dataset.col} y=${e.clientY} prevented=${e.defaultPrevented} effect=${e.dataTransfer?.dropEffect}`; if (window.__l12.at(-1) !== l) window.__l12.push(l); }, false);
-    const f = window.fetch;
-    window.fetch = (u, o) => { window.__l12.push(`fetch ${o?.method || 'GET'} ${u} ${o?.body || ''}`.slice(0, 300)); return f(u, o); };
-  });
   const gap = await grab(page, '.c[data-id="6"]', `.col[data-col="doing"] .c[data-id="${first}"]`, 4);
   await expect(gap).toHaveCount(1);
   await expect.poll(() => gap.evaluate((e) => e.nextElementSibling?.dataset.id)).toBe(first);
   await page.waitForFunction(SETTLED);
   expect(Math.round((await gap.boundingBox()).height)).toBe(Math.round(h));
   await page.mouse.up();
-  await page.waitForTimeout(1000);
-  console.log('L12PROBE', JSON.stringify(await page.evaluate(() => window.__l12.filter((x) => !x.startsWith('fetch GET')))));
   await page.waitForFunction(`() => document.querySelector('.col[data-col="doing"] .c')?.dataset.id === '6'`);
   await expect.poll(async () => (await card(base, '6')).column).toBe('doing');
   await expect(page.locator('#board .slot')).toHaveCount(0);

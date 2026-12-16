@@ -50,12 +50,6 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           npx anye2e run --all
-      - name: Drag 20x (temporary, L12)
-        if: always()
-        run: |
-          sed -i "s/if (shard) args.push('--shard', shard);/args.push('--repeat-each=20', '--retries=0', '-g', 'drag card 6 to Final at 1440px|dragging opens a gap where the card will land');/" node_modules/anye2e/packages/core/src/runner/playwright.js
-          grep -n "repeat-each" node_modules/anye2e/packages/core/src/runner/playwright.js
-          npx anye2e run --all
   app:
     runs-on: windows-latest
     steps:

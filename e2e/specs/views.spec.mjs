@@ -80,22 +80,8 @@ test("on For you, reordering a column stores the person's order and leaves the s
   const col = '.col[data-col="blocked"]';
   const before = await ids(page, `${col} .c`);
   expect(before).toHaveLength(2);
-  page.on('request', (r) => { if (r.method() !== 'GET') console.log('L12REQ', r.method(), r.url(), r.postData()); });
-  page.on('console', (m) => console.log('L12CONSOLE', m.type(), m.text()));
-  page.on('pageerror', (e) => console.log('L12PAGEERROR', String(e)));
-  console.log('L12BEFORE', JSON.stringify(before));
-  await page.evaluate(() => {
-    window.__l12 = [];
-    for (const t of ['dragstart', 'dragenter', 'dragover', 'dragleave', 'drop', 'dragend']) document.addEventListener(t, (e) => { const l = `${t} ${e.target?.className} col=${e.target?.closest?.('.col')?.dataset.col} y=${e.clientY} prevented=${e.defaultPrevented} effect=${e.dataTransfer?.dropEffect}`; if (window.__l12.at(-1) !== l) window.__l12.push(l); }, false);
-    const f = window.fetch;
-    window.fetch = (u, o) => { window.__l12.push(`fetch ${o?.method || 'GET'} ${u} ${o?.body || ''}`.slice(0, 300)); return f(u, o); };
-  });
   await drag(page, `${col} .c[data-id="${before[1]}"]`, `${col} .c[data-id="${before[0]}"]`, 4);
-  await page.waitForTimeout(1000);
-  console.log('L12PROBE', JSON.stringify(await page.evaluate(() => window.__l12.filter((x) => !x.startsWith('fetch GET')))));
   await page.waitForFunction(`() => document.querySelector('${col} .c').dataset.id === '${before[1]}'`);
-  await page.waitForTimeout(500);
-  console.log('L12AFTER', JSON.stringify((await api(base, '/api/b/user'))[1].cards.map((c) => [c.id, c.column])));
   await expect.poll(async () => {
     const order = (await api(base, '/api/b/user'))[1].cards.map((c) => c.id);
     return order.indexOf(before[1]) < order.indexOf(before[0]);
