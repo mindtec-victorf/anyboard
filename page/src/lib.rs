@@ -420,10 +420,11 @@ async fn run_filter() {
     }
 }
 
-/// Moves a card of the current board to a column (and rank), says where it went or why it could not, and refreshes.
+/// Moves a card of the current board to a column (and rank), says where it went or why it could not, and refreshes; a For you card is moved on its own board (see `source`).
 fn move_card(id: String, col: String, rank: Option<f64>) {
     spawn(async move {
-        match actions::move_card(&board(), &id, &col, rank).await {
+        let (b, id) = source(&id);
+        match actions::move_card(&b, &id, &col, rank).await {
             Ok(Some(v)) => match arr(&v, "warnings").first() {
                 Some(_) => toast(&tf("toast.moved_open", &[("col", &col_name(&col))])),
                 None => toast(&tf("toast.moved", &[("col", &col_name(&col))])),
@@ -781,7 +782,7 @@ fn source(id: &str) -> (String, String) {
     let d = data();
     let c = d.as_ref().and_then(|d| arr(d, "cards").iter().find(|x| s(x, "id") == id).cloned());
     match c {
-        Some(c) if has(&c, "source_board") && d.as_ref().is_some_and(|d| s(d, "kind") == "user") => (s(&c, "source_board"), s(&c, "source_id")),
+        Some(c) if has(&c, "source_board") && d.as_ref().is_some_and(|d| s(d, "kind") == "user") => (actions::target_board(&board(), &c), s(&c, "source_id")),
         _ => (board(), id.to_string()),
     }
 }
