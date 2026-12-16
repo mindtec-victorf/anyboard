@@ -413,6 +413,20 @@ fn a_sync_push_brings_no_path_and_no_link_to_a_hidden_board() {
 }
 
 #[test]
+fn a_sync_push_keeps_the_owner_links_to_a_hidden_board() {
+    let s = start();
+    secret_on_q(&s);
+    let (_, mine) = call(&s, "GET", "/api/sync/p?since=0", "ana", "editor", "p", None);
+    assert!(!mine.to_string().contains("q:2"), "{mine}");
+    let renamed = json!({"ts": "2026-01-01T00:00:01-03:00", "by": "ana", "kind": "board"}).to_string();
+    let push = json!({"since": 0, "board": mine["board"].clone(), "board_events": [renamed], "cards": []});
+    let (code, v) = call(&s, "POST", "/api/sync/p", "ana", "editor", "p", Some(push));
+    assert_eq!(code, 200, "{v}");
+    assert!(call(&s, "GET", "/api/b/p", "dona", "editor", "p,q", None).1.to_string().contains("q:2"));
+    assert!(!call(&s, "GET", "/api/b/p", "ana", "editor", "p", None).1.to_string().contains("q:2"));
+}
+
+#[test]
 fn live_events_skip_other_boards() {
     let s = start();
     dev(&s._home, &["note", "1", "nota em q", "--board", "q"]);
