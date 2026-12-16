@@ -576,5 +576,11 @@
  "btpl.team_link": "Conhecer o AnyBoard Cloud",
  "btpl.hint_a": "Para criar um modelo, abra um quadro e use",
  "btpl.hint_b": "no menu do nome.",
- "btpl.create": "Criar quadro"
+ "btpl.create": "Criar quadro",
+ "more.next": "o passo que vem agora",
+ "more.situation": "onde o card está, numa frase",
+ "more.estimate": "quanto deve levar",
+ "more.spent": "tempo já gasto",
+ "more.blocked": "o que impede de seguir",
+ "more.waiting": "de quem ou do quê depende"
 }

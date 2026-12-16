@@ -1,8 +1,10 @@
-use crate::dom::{brand_icon, by_id, clear_timeout, el, icon, modal, now, parse_date, set_timeout};
+use crate::dom::{brand_icon, by_id, clear_timeout, el, icon, modal, now, parse_date, set_timeout, El};
 use crate::i18n::{t, tf};
 use crate::val::{self, has, s};
 use serde_json::Value;
 use std::cell::Cell;
+use std::rc::Rc;
+use wasm_bindgen::JsCast;
 use web_sys::Element;
 
 thread_local! {
@@ -100,6 +102,95 @@ pub fn prio_label(p: f64) -> String {
     } else {
         t("prio.low")
     }
+}
+
+/// Returns the priority tag for priority `p` (the card's number as text: "1" high, "2" medium, "3" or more low): a dot and the name in the colours of the priority (`--prio-high`, `--prio-medium` and `--prio-low` in the page CSS), soft tone. This is the only place that draws a priority as text; any other text (including none) gives the "None" tag.
+pub fn priority_tag(p: &str) -> El {
+    let (cls, label) = match p.parse::<f64>() {
+        Ok(v) if v == 1.0 => ("high", t("prio.high")),
+        Ok(v) if v == 2.0 => ("medium", t("prio.medium")),
+        Ok(v) if v >= 3.0 => ("low", t("prio.low")),
+        _ => ("none", t("prio.none")),
+    };
+    el("span.pr").cls(cls).c(el("i")).c(el("span.cv").c(label))
+}
+
+/// Returns the face of a dropdown entry for `text`: the text alone.
+fn plain_face(_value: &str, text: &str) -> El {
+    el("span").c(text)
+}
+
+/// Returns the face of a priority entry: its tag, or `text` alone for "no priority".
+fn priority_face(value: &str, text: &str) -> El {
+    if value.is_empty() { el("span").c(text) } else { priority_tag(value) }
+}
+
+/// Builds the trigger button of a dropdown and opens its menu under it on a click. The button (`button.chip.pv-dd`) carries the picked value in its `value` and shows the face of that entry (or `label` when `label_when_empty` and the value is empty); the menu (`#ctx-menu`, see `menu::open_under`) lists one entry per `options` (value, text) in the same face, marks the current one, puts a divider before an empty-valued entry that is not the first, and on a pick closes, updates the button and runs `pick` with the value.
+fn dropdown_of(label: &str, current: &str, options: Vec<(String, String)>, face: fn(&str, &str) -> El, label_when_empty: bool, pick: impl Fn(String) + 'static) -> El {
+    let (label, options, pick) = (label.to_string(), Rc::new(options), Rc::new(pick));
+    let shown: Rc<dyn Fn(&str) -> Element> = {
+        let (label, options) = (label.clone(), options.clone());
+        Rc::new(move |v| {
+            if label_when_empty && v.is_empty() {
+                return el("span").c(label.clone()).e();
+            }
+            let text = options.iter().find(|(k, _)| k == v).map(|(_, l)| l.clone()).unwrap_or_else(|| label.clone());
+            face(v, &text).e()
+        })
+    };
+    let cv = el("span.cv").c(shown(current)).e();
+    el("button.chip.pv-dd")
+        .a("type", "button")
+        .a("title", &label)
+        .a("aria-haspopup", "menu")
+        .a("aria-expanded", "false")
+        .a("value", current)
+        .c(cv.clone())
+        .c(el("span.chv").c(icon("chev")))
+        .on("click", move |e| {
+            let Some(btn) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+            let now = btn.get_attribute("value").unwrap_or_default();
+            let mut items = Vec::new();
+            for (i, (v, text)) in options.iter().enumerate() {
+                if v.is_empty() && i > 0 {
+                    items.push(crate::menu::Item::Sep);
+                }
+                let on = *v == now;
+                let (v, text, btn, cv, pick, shown) = (v.clone(), text.clone(), btn.clone(), cv.clone(), pick.clone(), shown.clone());
+                items.push(crate::menu::Item::Raw(
+                    el("button.mi")
+                        .cls(if on { "cur" } else { "" })
+                        .a("type", "button")
+                        .a("role", "menuitemradio")
+                        .a("aria-checked", on.to_string())
+                        .c(el("span.mi-l").c(face(&v, &text)))
+                        .c(on.then(|| el("span.mck").c(icon("check"))))
+                        .on("click", move |_| {
+                            crate::menu::close();
+                            let _ = btn.set_attribute("value", &v);
+                            cv.set_text_content(None);
+                            let _ = cv.append_child(&shown(&v));
+                            pick(v.clone());
+                        }),
+                ));
+            }
+            let _ = btn.set_attribute("aria-expanded", "true");
+            crate::menu::open_under(&btn, items);
+            if let Some(m) = crate::menu::current() {
+                let _ = m.class_list().add_1("ddm");
+            }
+        })
+}
+
+/// Returns the dropdown used everywhere a value is picked from a short list: a chip button with the text of the entry whose value is `current` (`label` when none matches) and a chevron, that opens the page menu (`#ctx-menu`) of `options` (value, text) with the current one checked. A pick closes the menu, puts the entry on the button (its `value` too) and runs `pick` with the value. An entry with an empty value after the first is set apart by a divider.
+pub fn dropdown(label: &str, current: &str, options: Vec<(String, String)>, pick: impl Fn(String) + 'static) -> El {
+    dropdown_of(label, current, options, plain_face, false, pick)
+}
+
+/// Returns the priority dropdown (see `dropdown`): entries High, Medium, Low (values "1", "2", "3") and None (""), each as its priority tag (see `priority_tag`); the button shows `label` while the value is empty and the tag otherwise.
+pub fn priority_dropdown(label: &str, current: &str, pick: impl Fn(String) + 'static) -> El {
+    let opts = vec![("1", "prio.high"), ("2", "prio.medium"), ("3", "prio.low"), ("", "prio.none")].into_iter().map(|(v, k)| (v.to_string(), t(k))).collect();
+    dropdown_of(label, current, opts, priority_face, true, pick)
 }
 
 /// Returns who a card is for, in words: you, any agent, an agent's name without `agent:`, or "" for nobody.

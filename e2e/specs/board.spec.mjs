@@ -282,7 +282,7 @@ test("a board's own columns show in its order and names, a card moved to the man
   await page.waitForSelector('#drawer.on .chip.par');
   await page.click('#drawer .chip.par');
   await page.waitForSelector('#drawer.on .subs a');
-  expect(await page.locator('#drawer .chip.colm select').evaluate((s) => s.selectedOptions[0].text)).toContain('After the MVP');
+  await expect(page.locator('#drawer .chip.colm .cv')).toContainText('After the MVP');
 });
 
 test('a person who drags a card with an open checklist item to Final touches moves it and the toast says the items are still open', async ({ open, page, base }) => {

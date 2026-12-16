@@ -576,5 +576,11 @@
  "btpl.team_link": "Discover AnyBoard Cloud",
  "btpl.hint_a": "To make a template, open a board and use",
  "btpl.hint_b": "in the board name menu.",
- "btpl.create": "Create board"
+ "btpl.create": "Create board",
+ "more.next": "the step that comes now",
+ "more.situation": "where the card is, in one line",
+ "more.estimate": "how long it should take",
+ "more.spent": "time already spent",
+ "more.blocked": "what stops it from moving on",
+ "more.waiting": "who or what it depends on"
 }
