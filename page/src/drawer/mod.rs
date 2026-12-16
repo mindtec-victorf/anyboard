@@ -5,7 +5,7 @@ use crate::card::avatar;
 use crate::dom::{by_id, el, enc, focus, key, listen, next_frame, parse_date, prop, q, session_get, session_set, set_timeout, spawn, target_value, El, Kid};
 use crate::i18n::{t, tf};
 use crate::md::{checklist, render_md};
-use crate::ui::{ago, confirm_dialog, for_label, prio_label, toast};
+use crate::ui::{ago, confirm_dialog, for_label, toast};
 use crate::val::{arr, get as field, has, n, num_text, s, text};
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;

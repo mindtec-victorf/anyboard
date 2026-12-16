@@ -2,7 +2,16 @@ use super::*;
 
 pub(super) const CHIPS: [&str; 6] = ["priority", "due", "estimate", "spent", "blocked", "waiting"];
 
-pub(super) const MORE: [&str; 7] = ["title", "next", "situation", "estimate", "spent", "blocked", "waiting"];
+pub(super) const MORE: [(&str, &str); 6] = [("next", "arrow"), ("situation", "text"), ("estimate", "cal"), ("spent", "play"), ("blocked", "lock"), ("waiting", "pause")];
+
+/// Returns the priority chip of card `d`: a dropdown (see `ui::priority_dropdown`) that shows the priority tag, or "+ Priority" when there is none, and saves the pick at once (None clears it); when `ro` the tag alone, with nothing to pick.
+fn priority_chip(d: &Value, ro: bool) -> El {
+    let cur = n(d, "priority").filter(|p| *p != 0.0).map(|p| if p >= 3.0 { "3".to_string() } else { num_text(p) }).unwrap_or_default();
+    if ro {
+        return el("span.chip.hasp").c(crate::ui::priority_tag(&cur));
+    }
+    crate::ui::priority_dropdown(&format!("+ {}", t("f.priority")), &cur, |v| save("priority", v.parse::<f64>().map(crate::val::num).unwrap_or(Value::Null))).cls(if cur.is_empty() { "ghost" } else { "hasp" })
+}
 
 /// Returns `secs` seconds as hours and minutes ("2h 05min", "1h", "40min").
 pub(super) fn span_text(secs: f64) -> String {
@@ -26,22 +35,23 @@ pub(super) fn chips() -> El {
     }
     let dot = if d.get("state").is_some() { s(&d, "state") } else { s(&d, "column") };
     let col = s(&d, "column");
-    let opts: Vec<El> = current_lanes().into_iter().map(|c| el("option").a("value", &c.key).flag("selected", c.key == col).c(col_name(&c.key))).collect();
-    out = out.c(el("label.chip.colm").c(el("span.dot").cls(dot)).c(el("select").a("aria-label", t("drawer.column")).flag("disabled", ro).on("change", |e| spawn(move_to(target_value(&e)))).c(opts)));
+    let lanes = current_lanes().into_iter().map(|c| (c.key.clone(), col_name(&c.key))).collect();
+    let colm = crate::ui::dropdown(&t("drawer.column"), &col, lanes, |v| spawn(move_to(v))).cls("colm");
+    let _ = colm.0.prepend_with_node_1(&el("span.dot").cls(dot).e());
+    out = out.c(colm);
     if has(&d, "parent") {
         let (b, _) = target(&x.board, &d);
         out = out.c(el("a.chip.par").a("href", format!("#/b/{}/c/{}", enc(&b), enc(&s(&d, "parent")))).c("↳ ").c(tf("drawer.subtask_of", &[("id", &s(&d, "parent"))])));
     }
     let to = s(&d, "assignee");
-    let mut choices: Vec<El> = [("", t("assign.none")), ("user", t("assign.user")), ("agent", t("assign.agent"))].into_iter().map(|(v, l)| el("option").a("value", v).flag("selected", to == v).c(l)).collect();
+    let mut choices: Vec<(String, String)> = [("", "assign.none"), ("user", "assign.user"), ("agent", "assign.agent")].into_iter().map(|(v, l)| (v.to_string(), t(l))).collect();
     if !to.is_empty() && to != "user" && to != "agent" {
-        choices.push(el("option").a("value", &to).flag("selected", true).c(for_label(&to)));
+        choices.push((to.clone(), for_label(&to)));
     }
     let you = to == "user" || to.starts_with("user:");
-    out = out.c(el("label.chip.for").cls(if you { "you" } else { "" }).c(crate::dom::icon(crate::board::who_icon(&to))).c(el("select").a("aria-label", t("f.for")).flag("disabled", ro).on("change", |e| {
-        let v = target_value(&e);
-        save("assignee", if v.is_empty() { Value::Null } else { Value::String(v) });
-    }).c(choices)));
+    let who = crate::ui::dropdown(&t("f.for"), &to, choices, |v| save("assignee", if v.is_empty() { Value::Null } else { Value::String(v) })).cls("for").cls(if you { "you" } else { "" });
+    let _ = who.0.prepend_with_node_1(&crate::dom::icon(crate::board::who_icon(&to)));
+    out = out.c(who);
     let reqs = n(&d, "requests_open").unwrap_or(0.0);
     if reqs > 0.0 {
         out = out.c(el("span.chip.ask").c(if reqs == 1.0 { t("drawer.request_one") } else { tf("drawer.requests", &[("n", &num_text(reqs))]) }));
@@ -65,7 +75,11 @@ pub(super) fn chips() -> El {
     let worked = n(&d, "worked").unwrap_or(0.0);
     let agents = worked >= 60.0;
     for k in CHIPS {
-        if x.edit.as_deref() == Some(k) {
+        if k == "priority" {
+            if !ro || has(&d, k) {
+                out = out.c(priority_chip(&d, ro));
+            }
+        } else if x.edit.as_deref() == Some(k) {
             out = out.c(editor(k));
         } else if k == "spent" && agents {
             let typed = s(&d, k);
@@ -77,10 +91,10 @@ pub(super) fn chips() -> El {
             let tip = tf("drawer.worked_tip", &[("typed", &if typed.is_empty() { "0".to_string() } else { typed }), ("agents", &span_text(worked))]);
             out = out.c(el("button.chip").flag("disabled", ro).a("title", tip).on("click", move |_| edit_field(k)).c(el("span.cv").c(format!("{}: {v}", t("f.spent")))));
         } else if has(&d, k) {
-            let v = if k == "priority" { prio_label(n(&d, k).unwrap_or(0.0)) } else if k == "due" { s(&d, k).replacen('T', " ", 1) } else { s(&d, k) };
+            let v = if k == "due" { s(&d, k).replacen('T', " ", 1) } else { s(&d, k) };
             let full = format!("{}: {v}", t(&format!("f.{k}")));
             out = out.c(el("button.chip").flag("disabled", ro).a("title", &full).on("click", move |_| edit_field(k)).c(el("span.cv").c(full)));
-        } else if !ro && (k == "priority" || k == "due") {
+        } else if !ro && k == "due" {
             out = out.c(el("button.chip.ghost").on("click", move |_| edit_field(k)).c(format!("+ {}", t(&format!("f.{k}")))));
         }
     }
@@ -99,32 +113,28 @@ pub(super) fn chips() -> El {
         out = out.c(editor(k));
     }
     if !ro {
-        let opts: Vec<El> = MORE.iter().map(|k| el("option").a("value", *k).c(t(&format!("f.{k}")))).collect();
-        out = out.c(el("label.chip.ghost").c(format!("+ {}", t("drawer.more"))).c(el("select").a("aria-label", t("drawer.more")).on("change", |e| {
-            let v = target_value(&e);
-            if let Some(k) = MORE.iter().find(|k| **k == v) {
-                edit_field(k);
+        out = out.c(el("button.chip.ghost#more").a("type", "button").a("aria-haspopup", "menu").on("click", |e| {
+            let Some(b) = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
+            let items = MORE.iter().map(|&(k, ic)| crate::menu::hint_act(ic, t(&format!("f.{k}")), t(&format!("more.{k}")), move || edit_field(k))).collect();
+            crate::menu::open_under(&b, items);
+            if let Some(m) = crate::menu::current() {
+                let _ = m.class_list().add_1("ddm");
             }
-        }).c(el("option").a("value", "").flag("selected", true).flag("hidden", true)).c(opts)));
+        }).c(format!("+ {}", t("drawer.more"))));
     }
     out
 }
 
-/// Starts editing field `k` of the open card in the chip row and focuses its input; when the field is a select (priority) its choices open at once, so the click on the chip is the only click needed (the chip is swapped for the select, which a second click used to open).
+/// Starts editing field `k` of the open card in the chip row and focuses its input.
 pub(super) fn edit_field(k: &'static str) {
     upd(|s| s.edit = Some(k.into()));
     render();
     if let Some(i) = crate::dom::qs(&format!("#drawer .chips [name=\"{k}\"]")) {
         focus(&i);
-        if i.tag_name() == "SELECT" {
-            if let Ok(f) = js_sys::Reflect::get(&i, &"showPicker".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) {
-                let _ = f.call0(&i);
-            }
-        }
     }
 }
 
-/// Returns the input chip for field `k`: a select of the three priorities (high, medium, low; a priority of 3 or more shows as low) or none, a date typed in the page language's order (see `datefield::date_field`) and an optional time for due (see `due_value`; a picked date saves with the time beside it, a picked time saves once there is a date), text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels.
+/// Returns the input chip for field `k`: a date typed in the page language's order (see `datefield::date_field`) and an optional time for due (see `due_value`; a picked date saves with the time beside it, a picked time saves once there is a date), text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels.
 pub(super) fn editor(k: &str) -> El {
     let x = st();
     let cur = field(&x.d, k).clone();
@@ -135,8 +145,6 @@ pub(super) fn editor(k: &str) -> El {
             upd(|s| s.edit = None);
             let val = if v.is_empty() {
                 Value::Null
-            } else if k == "priority" {
-                v.parse::<f64>().map(crate::val::num).unwrap_or(Value::Null)
             } else {
                 Value::String(v)
             };
@@ -147,15 +155,6 @@ pub(super) fn editor(k: &str) -> El {
             if same { render() } else { save(&k, val) }
         })
     };
-    if k == "priority" {
-        let now = n(&x.d, "priority").map(|p| if p >= 3.0 { 3.0 } else { p }).unwrap_or(0.0);
-        let opts: Vec<El> = [(0.0, t("prio.none")), (1.0, t("prio.high")), (2.0, t("prio.medium")), (3.0, t("prio.low"))]
-            .into_iter()
-            .map(|(v, l)| el("option").a("value", if v == 0.0 { String::new() } else { num_text(v) }).flag("selected", v == now).c(l))
-            .collect();
-        let d0 = done.clone();
-        return el("label.chip.edit").c(el("span").c(t("f.priority"))).c(el("select").a("name", "priority").a("aria-label", t("f.priority")).on("change", move |e| d0(target_value(&e))).c(opts));
-    }
     let due = k == "due";
     let (day, hm) = text(&cur).split_once('T').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((text(&cur), String::new()));
     let d1 = done.clone();

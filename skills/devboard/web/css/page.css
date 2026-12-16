@@ -5,11 +5,13 @@
   --bar:rgba(255,255,255,.86);--drawer:#fff;--hover:#f4f5f7;--focus:#1d64d8;
   --sh:0 1px 1px rgba(9,30,66,.13),0 0 1px rgba(9,30,66,.18);
   --ease:cubic-bezier(.2,.8,.2,1);
+  --prio-high:#d9534f;--prio-high-ink:#b42318;--prio-medium:#e0a526;--prio-medium-ink:#8a5a00;--prio-low:#3aa55d;--prio-low-ink:#1f7a3e;
   color-scheme:light;
 }
 [data-theme=dark]{
   --col:rgba(16,18,20,.78);--card:#22272b;--text:#dee4ea;--muted:#a3b1bf;--chip:#2c333a;--chip-b:#38414a;--line:#333c44;
   --bar:rgba(34,39,43,.9);--drawer:#1d2125;--hover:#2c333a;--focus:#7aa7ff;--sh:0 1px 2px rgba(0,0,0,.5);
+  --prio-high-ink:#fda29b;--prio-medium-ink:#f5d98a;--prio-low-ink:#86d9a0;
   color-scheme:dark;
 }
 *{box-sizing:border-box}
@@ -97,6 +99,9 @@ svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke
 .dots i.r{background:#ff5f57;box-shadow:inset 0 0 0 .5px #0003}
 .dots i.y{background:#febc2e;box-shadow:inset 0 0 0 .5px #0003}
 .dots i.g{background:#28c840;box-shadow:inset 0 0 0 .5px #0003}
+.dots i.p1{background:var(--prio-high);box-shadow:inset 0 0 0 .5px #0003}
+.dots i.p2{background:var(--prio-medium);box-shadow:inset 0 0 0 .5px #0003}
+.dots i.p3{background:var(--prio-low);box-shadow:inset 0 0 0 .5px #0003}
 .dots i.live{position:relative}
 .dots i.live::after{content:"";position:absolute;inset:0;border-radius:50%;box-shadow:0 0 0 3px #28c84033,0 0 6px #28c840aa;opacity:0;animation:breathe 1.8s steps(6) infinite;will-change:opacity}
 @keyframes breathe{50%{opacity:1}}
@@ -241,7 +246,6 @@ button.chip:hover,label.chip:hover,a.chip:hover{background:var(--hover)}
 .chip .av{width:18px;height:18px;margin-left:-6px}
 .chip .av svg{width:10px;height:10px}
 .chip select{field-sizing:content;appearance:none;border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:0}
-.chip.ghost select{position:absolute;inset:0;opacity:0;width:100%}
 .chip .dot{width:8px;height:8px;border-radius:50%;background:#94a3b8;flex:none}
 .chip .dot.doing{background:#2563eb}.chip .dot.final{background:#7c3aed}.chip .dot.done{background:#16a34a}.chip .dot.blocked{background:#dc2626}
 .chip.you,.chip.ask{background:#fff4d6;border-color:#f2d27a;color:#6b4a00}
@@ -251,8 +255,17 @@ button.chip:hover,label.chip:hover,a.chip:hover{background:var(--hover)}
 .chip .cv{overflow:hidden;text-overflow:ellipsis;min-width:0}
 button.chip{max-width:320px;font:inherit;font-size:12.5px;cursor:pointer}
 .chip.tg{max-width:200px;padding-right:4px}.chip.tg .x{border:0;background:none;color:inherit;opacity:.8;cursor:pointer;font-size:14px;line-height:1;width:18px;height:18px;border-radius:9px;padding:0}.chip.tg .x:hover{background:rgba(0,0,0,.18);color:inherit;opacity:1}
-.chip.for select,.addf.full .chip.for select{min-width:0;max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chip.edit select{border:0;background:var(--card);color:var(--text);border-radius:9px;height:22px;padding:0 6px;font:inherit}
+.pr{--c:var(--muted);--ink:var(--muted);display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:14px;border:1px solid color-mix(in srgb,var(--c) 40%,transparent);background:color-mix(in srgb,var(--c) 13%,var(--card));color:var(--ink);font-size:12.5px;font-weight:600;white-space:nowrap}
+.pr i{width:7px;height:7px;border-radius:50%;background:var(--c);flex:none}
+.pr.high{--c:var(--prio-high);--ink:var(--prio-high-ink)}.pr.medium{--c:var(--prio-medium);--ink:var(--prio-medium-ink)}.pr.low{--c:var(--prio-low);--ink:var(--prio-low-ink)}
+.menu .pr,#table .pr{height:auto;padding:1px 7px;border-radius:6px}
+.chip.pv-dd{cursor:pointer;font:inherit;font-size:12.5px}.chip.pv-dd .chv{display:inline-grid;color:var(--muted);margin-right:-3px}
+.chip.pv-dd[aria-expanded=true]{border-color:var(--focus);box-shadow:0 0 0 3px color-mix(in srgb,var(--focus) 16%,transparent)}
+.chip.pv-dd.hasp{padding:0;border:0;background:none}.chip.hasp:has(.pr){padding:0;border:0;background:none}
+#ctx-menu.ddm{width:256px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 2px 6px rgba(9,30,66,.08);font-size:13px}
+#ctx-menu.ddm button.mi.cur{background:var(--chip)}
+#ctx-menu.ddm hr{border:0;border-top:1px solid var(--line);margin:6px 2px}
+.menu .mck{margin-left:auto;color:var(--focus);display:grid}
 .chip.par{color:var(--focus);text-decoration:none}
 .subs .cl a{color:inherit;text-decoration:none}.subs .cl a:hover{text-decoration:underline}.subs .num{color:var(--muted)}
 .chip.edit{padding-right:4px;border-color:var(--focus);color:var(--muted)}
