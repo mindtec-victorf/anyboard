@@ -1,6 +1,25 @@
 # Changelog
 
 ## 1.11.0
+- **Create a card with everything at once.** "+ Add a card" opens a form with title, description, who the card is for
+  and a due date; Enter or Create adds it. Divider, Link and Import moved to the ▾ beside the button. The `add` op takes
+  the description as `md`.
+- **Due date with a time.** `due` takes `YYYY-MM-DD` or a local `YYYY-MM-DDTHH:MM`; `is:late` and the deadline views
+  count the time when there is one. See `docs/api.md`.
+- **My deadlines.** A `#/prazos` screen, with a tile on the home page, lists the open cards with a due date across your
+  boards, as a list or a table.
+- **Board templates.** The board name menu saves the board as a template, with its columns, cards and background
+  (the automatic photo included), and New board can start from one. Saving uses `save_board_template`, which takes
+  `auto_background`.
+- **Move a card to another board.** Move to ends with "Other board…", which sends the card with its text, history and
+  files through the new `move_board` op and archives the source card with a note pointing to the new one.
+- **Archive any column.** Archive column also works on status columns.
+- **Settings › Cloud shows your account.** `GET /api/cloud` returns `account` (name, e-mail, photo); the key and
+  Disconnect moved into Advanced.
+- **Smaller fixes to match the approved screens.** Columns are tinted with their color; a folded column takes the
+  board height; images in the conversation open full screen; in Ctrl K, Enter opens the first result and Ctrl Enter
+  runs the deep search; the card tabs have no counts; the 6th card color is orange; the List gets its own `#id`
+  column and leaves dividers and links out.
 - **Deleted messages and removed files come back.** The Files tab of a card gains an Archived section, shown while it
   holds something: each deleted message (with its thread) and each removed attachment, with Restore. The page sends the new
   `resay` and `reattach` ops; `detach` now keeps a copied file in `<board>/archived-files/<card>` instead of deleting it.
