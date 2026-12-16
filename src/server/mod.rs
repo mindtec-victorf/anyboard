@@ -615,7 +615,7 @@ async fn download(home: PathBuf, bid: String, cid: String, name: String, headers
     b.body(Body::from_stream(stream)).expect("response")
 }
 
-/// Serves POST routes: MCP at `/mcp`, the Cloud sign-in of this machine (`/api/cloud/...`, see `cloud::post`; 404 behind AnyBoard Cloud), board creation (`/api/boards` with {id, title, template?}: 201 {id}; with `template`, from that board template of this machine, see `board_templates::create`), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, a commenter on everything but card messages, replies and reactions (also inside `/api/ops`), a guest gets 404 on a board from a template and 403 on `save_board_template` (board templates belong to this machine) and on `move_board` (a card never leaves its board for a guest), and anyone on For you (`user`), whose cards are written on their own board.
+/// Serves POST routes: MCP at `/mcp`, the Cloud sign-in of this machine (`/api/cloud/...`, see `cloud::post`; 404 behind AnyBoard Cloud), board creation (`/api/boards` with {id, title, template?}: 201 {id}; with `template`, from that board template of this machine, see `board_templates::create`), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the sync of several boards in one request (`/api/sync`, see `sync_batch`), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, a commenter on everything but card messages, replies and reactions (also inside `/api/ops`), a guest gets 404 on a board from a template and 403 on `save_board_template` (board templates belong to this machine) and on `move_board` (a card never leaves its board for a guest), and anyone on For you (`user`), whose cards are written on their own board.
 async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<Guest>>) -> Response {
     let by = who.as_ref().map_or_else(|| "human".to_string(), |g| g.user.clone());
     if let Some(g) = &who {
@@ -633,7 +633,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         }
         let comment = matches!(p.as_slice(), ["api", "b", _, "cards", _, "message" | "reply"] | ["api", "ops"]);
         let for_you = matches!(p.as_slice(), ["api", "b" | "boards" | "sync", crate::store::board::USER_BOARD, ..]);
-        if g.role == Role::Viewer || (g.role == Role::Commenter && !comment) || for_you {
+        if p != ["api", "sync"] && (g.role == Role::Viewer || (g.role == Role::Commenter && !comment) || for_you) {
             return err(403, "your role cannot do this on this board");
         }
     }
@@ -662,6 +662,12 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_BACKGROUND).await else { return err(413, "background image too large (10 MB at most)") };
         let bid = p[2].clone();
         return blocking(move || save_background(&home, &bid, &name, &bytes, &by), true).await;
+    }
+    if p == ["api", "sync"] {
+        let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_SYNC).await else { return err(413, "body too large") };
+        let Ok(body) = serde_json::from_slice::<Value>(&bytes) else { return err(400, "body is not JSON") };
+        let Some(boards) = body.get("boards").and_then(Value::as_object).cloned() else { return err(400, "body needs boards") };
+        return blocking(move || sync_batch(&home, boards, who.as_deref()), true).await;
     }
     if p.len() == 3 && p[0] == "api" && p[1] == "sync" {
         let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_SYNC).await else { return err(413, "body too large") };
@@ -808,6 +814,41 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
     };
     let only = who.as_ref().map(|g| g.boards.clone());
     blocking(move || write(&home, &bid, &rest, body, &by, only), true).await
+}
+
+/// Answers `POST /api/sync` with `boards` = {<board>: a push of `/api/sync/<board>`}: each board is merged in its own transaction and answered like that route, under `boards` of the answer {seq: the newest event number after all of them, boards}. With a guest (`who`), each board goes through the checks of that route: a board it may not open is {error, status: 404} and For you (`user`) is {error, status: 403}; a viewer or commenter gets the board's changes without its push merged, as a read of the route would give; the push's links to boards it may not open are dropped. A board that fails is {error, status} with the status its own route would answer, and the others go on.
+fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&Guest>) -> Result<(u16, Value)> {
+    let mut db = Db::open_rw(home)?;
+    db.only = who.map(|g| g.boards.clone());
+    let mut out = Map::new();
+    for (bid, mut push) in boards {
+        let refused = match who {
+            Some(g) if !g.sees(&bid) => Some((404, "not found")),
+            Some(_) if bid == crate::store::board::USER_BOARD => Some((403, "your role cannot do this on this board")),
+            _ => None,
+        };
+        if let Some((status, error)) = refused {
+            out.insert(bid, json!({"error": error, "status": status}));
+            continue;
+        }
+        if let (Some(g), Some(links)) = (who, push.pointer_mut("/board/links").and_then(Value::as_array_mut)) {
+            links.retain(|l| l.as_str().and_then(|l| l.split_once(':')).is_some_and(|(b, _)| g.sees(b)));
+        }
+        let since = push.get("since").and_then(Value::as_i64).unwrap_or(0);
+        let writes = who.is_none_or(|g| g.role == Role::Editor);
+        let done = if writes { crate::sync::merge(&mut db, &bid, &push, since).map(|_| ()) } else { Ok(()) };
+        let answer = done.and_then(|_| crate::sync::changes(&db, &bid, since)).unwrap_or_else(|e| {
+            let status = match e {
+                BoardError::NotFound(_) => 404,
+                BoardError::ReadOnly(_) => 405,
+                BoardError::Io(_) => 500,
+                _ => 400,
+            };
+            json!({"error": e.message(), "status": status})
+        });
+        out.insert(bid, answer);
+    }
+    Ok((200, json!({"seq": crate::sync::max_seq(&db.conn)?, "boards": out})))
 }
 
 /// Runs one card write from the page on the open board, written as a person (see `Db::person`; linked cards are written on their source board and answered with their linked id; with `only`, a guest's boards, a linked card of another board is not found, see `Db::only`).
