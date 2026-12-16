@@ -1,6 +1,8 @@
 {
- "add.card": "Card",
- "add.card_hint": "tarefa com conversa",
+ "add.create": "Criar",
+ "add.desc": "Descrição (opcional)",
+ "add.hint": "Enter cria · Esc cancela",
+ "add.more": "Outras formas de adicionar",
  "add.divider": "Divisor",
  "add.divider_hint": "separa grupos na coluna",
  "add.divider_title": "Nome do divisor e Enter",
