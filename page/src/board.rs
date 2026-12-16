@@ -1,9 +1,9 @@
 use crate::card::{render_card, CardOpts};
-use crate::dom::{el, enc, focus, icon, key, listen, prop, qsa, set_timeout, window, El};
+use crate::dom::{css_escape, el, enc, focus, icon, key, listen, prop, q, qsa, set_timeout, window, El};
 use crate::i18n::{t, tf};
 use crate::val::{arr, get, has, n, s};
 use serde_json::{json, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
@@ -566,34 +566,83 @@ fn drop_index(col: &Element, y: f64, drag_id: &str) -> usize {
         .unwrap_or(els.len())
 }
 
-/// Wires drag and drop: a drop in another column moves the card there with a rank between its new neighbours; a drop in the same column only changes the rank. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column.
+/// The gap a drag holds open: the `.cards` list it sits in, the drop index it stands for (see `drop_index`), and its `div.slot`.
+type Gap = Rc<RefCell<Option<(Element, usize, Element)>>>;
+
+/// Returns a `div.slot` `h` pixels tall, the empty place a dragged card will take; with `open` it grows in from nothing (the gap moving to a new place), without it it stands at once (the place the card has just left).
+fn slot(h: f64, open: bool) -> Element {
+    el("div.slot").cls(if open { "open" } else { "" }).a("aria-hidden", "true").style(format!("height:{h}px")).e()
+}
+
+/// Closes gap `s`: it shrinks to nothing and leaves the page when that ends, or leaves at once when the person asked for reduced motion (no animation runs then).
+fn shut(s: &Element) {
+    if window().match_media("(prefers-reduced-motion: reduce)").ok().flatten().is_some_and(|m| m.matches()) {
+        return s.remove();
+    }
+    let _ = s.class_list().add_1("shut");
+    let gone = s.clone();
+    listen(s, "animationend", false, move |_| gone.remove());
+}
+
+/// Wires drag and drop. While a card is dragged it leaves its column and a gap as tall as the card stands where it will land: in its own place at first, then, over a column, before the card at the drop index (see `drop_index`), the old gap closing as the new one opens. A drop puts the card in the gap at once and saves the move: in another column the card goes there with a rank between its new neighbours; in the same column only the rank changes. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column. The end of the drag, dropped or not, takes every gap away and shows the card again.
 fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
     let drag: Rc<RefCell<Option<String>>> = Rc::default();
+    let gap: Gap = Rc::default();
+    let tall: Rc<Cell<f64>> = Rc::default();
     for card in qsa(board, ".c[draggable=true]") {
-        let (d1, c1) = (drag.clone(), card.clone());
+        let (d1, c1, g1, t1) = (drag.clone(), card.clone(), gap.clone(), tall.clone());
         listen(&card, "dragstart", false, move |e| {
             let id = c1.get_attribute("data-id").unwrap_or_default();
             *d1.borrow_mut() = Some(id.clone());
             let _ = c1.class_list().add_1("dragging");
+            if let Some(list) = c1.parent_element() {
+                let h = c1.get_bounding_client_rect().height();
+                t1.set(h);
+                let at = qsa(&list, ".c").iter().position(|x| x == &c1).unwrap_or(0);
+                let s = slot(h, false);
+                let _ = c1.before_with_node_1(&s);
+                *g1.borrow_mut() = Some((list, at, s));
+                let c = c1.clone();
+                set_timeout(0, move || {
+                    let _ = c.class_list().add_1("lift");
+                });
+            }
             if let Some(dt) = e.dyn_ref::<DragEvent>().and_then(|d| d.data_transfer()) {
                 let _ = dt.set_data("text/plain", &id);
                 dt.set_effect_allowed("move");
             }
         });
-        let (d2, c2) = (drag.clone(), card.clone());
+        let (d2, c2, g2, b2) = (drag.clone(), card.clone(), gap.clone(), board.clone());
         listen(&card, "dragend", false, move |_| {
             let _ = c2.class_list().remove_1("dragging");
+            let _ = c2.class_list().remove_1("lift");
             *d2.borrow_mut() = None;
+            *g2.borrow_mut() = None;
+            for s in qsa(&b2, ".slot") {
+                s.remove();
+            }
         });
     }
     for col in qsa(board, ".col") {
-        let (d1, c1) = (drag.clone(), col.clone());
+        let (d1, c1, g1, t1) = (drag.clone(), col.clone(), gap.clone(), tall.clone());
         listen(&col, "dragover", false, move |e| {
-            if d1.borrow().is_none() {
-                return;
-            }
+            let Some(id) = d1.borrow().clone() else { return };
             e.prevent_default();
             let _ = c1.class_list().add_1("drop");
+            let Some(list) = q(&c1, ".cards") else { return };
+            let y = e.dyn_ref::<MouseEvent>().map(|m| m.client_y() as f64).unwrap_or(0.0);
+            let i = drop_index(&c1, y, &id);
+            let mut g = g1.borrow_mut();
+            if g.as_ref().is_some_and(|(l, k, _)| *l == list && *k == i) {
+                return;
+            }
+            if let Some((_, _, old)) = g.take() {
+                shut(&old);
+            }
+            let s = slot(t1.get(), true);
+            let next: Option<web_sys::Node> = qsa(&list, ".c").into_iter().filter(|x| x.get_attribute("data-id").as_deref() != Some(id.as_str())).nth(i).map(Into::into);
+            let _ = list.insert_before(&s, next.as_ref());
+            *g = Some((list, i, s));
         });
         let c2 = col.clone();
         listen(&col, "dragleave", false, move |e| {
@@ -602,7 +651,7 @@ fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
                 let _ = c2.class_list().remove_1("drop");
             }
         });
-        let (d3, c3, data, act) = (drag.clone(), col.clone(), data.clone(), act.clone());
+        let (d3, c3, g3, b3, data, act) = (drag.clone(), col.clone(), gap.clone(), board.clone(), data.clone(), act.clone());
         listen(&col, "drop", false, move |e| {
             e.prevent_default();
             let _ = c3.class_list().remove_1("drop");
@@ -612,6 +661,9 @@ fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
             let key = c3.get_attribute("data-col").unwrap_or_default();
             let y = e.dyn_ref::<MouseEvent>().map(|m| m.client_y() as f64).unwrap_or(0.0);
             let i = drop_index(&c3, y, &id);
+            if let (Some((_, _, gs)), Some(held)) = (g3.borrow_mut().take(), q(&b3, &format!(".c[data-id=\"{}\"]", css_escape(&id)))) {
+                let _ = gs.replace_with_with_node_1(&held);
+            }
             let others: Vec<Value> = column_cards(&data, &key, None).into_iter().filter(|x| s(x, "id") != id).collect();
             if s(&data, "kind") == "user" {
                 if key != s(c, "column") {
