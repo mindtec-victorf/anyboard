@@ -18,6 +18,27 @@ const card = async (base, id, board = 'checkout') => (await api(base, `/api/b/${
  */
 const draws = (page) => page.evaluate("Number(document.getElementById('view').dataset.draws)");
 
+/**
+ * Presses the mouse on `src` and moves it over `dst` (at `dy` px from its top, or its middle), keeping the button down, and returns the gap open in the column under the pointer.
+ * @param {import('@playwright/test').Page} page
+ * @param {string} src
+ * @param {string} dst
+ * @param {number} [dy]
+ * @returns {Promise<import('@playwright/test').Locator>}
+ */
+async function grab(page, src, dst, dy) {
+  await page.waitForFunction(SETTLED);
+  await page.locator(dst).scrollIntoViewIfNeeded();
+  await page.waitForFunction(SETTLED);
+  const a = await page.locator(src).boundingBox();
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  const b = await page.locator(dst).boundingBox();
+  await page.mouse.move(b.x + 20, b.y + (dy ?? b.height / 2), { steps: 10 });
+  const col = await page.locator(dst).evaluate((e) => e.closest('.col').dataset.col);
+  return page.locator(`.col[data-col="${col}"] .cards > .slot:not(.shut)`);
+}
+
 test('columns are 365 px wide with 12 px gaps, cards are white with a 10 px radius, and the type is Inter', async ({ open, page }) => {
   await open('#/b/checkout');
   expect(await page.locator('#board .col').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().width))).toEqual(Array(5).fill(365));
@@ -285,12 +306,66 @@ test("a board's own columns show in its order and names, a card moved to the man
   await expect(page.locator('#drawer .chip.colm .cv')).toContainText('After the MVP');
 });
 
-test('a person who drags a card with an open checklist item to Final touches moves it and the toast says the items are still open', async ({ open, page, base }) => {
+test('drag card 6 to Final at 1440px', async ({ open, page, base }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '6', items: ['still open'] }] });
   await open('#/b/checkout');
-  await drag(page, '.c[data-id="6"]', '.col[data-col="final"] .cards');
+  const gap = await grab(page, '.c[data-id="6"]', '.col[data-col="final"] .cards');
+  await expect(gap).toHaveCount(1);
+  await page.waitForFunction(SETTLED);
+  await page.mouse.up();
   await expect(page.locator('#toast')).toContainText('Moved to Final touches, with checklist items still open.');
   await expect.poll(async () => (await card(base, '6')).column).toBe('final');
+  await expect(page.locator('#board .slot')).toHaveCount(0);
+});
+
+test('dragging opens a gap where the card will land', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  const first = await page.locator('.col[data-col="doing"] .cards > .c').first().getAttribute('data-id');
+  const h = (await page.locator('.c[data-id="6"]').boundingBox()).height;
+  const gap = await grab(page, '.c[data-id="6"]', `.col[data-col="doing"] .c[data-id="${first}"]`, 4);
+  await expect(gap).toHaveCount(1);
+  await expect.poll(() => gap.evaluate((e) => e.nextElementSibling?.dataset.id)).toBe(first);
+  await page.waitForFunction(SETTLED);
+  expect(Math.round((await gap.boundingBox()).height)).toBe(Math.round(h));
+  await page.mouse.up();
+  await page.waitForFunction(`() => document.querySelector('.col[data-col="doing"] .c')?.dataset.id === '6'`);
+  await expect.poll(async () => (await card(base, '6')).column).toBe('doing');
+  await expect(page.locator('#board .slot')).toHaveCount(0);
+});
+
+test('reduced motion turns the animations off', async ({ open, page }) => {
+  await open('#/b/checkout');
+  /** @returns {Promise<{dur: string, step: string, drawer: string[], col: string}>} */
+  const motion = () => page.evaluate(() => {
+    const root = getComputedStyle(document.documentElement);
+    return {
+      dur: root.getPropertyValue('--dur').trim(),
+      step: root.getPropertyValue('--step').trim(),
+      drawer: getComputedStyle(document.getElementById('drawer')).transitionDuration.split(', '),
+      col: getComputedStyle(document.querySelector('#board .col')).animationName,
+    };
+  });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const on = await motion();
+  expect([on.dur, on.step]).toEqual(['220ms', '25ms']);
+  expect(on.drawer.some((d) => parseFloat(d) > 0)).toBe(true);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const off = await motion();
+  expect([off.dur, off.step]).toEqual(['0ms', '0ms']);
+  expect(off.drawer.every((d) => parseFloat(d) === 0)).toBe(true);
+  expect(off.col).toBe('none');
+});
+
+test('My deadlines rows come in with the cascade', async ({ home, open, page }) => {
+  for (const id of ['5', '6', '7']) cli(home.env, 'set', id, '--due', `2099-01-0${id}`, '--board', 'checkout');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await open('#/prazos');
+  const rows = await page.locator('#prazos.enter .pz-g.later + .pz-l .pz-r').evaluateAll((els) => els.map((e) => {
+    const st = getComputedStyle(e);
+    return [st.animationName, st.animationDuration, st.animationDelay];
+  }));
+  expect(rows.slice(0, 3)).toEqual([['up', '0.22s', '0s'], ['up', '0.22s', '0.025s'], ['up', '0.22s', '0.05s']]);
 });
 
 test('the avatar of an agent that claimed a card from a session leads back to it: a click opens the session menu instead of the card', async ({ open, page, home }) => {
