@@ -90,6 +90,11 @@ fn account_of(v: &Value) -> Value {
     json!({"name": name, "email": email, "photo": photo})
 }
 
+/// Returns the Cloud addresses the avatar menu opens for `account` (see `account_of`) on the Cloud at `url`: {account, agents, teams, panel}; not built yet, always null.
+fn links(_url: &str, _account: &Value) -> Value {
+    Value::Null
+}
+
 /// Returns key `k` with only its first three and last four characters showing and twenty dots between them, so the page can tell which key is in use without ever holding it; a key shorter than 16 characters shows as dots alone, "" stays "".
 fn mask(k: &str) -> String {
     let c: Vec<char> = k.chars().collect();
@@ -155,7 +160,7 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use super::{account_of, mask};
+    use super::{account_of, links, mask};
     use serde_json::json;
 
     #[test]
@@ -166,6 +171,24 @@ mod tests {
             assert_eq!(account_of(&json!({"name": "Ana", "photo": bad}))["photo"], json!(null), "{bad}");
         }
         assert_eq!(account_of(&json!({"error": "sign in first"})), json!(null));
+    }
+
+    #[test]
+    fn the_account_keeps_space_and_role() {
+        let a = account_of(&json!({"name": "Ana", "email": "ana@example.test", "space": {"name": "Casa"}, "role": "owner", "agents": 2}));
+        assert_eq!(a["space"], "Casa");
+        assert_eq!(a["role"], "owner");
+        assert_eq!(a["agents"], 2);
+    }
+
+    #[test]
+    fn the_links_follow_the_role() {
+        let owner = links("https://c.example.test", &json!({"role": "owner"}));
+        assert_eq!(owner, json!({"account": "https://c.example.test/cloud/#/conta", "agents": "https://c.example.test/cloud/#/agentes", "teams": "https://c.example.test/cloud/#/times", "panel": "https://c.example.test/cloud/#/pessoas"}));
+        let member = links("https://c.example.test", &json!({"role": "member"}));
+        assert_eq!(member["teams"], "https://c.example.test/cloud/#/acesso");
+        assert_eq!(member["panel"], json!(null));
+        assert_eq!(links("https://c.example.test", &json!(null))["panel"], json!(null));
     }
 
     #[test]

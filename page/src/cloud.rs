@@ -204,6 +204,11 @@ pub fn profile_items(deadlines: Item) -> Vec<Item> {
     ]
 }
 
+/// Returns the entries of the avatar menu for Cloud status `c`, in order, as `profile_items` draws them; not built yet, always empty.
+fn entries(_c: &Value) -> Vec<&'static str> {
+    vec![]
+}
+
 /// Returns the gear of the top bar: it opens the Settings side panel (see `open_settings`), or closes it when open.
 pub fn gear() -> El {
     el("button.pill.gear").a("id", "cloud-gear").a("aria-label", t("cloud.settings")).a("title", t("cloud.settings")).on("click", |e| {
@@ -474,5 +479,13 @@ mod tests {
         assert_eq!(state(&c(200, 2)), Some(("off", 2, 100.0)));
         assert_eq!(state(&json!({"signed": false, "boards": [{"on": true}]})), None);
         assert_eq!(state(&json!({"signed": true, "boards": [{"on": false}]})), None);
+    }
+
+    #[test]
+    fn the_avatar_menu_points_to_the_cloud_with_or_without_an_account() {
+        assert_eq!(entries(&json!({"signed": false})), ["head", "sep", "deadlines", "connect", "sep", "theme", "settings"]);
+        let signed = |panel: Value| json!({"signed": true, "account": {"name": "Ana"}, "links": {"account": "a", "agents": "b", "teams": "c", "panel": panel}});
+        assert_eq!(entries(&signed(json!("d"))), ["head", "sep", "account", "agents", "teams", "panel", "sep", "deadlines", "theme", "settings", "sep", "sign_out"]);
+        assert!(!entries(&signed(json!(null))).contains(&"panel"));
     }
 }
