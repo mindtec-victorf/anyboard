@@ -128,3 +128,15 @@ fn config_of_the_local_app_carries_no_behind() {
     assert_eq!(code, 200);
     assert!(v.get("behind").is_none());
 }
+
+#[test]
+fn config_carries_the_people_the_cloud_sends() {
+    let s = start(true);
+    let mut h = who("ana", "editor", "p,q");
+    h.push(("X-AnyBoard-People", "ana, vitu.nff,,bruno".into()));
+    let (code, v) = raw(s.port, "GET", "/api/config", &h, b"");
+    assert_eq!(code, 200);
+    assert_eq!(v["people"], json!(["ana", "vitu.nff", "bruno"]));
+    let (_, v) = call(&s, "GET", "/api/config", "ana", "editor", "p,q", None);
+    assert!(v.get("people").is_none());
+}

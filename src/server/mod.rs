@@ -107,6 +107,7 @@ struct Guest {
     user: String,
     role: Role,
     boards: Vec<String>,
+    people: Vec<String>,
 }
 
 impl Guest {
@@ -116,7 +117,7 @@ impl Guest {
     }
 }
 
-/// Reads who a request comes from when the server runs behind AnyBoard Cloud with `token`: the `Authorization: Bearer <token>` header must match (compared in constant time) or the answer is 401; `X-AnyBoard-User` (the author of the writes, at most 40 characters), `X-AnyBoard-Role` (`viewer`, `commenter` or `editor`, the role on the board of the request) and `X-AnyBoard-Boards` (the board ids the user may open, separated by commas, possibly none) must be present or the answer is 400.
+/// Reads who a request comes from when the server runs behind AnyBoard Cloud with `token`: the `Authorization: Bearer <token>` header must match (compared in constant time) or the answer is 401; `X-AnyBoard-User` (the author of the writes, at most 40 characters), `X-AnyBoard-Role` (`viewer`, `commenter` or `editor`, the role on the board of the request) and `X-AnyBoard-Boards` (the board ids the user may open, separated by commas, possibly none) must be present or the answer is 400; `X-AnyBoard-People` (the handles of the space's members, separated by commas) is optional and, absent, leaves the list empty.
 fn guest(token: &str, h: &HeaderMap) -> std::result::Result<Guest, Response> {
     let header = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::trim);
     let sent = header("authorization").and_then(|a| a.strip_prefix("Bearer ")).unwrap_or("").as_bytes();
@@ -134,7 +135,8 @@ fn guest(token: &str, h: &HeaderMap) -> std::result::Result<Guest, Response> {
     };
     let Some(list) = header("x-anyboard-boards") else { return Err(err(400, "X-AnyBoard-Boards required")) };
     let boards = list.split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).collect();
-    Ok(Guest { user, role, boards })
+    let people = header("x-anyboard-people").unwrap_or("").split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect();
+    Ok(Guest { user, role, boards, people })
 }
 
 /// Returns the embedded page file name and content type for a static path: `/` and `/index.html` give `index.html`; `/favicon.svg` and any file under `/pkg/` (the page compiled to WebAssembly), `/css/`, `/fonts/` or `/backgrounds/` give that file, typed by its extension (text types in UTF-8); anything else is None.
@@ -162,8 +164,8 @@ fn languages() -> Vec<String> {
     out
 }
 
-/// Returns what the page needs first: the UI language (DEVBOARD_LANG matched exactly ignoring case, else by its primary subtag, else `en`), the languages available, the data folder with the home folder written as `~`, and `behind: true` when the server runs behind AnyBoard Cloud (`behind`; the field is absent otherwise), where the page hides what a guest cannot do (move a card to another board, save a board as a template).
-fn config(home: &std::path::Path, behind: bool) -> Value {
+/// Returns what the page needs first: the UI language (DEVBOARD_LANG matched exactly ignoring case, else by its primary subtag, else `en`), the languages available, the data folder with the home folder written as `~`, and `behind: true` when the server runs behind AnyBoard Cloud (`behind`; the field is absent otherwise) with `people`, the handles of `X-AnyBoard-People` when the Cloud sent any, where the page hides what a guest cannot do (move a card to another board, save a board as a template).
+fn config(home: &std::path::Path, behind: Option<&Guest>) -> Value {
     let langs = languages();
     let want = std::env::var("DEVBOARD_LANG").unwrap_or_else(|_| "en".into()).to_lowercase();
     let primary = want.split('-').next().unwrap_or("").to_string();
@@ -177,8 +179,11 @@ fn config(home: &std::path::Path, behind: bool) -> Value {
     let h = crate::model::paths::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let shown = if !h.is_empty() && data.starts_with(&h) { format!("~{}", &data[h.len()..]) } else { data };
     let mut v = json!({"lang": lang, "langs": langs, "home": shown});
-    if behind {
+    if let Some(g) = behind {
         v["behind"] = json!(true);
+        if !g.people.is_empty() {
+            v["people"] = json!(g.people);
+        }
     }
     v
 }
@@ -412,7 +417,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
     let home = app.home.clone();
     let p: Vec<&str> = parts.iter().map(String::as_str).collect();
     match p.as_slice() {
-        ["api", "config"] => json_resp(200, &config(&home, who.is_some())),
+        ["api", "config"] => json_resp(200, &config(&home, who.as_deref())),
         ["api", "cloud"] if who.is_none() => blocking(move || cloud::status(&home), false).await,
         ["api", "sync", bid] => {
             let (bid, since) = (bid.to_string(), query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0));

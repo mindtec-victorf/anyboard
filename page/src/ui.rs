@@ -136,6 +136,11 @@ pub fn ago(ts: &str) -> String {
     }
 }
 
+/// Returns whether `by` is a person rather than an agent: `human`, `user`, `user:<name>`, or exactly one of `people` (the handles of the space's members, which AnyBoard Cloud writes as the author); an agent key such as `<handle>.<key>` is not a person.
+pub fn is_person(by: &str, people: &[String]) -> bool {
+    by == "human" || by == "user" || by.starts_with("user:") || people.iter().any(|p| p == by)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -143,5 +148,15 @@ mod tests {
         assert!(!super::bright("000000"));
         assert!(!super::bright("181717"));
         assert!(super::bright("D97757"));
+    }
+
+    #[test]
+    fn a_person_of_the_space_is_not_an_agent() {
+        let ids = ["vitu.nff".to_string()];
+        assert!(super::is_person("vitu.nff", &ids));
+        assert!(super::is_person("human", &[]));
+        assert!(super::is_person("user:ana", &[]));
+        assert!(!super::is_person("claude-code", &[]));
+        assert!(!super::is_person("vitu.nff.claude", &ids));
     }
 }
