@@ -110,12 +110,17 @@ pub(super) fn chips() -> El {
     out
 }
 
-/// Starts editing field `k` of the open card in the chip row and focuses its input.
+/// Starts editing field `k` of the open card in the chip row and focuses its input; when the field is a select (priority) its choices open at once, so the click on the chip is the only click needed (the chip is swapped for the select, which a second click used to open).
 pub(super) fn edit_field(k: &'static str) {
     upd(|s| s.edit = Some(k.into()));
     render();
     if let Some(i) = crate::dom::qs(&format!("#drawer .chips [name=\"{k}\"]")) {
         focus(&i);
+        if i.tag_name() == "SELECT" {
+            if let Ok(f) = js_sys::Reflect::get(&i, &"showPicker".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) {
+                let _ = f.call0(&i);
+            }
+        }
     }
 }
 
