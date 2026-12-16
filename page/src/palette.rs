@@ -165,7 +165,7 @@ fn wrap(close: &Close, f: Rc<dyn Fn()>) -> Rc<dyn Fn()> {
     })
 }
 
-/// Searches for the field's text and redraws: the actions (those `typed` makes from the text first, then the fixed ones whose label holds it; at most 3 when cards matched), the cards across boards (the query language; plain words are free text, at most 12) and the boards by title or id (at most 6); the line that offers the deep search shows while there is text. A newer search makes an older one's answer be dropped.
+/// Searches for the field's text and redraws: the actions (those `typed` makes from the text first, then the fixed ones whose label holds it; at most 3 when cards matched), the cards across boards (the query language; plain words are free text, at most 12) and the boards by title or id (at most 6); the line that offers the deep search shows while there is text. With the field empty the first item comes selected. A newer search makes an older one's answer be dropped.
 async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAction>>) {
     let q = p.input.value().trim().to_string();
     let ql = q.to_lowercase();
@@ -205,6 +205,9 @@ async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAc
     }
     let cards_label = match err { Some(e) => format!("{} — {e}", t("pal.cards")), None => t("pal.cards") };
     let _ = p.deep.toggle_attribute_with_force("hidden", q.is_empty());
+    if q.is_empty() && p.at.get().is_none() {
+        p.at.set(Some(0));
+    }
     draw(&p, vec![(t("pal.actions"), acts, false), (cards_label, cards, true), (t("pal.boards"), boards, true)], &needle(&q), false);
 }
 
@@ -245,7 +248,7 @@ async fn deep(p: Rc<Pal>, o: Rc<PalOpts>, close: Close) {
     draw(&p, vec![(head, rows, true)], &needle(&q), true);
 }
 
-/// Opens the command palette centered near the top of the window over a darkened page: typing lists actions, cards and boards (see `refresh`) with nothing selected; ↑/↓ select, Enter runs the selected item or, with nothing selected, runs the deep search (see `deep`); Alt N runs the item whose hint is Alt N (the new card); Esc or a click outside closes.
+/// Opens the command palette centered near the top of the window over a darkened page: typing lists actions, cards and boards (see `refresh`); it opens with the first item selected, and typing leaves nothing selected; ↑/↓ select, Enter runs the selected item or, with nothing selected, runs the deep search (see `deep`); Alt N runs the item whose hint is Alt N (the new card); Esc or a click outside closes.
 pub async fn open_palette(o: PalOpts) {
     let o = Rc::new(o);
     modal(move |close| {

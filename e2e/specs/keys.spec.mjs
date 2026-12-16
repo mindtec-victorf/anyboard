@@ -28,6 +28,19 @@ test('j selects the first card, l the next column, Enter opens it, Esc closes it
   await expect.poll(async () => (await api(base, `/api/b/checkout/cards/${second}`))[1].column).toBe('final');
 });
 
+test('Ctrl K opens the palette with its first item selected; typing leaves nothing selected', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.keyboard.press('Control+k');
+  await page.waitForSelector('.pal input');
+  const first = page.locator('.pal .it').first();
+  await expect(first).toHaveClass(/\bon\b/);
+  await expect(first).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('.pal input')).toHaveAttribute('aria-activedescendant', 'pal-0');
+  await page.keyboard.type('passkey');
+  await page.locator('.pal .it', { hasText: 'New card “passkey”' }).waitFor();
+  await expect(page.locator('.pal .it.on')).toHaveCount(0);
+});
+
 test('Ctrl K opens the palette; a query lists matching cards across boards, ↓ selects the first and Enter opens it', async ({ open, page }) => {
   await open('#/');
   await page.keyboard.press('Control+k');
