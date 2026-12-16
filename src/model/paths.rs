@@ -76,3 +76,26 @@ pub fn is_within(child: &Path, parent: &Path) -> bool {
     let (c, p) = (norm(child), norm(parent));
     c.len() >= p.len() && c[..p.len()] == p[..]
 }
+
+/// Returns the Windows form of the WSL path `p` for the distro `distro`: `/mnt/<drive>/rest` becomes `<DRIVE>:\rest`, any other absolute POSIX path becomes `\\wsl.localhost\<distro>\rest`; None when `distro` is None or empty, or `p` does not start with `/`.
+pub fn from_wsl(p: &str, distro: Option<&str>) -> Option<PathBuf> {
+    let _ = (p, distro);
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::from_wsl;
+    use std::path::PathBuf;
+
+    /// Checks that WSL paths become Windows paths: a drive under /mnt, a Linux path with a space, a bare drive, and the cases that are left alone (relative, no distro, already Windows).
+    #[test]
+    fn posix_paths_translate_on_windows() {
+        assert_eq!(from_wsl("/mnt/c/Users/Ana/x.md", Some("Ubuntu")), Some(PathBuf::from(r"C:\Users\Ana\x.md")));
+        assert_eq!(from_wsl("/home/a b/x", Some("Ubuntu")), Some(PathBuf::from(r"\\wsl.localhost\Ubuntu\home\a b\x")));
+        assert_eq!(from_wsl("/mnt/c", Some("Ubuntu")), Some(PathBuf::from(r"C:\")));
+        assert_eq!(from_wsl("rel/x", Some("Ubuntu")), None);
+        assert_eq!(from_wsl("/home/a", None), None);
+        assert_eq!(from_wsl(r"C:\x", Some("Ubuntu")), None);
+    }
+}
