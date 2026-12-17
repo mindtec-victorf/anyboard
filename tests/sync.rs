@@ -707,17 +707,18 @@ struct Live {
     seen: std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
     down: std::sync::Arc<std::sync::atomic::AtomicBool>,
     streams: std::sync::Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+    brief: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Live {
-    /// Starts a fake Cloud in front of the real one at `real`, serving every connection on a thread of its own: `seen` logs (method and path, JSON body) of each request, or `DOWN` for one dropped while `down` is set; `POST /api/sync` is answered after `delay`; `GET /api/sync/events` is a held event stream, kept in `streams`, when `stream` is set, else 404; every other request goes to the real Cloud.
+    /// Starts a fake Cloud in front of the real one at `real`, serving every connection on a thread of its own: `seen` logs (method and path, JSON body) of each request, or `DOWN` for one dropped while `down` is set; `POST /api/sync` is answered after `delay`; `GET /api/sync/events` is a held event stream, kept in `streams`, when `stream` is set (one that ends right after its first ping while `brief` is set), else 404; every other request goes to the real Cloud.
     fn start(real: &str, delay: std::time::Duration, stream: bool) -> Live {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let live = Live { url: format!("http://{}", listener.local_addr().unwrap()), seen: Default::default(), down: Default::default(), streams: Default::default() };
-        let (real, seen, down, streams) = (real.trim_start_matches("http://").to_string(), live.seen.clone(), live.down.clone(), live.streams.clone());
+        let live = Live { url: format!("http://{}", listener.local_addr().unwrap()), seen: Default::default(), down: Default::default(), streams: Default::default(), brief: Default::default() };
+        let (real, seen, down, streams, brief) = (real.trim_start_matches("http://").to_string(), live.seen.clone(), live.down.clone(), live.streams.clone(), live.brief.clone());
         std::thread::spawn(move || {
             for conn in listener.incoming() {
-                let (real, seen, down, streams) = (real.clone(), seen.clone(), down.clone(), streams.clone());
+                let (real, seen, down, streams, brief) = (real.clone(), seen.clone(), down.clone(), streams.clone(), brief.clone());
                 std::thread::spawn(move || {
                     let mut conn = conn.unwrap();
                     if down.load(std::sync::atomic::Ordering::SeqCst) {
@@ -731,7 +732,9 @@ impl Live {
                     if path == "/api/sync/events" {
                         if stream {
                             write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n: ping\n\n").unwrap();
-                            streams.lock().unwrap().push(conn);
+                            if !brief.load(std::sync::atomic::Ordering::SeqCst) {
+                                streams.lock().unwrap().push(conn);
+                            }
                         } else {
                             let _ = write!(conn, "HTTP/1.1 404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                         }
@@ -956,6 +959,20 @@ fn an_endless_line_on_the_stream_drops_it() {
         let _ = s.write_all(long.as_bytes());
     }
     assert!(until(15.0, || live.count("GET /api/sync/events") >= 2), "a line over the limit ends the stream and it connects again: {:?}", live.seen.lock().unwrap());
+}
+
+#[test]
+fn a_stream_that_ends_at_once_waits_longer_each_time() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let live = Live::start(&real, std::time::Duration::ZERO, true);
+    live.brief.store(true, std::sync::atomic::Ordering::SeqCst);
+    bare(&a, &["init", "s", "--title", "Site"]);
+    let _app = pumping(&a, &live.url, "s", &[]);
+    assert!(until(15.0, || live.count("GET /api/sync/events") > 0), "{:?}", live.seen.lock().unwrap());
+    std::thread::sleep(std::time::Duration::from_secs(13));
+    assert!(live.count("GET /api/sync/events") <= 2, "a stream that ends at once is not opened again every 5 s: {:?}", live.seen.lock().unwrap());
 }
 
 /// Starts the page server on data root `home` signed to the Cloud at `url` with a key, and returns it with its address.

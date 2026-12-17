@@ -198,3 +198,43 @@ test('Escape closes the popover and gives the focus back to Share', async ({ ope
   await expect(page.locator('#share')).toHaveCount(0);
   await expect(page.locator('#top #share-btn')).toBeFocused();
 });
+
+/**
+ * Answers the Cloud's own `/api/cloud` as it does for Ana Souza, owner of the space Casa (the avatar menu, no boards nor sync state), `POST /api/cloud/logout` with `{signed: false}`, and serves a stand-in for the Cloud's sign-in page at `/cloud/`.
+ * @param {import('@playwright/test').Page} page
+ */
+async function account(page) {
+  await page.route('**/api/cloud', (r) => r.fulfill({ json: {
+    signed: true,
+    account: { name: 'Ana Souza', email: 'ana@x.test', photo: null, space: 'Casa', role: 'owner', agents: 2 },
+    links: { account: 'https://c.example.test/cloud/#/conta', agents: 'https://c.example.test/cloud/#/agentes', teams: 'https://c.example.test/cloud/#/times', panel: 'https://c.example.test/cloud/#/pessoas' },
+  } }));
+  await page.route('**/api/cloud/logout', (r) => r.fulfill({ json: { signed: false } }));
+  await page.route('**/cloud/', (r) => r.fulfill({ contentType: 'text/html', body: '<title>AnyBoard Cloud</title>' }));
+}
+
+test('behind the Cloud, Sign out in the avatar menu goes to the Cloud sign-in page', async ({ open, page }) => {
+  await behind(page);
+  await account(page);
+  await open('#/');
+  await page.click('#profile');
+  await page.getByRole('menuitem', { name: 'Sign out' }).click();
+  await page.waitForURL(/\/cloud\/$/);
+  expect(await page.title()).toBe('AnyBoard Cloud');
+});
+
+test('behind the Cloud, the Cloud tab of Settings offers no sync, only who is connected and Disconnect', async ({ open, page }) => {
+  await behind(page);
+  await account(page);
+  await open('#/b/checkout');
+  await page.click('#profile');
+  await page.getByRole('menuitem', { name: 'Settings' }).click();
+  await page.waitForSelector('#settings.on');
+  await page.getByRole('tab', { name: 'Cloud' }).click();
+  await expect(page.locator('#settings .who')).toHaveText(`Connected to ${new URL(page.url()).host}`);
+  await expect(page.locator('#settings .hd')).toHaveCount(0);
+  await expect(page.locator('#settings [role=switch]')).toHaveCount(0);
+  await expect(page.locator('#settings button', { hasText: 'Try now' })).toHaveCount(0);
+  await page.locator('#settings button', { hasText: 'Disconnect' }).click();
+  await page.waitForURL(/\/cloud\/$/);
+});

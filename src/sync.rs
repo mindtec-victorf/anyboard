@@ -487,23 +487,23 @@ fn follow(home: &Path, url: &str, key: Option<&str>, wake: &Sender<()>, live: &A
     Ok(true)
 }
 
-/// Keeps the Cloud's event stream of data root `home` open from a thread of its own (see `follow`): after an open stream ends it connects again in 5 seconds; after a failed connection it waits 5 seconds, doubling up to 60, back to 5 once a stream opens. A Cloud address with no stream is not asked again while the process runs. With no Cloud settings it looks again every 5 seconds.
+/// Keeps the Cloud's event stream of data root `home` open from a thread of its own (see `follow`): after an open stream that lasted 60 seconds or more ends it connects again in 5 seconds; after a failed connection, or a stream that ended sooner, it waits 5 seconds, doubling up to 60, back to 5 once a stream lasts 60 seconds. A Cloud address with no stream is not asked again while the process runs. With no Cloud settings it looks again every 5 seconds.
 fn listen(home: PathBuf, wake: Sender<()>, live: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let (first, longest) = (Duration::from_secs(5), Duration::from_secs(60));
         let (mut gone, mut wait) = (BTreeSet::new(), first);
         loop {
             let pause = match settings(&home) {
-                Some((url, key, _)) if !gone.contains(&url) => match follow(&home, &url, key.as_deref(), &wake, &live) {
-                    Ok(true) => {
+                Some((url, key, _)) if !gone.contains(&url) => match (Instant::now(), follow(&home, &url, key.as_deref(), &wake, &live)) {
+                    (at, Ok(true)) if at.elapsed() >= longest => {
                         wait = first;
                         first
                     }
-                    Ok(false) => {
+                    (_, Ok(false)) => {
                         gone.insert(url);
                         first
                     }
-                    Err(_) => {
+                    _ => {
                         let w = wait;
                         wait = (wait * 2).min(longest);
                         w

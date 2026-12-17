@@ -263,6 +263,14 @@ fn viewer_reads_and_never_writes() {
 }
 
 #[test]
+fn the_board_is_read_only_to_a_viewer_only() {
+    let s = start();
+    for (role, ro) in [("viewer", true), ("commenter", false), ("editor", false)] {
+        assert_eq!(call(&s, "GET", "/api/b/p", "vera", role, "p", None).1["readonly"], json!(ro), "{role}");
+    }
+}
+
+#[test]
 fn commenter_only_leaves_messages_replies_and_reactions() {
     let s = start();
     let (code, m) = call(&s, "POST", "/api/b/p/cards/1/message", "carla", "commenter", "p", Some(json!({"text": "olha isso"})));

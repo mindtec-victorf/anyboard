@@ -203,7 +203,7 @@ fn watch() {
     });
 }
 
-/// Runs Cloud action `action` with `body` (see `api::cloud`), then shows the new status; a failure becomes a toast. Signing in, when the server does not open the browser itself (`opens` false), opens a blank tab in the click so the browser lets it, which `follow` sends to the consent page; the tab's `opener` is cleared so the Cloud page cannot reach this one.
+/// Runs Cloud action `action` with `body` (see `api::cloud`), then shows the new status; a failure becomes a toast. Behind AnyBoard Cloud, signing out takes the page to the Cloud's sign-in page (`/cloud/`) instead. Signing in, when the server does not open the browser itself (`opens` false), opens a blank tab in the click so the browser lets it, which `follow` sends to the consent page; the tab's `opener` is cleared so the Cloud page cannot reach this one.
 fn act(action: String, body: Value) {
     if action == "login" && !has(&status(), "opens") {
         let tab = window().open_with_url_and_target("about:blank", "_blank").ok().flatten();
@@ -214,6 +214,9 @@ fn act(action: String, body: Value) {
     }
     spawn(async move {
         match api::cloud(&action, &body).await {
+            Ok(_) if action == "logout" && crate::behind() => {
+                let _ = window().location().set_href("/cloud/");
+            }
             Ok(v) => {
                 if action == "logout" {
                     toast(&t("cloud.disconnected"));
@@ -541,8 +544,12 @@ fn pop(c: &Value) -> Vec<El> {
     ]
 }
 
-/// Returns the Cloud tab of the settings: signed out, "Connect to the Cloud" (the button says it waits for the browser while a sign-in runs, with the last error under it) and Advanced, closed unless it was open in the panel being redrawn, with the Cloud address; signed in, the sync state with "Try now", the boards (Sync everything, a switch that is on when every board syncs and puts all of them in the automatic sync or takes all out, then a switch per board with its glyph in a box colored by its position from the column palette) and Advanced with the address, the key in use (masked, or that the browser login signs) and "Disconnect". The account is not here: the avatar menu shows it.
+/// Returns the Cloud tab of the settings: behind AnyBoard Cloud, where nothing syncs, only that the page is connected to the Cloud it is served from and "Disconnect", which signs out; signed out, "Connect to the Cloud" (the button says it waits for the browser while a sign-in runs, with the last error under it) and Advanced, closed unless it was open in the panel being redrawn, with the Cloud address; signed in, the sync state with "Try now", the boards (Sync everything, a switch that is on when every board syncs and puts all of them in the automatic sync or takes all out, then a switch per board with its glyph in a box colored by its position from the column palette) and Advanced with the address, the key in use (masked, or that the browser login signs) and "Disconnect". The account is not here: the avatar menu shows it.
 fn settings(c: &Value) -> Vec<El> {
+    if crate::behind() {
+        let here = window().location().host().unwrap_or_default();
+        return vec![el("div.acct").c(el("span.who").c(icon("check")).c(tf("cloud.connected", &[("cloud", &here)]))).c(el("button.cl-lk").on("click", |_| act("logout".into(), json!({}))).c(t("cloud.disconnect")))];
+    }
     let cloud = s(c, "cloud");
     let mut out = vec![];
     let adv_open = by_id("settings").and_then(|p| q(&p, ".adv[open]")).is_some();
