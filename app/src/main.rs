@@ -4,13 +4,14 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tauri::image::Image;
+use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 /// Requests from agents waiting for the person, as last counted by `watch`.
 static WAITING: AtomicUsize = AtomicUsize::new(0);
 
-/// Starts AnyBoard (devboard) as a desktop app: serves the board of the data root the CLI uses (`DEVBOARD_HOME`, else `~/.devboard`) on a free localhost port, opens it in a window (hidden when started with `--hidden`, as the system does at login), and adds a tray icon that counts the requests waiting for the person (see `watch`). Closing the window hides it to the tray; starting the app again brings the open window forward, or, with `--notice <route> <title> <body>`, shows that notice instead (see `toast`); links to other sites open in the default browser. Exits with a message when the server cannot start.
+/// Starts AnyBoard (devboard) as a desktop app: serves the board of the data root the CLI uses (`DEVBOARD_HOME`, else `~/.devboard`) on a free localhost port, opens it in a window (hidden when started with `--hidden`, as the system does at login), and adds a tray icon that counts the requests waiting for the person (see `watch`). Closing the window hides it to the tray; starting the app again brings the open window forward, or, with `--notice <route> <title> <body>`, shows that notice instead (see `toast`); links to other sites, and every page the board asks to open in a new window or tab (My account and the other Cloud entries of the avatar menu, card links, files), open in the default browser instead, while the window stays on the board; a new window asked for any address that is not http or https (such as about:blank) opens nothing. Exits with a message when the server cannot start.
 fn main() {
     if std::env::var("DEVBOARD_LANG").map_or(true, |l| l.trim().is_empty()) {
         if let Some(l) = system_lang() {
@@ -45,6 +46,12 @@ fn main() {
                         devboard::server::open_browser(u.as_str());
                     }
                     local
+                })
+                .on_new_window(|u, _| {
+                    if matches!(u.scheme(), "http" | "https") {
+                        devboard::server::open_browser(u.as_str());
+                    }
+                    NewWindowResponse::Deny
                 })
                 .build()?;
             tray(app.handle())?;
