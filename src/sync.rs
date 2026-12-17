@@ -339,7 +339,7 @@ pub fn signed<T>(home: &Path, url: &str, key: Option<&str>, call: impl Fn(&str) 
     }
 }
 
-/// Returns the Cloud settings of data root `home`: (the address of `DEVBOARD_CLOUD_URL`, else of the `devboard login`; the agent key of `DEVBOARD_CLOUD_KEY` when set, else None to sign with the login; the boards of `DEVBOARD_CLOUD_BOARDS` split on commas, else every board that has synced from here with that same address). None without boards or an address.
+/// Returns the Cloud settings of data root `home`: (the address of `DEVBOARD_CLOUD_URL`, else of the `devboard login`; the agent key of `DEVBOARD_CLOUD_KEY` when set, else None to sign with the login; the boards of `DEVBOARD_CLOUD_BOARDS` split on commas, else the boards `synced` names). None without boards or an address.
 pub fn settings(home: &Path) -> Option<(String, Option<String>, Vec<String>)> {
     let get = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     let url = get("DEVBOARD_CLOUD_URL").or_else(|| crate::login::saved(home).ok().flatten().and_then(|v| v["url"].as_str().map(str::to_string)))?;
@@ -350,12 +350,46 @@ pub fn settings(home: &Path) -> Option<(String, Option<String>, Vec<String>)> {
     Some((url, get("DEVBOARD_CLOUD_KEY"), boards)).filter(|s| !s.2.is_empty())
 }
 
-/// Returns the boards of data root `home` whose last sync was with the Cloud at `url`.
+/// Returns the boards of data root `home` in the automatic sync with the Cloud at `url`: every board whose last sync was with that address; and, while `sync.all` holds that address (see `set_all`), every board of the data root but the personal one (`user`), the ones created later included, except those switched off (`sync.<board>.off`, see `forget`).
 fn synced(home: &Path, url: &str) -> Result<Vec<String>> {
     let Some(db) = Db::open_ro(home)? else { return Ok(vec![]) };
-    let mut st = db.conn.prepare("SELECT substr(key, 6, length(key) - 9) FROM meta WHERE key LIKE 'sync.%.url' AND value = ?1 ORDER BY key").map_err(sql_err)?;
-    let rows = st.query_map([url.trim_end_matches('/')], |r| r.get::<_, String>(0)).map_err(sql_err)?;
-    rows.map(|r| r.map_err(sql_err)).collect()
+    let url = url.trim_end_matches('/');
+    let ids = |sql: &str, arg: &[&str]| -> Result<BTreeSet<String>> {
+        let mut st = db.conn.prepare(sql).map_err(sql_err)?;
+        let rows = st.query_map(rusqlite::params_from_iter(arg), |r| r.get::<_, String>(0)).map_err(sql_err)?;
+        rows.map(|r| r.map_err(sql_err)).collect()
+    };
+    let mut boards = ids("SELECT substr(key, 6, length(key) - 9) FROM meta WHERE key LIKE 'sync.%.url' AND value = ?1", &[url])?;
+    if !ids("SELECT key FROM meta WHERE key = 'sync.all' AND value = ?1", &[url])?.is_empty() {
+        boards.extend(ids("SELECT id FROM boards WHERE id != ?1", &[crate::store::board::USER_BOARD])?);
+        for off in ids("SELECT substr(key, 6, length(key) - 9) FROM meta WHERE key LIKE 'sync.%.off'", &[])? {
+            boards.remove(&off);
+        }
+    }
+    Ok(boards.into_iter().collect())
+}
+
+/// Turns "sync everything" on or off for the Cloud at `url`. On: records `sync.all` with the address and clears every `sync.<board>.off`, so all boards (the ones created later too) are in the automatic sync (see `synced`). Off: forgets `sync.all` and the address every board last synced with, so none syncs on its own; positions stay, so syncing again sends only what changed since.
+pub fn set_all(home: &Path, url: &str, on: bool) -> Result<()> {
+    let url = url.trim_end_matches('/').to_string();
+    Db::open_rw(home)?.write(|ctx| {
+        if on {
+            ctx.tx.execute("DELETE FROM meta WHERE key LIKE 'sync.%.off'", []).map_err(sql_err)?;
+            ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('sync.all', ?1)", [&url]).map_err(sql_err)?;
+        } else {
+            ctx.tx.execute("DELETE FROM meta WHERE key = 'sync.all' OR (key LIKE 'sync.%.url' AND value = ?1)", [&url]).map_err(sql_err)?;
+            ctx.tx.execute("DELETE FROM meta WHERE key LIKE 'sync.%.off'", []).map_err(sql_err)?;
+        }
+        Ok(())
+    })
+}
+
+/// Lets board `bid` back into the automatic sync while "sync everything" is on, by clearing `sync.<bid>.off`; nothing changes without `set_all`.
+pub fn allow(home: &Path, bid: &str) -> Result<()> {
+    Db::open_rw(home)?.write(|ctx| {
+        ctx.tx.execute("DELETE FROM meta WHERE key = ?1", [format!("sync.{bid}.off")]).map_err(sql_err)?;
+        Ok(())
+    })
 }
 
 /// Runs one round of automatic sync: `batch` on the boards of `settings`, sending those with events waiting to go out, and all of them when `pull` is set. A board that fails does not keep the others from syncing, and a round with a failure records its time under `sync.failed` (epoch seconds). Returns false when any failed; true when none did or nothing is configured.
@@ -372,10 +406,11 @@ pub fn round(home: &Path, pull: bool) -> bool {
     ok
 }
 
-/// Takes board `bid` out of the automatic sync of `settings` by forgetting the Cloud it last synced with; its positions stay, so syncing it again sends only what changed since.
+/// Takes board `bid` out of the automatic sync of `settings` by forgetting the Cloud it last synced with; while "sync everything" is on (see `set_all`) it also records `sync.<bid>.off`, so the board stays out even though it is in "everything" and boards created later still go in. Its positions stay, so syncing it again sends only what changed since.
 pub fn forget(home: &Path, bid: &str) -> Result<()> {
     Db::open_rw(home)?.write(|ctx| {
         ctx.tx.execute("DELETE FROM meta WHERE key = ?1", [format!("sync.{bid}.url")]).map_err(sql_err)?;
+        ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) SELECT ?1, '1' WHERE EXISTS (SELECT 1 FROM meta WHERE key = 'sync.all')", [format!("sync.{bid}.off")]).map_err(sql_err)?;
         Ok(())
     })
 }

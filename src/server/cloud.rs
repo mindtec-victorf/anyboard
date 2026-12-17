@@ -154,7 +154,7 @@ fn connect(home: PathBuf) -> Result<(u16, Value)> {
     status(&home).map(|(_, v)| (202, v))
 }
 
-/// Serves the POST routes under `/api/cloud` for the page of this machine (never behind AnyBoard Cloud): `login` starts the sign-in (see `connect`), `cancel` stops the one waiting for the browser (nothing is saved and no error is shown), `logout` forgets the login (see `login::logout`), `sync` runs a round that sends and asks (see `sync::round`), and `boards/<id>` with {on} syncs a board now and keeps it in the automatic sync (on), or takes it out (off). Each answers with `status`; a board that cannot sync fails with `cloud: …` (500) or a usage error (400) when not signed in.
+/// Serves the POST routes under `/api/cloud` for the page of this machine (never behind AnyBoard Cloud): `login` starts the sign-in (see `connect`), `cancel` stops the one waiting for the browser (nothing is saved and no error is shown), `logout` forgets the login (see `login::logout`), `sync` runs a round that sends and asks (see `sync::round`), `all` with {on} puts every board, the ones created later too, in the automatic sync and sends them now (on; see `sync::set_all`), or takes every board out (off), and `boards/<id>` with {on} syncs a board now and keeps it in the automatic sync (on), or takes it out (off), which with `all` on keeps it out while the others stay in. Each answers with `status`; a board that cannot sync fails with `cloud: …` (500) or a usage error (400) when not signed in.
 pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<(u16, Value)> {
     let r: Vec<&str> = rest.iter().map(String::as_str).collect();
     match r.as_slice() {
@@ -173,8 +173,21 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
         ["sync"] => {
             crate::sync::round(&home, true);
         }
+        ["all"] => {
+            let on = body.get("on").and_then(Value::as_bool).ok_or_else(|| BoardError::Usage("on must be true/false".into()))?;
+            let c = status(&home)?.1;
+            let url = c["cloud"].as_str().unwrap_or_default().to_string();
+            if on && c["signed"] != true && c["key"].as_str().unwrap_or_default().is_empty() {
+                return Err(BoardError::Usage("sign in to the Cloud first".into()));
+            }
+            crate::sync::set_all(&home, &url, on)?;
+            if on {
+                crate::sync::round(&home, true);
+            }
+        }
         ["boards", bid] => match body.get("on").and_then(Value::as_bool) {
             Some(true) => {
+                crate::sync::allow(&home, bid)?;
                 let url = status(&home)?.1["cloud"].as_str().unwrap_or_default().to_string();
                 let key = std::env::var("DEVBOARD_CLOUD_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
                 crate::sync::run(&home, bid, &url, key.as_deref())?;
