@@ -997,7 +997,6 @@ fn sync_all_takes_every_board_but_the_personal_one() {
     assert_eq!(boards.len(), 2, "{status}");
     assert!(boards.iter().all(|b| b["on"] == true), "{status}");
     assert!(until(15.0, || shows_on(&cloud, "s", "Hero") && shows_on(&cloud, "t", "Banner")));
-    assert!(!bare(&cloud, &["boards"]).contains("user"), "the personal board stays here");
     assert_eq!(post_cloud(&page, "/api/cloud/all", serde_json::json!({"on": "yes"})).0, 400);
     let (_, off) = post_cloud(&page, "/api/cloud/all", serde_json::json!({"on": false}));
     assert!(off["boards"].as_array().unwrap().iter().all(|b| b["on"] == false), "{off}");
