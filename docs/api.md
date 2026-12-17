@@ -242,7 +242,8 @@ stays out of the process list. Every request then needs these headers, set by th
 
 A board outside the list answers 404, and `/api/boards`, search and `/api/events` leave it out. For you (`user`) is
 open to every guest and built only from the boards of the list; a For you card of another board answers 404, and a
-guest writes on the card's own board, never through `user` (403). A viewer only reads.
+guest writes on the card's own board, never through `user` (403). A viewer only reads. `GET /api/b/<board>` answers
+`readonly: true` to a viewer and to a commenter, so the page offers them no writes.
 A commenter reads and leaves card messages, replies and reactions, also through `/api/ops`. An editor does everything on the
 
 A board outside the list answers 404, and `/api/boards`, `/api/templates`, search and `/api/events` leave it out; a `new_column` op whose template comes from such a board also answers 404. A viewer only reads.
