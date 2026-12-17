@@ -194,21 +194,32 @@ fn set_role(path: &str, target: &Target, role: Option<&str>) {
     save(route, body, move |_| (done, None));
 }
 
-/// Tells whom the text typed in the search names: a member of the space by e-mail, name or handle; a team by name; else a well-formed e-mail of someone outside the space (lowercased). Case and surrounding spaces do not count; None when it names nobody.
-fn share_target(text: &str, space: &Value) -> Option<Target> {
+/// Tells whom the text typed in the search names, with what the status line calls it, case and surrounding spaces aside. A well-formed e-mail is matched only against the e-mail of the space's members and is otherwise someone outside the space (lowercased); any other text names the one member whose name or handle it is, else the one team with that name. Errors give the text key to show: `share.ambiguous` when more than one member, or more than one team, has that name, so the person writes the e-mail; `share.nobody` when nothing matches.
+fn share_target(text: &str, space: &Value) -> Result<(Target, String), &'static str> {
     let q = text.trim().to_lowercase();
+    let email = q.split_once('@').is_some_and(|(user, domain)| {
+        !user.is_empty() && !domain.contains('@') && domain.char_indices().any(|(i, c)| c == '.' && i > 0 && i + 1 < domain.len())
+    }) && !q.contains(char::is_whitespace);
+    if email {
+        let found = arr(space, "members").iter().find(|m| s(m, "email").to_lowercase() == q).map(|m| s(m, "email"));
+        let address = found.unwrap_or(q);
+        return Ok((Target::Email(address.clone()), address));
+    }
     if q.is_empty() {
-        return None;
+        return Err("share.nobody");
     }
-    if let Some(m) = arr(space, "members").iter().find(|m| ["email", "name", "handle"].iter().any(|k| s(m, k).to_lowercase() == q)) {
-        return Some(Target::Email(s(m, "email")));
+    let members: Vec<&Value> = arr(space, "members").iter().filter(|m| s(m, "name").to_lowercase() == q || s(m, "handle").to_lowercase() == q).collect();
+    match members.as_slice() {
+        [m] => return Ok((Target::Email(s(m, "email")), s(m, "email"))),
+        [_, _, ..] => return Err("share.ambiguous"),
+        [] => {}
     }
-    if let Some(tm) = arr(space, "teams").iter().find(|x| s(x, "name").to_lowercase() == q) {
-        return n(tm, "id").map(|id| Target::Team(id as i64));
+    let teams: Vec<&Value> = arr(space, "teams").iter().filter(|x| s(x, "name").to_lowercase() == q).collect();
+    match teams.as_slice() {
+        [tm] => n(tm, "id").map(|id| (Target::Team(id as i64), s(tm, "name"))).ok_or("share.nobody"),
+        [_, _, ..] => Err("share.ambiguous"),
+        [] => Err("share.nobody"),
     }
-    let (user, domain) = q.split_once('@')?;
-    let dot = domain.char_indices().any(|(i, c)| c == '.' && i > 0 && i + 1 < domain.len());
-    (!user.is_empty() && !domain.contains('@') && !q.contains(char::is_whitespace) && dot).then_some(Target::Email(q))
 }
 
 /// Returns one entry of a menu of the popover: `label` with `help` under it and, when `on`, a check at the end (`menuitemradio`); a click closes the menu and runs `run`, and without `run` the entry is disabled and saves nothing.
@@ -312,24 +323,27 @@ fn row(avatar: El, name: String, badges: Vec<El>, sub: String, cell: El) -> El {
     el("div.person").c(avatar).c(el("div.who").c(el("b").c(el("span.nm").c(name)).c(badges)).c(el("span").c(sub))).c(el("span.role").c(cell))
 }
 
-/// Asks the Cloud to let what `text` names (see `share_target`) open the board at `path` as Can view: a person by e-mail through `POST <path>/people` (someone outside the space gets a pending invite whose link the status line offers to copy, saying whether the e-mail went out) or a team through `POST <path>/access`. Text that names nobody says so in the status line and sends nothing.
+/// Asks the Cloud to let what `text` names (see `share_target`) open the board at `path` as Can view: a person by e-mail through `POST <path>/people` (someone outside the space gets a pending invite whose link the status line offers to copy, saying whether the e-mail went out) or a team through `POST <path>/access`; the status line names the e-mail or team it resolved, not the text typed. Text that names nobody, or more than one member or team, says so in the status line and sends nothing.
 fn invite(path: &str, text: String, space: &Value) {
-    let Some(target) = share_target(&text, space) else {
-        if let Some(m) = by_id("share").and_then(|p| q(&p, ".msg")) {
-            m.set_text_content(Some(&t("share.nobody")));
+    let (target, shown) = match share_target(&text, space) {
+        Ok(found) => found,
+        Err(key) => {
+            if let Some(m) = by_id("share").and_then(|p| q(&p, ".msg")) {
+                m.set_text_content(Some(&t(key)));
+            }
+            return;
         }
-        return;
     };
-    let (route, body, email) = match &target {
-        Target::Email(e) => (format!("{path}/people"), json!({"email": e, "role": "viewer"}), e.clone()),
-        Target::Team(id) => (format!("{path}/access"), json!({"kind": "team", "subject": id, "role": "viewer"}), String::new()),
+    let (route, body) = match &target {
+        Target::Email(e) => (format!("{path}/people"), json!({"email": e, "role": "viewer"})),
+        Target::Team(id) => (format!("{path}/access"), json!({"kind": "team", "subject": id, "role": "viewer"})),
     };
     save(route, body, move |r| {
         if has(r, "pending") {
             let sent = if has(r, "mailed") { t("share.mailed") } else { t("share.not_mailed") };
-            (format!("{} {sent}", tf("share.invite_made", &[("email", &email)])), Some(s(r, "url")))
+            (format!("{} {sent}", tf("share.invite_made", &[("email", &shown)])), Some(s(r, "url")))
         } else {
-            (tf("share.opens", &[("who", &text.trim())]), None)
+            (tf("share.opens", &[("who", &shown)]), None)
         }
     });
 }

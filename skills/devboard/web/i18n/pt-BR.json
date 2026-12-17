@@ -488,6 +488,7 @@
  "share.role_done": "Papel mudado para {role}.",
  "share.removed": "Acesso removido.",
  "share.nobody": "Escreva um e-mail, ou o nome de alguém do espaço ou de um time.",
+ "share.ambiguous": "Mais de uma pessoa do espaço tem esse nome; escreva o e-mail dela.",
  "share.invite_made": "Convite criado para {email}.",
  "share.mailed": "Ela entra pelo link.",
  "share.not_mailed": "O e-mail não saiu agora (limite de envios); mande o link.",
