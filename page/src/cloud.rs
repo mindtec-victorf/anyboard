@@ -129,7 +129,7 @@ async fn wait_dialog(start: String, cloud: String) {
     }
 }
 
-/// Asks, right after signing in, whether to sync everything: "Connected as <name>" with the space when the Cloud said it, and two choices, Sync everything (the default: every board of this computer goes into the automatic sync, see `sync_all`) and Choose board by board (nothing syncs now); Continue applies the choice, Esc or a click outside is the second choice.
+/// Asks, right after signing in, whether to sync everything: "Connected as <name>" with the space when the Cloud said it, and two choices, Sync everything (the default: every board of this computer and the ones created later go into the automatic sync, see `sync_all`) and Choose board by board (nothing syncs now); Continue applies the choice, Esc or a click outside is the second choice.
 async fn ask_dialog(c: Value) {
     let a = account(&c);
     let name = [s(&a, "name"), s(&a, "email")].into_iter().find(|v| !v.is_empty()).unwrap_or_else(|| host(&s(&c, "cloud")));
@@ -172,22 +172,14 @@ async fn ask_dialog(c: Value) {
     }
 }
 
-/// Puts every board of this computer into the automatic sync (`on`), or takes every one out, one after the other through the same call as each board's switch; a board that fails stops the rest with a toast. The status and the open panel follow each step.
+/// Puts every board of this computer, and the ones created later, into the automatic sync (`on`), or takes every one out, with one `POST /api/cloud/all`; the answer is the new status, which the top bar and the open panel follow. A failure shows a toast and redraws the panel as it was.
 async fn sync_all(on: bool) {
-    let todo: Vec<String> = arr(&status(), "boards").iter().filter(|b| has(b, "on") != on).map(|b| s(b, "id")).collect();
-    for id in todo {
-        match api::cloud(&format!("boards/{}", crate::dom::enc(&id)), &json!({"on": on})).await {
-            Ok(v) => {
-                CLOUD.with(|c| *c.borrow_mut() = v);
-                crate::render_top();
-                paint();
-            }
-            Err(e) => {
-                toast(&tf("toast.fail", &[("err", &e.msg())]));
-                break;
-            }
-        }
+    match api::cloud("all", &json!({"on": on})).await {
+        Ok(v) => CLOUD.with(|c| *c.borrow_mut() = v),
+        Err(e) => toast(&tf("toast.fail", &[("err", &e.msg())])),
     }
+    crate::render_top();
+    paint();
 }
 
 /// Starts the Cloud part of the page: keeps the status current (see `watch`) and closes the indicator's dropdown on a click outside it.
