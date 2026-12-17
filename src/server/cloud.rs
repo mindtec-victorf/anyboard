@@ -147,6 +147,7 @@ fn connect(home: PathBuf) -> Result<(u16, Value)> {
             }
             set_login(json!({"error": r.as_ref().err().map(|e| e.message())}));
             if r.is_ok() {
+                super::panel::forget();
                 crate::sync::round(&h, true);
             }
         });
@@ -166,6 +167,7 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
         ["logout"] => {
             crate::login::logout(&home)?;
             set_login(Value::Null);
+            super::panel::forget();
             if let Ok(mut a) = ACCOUNT.lock() {
                 *a = None;
             }

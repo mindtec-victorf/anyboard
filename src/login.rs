@@ -193,7 +193,10 @@ fn keep(home: &Path, url: &str, client_id: &str, token_endpoint: &str, t: &Value
     Ok(v)
 }
 
-/// Signs in to the Cloud at `url`: reads its OAuth metadata (`/.well-known/oauth-authorization-server`), registers devboard as a public client whose redirect is `http://127.0.0.1:<free port>/callback`, and calls `open` with `http://127.0.0.1:<port>/`, which sends the browser on to the Cloud's consent page with a PKCE S256 challenge and a random state. Waits up to five minutes for the redirect back, trades its code (with the verifier and the same redirect) for the tokens and saves them in `<home>/cloud.json`, readable only by this user. Fails with a usage error when `url` or an endpoint is not https (http only to a loopback host), when the redirect carries another state, an `error` or no code, or when nobody answers in time; with `cloud: …` when the Cloud cannot be reached or refuses. A failed login keeps the login saved before it.
+/// Id of the AnyBoard app's own public OAuth client in the Cloud: the one client the Cloud lets ask the `account` scope, and only back to loopback. Agents (the MCP of Claude Code and others) register clients of their own and reach the boards only.
+pub const APP_CLIENT: &str = "devboard";
+
+/// Signs in to the Cloud at `url`: reads its OAuth metadata (`/.well-known/oauth-authorization-server`), signs in as the app's own public client `APP_CLIENT` (no registration; the Cloud takes it back only on `http://127.0.0.1:<free port>/callback`) asking the `account` scope, which lets the login manage the account in the Cloud's panel API besides the boards, and calls `open` with `http://127.0.0.1:<port>/`, which sends the browser on to the Cloud's consent page with a PKCE S256 challenge and a random state. Waits up to five minutes for the redirect back, trades its code (with the verifier and the same redirect) for the tokens and saves them in `<home>/cloud.json`, readable only by this user. Fails with a usage error when `url` or an endpoint is not https (http only to a loopback host), when the redirect carries another state, an `error` or no code, or when nobody answers in time; with `cloud: …` when the Cloud cannot be reached or refuses. A failed login keeps the login saved before it.
 pub fn login(home: &Path, url: &str, open: &dyn Fn(&str)) -> Result<()> {
     login_until(home, url, open, &|| false)
 }
@@ -209,16 +212,15 @@ pub fn login_until(home: &Path, url: &str, open: &dyn Fn(&str), stop: &dyn Fn() 
         check_url(e)?;
         Ok(e.to_string())
     };
-    let (authorize, token, register) = (end("authorization_endpoint")?, end("token_endpoint")?, end("registration_endpoint")?);
+    let (authorize, token) = (end("authorization_endpoint")?, end("token_endpoint")?);
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     let redirect = format!("http://127.0.0.1:{port}/callback");
-    let reg = http().post(&register).send_json(json!({"client_name": "devboard", "redirect_uris": [redirect], "token_endpoint_auth_method": "none"})).map_err(fail).and_then(body)?;
-    let client_id = reg["client_id"].as_str().ok_or_else(|| fail("the registration answer has no client_id"))?.to_string();
+    let client_id = APP_CLIENT.to_string();
     let (verifier, state) = (verifier()?, random(16)?);
     let sep = if authorize.contains('?') { '&' } else { '?' };
     let auth = format!(
-        "{authorize}{sep}response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state={}",
+        "{authorize}{sep}response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state={}&scope=account",
         enc(&client_id),
         enc(&redirect),
         challenge(&verifier),

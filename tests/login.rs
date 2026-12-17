@@ -79,7 +79,7 @@ fn issue(f: &mut Fake) -> Value {
     json!({"access_token": f.access, "token_type": "Bearer", "expires_in": 3600, "refresh_token": f.refresh})
 }
 
-/// Answers one request like the Cloud's OAuth server, `/api/me` (the account of the current access token, with a field the page must not get) and `/api/sync`: discovery, registration (client `c1`), authorize (redirects with code `k1`, the state echoed unless `answer` says otherwise), token (the code with the S256 verifier and the same redirect, or the current refresh token, rotated on use) and sync (200 only with the current access token).
+/// Answers one request like the Cloud's OAuth server, `/api/me` (the account of the current access token, with a field the page must not get) and `/api/sync`: discovery with a registration endpoint the app never calls, authorize (only the app's own client `devboard` asking the `account` scope, back to `http://127.0.0.1:<port>/callback`; redirects with code `k1`, the state echoed unless `answer` says otherwise), token (client `devboard`; the code with the S256 verifier and the same redirect, or the current refresh token, rotated on use) and sync (200 only with the current access token).
 fn answer(f: &mut Fake, m: &str, t: &str, auth: &str, body: &str) -> (u16, String, Value) {
     let (path, q) = t.split_once('?').unwrap_or((t, ""));
     match (m, path) {
@@ -87,17 +87,14 @@ fn answer(f: &mut Fake, m: &str, t: &str, auth: &str, body: &str) -> (u16, Strin
             let b = &f.base;
             (200, String::new(), json!({"issuer": b, "authorization_endpoint": format!("{b}/oauth/authorize"), "token_endpoint": format!("{b}/oauth/token"), "registration_endpoint": format!("{b}/oauth/register")}))
         }
-        ("POST", "/oauth/register") => {
-            let v: Value = serde_json::from_str(body).unwrap();
-            f.redirect = v["redirect_uris"][0].as_str().unwrap().to_string();
-            assert!(f.redirect.starts_with("http://127.0.0.1:") && f.redirect.ends_with("/callback"), "{}", f.redirect);
-            assert_eq!(v["token_endpoint_auth_method"], "none");
-            (201, String::new(), json!({"client_id": "c1", "redirect_uris": v["redirect_uris"]}))
-        }
         ("GET", "/oauth/authorize") => {
             let p = pairs(q);
-            assert_eq!((val(&p, "response_type"), val(&p, "client_id"), val(&p, "code_challenge_method")), ("code".into(), "c1".into(), "S256".into()));
-            assert_eq!(val(&p, "redirect_uri"), f.redirect);
+            assert_eq!(
+                (val(&p, "response_type"), val(&p, "client_id"), val(&p, "code_challenge_method"), val(&p, "scope")),
+                ("code".into(), "devboard".into(), "S256".into(), "account".into())
+            );
+            f.redirect = val(&p, "redirect_uri");
+            assert!(f.redirect.starts_with("http://127.0.0.1:") && f.redirect.ends_with("/callback"), "{}", f.redirect);
             f.challenge = val(&p, "code_challenge");
             let state = val(&p, "state");
             assert!(state.len() >= 20, "state too short: {state}");
@@ -110,7 +107,7 @@ fn answer(f: &mut Fake, m: &str, t: &str, auth: &str, body: &str) -> (u16, Strin
         }
         ("POST", "/oauth/token") => {
             let p = pairs(body);
-            if val(&p, "client_id") != "c1" {
+            if val(&p, "client_id") != "devboard" {
                 return (401, String::new(), json!({"error": "invalid_client"}));
             }
             match val(&p, "grant_type").as_str() {
@@ -224,7 +221,7 @@ fn login_trades_the_code_with_the_verifier_and_keeps_the_tokens_private() {
     let f = fake();
     login(t.path(), &f).unwrap();
     let v = saved(t.path());
-    assert_eq!((v["access_token"].as_str(), v["refresh_token"].as_str(), v["client_id"].as_str()), (Some("ab_oat_1"), Some("ab_ort_1"), Some("c1")));
+    assert_eq!((v["access_token"].as_str(), v["refresh_token"].as_str(), v["client_id"].as_str()), (Some("ab_oat_1"), Some("ab_ort_1"), Some("devboard")));
     assert!(v["expires_at"].as_i64().unwrap() > chrono::Utc::now().timestamp() + 3000);
     #[cfg(unix)]
     {
