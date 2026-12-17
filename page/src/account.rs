@@ -495,6 +495,48 @@ mod tests {
     }
 
     #[test]
+    fn the_pending_invites_come_one_per_e_mail_with_every_board_and_the_latest_sender() {
+        let space = json!({"boards": [
+            {"board": "a", "invites": [{"email": "eva@x.test", "role": "viewer", "by": 1, "sent": 10.0}]},
+            {"board": "b", "invites": [{"email": "eva@x.test", "role": "editor", "by": 2, "sent": 20.0}, {"email": "rui@x.test", "role": "viewer", "by": 1, "sent": 5.0}]},
+        ]});
+        let got = pending_guests(&space);
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].email.as_str(), got[0].by, got[0].sent), ("eva@x.test", 2, 20.0));
+        assert_eq!(got[0].boards, vec![("a".to_string(), "viewer".to_string()), ("b".to_string(), "editor".to_string())]);
+        assert_eq!(got[1].email, "rui@x.test");
+    }
+
+    #[test]
+    fn a_board_opens_for_its_people_its_teams_the_space_admins_and_with_space_access_every_member_but_guests() {
+        let space = json!({
+            "members": [{"id": 1, "role": "owner"}, {"id": 2, "role": "admin"}, {"id": 3, "role": "member"}, {"id": 4, "role": "guest"}, {"id": 5, "role": "member"}],
+            "teams": [{"id": 7, "members": [3]}],
+        });
+        let invited = json!({"access": "invited", "grants": [{"kind": "team", "subject": 7}, {"kind": "user", "subject": 4}]});
+        assert_eq!(opens(&space, &invited), vec![4, 3, 1, 2]);
+        let all = json!({"access": "space", "grants": []});
+        assert_eq!(opens(&space, &all), vec![1, 2, 3, 5]);
+    }
+
+    #[test]
+    fn owners_and_admins_manage_people_and_teams_and_others_land_on_board_access() {
+        assert_eq!(allowed("pessoas", "owner"), "pessoas");
+        assert_eq!(allowed("time", "admin"), "time");
+        assert_eq!(allowed("pessoas", "member"), "acesso");
+        assert_eq!(allowed("times", "guest"), "acesso");
+        assert_eq!(allowed("quadro", "member"), "quadro");
+        assert_eq!(teams_screen("admin"), "times");
+        assert_eq!(teams_screen("member"), "acesso");
+    }
+
+    #[test]
+    fn board_tags_show_two_and_count_the_rest() {
+        assert_eq!(tags_shown(&["a".into(), "b".into(), "c".into(), "d".into()]), (vec!["a".to_string(), "b".to_string()], 2));
+        assert_eq!(tags_shown(&["a".into()]), (vec!["a".to_string()], 0));
+    }
+
+    #[test]
     fn a_person_without_a_name_shows_the_start_of_the_e_mail() {
         assert_eq!(name_of(&json!({"name": "Ana Souza", "email": "ana@x.test"})), "Ana Souza");
         assert_eq!(name_of(&json!({"name": "", "email": "ana@x.test"})), "ana");
