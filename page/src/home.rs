@@ -67,7 +67,7 @@ fn last(g: &str) -> &str {
     g.split(['\\', '/']).rfind(|x| !x.is_empty()).unwrap_or(g)
 }
 
-/// Renders the home: a greeting with what waits for the person and how many agents work (while there is no active board, the greeting, "Your space is ready." and the empty state of `welcome`, without the For you and My deadlines tiles), the For you tile first with the My deadlines tile beside it (see `deadlines::tile`), then the boards grouped by their first repository folder (named by its last folder name, or by the whole path when two groups share that name; "Other" without one), rollouts in their own group, and archived boards behind "Show archived (n)"; a "New board" tile ends the last group that is not the rollouts (see `templates::new_board`). Each tile shows its background, title, counts and badges (agents working, for you, read only); a right click on a regular board's tile asks for its home group.
+/// Renders the home: a greeting ("Good afternoon, Ana" behind AnyBoard Cloud, with the person's first name; see `share::first_name`) with what waits for the person and how many agents work (while there is no active board, the greeting, "Your space is ready." and the empty state of `welcome`, without the For you and My deadlines tiles), the For you tile first with the My deadlines tile beside it (see `deadlines::tile`), then the boards grouped by their first repository folder (named by its last folder name, or by the whole path when two groups share that name; "Other" without one), rollouts in their own group, and archived boards behind "Show archived (n)"; a "New board" tile ends the last group that is not the rollouts (see `templates::new_board`). Each tile shows its background, title, counts and badges (agents working, for you, read only); a right click on a regular board's tile asks for its home group.
 pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     let user = d.rows.iter().find(|r| s(r, "kind") == "user");
     let boards: Vec<&Value> = d.rows.iter().filter(|r| s(r, "kind") != "user").collect();
@@ -95,6 +95,7 @@ pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     let archived = boards.iter().filter(|r| has(r, "archived")).count();
     let first = !has_board(&d.rows);
     let greet = t(if hour < 12 { "home.morning" } else if hour < 18 { "home.afternoon" } else { "home.evening" });
+    let greet = crate::share::first_name().map_or(greet.clone(), |f| format!("{greet}, {f}"));
     let cards_of = |r: Option<&Value>| r.and_then(|r| n(r, "cards")).unwrap_or(0.0) as i64;
     let summary = if first { t("home.ready") } else { tf("home.summary", &[("waiting", &cards_of(user)), ("agents", &working), ("boards", &busy)]) };
     let names: Vec<String> = keys.iter().filter(|k| **k != rollouts && **k != other).cloned().collect();
