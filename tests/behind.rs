@@ -605,6 +605,7 @@ fn mcp_keeps_a_hidden_board_out_of_every_tool() {
         ("show", json!({"board": "q", "card": 2})),
         ("summary", json!({"board": "q"})),
         ("run", json!({"board": "p", "steps": [{"tool": "summary"}, {"tool": "show", "arguments": {"card": card}}]})),
+        ("run", json!({"board": "p", "steps": [{"tool": "search", "arguments": {"query": "SEGREDO-Q", "deep": true}}, {"tool": "search", "arguments": {"query": "Plano", "deep": true}}, {"tool": "inbox"}, {"tool": "requests"}, {"tool": "columns"}, {"tool": "tags"}, {"tool": "bookmarks"}, {"tool": "boards"}, {"tool": "brief", "arguments": {"card": card}}]})),
     ];
     for deep in [false, true] {
         for q in ["SEGREDO-Q", "Plano", "is:open", "has:files", "for:user", "claimed:codex"] {

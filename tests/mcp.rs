@@ -380,3 +380,13 @@ fn a_removed_tool_points_to_run() {
     }
     assert!(text(&a[removed.len() + 2]).contains("unknown tool teleport"));
 }
+
+/// Checks that the schema of a write step lets a scalar argument be a `{"$ref", "path"}`, so a client that validates the input keeps the documented chaining, while `ops` stays a list.
+#[test]
+fn a_step_argument_may_be_a_ref() {
+    let list = session(&[], &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
+    let tools = list[0]["result"]["tools"].as_array().unwrap();
+    let card = step(tools, "claim")["properties"]["arguments"]["properties"]["card"].clone();
+    assert!(card["anyOf"].as_array().is_some_and(|a| a.iter().any(|s| s["properties"]["$ref"].is_object())), "{card}");
+    assert_eq!(step(tools, "update")["properties"]["arguments"]["properties"]["ops"]["type"], "array");
+}

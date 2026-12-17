@@ -311,7 +311,7 @@ blocked/waiting, estimate, due) and run it. From then on, update the board and s
 
 ## Importing a board from another tool (Unidade, Trello)
 
-One `import` (CLI `devboard import <file> --board B`, MCP tool `import` with `data`) writes columns and
+One `import` (CLI `devboard import <file> --board B`, MCP: the `import` step of `run`, with `data`) writes columns and
 cards into an existing board; it checks everything first and writes nothing when one entry is wrong.
 
 ```json

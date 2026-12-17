@@ -38,7 +38,7 @@ Steps of `run`:
 | `brief` (`set` or `replace`) · `bookmarks` (`add`, with `name`, `icon`, `pin`) | Write a brief · add a link |
 | `column` · `advance` · `tag` | Create or change a column · move a card to the next column · set the color of a tag |
 | `archive` · `restore` · `import` · `column_template` · `verify` | Archive or bring back a card or column · import from another tool · add a column from a template · run the card's references |
-| any read above | Answers in JSON inside `run` |
+| any read above | `summary`, `show`, `search` with `deep`, `inbox`, `requests`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`; `brief` and `search` without `deep` answer with their text |
 
 A step argument `{"$ref": n, "path": "/json/pointer"}` takes the value step *n* (from 0) returned, so a
 read can feed a write in the same call:
@@ -142,7 +142,7 @@ curl -s http://127.0.0.1:8765/api/ops -H 'X-Board: 1' -H 'Content-Type: applicat
 
 All ops apply or none do. The answer is `{applied, seq, cards: {<id>: <card>}}`; errors are 400
 (`op <n>: ...`), 409 (the card changed, or an agent holds it: send `"force": true` on a `move` to
-`done`) and 405 (read-only board). The ops are those of the `update` tool, plus an optional `etag` on
+`done`) and 405 (read-only board). The ops are those of the `update` step of the MCP `run`, plus an optional `etag` on
 each to refuse writing over a newer card.
 
 The page also sends `message`, `reply`, `unsay`, `resay`, `move`, `detach`, `reattach` and `react`. `{"op": "react", "card": "30", "n": 2,
@@ -252,11 +252,11 @@ no link to a board the guest cannot open. In `related_cards`, a card of a board 
 `{ref, dir: "out", hidden: true}` (no title, column or text), and a card of such a board that names this one is left out.
 
 `/mcp` serves the gateway's agents under the same headers: tools write as `X-AnyBoard-User` whatever `by` says,
-`boards` lists only the allowed boards, `user` opens only for whoever may open every board, `search`, `requests` and `batch` need a `board`, a search query may not name boards, and
+`boards` lists only the allowed boards, `user` opens only for whoever may open every board, `search`, `requests` and `run` need a `board` (the board of every step of the run), a search query may not name boards, and
 `create_board` works when the gateway grants it, by sending the editor role and listing the new id in
 `X-AnyBoard-Boards` (without `repo`), and `verify`, which runs the card's commands, is refused: run it on your own
-machine and let the sync carry the result. The role decides the rest: a viewer only reads, a
-commenter also uses `ask` and `reply`, an editor also uses `update`, `claim`, `release`, `column` and `advance`. A
+machine and let the sync carry the result. The role decides the rest, checked on every step of `run`: a viewer only reads, a
+commenter also uses the steps `ask` and `reply`, an editor also uses `update`, `claim`, `release`, `column` and `advance`. A
 refused call is a tool result with `isError` set. On AnyBoard Cloud an agent reaches it with its key:
 
 ```bash
