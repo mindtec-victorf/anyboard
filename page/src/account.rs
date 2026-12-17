@@ -217,7 +217,7 @@ fn side(view: &View, screen: &'static str) -> El {
         .c(el("div.sec").c(space_name))
         .c(manage.then(|| link("pessoas", "users", t("conta.people"))))
         .c(manage.then(|| link("times", "teams", t("conta.teams"))))
-        .c(ready.map(|_| link("acesso", "lock", t("conta.access"))))
+        .c(ready.map(|_| link("acesso", "padlock", t("conta.access"))))
         .c(link("agentes", "bot", t("conta.agents")))
         .c((!others.is_empty()).then(|| el("div.sec").c(t("conta.switch"))))
         .c(others)
@@ -1071,7 +1071,7 @@ fn access(space: &Value, titles: &Value) -> Vec<El> {
         } else if teams > 0 {
             el("span.tag.t-purple").c(t("conta.teams"))
         } else {
-            el("span.tag.t-gray").c(icon("lock")).c(t("conta.private"))
+            el("span.tag.t-gray").c(icon("padlock")).c(t("conta.private"))
         };
         let agents = n(b, "agents").filter(|x| *x > 0.0).map(|x| (x as i64).to_string()).unwrap_or_else(|| "—".into());
         el("tr")
