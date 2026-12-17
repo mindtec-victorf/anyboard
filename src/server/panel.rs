@@ -2,6 +2,7 @@ use crate::error::{BoardError, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
@@ -42,6 +43,7 @@ struct Kept {
 static COPY: Mutex<Option<HashMap<String, Kept>>> = Mutex::new(None);
 static LOOP: OnceLock<Thread> = OnceLock::new();
 static HTTP: OnceLock<ureq::Agent> = OnceLock::new();
+static RECONNECT: AtomicBool = AtomicBool::new(false);
 
 /// Returns the panel route of path segments `rest` (already decoded) when it matches one of `patterns`, where `*` stands for any one segment that is not empty, `.` or `..` and has no `/`; the route is the segments joined with `/`.
 fn route(rest: &[String], patterns: &[&str]) -> Option<String> {
@@ -65,6 +67,16 @@ fn signed_url(home: &Path) -> Option<String> {
 /// Returns the answer for a page while this machine is not signed in to the Cloud: 401 {error, signed: false}, for the page to invite the person to connect.
 fn not_signed() -> (u16, Value) {
     (401, json!({"error": "not signed in to the Cloud", "signed": false}))
+}
+
+/// Returns whether the Cloud answered `code` and `v` because the login of this machine lacks the `account` scope (a login made before it): 403 with `scope: "account"`, unlike a 403 of role.
+fn lacks_scope(code: u16, v: &Value) -> bool {
+    code == 403 && v["scope"] == "account"
+}
+
+/// Returns the answer for a page while the login of this machine lacks the `account` scope: 401 {error, signed: true, reconnect: true}, for the page to ask the person to connect to the Cloud again.
+fn reconnect() -> (u16, Value) {
+    (401, json!({"error": "the login of this machine does not manage the account: connect to the Cloud again", "signed": true, "reconnect": true}))
 }
 
 /// Calls `method` on `/cloud/api/<route>` of the Cloud at `url` with the login of this machine (see `sync::signed`; renewed and tried once more on a 401), sending `body` with its Content-Type for a POST, through one HTTP client kept for the process (5 s to connect, 10 s for the whole request). Returns the status and the JSON answer (null when empty or not JSON, at most 4 MiB). Fails with `sync::REFUSED` when the Cloud answers 401 to the renewed login too, with a usage error when the login is missing or expired, and with `cloud: …` when the Cloud cannot be reached.
@@ -92,8 +104,9 @@ fn call(home: &Path, url: &str, method: &str, route: &str, body: Option<(&str, &
     })
 }
 
-/// Forgets the whole local copy of the panel.
+/// Forgets the whole local copy of the panel, and that the login lacked the `account` scope.
 pub fn forget() {
+    RECONNECT.store(false, Ordering::Relaxed);
     if let Ok(mut c) = COPY.lock() {
         *c = None;
     }
@@ -105,7 +118,7 @@ fn wake(home: &Path) {
     LOOP.get_or_init(|| std::thread::spawn(move || follow(h)).thread().clone()).unpark();
 }
 
-/// Keeps the local copy of the panel up to date: every 5 s, or at once when woken (see `wake`), reads again from the Cloud, one after the other, each route a page asked for in the last minute, and forgets the others. A route keeps the Cloud's last answer, refusals such as 403 or 409 included; a 401, a 5xx or a Cloud that cannot be reached keeps the copy as it was, stops the round and doubles the wait, up to 60 s, until a round succeeds. Without a login of this machine it forgets the copy and reaches nothing.
+/// Keeps the local copy of the panel up to date: every 5 s, or at once when woken (see `wake`), reads again from the Cloud, one after the other, each route a page asked for in the last minute, and forgets the others. A route keeps the Cloud's last answer, refusals such as 403 or 409 included, but for a 403 of a login without the `account` scope (see `lacks_scope`), which keeps the copy as it was, marks that the page must ask to connect again (see `read`) and stops the round, to try again in 5 s; the next answer of another kind clears the mark. A 401, a 5xx or a Cloud that cannot be reached keeps the copy as it was, stops the round and doubles the wait, up to 60 s, until a round succeeds. Without a login of this machine it forgets the copy and reaches nothing.
 fn follow(home: PathBuf) {
     let mut wait = EVERY;
     loop {
@@ -126,7 +139,12 @@ fn follow(home: PathBuf) {
         let mut ok = true;
         for r in routes {
             match call(&home, &url, "GET", &r, None) {
+                Ok((code, v)) if lacks_scope(code, &v) => {
+                    RECONNECT.store(true, Ordering::Relaxed);
+                    break;
+                }
                 Ok((code, v)) if code < 500 => {
+                    RECONNECT.store(false, Ordering::Relaxed);
                     if let Ok(mut c) = COPY.lock() {
                         if let Some(k) = c.as_mut().and_then(|m| m.get_mut(&r)) {
                             k.answer = Some((code, v));
@@ -143,7 +161,7 @@ fn follow(home: PathBuf) {
     }
 }
 
-/// Answers `GET /api/cloud/api/<rest>` at once from the local copy of the panel, never waiting for the Cloud. Without a login: `not_signed`. A route outside the panel's reads (`me`, `space`, `boards/<board>/people`): 404. A route the copy already holds: the Cloud's last status and answer for it. Otherwise 503 {error, signed: true, pending: true} while the copy reads it from the Cloud (see `follow`, woken now). Each read keeps its route in the copy for another minute.
+/// Answers `GET /api/cloud/api/<rest>` at once from the local copy of the panel, never waiting for the Cloud. Without a login: `not_signed`. While the login lacks the `account` scope (see `follow`): `reconnect`, 401 {error, signed: true, reconnect: true}, never the copy. A route outside the panel's reads (`me`, `space`, `boards/<board>/people`): 404. A route the copy already holds: the Cloud's last status and answer for it. Otherwise 503 {error, signed: true, pending: true} while the copy reads it from the Cloud (see `follow`, woken now). Each read keeps its route in the copy for another minute.
 pub fn read(home: &Path, rest: &[String]) -> Result<(u16, Value)> {
     let Some(r) = route(rest, &READS) else { return Ok((404, json!({"error": "not found"}))) };
     if signed_url(home).is_none() {
@@ -155,6 +173,9 @@ pub fn read(home: &Path, rest: &[String]) -> Result<(u16, Value)> {
         k.asked = Instant::now();
         k.answer.clone()
     };
+    if RECONNECT.load(Ordering::Relaxed) {
+        return Ok(reconnect());
+    }
     match kept {
         Some(a) => Ok(a),
         None => {
@@ -164,13 +185,17 @@ pub fn read(home: &Path, rest: &[String]) -> Result<(u16, Value)> {
     }
 }
 
-/// Answers `<method> /api/cloud/api/<rest>` by passing the request on to `/cloud/api/<rest>` of the Cloud this machine is signed in to, with its login (never shown to the page), `body` and its Content-Type `ctype` (JSON when empty), and wakes the copy so it reads the Cloud again right after (see `follow`). Only the panel's writes go through (POST `me/photo`, `spaces`, `spaces/<id>/use`, `invites/<code>/accept`, `apps/<id>/revoke`, `space`, `members`, `members/<id>`, `teams`, `teams/<id>`, `boards/<board>`, `boards/<board>/access`, `boards/<board>/agents`, `boards/<board>/people`, `boards/<board>/invites`, `keys`, `keys/<id>/revoke`; DELETE `me/photo`); anything else is 404 and reaches nothing. Answers with the Cloud's status and answer; `not_signed` without a login or when it expired; 401 {error, signed: true} when the Cloud refuses the login; 502 {error} when the Cloud cannot be reached.
+/// Answers `<method> /api/cloud/api/<rest>` by passing the request on to `/cloud/api/<rest>` of the Cloud this machine is signed in to, with its login (never shown to the page), `body` and its Content-Type `ctype` (JSON when empty), and wakes the copy so it reads the Cloud again right after (see `follow`). Only the panel's writes go through (POST `me/photo`, `spaces`, `spaces/<id>/use`, `invites/<code>/accept`, `apps/<id>/revoke`, `space`, `members`, `members/<id>`, `teams`, `teams/<id>`, `boards/<board>`, `boards/<board>/access`, `boards/<board>/agents`, `boards/<board>/people`, `boards/<board>/invites`, `keys`, `keys/<id>/revoke`; DELETE `me/photo`); anything else is 404 and reaches nothing. Answers with the Cloud's status and answer; `not_signed` without a login or when it expired; 401 {error, signed: true} when the Cloud refuses the login; `reconnect`, 401 {error, signed: true, reconnect: true}, when the login lacks the `account` scope (403 with `scope: "account"` from the Cloud); 502 {error} when the Cloud cannot be reached.
 pub fn write(home: &Path, method: &str, rest: &[String], ctype: &str, body: &[u8]) -> Result<(u16, Value)> {
     let mine: Vec<&str> = WRITES.iter().filter(|(m, _)| *m == method).map(|(_, p)| *p).collect();
     let Some(r) = route(rest, &mine) else { return Ok((404, json!({"error": "not found"}))) };
     let Some(url) = signed_url(home) else { return Ok(not_signed()) };
     let ctype = if ctype.is_empty() { "application/json" } else { ctype };
     let out = match call(home, &url, method, &r, Some((ctype, body))) {
+        Ok((code, v)) if lacks_scope(code, &v) => {
+            RECONNECT.store(true, Ordering::Relaxed);
+            reconnect()
+        }
         Ok(a) => a,
         Err(BoardError::Usage(_)) => return Ok(not_signed()),
         Err(BoardError::Io(m)) if m == crate::sync::REFUSED => (401, json!({"error": "the Cloud refused the login of this machine", "signed": true})),

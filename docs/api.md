@@ -329,6 +329,8 @@ login of this machine; the token never reaches the page. Behind a gateway these 
   `boards/<board>/people`. The answer is the Cloud's last status and body for that route. One thread of the server reads
   again every route a page asked for in the last minute, every 5 seconds, one request after the other; after a 401, a
   5xx or a Cloud that cannot be reached it keeps the copy as it was and waits twice as long each time, up to 60 seconds.
+  A `403` with `"scope": "account"` (a login made before the account scope, see `devboard login`) is never kept in the
+  copy: reads and writes then answer `401 {"signed": true, "reconnect": true}` until a login with the scope.
   The copy is forgotten on logout and on a new sign-in, and is never written to disk.
 - **Writes** go to the Cloud at once and answer with the Cloud's status and body; the copy is read again right after.
   They need `X-Board: 1`, and the body goes on as it came, with its `Content-Type` (4 MiB at most): `POST` `me/photo`,
@@ -343,6 +345,7 @@ The page tells the states apart by the answer:
 | `401 {"error": "…", "signed": false}` | This machine is not signed in to the Cloud, or the login expired | The invitation to connect (`POST /api/cloud/login`) |
 | `503 {"error": "…", "signed": true, "pending": true}` | Signed in, the copy is reading this route for the first time | Loading; ask again in a moment |
 | `401 {"error": "…", "signed": true}` | The Cloud refused the login of this machine (writes only) | The invitation to sign in again |
+| `401 {"error": "…", "signed": true, "reconnect": true}` | The login of this machine reaches the boards but not the account (made before the `account` scope) | The invitation to connect again (`POST /api/cloud/login`) |
 | `502 {"error": "…"}` | The Cloud could not be reached (writes only) | The error |
 | anything else | The Cloud's own answer | As on the Cloud |
 

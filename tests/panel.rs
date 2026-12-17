@@ -15,6 +15,7 @@ struct Cloud {
     creators: String,
     fail: bool,
     slow: bool,
+    old: bool,
     seen: Vec<(String, String, String, usize)>,
 }
 
@@ -30,7 +31,7 @@ impl Cloud {
     }
 }
 
-/// Answers one request like the panel API of the Cloud (`/cloud/api/...`) signed with `TOKEN`: GET `me` and `space`, POST `space` with {creators}, POST `me/photo` with an image and DELETE `me/photo`; 401 without the token, 500 for everything while `fail` is set, 404 for anything else.
+/// Answers one request like the panel API of the Cloud (`/cloud/api/...`) signed with `TOKEN`: GET `me` and `space`, POST `space` with {creators}, POST `me/photo` with an image and DELETE `me/photo`; 401 without the token, 500 for everything while `fail` is set, 403 {error, scope: "account"} for everything while `old` is set (a login made before the `account` scope), 404 for anything else.
 fn answer(c: &mut Cloud, m: &str, path: &str, auth: &str, ctype: &str, body: &[u8]) -> (u16, Value) {
     c.seen.push((format!("{m} {path}"), auth.to_string(), ctype.to_string(), body.len()));
     if c.fail {
@@ -38,6 +39,9 @@ fn answer(c: &mut Cloud, m: &str, path: &str, auth: &str, ctype: &str, body: &[u
     }
     if auth != format!("Bearer {TOKEN}") {
         return (401, json!({"error": "sign in first"}));
+    }
+    if c.old {
+        return (403, json!({"error": "this token reaches the boards only", "scope": "account"}));
     }
     match (m, path) {
         ("GET", "/cloud/api/me") => (200, json!({"user": {"id": 1, "name": c.name, "email": "ana@example.test"}, "space": 1})),
@@ -313,4 +317,27 @@ fn logging_out_forgets_the_copy() {
     sign_in(t.path(), &url);
     let (code, v) = read(&p, "/api/cloud/api/me");
     assert!(code == 503 || v["user"]["name"] == "Ana", "an old copy is never served after a logout: {code} {v}");
+}
+
+#[test]
+fn a_login_without_the_account_scope_asks_to_connect_again_and_is_not_kept() {
+    let t = tempfile::tempdir().unwrap();
+    let c = cloud();
+    let url = c.lock().unwrap().base.clone();
+    sign_in(t.path(), &url);
+    let p = page(t.path(), &url);
+    read(&p, "/api/cloud/api/me");
+    assert!(until(3.0, || read(&p, "/api/cloud/api/me").1["user"]["name"] == "Ana"));
+    c.lock().unwrap().old = true;
+    let again = |v: &Value| v["signed"] == true && v["reconnect"] == true && v["error"].is_string();
+    assert!(until(7.0, || {
+        let (code, v) = read(&p, "/api/cloud/api/me");
+        code == 401 && again(&v)
+    }), "a read answers 401 {{signed: true, reconnect: true}} instead of the copy");
+    let (code, text) = ask(&p, "POST", "/api/cloud/api/space", "application/json", br#"{"creators":"admins"}"#, true);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert!(code == 401 && again(&v), "a write too: {code} {text}");
+    assert_ne!(read(&p, "/api/cloud/api/me").0, 403, "the 403 of the Cloud is never served from the copy");
+    c.lock().unwrap().old = false;
+    assert!(until(7.0, || read(&p, "/api/cloud/api/me").1["user"]["name"] == "Ana"), "a new login with the scope brings the copy back");
 }
