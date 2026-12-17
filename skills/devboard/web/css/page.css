@@ -1029,3 +1029,52 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 .pz-tbl .left{color:var(--muted)}
 
 .chip.edit input[type=time]{width:112px;margin-left:4px}
+#share-btn{background:#1d6fe0;color:#fff;box-shadow:none;cursor:pointer}
+#share-btn:hover{background:#0b5cc8}
+#share-btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+#share-btn svg{width:16px;height:16px}
+#share-ppl{padding:0 6px;cursor:pointer}
+#share-ppl:empty{display:none}
+#share-ppl .av{width:22px;height:22px;font-size:9px;font-weight:600;box-shadow:0 0 0 2px var(--bar);margin-left:-5px}
+#share-ppl .av:first-child{margin-left:0}
+#share-ppl .av.more{background:var(--chip);color:var(--muted)}
+.share{position:fixed;z-index:15;width:440px;max-width:calc(100vw - 24px);max-height:calc(100vh - 56px);overflow:auto;background:var(--drawer);color:var(--text);border-radius:10px;box-shadow:0 0 0 1px rgba(15,15,15,.05),0 5px 10px rgba(15,15,15,.1),0 15px 40px rgba(15,15,15,.2);font-size:16px;line-height:1.5}
+.share:focus{outline:0}
+.share svg{width:16px;height:16px;flex:none}
+.share .add{display:flex;align-items:center;gap:8px;padding:12px}
+.share .in{flex:1;min-width:0;height:30px;display:flex;align-items:center;gap:6px;padding:0 8px;border:1px solid var(--line);border-radius:6px;color:var(--muted);font-size:14px}
+.share .in input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--text);font:inherit}
+.share .in:focus-within{border-color:var(--focus)}
+.share .add .btn{height:44px;padding:0 18px;border-radius:8px;justify-content:center;white-space:nowrap;font-weight:600;background:#1d6fe0;color:#fff}
+.share .btn.sm{height:34px;padding:0 12px;font-size:14px;background:none;color:var(--text);box-shadow:inset 0 0 0 1px var(--line);margin-left:auto;flex:none}
+.share .btn.sm:hover{background:var(--hover)}
+.share .pp{display:flex;flex-direction:column;padding:6px}
+.share .person{display:flex;align-items:center;gap:10px;padding:6px;border-radius:6px;min-width:0}
+.share .person>.av{width:19px;height:19px;font-size:8.5px;font-weight:650;box-shadow:none}
+.share .person>.av.team{border-radius:5px}
+.share .who{flex:1;min-width:0;font-size:14px}
+.share .who b{display:flex;align-items:center;gap:6px;font-weight:600;line-height:24px;white-space:nowrap;overflow:hidden}
+.share .who .nm{overflow:hidden;text-overflow:ellipsis}
+.share .who>span{display:block;font-size:12px;line-height:18px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.share .you{font-weight:400;color:var(--muted)}
+.share .tag{font-size:11px;line-height:16px;padding:0 6px;border-radius:4px;font-weight:500}
+.share .tag.guest{background:#fadec9;color:#49290e}
+.share .tag.pend{background:var(--chip);color:var(--muted)}
+[data-theme=dark] .share .tag.guest{background:#4a2a18;color:#ffb48a}
+.share .role{flex:none;color:var(--muted);font-weight:400;font-size:14px}
+.share .own{display:inline-block;height:28px;line-height:28px;padding:0 22px 0 6px;text-align:right}
+.share .sel{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 6px;border-radius:6px;color:var(--muted);margin-left:auto;font-size:14px}
+.share .sel svg{width:12px;height:12px}
+.share .sel:hover,.share .sel[aria-expanded=true]{background:var(--hover);color:var(--text)}
+.share .gen{border-top:1px solid var(--line);padding:10px 12px;display:flex;align-items:center;gap:10px;font-size:14px}
+.share .gen>div{flex:1;min-width:0}
+.share .gen b{display:block;font-weight:500}
+.share .gen span{display:block;font-size:12px;color:var(--muted)}
+.share .ft{border-top:1px solid var(--line);padding:10px 12px;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
+.share .msg:empty{display:none}
+.share .msg:not(:empty){display:flex;align-items:center;gap:8px;padding:0 12px 10px;font-size:13px;color:var(--muted)}
+@media (max-width:600px){.share{top:auto!important;bottom:0;left:0!important;right:0;width:auto;max-width:none;border-radius:14px 14px 0 0}}
+#ctx-menu.share-m{width:320px}
+#ctx-menu.share-m .mi-l{white-space:normal}
+#ctx-menu.share-m button.mi[disabled]{opacity:.45;cursor:default;background:none}
+#ctx-menu.share-m button.mi.bad .mi-l{color:#e03e3e}

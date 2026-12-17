@@ -110,3 +110,8 @@ pub async fn deep_search(q: &str) -> Result<Vec<Value>, ApiErr> {
     let v = get(&format!("/api/search?deep=1&q={}", enc(q))).await?;
     Ok(v.as_array().cloned().unwrap_or_default())
 }
+
+/// Sends a JSON POST to the AnyBoard Cloud route `/cloud/api/<path>` (only behind the Cloud, which serves it on this page's origin), such as `boards/<b>/people`; returns the JSON answer, null for an empty one (204), or an `ApiErr` with the status (403 when the person is not an admin of the board).
+pub async fn cloud_post(path: &str, body: &Value) -> Result<Value, ApiErr> {
+    send("POST", &format!("/cloud/api/{path}"), &[("Content-Type", "application/json")], Some(body.to_string().into())).await
+}
