@@ -38,6 +38,17 @@ fn call(id: i64, name: &str, args: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}})
 }
 
+/// Returns a `tools/call` message for `run` with one step, tool `name` with `args`, on the board `args` names.
+fn write(id: i64, name: &str, args: Value) -> Value {
+    call(id, "run", json!({"board": args["board"], "steps": [{"tool": name, "arguments": args}]}))
+}
+
+/// Returns the entry of write step `name` in the `steps` schema of `run`, from the `tools` of `tools/list`: {description, properties: {tool, arguments}}.
+fn step(tools: &[Value], name: &str) -> Value {
+    let run = tools.iter().find(|t| t["name"] == "run").unwrap();
+    run["inputSchema"]["properties"]["steps"]["items"]["anyOf"].as_array().unwrap().iter().find(|e| e["properties"]["tool"]["const"] == name).unwrap().clone()
+}
+
 /// Returns the text of a tool result.
 fn text(v: &Value) -> String {
     v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string()
@@ -51,10 +62,10 @@ fn an_agent_creates_a_board_writes_and_reads_it_back_as_the_client() {
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "CERNE Bot"}}}),
             json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
             call(2, "create_board", json!({"board": "demo", "title": "Demo"})),
-            call(3, "update", json!({"board": "demo", "ops": [{"op": "add", "card": "1", "title": "First", "fields": {"priority": 1}}, {"op": "note", "card": "1", "text": "hello"}]})),
+            write(3, "update", json!({"board": "demo", "ops": [{"op": "add", "card": "1", "title": "First", "fields": {"priority": 1}}, {"op": "note", "card": "1", "text": "hello"}]})),
             call(4, "summary", json!({"board": "demo"})),
             call(5, "show", json!({"board": "demo", "card": 1, "events": 0})),
-            call(6, "ask", json!({"board": "demo", "card": "1", "text": "Ship it?"})),
+            write(6, "ask", json!({"board": "demo", "card": "1", "text": "Ship it?"})),
             call(7, "requests", json!({})),
         ],
     );
@@ -68,10 +79,10 @@ fn an_agent_creates_a_board_writes_and_reads_it_back_as_the_client() {
 }
 
 #[test]
-fn one_batch_writes_and_reads_across_boards() {
+fn one_run_writes_and_reads_across_boards() {
     let a = session(
         &[&["init", "p", "--title", "P"], &["init", "q", "--title", "Q"]],
-        &[call(1, "batch", json!({"calls": [
+        &[call(1, "run", json!({"steps": [
             {"tool": "update", "arguments": {"board": "p", "ops": [{"op": "add", "card": "1", "title": "Alpha"}]}},
             {"tool": "update", "arguments": {"board": "q", "ops": [{"op": "add", "card": "1", "title": "Bravo"}]}},
             {"tool": "summary", "arguments": {"board": "p"}},
@@ -80,7 +91,7 @@ fn one_batch_writes_and_reads_across_boards() {
     );
     assert_eq!(a[0]["result"]["isError"], false, "{a:?}");
     let out = text(&a[0]);
-    assert!(out.contains("[4] summary") && out.contains("Alpha") && out.contains("Bravo"), "{out}");
+    assert!(out.contains("[3] summary") && out.contains("Alpha") && out.contains("Bravo"), "{out}");
 }
 
 #[test]
@@ -90,7 +101,7 @@ fn errors_come_back_as_tool_errors_and_unknown_methods_as_rpc_errors() {
         &[
             call(1, "summary", json!({"board": "nope"})),
             call(2, "show", json!({"board": "p"})),
-            call(3, "update", json!({"board": "p", "ops": [{"op": "note", "card": "9", "text": "x"}]})),
+            write(3, "update", json!({"board": "p", "ops": [{"op": "note", "card": "9", "text": "x"}]})),
             call(4, "teleport", json!({})),
             json!({"jsonrpc": "2.0", "id": 5, "method": "prompts/list"}),
             json!({"jsonrpc": "2.0", "id": 6, "method": "tools/list"}),
@@ -110,15 +121,15 @@ fn an_agent_sets_up_columns_and_advances_a_card() {
     let a = session(
         &[&["init", "m", "--title", "M"], &["add", "1", "--title", "Module", "--board", "m"]],
         &[
-            call(1, "column", json!({"board": "m", "key": "later", "title": "Depois do MVP", "status": "todo", "after": null})),
-            call(2, "column", json!({"board": "m", "key": "doing", "next": "final", "when": "PR open"})),
-            call(3, "update", json!({"board": "m", "ops": [{"op": "add", "card": "2", "title": "Item", "fields": {"parent": "1", "status": "doing"}}]})),
-            call(4, "advance", json!({"board": "m", "card": "2"})),
+            write(1, "column", json!({"board": "m", "key": "later", "title": "Depois do MVP", "status": "todo", "after": null})),
+            write(2, "column", json!({"board": "m", "key": "doing", "next": "final", "when": "PR open"})),
+            write(3, "update", json!({"board": "m", "ops": [{"op": "add", "card": "2", "title": "Item", "fields": {"parent": "1", "status": "doing"}}]})),
+            write(4, "advance", json!({"board": "m", "card": "2"})),
             call(5, "columns", json!({"board": "m"})),
-            call(6, "column", json!({"board": "m", "key": "later", "remove": true})),
+            write(6, "column", json!({"board": "m", "key": "later", "remove": true})),
         ],
     );
-    assert!(text(&a[0]).starts_with("later \"Depois do MVP\" [todo, manual]"), "{}", text(&a[0]));
+    assert!(text(&a[0]).contains("[0] column\nlater \"Depois do MVP\" [todo, manual]"), "{}", text(&a[0]));
     assert!(text(&a[3]).contains("final") && text(&a[3]).contains("condition to advance: PR open"), "{}", text(&a[3]));
     assert!(text(&a[4]).contains("doing [doing] → final when: PR open"), "{}", text(&a[4]));
     assert_eq!(a[5]["result"]["isError"], false);
@@ -130,7 +141,7 @@ fn an_agent_sets_up_columns_and_advances_a_card() {
 fn every_op_the_update_tool_describes_applies() {
     let list = session(&[], &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
     let tools = list[0]["result"]["tools"].as_array().unwrap();
-    let desc = tools.iter().find(|t| t["name"] == "update").unwrap()["description"].as_str().unwrap().to_string();
+    let desc = step(tools, "update")["description"].as_str().unwrap().to_string();
     let shapes = [
         ("add", json!({"op": "add", "card": "2", "title": "Two", "fields": {"priority": 2}})),
         ("set", json!({"op": "set", "card": "1", "changes": {"status": "doing"}, "note": "moved"})),
@@ -151,7 +162,7 @@ fn every_op_the_update_tool_describes_applies() {
 ").unwrap();
     let a = session(
         &[&["init", "u", "--title", "U"], &["add", "1", "--title", "One", "--md-file", md.to_str().unwrap(), "--board", "u"]],
-        &shapes.iter().enumerate().map(|(i, (_, op))| call(i as i64 + 1, "update", json!({"board": "u", "ops": [op]}))).collect::<Vec<_>>(),
+        &shapes.iter().enumerate().map(|(i, (_, op))| write(i as i64 + 1, "update", json!({"board": "u", "ops": [op]}))).collect::<Vec<_>>(),
     );
     assert!(a[..shapes.len()].iter().all(|r| r["result"]["isError"] == false), "{a:?}");
 }
@@ -161,15 +172,15 @@ fn every_op_the_update_tool_describes_applies() {
 fn an_agent_colors_a_column_and_nests_subcards() {
     let list = session(&[], &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
     let tools = list[0]["result"]["tools"].as_array().unwrap();
-    let tool = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap().clone();
-    assert!(tool("column")["inputSchema"]["properties"]["color"].is_object());
-    assert!(tool("update")["inputSchema"]["properties"]["ops"]["items"]["properties"]["changes"]["properties"]["color"].is_object());
-    assert!(!tool("update")["description"].as_str().unwrap().contains("one level"));
+    let args = |n: &str| step(tools, n)["properties"]["arguments"].clone();
+    assert!(args("column")["properties"]["color"].is_object());
+    assert!(args("update")["properties"]["ops"]["items"]["properties"]["changes"]["properties"]["color"].is_object());
+    assert!(!step(tools, "update")["description"].as_str().unwrap().contains("one level"));
     let a = session(
         &[&["init", "m", "--title", "M"], &["add", "1", "--title", "Module", "--board", "m"]],
         &[
-            call(1, "column", json!({"board": "m", "key": "doing", "color": "#7B61FF"})),
-            call(2, "update", json!({"board": "m", "ops": [{"op": "add", "card": "2", "title": "A", "fields": {"parent": "1"}}, {"op": "add", "card": "3", "title": "A1", "fields": {"parent": "2", "color": "#2f9e8f"}}]})),
+            write(1, "column", json!({"board": "m", "key": "doing", "color": "#7B61FF"})),
+            write(2, "update", json!({"board": "m", "ops": [{"op": "add", "card": "2", "title": "A", "fields": {"parent": "1"}}, {"op": "add", "card": "3", "title": "A1", "fields": {"parent": "2", "color": "#2f9e8f"}}]})),
             call(3, "show", json!({"board": "m", "card": "1"})),
             call(4, "show", json!({"board": "m", "card": "3"})),
         ],
@@ -184,12 +195,12 @@ fn an_agent_colors_a_column_and_nests_subcards() {
 #[test]
 fn an_agent_adds_a_divider_and_a_link() {
     let list = session(&[], &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
-    let update = list[0]["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "update").unwrap().clone();
-    assert!(update["inputSchema"]["properties"]["ops"]["items"]["properties"]["fields"]["properties"]["kind"].is_object());
+    let update = step(list[0]["result"]["tools"].as_array().unwrap(), "update");
+    assert!(update["properties"]["arguments"]["properties"]["ops"]["items"]["properties"]["fields"]["properties"]["kind"].is_object());
     let a = session(
         &[&["init", "m", "--title", "M"]],
         &[
-            call(1, "update", json!({"board": "m", "ops": [{"op": "add", "card": "1", "title": "Design", "fields": {"kind": "divider"}}, {"op": "add", "card": "2", "title": "Spec", "fields": {"kind": "link", "url": "https://example.com/spec"}}]})),
+            write(1, "update", json!({"board": "m", "ops": [{"op": "add", "card": "1", "title": "Design", "fields": {"kind": "divider"}}, {"op": "add", "card": "2", "title": "Spec", "fields": {"kind": "link", "url": "https://example.com/spec"}}]})),
             call(2, "show", json!({"board": "m", "card": "2"})),
         ],
     );
@@ -203,11 +214,11 @@ fn an_agent_archives_and_restores_a_card() {
     let a = session(
         &[&["init", "m", "--title", "M"], &["add", "1", "--title", "Module", "--board", "m"]],
         &[
-            call(1, "archive", json!({"board": "m", "card": "1"})),
+            write(1, "archive", json!({"board": "m", "card": "1"})),
             call(2, "summary", json!({"board": "m"})),
-            call(3, "restore", json!({"board": "m", "card": "1"})),
+            write(3, "restore", json!({"board": "m", "card": "1"})),
             call(4, "summary", json!({"board": "m"})),
-            call(5, "archive", json!({"board": "m"})),
+            write(5, "archive", json!({"board": "m"})),
         ],
     );
     assert!(text(&a[0]).contains("| archived"), "{}", text(&a[0]));
@@ -232,9 +243,9 @@ fn an_agent_imports_a_board_from_another_tool() {
     let a = session(
         &[&["init", "m", "--title", "M"], &["add", "1", "--title", "Existing", "--board", "m"]],
         &[
-            call(1, "import", json!({"board": "m", "data": data})),
+            write(1, "import", json!({"board": "m", "data": data})),
             call(2, "show", json!({"board": "m", "card": "2", "events": 0})),
-            call(3, "import", json!({"board": "m", "data": bad})),
+            write(3, "import", json!({"board": "m", "data": bad})),
             call(4, "summary", json!({"board": "m"})),
         ],
     );
@@ -252,8 +263,8 @@ fn claim_by_mcp_needs_a_checklist_or_a_reason() {
     let out = session(
         &[&["init", "p", "--title", "P"], &["add", "1", "--title", "A", "--board", "p"]],
         &[
-            call(1, "claim", json!({"board": "p", "card": "1", "by": "claude-m"})),
-            call(2, "claim", json!({"board": "p", "card": "1", "by": "claude-m", "no_checklist": "one-line fix"})),
+            write(1, "claim", json!({"board": "p", "card": "1", "by": "claude-m"})),
+            write(2, "claim", json!({"board": "p", "card": "1", "by": "claude-m", "no_checklist": "one-line fix"})),
         ],
     );
     assert_eq!(out[0]["result"]["isError"], true, "{}", text(&out[0]));
@@ -263,7 +274,7 @@ fn claim_by_mcp_needs_a_checklist_or_a_reason() {
 
 #[test]
 fn ask_by_mcp_ends_with_the_question_to_repeat_in_the_chat() {
-    let out = session(&[&["init", "p", "--title", "P"], &["add", "1", "--title", "A", "--board", "p"]], &[call(1, "ask", json!({"board": "p", "card": "1", "text": "Ship on Friday?"}))]);
+    let out = session(&[&["init", "p", "--title", "P"], &["add", "1", "--title", "A", "--board", "p"]], &[write(1, "ask", json!({"board": "p", "card": "1", "text": "Ship on Friday?"}))]);
     assert!(text(&out[0]).trim_end().ends_with("Repita no chat: Ship on Friday?"), "{}", text(&out[0]));
 }
 

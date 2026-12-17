@@ -333,6 +333,11 @@ fn tool(s: &Srv, user: &str, role: &str, boards: &str, name: &str, args: Value) 
     (v["result"]["isError"].as_bool().unwrap(), v["result"]["content"][0]["text"].as_str().unwrap().to_string())
 }
 
+/// Calls write tool `name` with `args` as the one step of a `run` on the board `args` names, as `user` with `role` on boards `boards`; returns (isError, text).
+fn write(s: &Srv, user: &str, role: &str, boards: &str, name: &str, args: Value) -> (bool, String) {
+    tool(s, user, role, boards, "run", json!({"board": args["board"], "steps": [{"tool": name, "arguments": args}]}))
+}
+
 #[test]
 fn mcp_runs_as_the_guest() {
     let s = start();
@@ -343,13 +348,13 @@ fn mcp_runs_as_the_guest() {
     assert!(tool(&s, "ana.claude", "viewer", "p", "search", json!({"query": "A"})).0);
     assert!(tool(&s, "ana.claude", "editor", "p", "search", json!({"query": "board:q A", "board": "p"})).0);
     assert!(tool(&s, "ana.claude", "editor", "p", "create_board", json!({"board": "z", "title": "Z"})).0);
-    assert!(tool(&s, "ana.claude", "viewer", "p", "claim", json!({"board": "p", "card": 1})).0);
+    assert!(write(&s, "ana.claude", "viewer", "p", "claim", json!({"board": "p", "card": 1})).0);
     for (name, args) in [("archive", json!({"board": "p", "card": 1})), ("restore", json!({"board": "p", "card": 1})), ("import", json!({"board": "p", "data": {"cards": [{"title": "X"}]}}))] {
-        assert!(tool(&s, "ana.claude", "commenter", "p", name, args).0, "{name}");
+        assert!(write(&s, "ana.claude", "commenter", "p", name, args).0, "{name}");
     }
-    assert!(tool(&s, "ana.claude", "commenter", "p", "update", json!({"board": "p", "ops": [{"op": "note", "card": "1", "text": "x"}]})).0);
-    assert!(!tool(&s, "ana.claude", "commenter", "p", "ask", json!({"board": "p", "card": 1, "text": "pode?"})).0);
-    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "update", json!({"board": "p", "by": "outro", "ops": [{"op": "note", "card": "1", "text": "via mcp"}]}));
+    assert!(write(&s, "ana.claude", "commenter", "p", "update", json!({"board": "p", "ops": [{"op": "note", "card": "1", "text": "x"}]})).0);
+    assert!(!write(&s, "ana.claude", "commenter", "p", "ask", json!({"board": "p", "card": 1, "text": "pode?"})).0);
+    let (bad, out) = write(&s, "ana.claude", "editor", "p", "update", json!({"board": "p", "by": "outro", "ops": [{"op": "note", "card": "1", "text": "via mcp"}]}));
     assert!(!bad, "{out}");
     let (_, hist) = call(&s, "GET", "/api/b/p/history?limit=1", "ana", "editor", "p", None);
     assert_eq!(hist[0]["by"], "ana.claude", "{hist}");
@@ -363,25 +368,25 @@ fn mcp_creates_the_board_the_gateway_listed() {
     assert!(tool(&s, "ana.claude", "editor", "p,z", "create_board", json!({"board": "z", "title": "Z", "repo": ["/srv"]})).0);
     let (bad, out) = tool(&s, "ana.claude", "editor", "p,z", "create_board", new.clone());
     assert!(!bad, "{out}");
-    let (bad, out) = tool(&s, "ana.claude", "editor", "p,z", "update", json!({"board": "z", "ops": [{"op": "add", "card": "1", "title": "A"}]}));
+    let (bad, out) = write(&s, "ana.claude", "editor", "p,z", "update", json!({"board": "z", "ops": [{"op": "add", "card": "1", "title": "A"}]}));
     assert!(!bad, "{out}");
     assert!(tool(&s, "ana.claude", "editor", "p,z", "create_board", new).0);
 }
 
 #[test]
-fn mcp_batch_runs_calls_in_order_on_the_board_of_the_batch() {
+fn mcp_run_runs_steps_in_order_on_the_board_of_the_run() {
     let s = start();
     let add = |card: &str, title: &str| json!({"tool": "update", "arguments": {"ops": [{"op": "add", "card": card, "title": title}]}});
-    let calls = json!([add("2", "Bravo"), {"tool": "summary", "arguments": {"board": "q"}}]);
-    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "batch", json!({"board": "p", "calls": calls}));
-    assert!(!bad && out.contains("[2] summary") && out.contains("Bravo"), "{out}");
-    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "batch", json!({"board": "p", "calls": [{"tool": "verify", "arguments": {"card": 1}}, add("3", "Charlie")]}));
-    assert!(bad && out.contains("your own machine") && out.contains("stopped: 1 call(s) not run"), "{out}");
+    let steps = json!([add("2", "Bravo"), {"tool": "summary", "arguments": {"board": "q"}}]);
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "run", json!({"board": "p", "steps": steps}));
+    assert!(!bad && out.contains("[1] summary") && out.contains("Bravo"), "{out}");
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "run", json!({"board": "p", "steps": [{"tool": "verify", "arguments": {"card": 1}}, add("3", "Charlie")]}));
+    assert!(bad && out.contains("your own machine") && out.contains("stopped at step 0 (verify): 1 step(s) not run"), "{out}");
     assert!(!tool(&s, "ana.claude", "editor", "p", "summary", json!({"board": "p"})).1.contains("Charlie"));
-    assert!(tool(&s, "ana.claude", "viewer", "p", "batch", json!({"board": "p", "calls": [add("3", "Charlie")]})).0);
-    assert!(tool(&s, "ana.claude", "editor", "p", "batch", json!({"calls": [{"tool": "boards"}]})).0);
-    for inner in ["batch", "create_board"] {
-        assert!(tool(&s, "ana.claude", "editor", "p", "batch", json!({"board": "p", "calls": [{"tool": inner}]})).0, "{inner}");
+    assert!(tool(&s, "ana.claude", "viewer", "p", "run", json!({"board": "p", "steps": [add("3", "Charlie")]})).0);
+    assert!(tool(&s, "ana.claude", "editor", "p", "run", json!({"steps": [{"tool": "boards"}]})).0);
+    for inner in ["run", "create_board"] {
+        assert!(tool(&s, "ana.claude", "editor", "p", "run", json!({"board": "p", "steps": [{"tool": inner}]})).0, "{inner}");
     }
 }
 
@@ -405,9 +410,9 @@ fn mcp_runs_no_command_for_a_remote_caller() {
     let s = start();
     let marker = s._t.path().join("ran");
     let ops = json!([{"op": "add", "card": "2", "title": "B", "fields": {"refs": [format!("check:mkdir {}", marker.display())]}}]);
-    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "update", json!({"board": "p", "ops": ops}));
+    let (bad, out) = write(&s, "ana.claude", "editor", "p", "update", json!({"board": "p", "ops": ops}));
     assert!(!bad, "{out}");
-    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "verify", json!({"board": "p", "card": 2}));
+    let (bad, out) = write(&s, "ana.claude", "editor", "p", "verify", json!({"board": "p", "card": 2}));
     assert!(bad && out.contains("your own machine"), "{out}");
     assert!(!marker.exists());
 }
@@ -599,7 +604,7 @@ fn mcp_keeps_a_hidden_board_out_of_every_tool() {
         ("search", json!({"query": "SEGREDO-Q board:q", "board": "p"})),
         ("show", json!({"board": "q", "card": 2})),
         ("summary", json!({"board": "q"})),
-        ("batch", json!({"board": "p", "calls": [{"tool": "summary"}, {"tool": "show", "arguments": {"card": card}}]})),
+        ("run", json!({"board": "p", "steps": [{"tool": "summary"}, {"tool": "show", "arguments": {"card": card}}]})),
     ];
     for deep in [false, true] {
         for q in ["SEGREDO-Q", "Plano", "is:open", "has:files", "for:user", "claimed:codex"] {
@@ -624,7 +629,7 @@ fn mcp_keeps_a_hidden_board_out_of_every_tool() {
         ("brief", json!({"board": "p", "card": card, "set": "trocado"})),
     ];
     for (name, args) in &writes {
-        let (bad, out) = tool(&s, "ana.claude", "editor", "p", name, args.clone());
+        let (bad, out) = write(&s, "ana.claude", "editor", "p", name, args.clone());
         assert!(bad, "{name} wrote through the link: {out}");
         clean(name, &out);
     }
@@ -721,9 +726,11 @@ fn only_an_editor_adds_pins_or_removes_board_links() {
     }
     assert_eq!(op("editor", json!({"op": "bookmark", "url": "javascript:alert(1)"})), 400);
     assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(json!({"board": "q", "ops": [add]}))).0, 404);
-    assert!(tool(&s, "ana.claude", "commenter", "p", "bookmarks", json!({"board": "p", "add": "https://figma.com/f"})).0);
+    assert!(write(&s, "ana.claude", "commenter", "p", "bookmarks", json!({"board": "p", "add": "https://figma.com/f"})).0);
     assert!(!tool(&s, "ana.claude", "commenter", "p", "bookmarks", json!({"board": "p"})).0);
-    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "bookmarks", json!({"board": "p", "add": "https://figma.com/f", "pin": true}));
+    let (bad, out) = write(&s, "ana.claude", "editor", "p", "bookmarks", json!({"board": "p", "add": "https://figma.com/f", "pin": true}));
+    assert!(!bad && out.contains("https://figma.com/f"), "{out}");
+    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "bookmarks", json!({"board": "p"}));
     assert!(!bad && out.contains("* figma.com  https://figma.com/f  [figma]"), "{out}");
 }
 
@@ -737,7 +744,7 @@ fn only_an_editor_changes_a_tag_color() {
     assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(op)).0, 200);
     let (_, b) = call(&s, "GET", "/api/b/p", "carla", "commenter", "p", None);
     assert_eq!(b["board"]["tag_colors"], json!({"bug": "#7b61ff"}));
-    let (bad, _) = tool(&s, "carla.claude", "commenter", "p", "tag", json!({"board": "p", "tag": "bug", "color": ""}));
+    let (bad, _) = write(&s, "carla.claude", "commenter", "p", "tag", json!({"board": "p", "tag": "bug", "color": ""}));
     assert!(bad);
     let (bad, text) = tool(&s, "carla.claude", "commenter", "p", "tags", json!({"board": "p"}));
     assert!(!bad && text.contains("bug #7b61ff"), "{text}");
@@ -764,9 +771,9 @@ fn only_an_editor_adds_a_column_from_a_template_of_a_board_it_sees() {
     let (bad, list) = tool(&s, "ana.claude", "viewer", "p", "column_templates", json!({}));
     assert!(!bad && list.contains("Mine") && !list.contains("Base"), "{list}");
     let use_q = json!({"board": "p", "name": "Base", "from": "q"});
-    assert!(tool(&s, "ana.claude", "editor", "p", "column_template", use_q.clone()).0);
-    assert!(tool(&s, "ana.claude", "commenter", "p,q", "column_template", use_q.clone()).0);
-    assert!(!tool(&s, "ana.claude", "editor", "p,q", "column_template", use_q).0);
+    assert!(write(&s, "ana.claude", "editor", "p", "column_template", use_q.clone()).0);
+    assert!(write(&s, "ana.claude", "commenter", "p,q", "column_template", use_q.clone()).0);
+    assert!(!write(&s, "ana.claude", "editor", "p,q", "column_template", use_q).0);
 }
 
 #[test]
@@ -777,9 +784,9 @@ fn a_guest_neither_sees_nor_uses_a_template_of_a_board_it_cannot_open() {
     dev(&s._home, &["template", "Base", "--save", "todo", "--board", "hidden-q"]);
     let (bad, list) = tool(&s, "ana.claude", "editor", "p", "column_templates", json!({}));
     assert!(!bad && !list.contains("Base") && !list.contains("hidden-q"), "{list}");
-    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "column_template", json!({"board": "p", "name": "Base"}));
+    let (bad, out) = write(&s, "ana.claude", "editor", "p", "column_template", json!({"board": "p", "name": "Base"}));
     assert!(bad && !out.contains("hidden-q"), "{out}");
-    let (bad, out) = tool(&s, "ana.claude", "editor", "p", "column_template", json!({"board": "p", "name": "Base", "from": "hidden-q"}));
+    let (bad, out) = write(&s, "ana.claude", "editor", "p", "column_template", json!({"board": "p", "name": "Base", "from": "hidden-q"}));
     assert!(bad && out.contains("unknown board"), "{out}");
     let (_, b) = call(&s, "GET", "/api/b/p", "ana", "editor", "p", None);
     assert_eq!(b["cards"].as_array().unwrap().len(), 1, "{b}");

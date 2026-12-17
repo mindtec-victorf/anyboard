@@ -211,7 +211,7 @@ fn a_synced_board_goes_up_on_its_own_after_a_write_and_waits_out_a_failure() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let add = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "update", "arguments": {"board": "s", "ops": [{"op": "add", "card": "3", "title": "Pelo MCP"}]}}});
+    let add = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "run", "arguments": {"board": "s", "steps": [{"tool": "update", "arguments": {"ops": [{"op": "add", "card": "3", "title": "Pelo MCP"}]}}]}}});
     writeln!(mcp.stdin.take().unwrap(), "{add}").unwrap();
     assert!(mcp.wait_with_output().unwrap().status.success());
     assert!(until(15.0, || bare(&cloud, &["summary", "--board", "s"]).contains("Pelo MCP")));

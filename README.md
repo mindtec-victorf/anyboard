@@ -199,7 +199,8 @@ Running `setup-agent` again updates the instructions in place.
 
 ### MCP and HTTP API
 
-Any app that takes MCP servers gets the board as twelve tools (`summary`, `show`, `update`, `ask`, `claim`, ...):
+Any app that takes MCP servers gets the board as tools that read (`summary`, `show`, `inbox`, ...) and one `run` that
+writes, step by step (`claim`, `update`, `ask`, ...), in a single call:
 
 ```bash
 claude mcp add anyboard -- devboard mcp                                    # stdio
