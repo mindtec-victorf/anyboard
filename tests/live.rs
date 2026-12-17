@@ -88,7 +88,7 @@ fn sse_md_changed() {
     read_until(&mut c, "\r\n\r\n", Duration::from_secs(2));
     std::thread::sleep(Duration::from_millis(700));
     std::fs::write(s.home.join("p/cards/1.md"), "# A\n\nedited by hand\n").unwrap();
-    let got = read_until(&mut c, "md_changed", Duration::from_secs(2));
+    let got = read_until(&mut c, "md_changed", Duration::from_secs(7));
     assert!(got.contains("event: md_changed") && got.contains("\"card\":\"1\""), "{got}");
 }
 

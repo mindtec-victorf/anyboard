@@ -10,6 +10,7 @@ pub struct Watch {
     pub since: i64,
     stamps: Stamps,
     primed: bool,
+    round: u32,
 }
 
 pub struct Changes {
@@ -25,10 +26,10 @@ impl Watch {
             Some(s) => s,
             None => max_seq(db)?,
         };
-        Ok(Watch { since, stamps: HashMap::new(), primed: false })
+        Ok(Watch { since, stamps: HashMap::new(), primed: false, round: 0 })
     }
 
-    /// Returns what changed since the last call: `reset` when `since` is past the newest event (a replaced database; watching then goes on from the newest event), the events after `since` as {seq, board, card, kind} (at most 500 per call), and the cards whose `cards/<id>.md` size or modification time changed. The first call only records the `.md` stamps.
+    /// Returns what changed since the last call: `reset` when `since` is past the newest event (a replaced database; watching then goes on from the newest event), the events after `since` as {seq, board, card, kind} (at most 500 per call), and the cards whose `cards/<id>.md` size or modification time changed, looked up on the first call and then on every tenth call only (every 5 s at the stream's 500 ms pace), with an empty list in between. The first call only records the `.md` stamps.
     pub fn poll(&mut self, db: &Db) -> Result<Changes> {
         let max = max_seq(db)?;
         let reset = self.since > max;
@@ -43,6 +44,11 @@ impl Watch {
             .collect();
         if let Some(last) = events.last().and_then(|e| e["seq"].as_i64()) {
             self.since = last;
+        }
+        let scan = self.round % 10 == 0;
+        self.round = self.round.wrapping_add(1);
+        if !scan {
+            return Ok(Changes { reset, events, md: Vec::new() });
         }
         let now = md_stamps(db)?;
         let md = if self.primed { now.iter().filter(|(k, v)| self.stamps.get(*k) != Some(*v)).map(|(k, _)| k.clone()).collect() } else { Vec::new() };

@@ -569,7 +569,7 @@ fn drawer_opts(tab: Option<String>, compose: bool) -> DrawerOpts {
     DrawerOpts { on_close: Rc::new(|| go_to(&without_card())), on_changed: Rc::new(refresh), readonly: readonly(), tab, compose }
 }
 
-/// Renders a route: loads its data, draws the view (animated when the view kind changes) and opens or closes the drawer; a route that fails to load shows the error, and a card that cannot be opened goes back to its board with a notice.
+/// Renders a route: loads its data, draws the view (animated when the view kind changes) and opens or closes the drawer; a route that fails to load shows the error, and a card that cannot be opened goes back to its board with a notice. A route on the view already drawn (only the open card differs) opens or closes the drawer at once, marks the selected card, and reloads the view in the background (see `refresh`).
 async fn show(r: Route) {
     let key = format!("{}:{}", r.name, r.board.clone().unwrap_or_default());
     let changed = with(|s| s.rendered != key);
@@ -582,6 +582,16 @@ async fn show(r: Route) {
         }
         s.route = r.clone();
     });
+    if !changed {
+        if let Some(card) = &r.card {
+            mark(card);
+        }
+        open_route_card(r.card).await;
+        if let Some(v) = by_id("view") {
+            let _ = v.set_attribute("data-route", &hash_or_root());
+        }
+        return refresh();
+    }
     if let Err(e) = fetch_route().await {
         if let Some(v) = by_id("view") {
             let msg = if s(&e.body, "error").is_empty() { e.status.to_string() } else { s(&e.body, "error") };
@@ -593,7 +603,12 @@ async fn show(r: Route) {
     }
     upd(|s| s.rendered = key);
     draw(changed);
-    if let Some(card) = r.card {
+    open_route_card(r.card).await;
+}
+
+/// Opens `card` of the current board in the drawer and makes it the selection, or closes the drawer when `card` is None; a card that cannot be opened goes back to its board with a notice.
+async fn open_route_card(card: Option<String>) {
+    if let Some(card) = card {
         upd(|s| s.sel = Some(card.clone()));
         if open_drawer(&board(), &card, drawer_opts(None, false)).await.is_err() {
             toast(&tf("drawer.missing", &[("id", &card)]));
@@ -694,16 +709,22 @@ fn nav(dx: i32, dy: i32) {
 
 /// Selects card `id` of the view: marks it, focuses it and scrolls it into view.
 fn select(id: &str) {
+    if let Some(e) = mark(id) {
+        focus(&e);
+        scroll_near(&e);
+    }
+}
+
+/// Makes card `id` the selection and moves the `sel` mark of the view to it; returns its element, None when the view does not show it.
+fn mark(id: &str) -> Option<Element> {
     upd(|s| s.sel = Some(id.to_string()));
     for e in qsa(&doc().into(), ".c.sel,tr.r.sel") {
         let _ = e.class_list().remove_1("sel");
     }
     let esc = css_escape(id);
-    if let Some(e) = qs(&format!(".c[data-id=\"{esc}\"],tr.r[data-id=\"{esc}\"]")) {
-        let _ = e.class_list().add_1("sel");
-        focus(&e);
-        scroll_near(&e);
-    }
+    let e = qs(&format!(".c[data-id=\"{esc}\"],tr.r[data-id=\"{esc}\"]"))?;
+    let _ = e.class_list().add_1("sel");
+    Some(e)
 }
 
 /// Moves the focus between home tiles.
