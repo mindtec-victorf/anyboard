@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn the_avatar_menu_points_to_the_cloud_with_or_without_an_account() {
-        assert_eq!(entries(&json!({"signed": false})), ["head", "sep", "deadlines", "connect", "sep", "theme", "settings"]);
+        assert_eq!(entries(&json!({"signed": false})), ["head", "sep", "account", "agents", "sep", "deadlines", "connect", "sep", "theme", "settings"]);
         let signed = |panel: Value| json!({"signed": true, "account": {"name": "Ana"}, "links": {"account": "a", "agents": "b", "teams": "c", "panel": panel}});
         assert_eq!(entries(&signed(json!("d"))), ["head", "sep", "account", "agents", "teams", "panel", "sep", "deadlines", "theme", "settings", "sep", "sign_out"]);
         assert!(!entries(&signed(json!(null))).contains(&"panel"));
