@@ -107,6 +107,7 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | `GET /api/b/<board>/timeline` | Cards with a due date as Timeline rows: `{id, title, column, start, end, started, color}` (start: when the card started, or was created when `started` is false; end: its due date, `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`) |
 | `GET /api/b/<board>/archived` | What the board archived: `{columns: [...], cards: [...]}`, the archived columns as stored and the archived cards, those of archived columns included |
 | `GET /api/b/<board>/inbox` · `/requests` · `/claims` | Messages for agents · for the person · active claims |
+| `GET /setup` | Markdown instructions for Claude Code: install the plugin and add this server's MCP (`<origin>/mcp`, the origin of the request's Host) |
 | `GET /api/board-templates` | The board templates of this machine (never synced; 404 behind AnyBoard Cloud): `[{name, board, keep: none\|titles\|full, columns: [{key, title, status?, color?}], cards: [{title, column, md?, card?, files?}], meta, card_md, bg_file?}]` |
 | `GET /api/templates` | The column templates of every board: `[{board, name, status?, color?, content, cards: [{title, md?, card?, files?}]}]` |
 | `GET /api/search?q=<query>` | `[{board, card}]`, same query words as `search` |
