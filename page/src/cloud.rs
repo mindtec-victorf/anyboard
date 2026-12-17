@@ -333,16 +333,10 @@ fn settings_from_menu(tab: &'static str) {
     open_settings(tab);
 }
 
-/// Returns the items of the avatar menu, the same as the AnyBoard Cloud one, in the order of `entries`: the head (see `head`); My account and Connected agents (with how many the Cloud counts), each opening its screen in the account window over the page (see `account::open`); Spaces and teams and the management panel, each opening its Cloud address from `links` of the status in a new tab; `deadlines`; Connect to the Cloud, which opens Settings on Cloud and starts the sign-in there (see `act`); the theme, Light or Dark, switched in place; Settings, on the tab last open; and Sign out, which disconnects.
+/// Returns the items of the avatar menu, the same as the AnyBoard Cloud one, in the order of `entries`: the head (see `head`); My account and Connected agents (with how many the Cloud counts), each opening its screen in the account window over the page (see `account::open`); Spaces and teams (Teams for an owner or admin of the space, else Board access) and the management panel (People), each opening its screen in the same window; `deadlines`; Connect to the Cloud, which opens Settings on Cloud and starts the sign-in there (see `act`); the theme, Light or Dark, switched in place; Settings, on the tab last open; and Sign out, which disconnects.
 pub fn profile_items(deadlines: Item) -> Vec<Item> {
     let c = status();
     let a = account(&c);
-    let open = |k: &str| {
-        let u = s(&c["links"], k);
-        move || {
-            let _ = window().open_with_url_and_target(&u, "_blank");
-        }
-    };
     let theme = window().document().and_then(|d| d.document_element()).and_then(|e| e.get_attribute("data-theme")).unwrap_or_default();
     let mut deadlines = Some(deadlines);
     entries(&c)
@@ -355,8 +349,11 @@ pub fn profile_items(deadlines: Item) -> Vec<Item> {
                     Some(k) => menu::kbd_act("bot", t("avatar.agents"), (k as i64).to_string(), || crate::account::open("agentes")),
                     None => menu::icon_act("bot", t("avatar.agents"), || crate::account::open("agentes")),
                 },
-                "teams" => menu::icon_act("teams", t("avatar.teams"), open("teams")),
-                "panel" => menu::icon_act("sliders", t("avatar.panel"), open("panel")),
+                "teams" => {
+                    let screen = crate::account::teams_screen(&s(&a, "role"));
+                    menu::icon_act("teams", t("avatar.teams"), move || crate::account::open(screen))
+                }
+                "panel" => menu::icon_act("sliders", t("avatar.panel"), || crate::account::open("pessoas")),
                 "deadlines" => deadlines.take()?,
                 "connect" => menu::icon_act("cloud", t("cloud.connect"), connect),
                 "theme" => menu::segment("sun", t("ajustes.theme"), vec![("light".into(), t("ajustes.light")), ("dark".into(), t("ajustes.dark"))], theme.clone(), |v| {
