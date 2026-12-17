@@ -957,3 +957,93 @@ fn an_endless_line_on_the_stream_drops_it() {
     }
     assert!(until(15.0, || live.count("GET /api/sync/events") >= 2), "a line over the limit ends the stream and it connects again: {:?}", live.seen.lock().unwrap());
 }
+
+/// Starts the page server on data root `home` signed to the Cloud at `url` with a key, and returns it with its address.
+fn serve_signed(home: &Path, url: &str) -> (Srv, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(["serve", "--port", "0"])
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_CLOUD_URL", url)
+        .env("DEVBOARD_CLOUD_KEY", "ab_live_test")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port = line.split("127.0.0.1:").nth(1).unwrap().split('/').next().unwrap().to_string();
+    (Srv(child), format!("http://127.0.0.1:{port}"))
+}
+
+/// Posts `body` to `path` of the page server at `page` as the page does and returns the HTTP status and the answer.
+fn post_cloud(page: &str, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let mut r = agent.post(format!("{page}{path}")).header("Content-Type", "application/json").header("X-Board", "1").send(body.to_string()).unwrap();
+    (r.status().as_u16(), serde_json::from_str(&r.body_mut().read_to_string().unwrap()).unwrap_or_default())
+}
+
+#[test]
+fn sync_all_takes_every_board_but_the_personal_one() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    two_boards(&a);
+    let (_page, page) = serve_signed(&a, &url);
+    let (code, status) = post_cloud(&page, "/api/cloud/all", serde_json::json!({"on": true}));
+    assert_eq!(code, 200, "{status}");
+    let boards = status["boards"].as_array().unwrap();
+    assert_eq!(boards.len(), 2, "{status}");
+    assert!(boards.iter().all(|b| b["on"] == true), "{status}");
+    assert!(until(15.0, || shows_on(&cloud, "s", "Hero") && shows_on(&cloud, "t", "Banner")));
+    assert!(!bare(&cloud, &["boards"]).contains("user"), "the personal board stays here");
+    assert_eq!(post_cloud(&page, "/api/cloud/all", serde_json::json!({"on": "yes"})).0, 400);
+    let (_, off) = post_cloud(&page, "/api/cloud/all", serde_json::json!({"on": false}));
+    assert!(off["boards"].as_array().unwrap().iter().all(|b| b["on"] == false), "{off}");
+}
+
+#[test]
+fn a_board_created_after_sync_all_syncs() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    two_boards(&a);
+    let (_page, page) = serve_signed(&a, &url);
+    assert_eq!(post_cloud(&page, "/api/cloud/all", serde_json::json!({"on": true})).0, 200);
+    ok(&a, &url, &["init", "u", "--title", "Late"]);
+    ok(&a, &url, &["add", "1", "--title", "Nasceu depois", "--board", "u"]);
+    assert!(until(20.0, || shows_on(&cloud, "u", "Nasceu depois")));
+}
+
+#[test]
+fn a_board_switched_off_stays_out() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    two_boards(&a);
+    let (_page, page) = serve_signed(&a, &url);
+    assert_eq!(post_cloud(&page, "/api/cloud/all", serde_json::json!({"on": true})).0, 200);
+    assert!(until(15.0, || shows_on(&cloud, "t", "Banner")));
+    let (code, status) = post_cloud(&page, "/api/cloud/boards/t", serde_json::json!({"on": false}));
+    assert_eq!(code, 200, "{status}");
+    let on: Vec<(&str, bool)> = status["boards"].as_array().unwrap().iter().map(|b| (b["id"].as_str().unwrap(), b["on"].as_bool().unwrap())).collect();
+    assert_eq!(on, [("s", true), ("t", false)]);
+    ok(&a, &url, &["add", "2", "--title", "Fica so aqui", "--board", "t"]);
+    ok(&a, &url, &["add", "2", "--title", "Vai junto", "--board", "s"]);
+    assert!(until(20.0, || shows_on(&cloud, "s", "Vai junto")));
+    assert!(!bare(&cloud, &["summary", "--board", "t"]).contains("Fica so aqui"));
+    ok(&a, &url, &["init", "w", "--title", "Novo"]);
+    ok(&a, &url, &["add", "1", "--title", "Novo card", "--board", "w"]);
+    assert!(until(20.0, || shows_on(&cloud, "w", "Novo card")));
+    assert!(!bare(&cloud, &["summary", "--board", "t"]).contains("Fica so aqui"), "a board off stays off while others are added");
+    let (_, back) = post_cloud(&page, "/api/cloud/boards/t", serde_json::json!({"on": true}));
+    assert!(back["boards"].as_array().unwrap().iter().any(|b| b["id"] == "t" && b["on"] == true), "{back}");
+    assert!(bare(&cloud, &["summary", "--board", "t"]).contains("Fica so aqui"), "switching it back on sends what was waiting");
+}
+
+/// Returns whether the summary of board `board` on data root `home` shows `text`, false while the board is missing.
+fn shows_on(home: &Path, board: &str, text: &str) -> bool {
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard")).args(["summary", "--board", board]).env_remove("DEVBOARD_CLOUD_URL").env("DEVBOARD_HOME", home).output().unwrap();
+    String::from_utf8_lossy(&o.stdout).contains(text)
+}

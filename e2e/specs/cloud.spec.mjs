@@ -216,3 +216,79 @@ test('nothing is sent before signing in', async ({ open, page }) => {
   await page.waitForTimeout(500);
   expect(outside).toEqual([]);
 });
+
+/**
+ * Starts a fake Cloud that a person can sign in to end to end (OAuth metadata, registration, tokens, `/api/me` and an empty sync), and returns its address and a stop function.
+ * @returns {Promise<{ url: string, stop: () => void }>}
+ */
+async function signInCloud() {
+  const srv = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      const u = new URL(req.url, 'http://x');
+      const b = `http://127.0.0.1:${srv.address().port}`;
+      const json = (o, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+      if (u.pathname === '/.well-known/oauth-authorization-server') return json({ issuer: b, authorization_endpoint: `${b}/oauth/authorize`, token_endpoint: `${b}/oauth/token`, registration_endpoint: `${b}/oauth/register` });
+      if (u.pathname === '/oauth/register') return json({ client_id: 'c1' });
+      if (u.pathname === '/oauth/token') return json({ access_token: 'ab_oat_e2e', refresh_token: 'ab_ort_e2e', expires_in: 3600 });
+      if (u.pathname === '/api/me') return json({ name: 'Ana Souza', email: 'ana@example.test', space: { name: 'Casa' } });
+      if (u.pathname.startsWith('/api/sync/')) return json({ seq: 0, cards: [] });
+      if (u.pathname === '/oauth/authorize') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<title>consent</title>'); }
+      return json({}, 404);
+    });
+  });
+  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+  return { url: `http://127.0.0.1:${srv.address().port}`, stop: () => srv.close() };
+}
+
+const signIn = test.extend({
+  home: async ({}, use) => {
+    const c = await signInCloud();
+    const h = seedHome();
+    h.env.DEVBOARD_CLOUD_URL = c.url;
+    await use(h);
+    c.stop();
+  },
+});
+
+signIn('connecting asks to sync everything', async ({ open, page, context }) => {
+  await open('#/b/checkout');
+  await settings(page);
+  await page.waitForSelector('#settings.on');
+  const popup = context.waitForEvent('page');
+  await page.locator('#settings button.btn', { hasText: 'Connect to the Cloud' }).click();
+  const tab = await popup;
+  await tab.waitForURL(/\/oauth\/authorize/);
+  const q = new URL(tab.url()).searchParams;
+  await tab.goto(`${q.get('redirect_uri')}?code=abc&state=${q.get('state')}`);
+  const ask = page.locator('.dialog.pa');
+  await expect(ask.locator('h3')).toHaveText('Connected as Ana Souza');
+  await expect(ask.locator('.q')).toHaveText('Sync everything?');
+  await expect(ask.locator('.opt.on b')).toHaveText('Sync everything');
+  await expect(ask.locator('.opt.on small')).toContainText('the ones you create later');
+  const all = page.waitForRequest((r) => r.url().endsWith('/api/cloud/all'));
+  await ask.locator('button', { hasText: 'Continue' }).click();
+  expect((await all).postDataJSON()).toEqual({ on: true });
+  await expect(page.locator('.veil.on')).toHaveCount(0);
+  await expect(page.locator('#settings .bd.sub .tg.on')).toHaveCount(await page.locator('#settings .bd.sub').count());
+});
+
+signIn('sync all turns every switch on', async ({ home, open, page }) => {
+  writeFileSync(join(home.env.DEVBOARD_HOME, 'cloud.json'), JSON.stringify({
+    url: home.env.DEVBOARD_CLOUD_URL, client_id: 'c1', token_endpoint: `${home.env.DEVBOARD_CLOUD_URL}/oauth/token`, access_token: 'ab_oat_e2e', refresh_token: 'ab_ort_e2e', expires_at: Math.floor(Date.now() / 1000) + 3600,
+  }));
+  const posts = [];
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().includes('/api/cloud/')) posts.push(`${new URL(r.url()).pathname} ${r.postData()}`); });
+  await open('#/b/checkout');
+  await settings(page);
+  await page.waitForSelector('#settings.on');
+  const subs = await page.locator('#settings .bd.sub').count();
+  expect(subs).toBeGreaterThan(1);
+  await expect(page.locator('#settings .bd.sub .tg.on')).toHaveCount(0);
+  await page.getByRole('switch', { name: 'Sync everything' }).click();
+  await expect(page.locator('#settings .bd.sub .tg.on')).toHaveCount(subs);
+  expect(posts).toEqual(['/api/cloud/all {"on":true}']);
+  await page.locator('#settings .bd.sub .tg').first().click();
+  await expect(page.locator('#settings .bd.sub .tg.on')).toHaveCount(subs - 1);
+  await expect(page.getByRole('switch', { name: 'Sync everything' })).toHaveAttribute('aria-checked', 'false');
+});
