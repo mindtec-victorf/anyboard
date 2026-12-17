@@ -204,7 +204,7 @@ fn watch() {
 }
 
 /// Runs Cloud action `action` with `body` (see `api::cloud`), then shows the new status; a failure becomes a toast. Behind AnyBoard Cloud, signing out takes the page to the Cloud's sign-in page (`/cloud/`) instead. Signing in, when the server does not open the browser itself (`opens` false), opens a blank tab in the click so the browser lets it, which `follow` sends to the consent page; the tab's `opener` is cleared so the Cloud page cannot reach this one.
-fn act(action: String, body: Value) {
+pub(crate) fn act(action: String, body: Value) {
     if action == "login" && !has(&status(), "opens") {
         let tab = window().open_with_url_and_target("about:blank", "_blank").ok().flatten();
         if let Some(w) = &tab {
@@ -258,7 +258,7 @@ pub fn indicator() -> Option<El> {
 }
 
 /// Returns the initials of `name`: the first letter of its first and of its last word, uppercased; one letter for a one-word name.
-fn initials(name: &str) -> String {
+pub(crate) fn initials(name: &str) -> String {
     let w: Vec<&str> = name.split_whitespace().collect();
     let first = |x: &str| x.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
     match w.as_slice() {
@@ -288,10 +288,10 @@ pub fn avatar() -> El {
     }
 }
 
-/// Returns the entries of the avatar menu for Cloud status `c`, in order, as `profile_items` draws them: the head, then, signed in, My account, Connected agents, Spaces and teams and, when the Cloud gave its address (owners and admins), the management panel, then My deadlines, the theme, Settings and Sign out; signed out, My deadlines, Connect to the Cloud in place of everything that needs the Cloud, the theme and Settings.
+/// Returns the entries of the avatar menu for Cloud status `c`, in order, as `profile_items` draws them: the head, then, signed in, My account, Connected agents, Spaces and teams and, when the Cloud gave its address (owners and admins), the management panel, then My deadlines, the theme, Settings and Sign out; signed out, My account and Connected agents (whose window then invites to connect), My deadlines, Connect to the Cloud in place of everything else that needs the Cloud, the theme and Settings.
 fn entries(c: &Value) -> Vec<&'static str> {
     if !has(c, "signed") {
-        return vec!["head", "sep", "deadlines", "connect", "sep", "theme", "settings"];
+        return vec!["head", "sep", "account", "agents", "sep", "deadlines", "connect", "sep", "theme", "settings"];
     }
     let mut v = vec!["head", "sep", "account", "agents", "teams"];
     if !s(&c["links"], "panel").is_empty() {
@@ -333,7 +333,7 @@ fn settings_from_menu(tab: &'static str) {
     open_settings(tab);
 }
 
-/// Returns the items of the avatar menu, the same as the AnyBoard Cloud one, in the order of `entries`: the head (see `head`); My account, Connected agents (with how many the Cloud counts), Spaces and teams and the management panel, each opening its Cloud address from `links` of the status in a new tab; `deadlines`; Connect to the Cloud, which opens Settings on Cloud and starts the sign-in there (see `act`); the theme, Light or Dark, switched in place; Settings, on the tab last open; and Sign out, which disconnects.
+/// Returns the items of the avatar menu, the same as the AnyBoard Cloud one, in the order of `entries`: the head (see `head`); My account and Connected agents (with how many the Cloud counts), each opening its screen in the account window over the page (see `account::open`); Spaces and teams and the management panel, each opening its Cloud address from `links` of the status in a new tab; `deadlines`; Connect to the Cloud, which opens Settings on Cloud and starts the sign-in there (see `act`); the theme, Light or Dark, switched in place; Settings, on the tab last open; and Sign out, which disconnects.
 pub fn profile_items(deadlines: Item) -> Vec<Item> {
     let c = status();
     let a = account(&c);
@@ -350,10 +350,10 @@ pub fn profile_items(deadlines: Item) -> Vec<Item> {
         .filter_map(|e| {
             Some(match e {
                 "head" => head(&c),
-                "account" => menu::icon_act("user", t("avatar.account"), open("account")),
+                "account" => menu::icon_act("user", t("avatar.account"), || crate::account::open("conta")),
                 "agents" => match n(&a, "agents") {
-                    Some(k) => menu::kbd_act("bot", t("avatar.agents"), (k as i64).to_string(), open("agents")),
-                    None => menu::icon_act("bot", t("avatar.agents"), open("agents")),
+                    Some(k) => menu::kbd_act("bot", t("avatar.agents"), (k as i64).to_string(), || crate::account::open("agentes")),
+                    None => menu::icon_act("bot", t("avatar.agents"), || crate::account::open("agentes")),
                 },
                 "teams" => menu::icon_act("teams", t("avatar.teams"), open("teams")),
                 "panel" => menu::icon_act("sliders", t("avatar.panel"), open("panel")),
@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn the_avatar_menu_points_to_the_cloud_with_or_without_an_account() {
-        assert_eq!(entries(&json!({"signed": false})), ["head", "sep", "deadlines", "connect", "sep", "theme", "settings"]);
+        assert_eq!(entries(&json!({"signed": false})), ["head", "sep", "account", "agents", "sep", "deadlines", "connect", "sep", "theme", "settings"]);
         let signed = |panel: Value| json!({"signed": true, "account": {"name": "Ana"}, "links": {"account": "a", "agents": "b", "teams": "c", "panel": panel}});
         assert_eq!(entries(&signed(json!("d"))), ["head", "sep", "account", "agents", "teams", "panel", "sep", "deadlines", "theme", "settings", "sep", "sign_out"]);
         assert!(!entries(&signed(json!(null))).contains(&"panel"));

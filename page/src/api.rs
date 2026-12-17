@@ -111,6 +111,17 @@ pub async fn deep_search(q: &str) -> Result<Vec<Value>, ApiErr> {
     Ok(v.as_array().cloned().unwrap_or_default())
 }
 
+/// Sends a JSON POST with `X-Board` to `path`, a route of the account panel of the Cloud (`/cloud/api/<route>` behind AnyBoard Cloud, `/api/cloud/api/<route>` on this computer, see `account::base`); returns the JSON answer, null for an empty one (204). Errors: 401 when not signed in to the Cloud (`body.signed` false on this computer), 502 when the Cloud cannot be reached, else the Cloud's own status and `body.error`.
+pub async fn panel_post(path: &str, body: &Value) -> Result<Value, ApiErr> {
+    post(path, body).await
+}
+
+/// Sends file `file` as the body of a POST with `X-Board` to `path`, a route of the account panel of the Cloud such as `…/me/photo`, with the file's own type as its `Content-Type`; answers and errors as `panel_post`.
+pub async fn panel_upload(path: &str, file: &web_sys::File) -> Result<Value, ApiErr> {
+    let ty = file.type_();
+    send("POST", path, &[("Content-Type", ty.as_str()), ("X-Board", "1")], Some(JsValue::from(file.clone()))).await
+}
+
 /// Sends a JSON POST to the AnyBoard Cloud route `/cloud/api/<path>` (only behind the Cloud, which serves it on this page's origin), such as `boards/<b>/people`; returns the JSON answer, null for an empty one (204), or an `ApiErr` with the status (403 when the person is not an admin of the board).
 pub async fn cloud_post(path: &str, body: &Value) -> Result<Value, ApiErr> {
     send("POST", &format!("/cloud/api/{path}"), &[("Content-Type", "application/json")], Some(body.to_string().into())).await

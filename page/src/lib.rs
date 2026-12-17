@@ -1,3 +1,4 @@
+mod account;
 mod actions;
 mod api;
 mod archive;

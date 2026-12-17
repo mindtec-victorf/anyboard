@@ -33,14 +33,14 @@ test('icons of items have no background box; only the section icon (.sec-i) does
 
 const ITEMS = '#ctx-menu [role=menuitem]';
 
-test('the avatar menu without an account offers Connect to the Cloud', async ({ open, page }) => {
+test('the avatar menu without an account offers My account, Connected agents and Connect to the Cloud', async ({ open, page }) => {
   await open('#/');
   await page.click('#profile');
   await expect(page.locator('#ctx-menu .mwho > div > b')).toHaveText('This computer');
-  await expect(page.locator(ITEMS)).toHaveText([/^My deadlines/, 'Connect to the Cloud', 'Settings']);
+  await expect(page.locator(ITEMS)).toHaveText(['My account', 'Connected agents', /^My deadlines/, 'Connect to the Cloud', 'Settings']);
   await expect(page.locator('#ctx-menu .mseg button')).toHaveText(['Light', 'Dark']);
   const order = await page.locator('#ctx-menu').evaluate((m) => [...m.querySelectorAll('.mwho, [role=menuitem], .mtheme')].map((e) => e.className.includes('mwho') ? 'head' : e.className.includes('mtheme') ? 'theme' : e.textContent.trim()));
-  expect(order).toEqual(['head', expect.stringMatching(/^My deadlines/), 'Connect to the Cloud', 'theme', 'Settings']);
+  expect(order).toEqual(['head', 'My account', 'Connected agents', expect.stringMatching(/^My deadlines/), 'Connect to the Cloud', 'theme', 'Settings']);
   await expect(page.locator('#ctx-menu')).not.toContainText('Sign out');
 });
 
