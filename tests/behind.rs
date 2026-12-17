@@ -796,12 +796,31 @@ fn a_guest_neither_sees_nor_uses_a_template_of_a_board_it_cannot_open() {
 }
 
 #[test]
-fn a_guest_neither_lists_nor_saves_nor_uses_the_board_templates_of_this_machine_nor_moves_a_card_out() {
+fn an_editor_saves_a_board_as_a_template_of_the_space_and_a_member_creates_a_board_from_it() {
     let s = start();
-    assert_eq!(call(&s, "GET", "/api/board-templates", "ana", "editor", "p", None).0, 404);
+    let save = json!({"board": "p", "ops": [{"op": "save_board_template", "name": "Mine", "cards": "titles"}]});
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(save)).0, 200);
+    let (code, list) = call(&s, "GET", "/api/board-templates", "bia", "viewer", "q", None);
+    assert_eq!(code, 200);
+    assert_eq!(list[0]["name"], "Mine");
+    let make = json!({"id": "z", "title": "Z", "template": "Mine"});
+    assert_eq!(call(&s, "POST", "/api/boards", "bia", "editor", "q", Some(make)).0, 201);
+    assert_eq!(call(&s, "GET", "/api/b/z/cards/1", "bia", "editor", "q,z", None).1["title"], "A");
+}
+
+#[test]
+fn a_viewer_and_a_commenter_cannot_save_a_board_template_and_a_board_out_of_reach_stays_hidden() {
+    let s = start();
     let save = json!({"board": "p", "ops": [{"op": "save_board_template", "name": "Mine"}]});
-    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(save)).0, 403);
+    assert_eq!(call(&s, "POST", "/api/ops", "vera", "viewer", "p", Some(save.clone())).0, 403);
+    assert_eq!(call(&s, "POST", "/api/ops", "cami", "commenter", "p", Some(save.clone())).0, 403);
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "q", Some(save)).0, 404);
+    assert_eq!(call(&s, "GET", "/api/board-templates", "ana", "editor", "p", None).1, json!([]));
+}
+
+#[test]
+fn a_guest_still_cannot_move_a_card_out_of_its_board() {
+    let s = start();
     let out = json!({"board": "p", "ops": [{"op": "move_board", "card": "1", "to": "q"}]});
-    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(out)).0, 403);
-    assert_eq!(call(&s, "POST", "/api/boards", "ana", "editor", "p", Some(json!({"id": "z", "title": "Z", "template": "Mine"}))).0, 404);
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p,q", Some(out)).0, 403);
 }
