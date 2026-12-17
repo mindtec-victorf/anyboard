@@ -83,8 +83,10 @@ jobs:
       - name: Release with checksums
         run: |
           cd dist && sha256sum devboard-* > SHA256SUMS && cd ..
-          gh release create "$GITHUB_REF_NAME" dist/* --title "devboard $GITHUB_REF_NAME" --notes-file CHANGELOG.md
+          case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --title "devboard $GITHUB_REF_NAME" --notes-file CHANGELOG.md $pre
       - name: Pin the checksums in the launcher
+        if: ${{ !contains(github.ref_name, '-') }}
         run: |
           v="${GITHUB_REF_NAME#v}"
           sed -i "s/^VERSION=.*/VERSION=$v/" scripts/devboard

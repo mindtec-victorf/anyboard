@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.12.0-rc.1
+Pre-release for the Cloud gateway; the plugin keeps installing 1.11.0.
+- **The WSL uses the Windows app.** Inside WSL, `devboard` talks to the AnyBoard installed on Windows, with one set of
+  boards and one login, and paths under `/mnt/c` and the WSL home are translated.
+- **Sync in batches, without waiting.** Boards sync to the Cloud in one request, a repeated event from the same author in
+  the same second is dropped, and the CLI and MCP hand the sync to a detached process instead of waiting for the network.
+  The page hears Cloud changes over SSE, with a 60 s poll as fallback.
+- **Connect to the Cloud from the page.** Connect opens the authorization in the browser, the flow ends on its own
+  screen, and the avatar menu is one menu for local and Cloud.
+- **Cards.** Create a card with date in the region's format, priority, assignee and cover; move a card from For you;
+  Enter sends a message and Shift+Enter breaks the line; cards created by a person show no robot picture.
+- **Page.** Menus and dropdowns share one component, the board shows where a dragged card will land, recent boards and
+  the background picker on the home page, and search and buttons follow the kit.
+- **Agents.** `create_board` takes no path.
+
 ## 1.11.0
 - **Create a card with everything at once.** "+ Add a card" opens a form with title, description, who the card is for
   and a due date; Enter or Create adds it. Divider, Link and Import moved to the ▾ beside the button. The `add` op takes
