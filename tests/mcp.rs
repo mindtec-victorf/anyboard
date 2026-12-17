@@ -305,3 +305,67 @@ fn create_board_does_not_show_the_folder() {
     assert!(out.contains("demo"), "{out}");
     assert!(!out.contains(t.path().to_str().unwrap()), "{out}");
 }
+
+/// Returns a `tools/call` message for `run` on `board` with `steps`.
+fn run(id: i64, board: &str, steps: Value) -> Value {
+    call(id, "run", json!({"board": board, "steps": steps}))
+}
+
+/// Checks that a `{"$ref", "path"}` argument takes the value a step before returned: the card the search found is the card the claim takes.
+#[test]
+fn run_passes_a_result_to_the_next_step() {
+    let a = session(
+        &[&["init", "p", "--title", "P"], &["add", "1", "--title", "Other", "--board", "p"], &["add", "7", "--title", "Work", "--board", "p"]],
+        &[
+            run(1, "p", json!([
+                {"tool": "search", "arguments": {"query": "Work", "deep": true}},
+                {"tool": "claim", "arguments": {"card": {"$ref": 0, "path": "/0/card/id"}, "no_checklist": "found by search", "by": "claude-t"}},
+            ])),
+            call(2, "show", json!({"board": "p", "card": "7", "events": 0})),
+        ],
+    );
+    assert_eq!(a[0]["result"]["isError"], false, "{}", text(&a[0]));
+    assert!(text(&a[0]).contains("[1] claim"), "{}", text(&a[0]));
+    assert!(text(&a[1]).contains("claude-t"), "{}", text(&a[1]));
+}
+
+/// Checks that `run` stops at the step that fails, says which one and how many did not run, and keeps what ran before it.
+#[test]
+fn run_stops_at_the_first_error() {
+    let note = |card: &str, t: &str| json!({"tool": "update", "arguments": {"ops": [{"op": "note", "card": card, "text": t}]}});
+    let a = session(
+        &[&["init", "p", "--title", "P"], &["add", "1", "--title", "One", "--board", "p"]],
+        &[run(1, "p", json!([note("1", "first-note"), note("9", "x"), note("1", "third-note")])), call(2, "show", json!({"board": "p", "card": "1", "events": 0}))],
+    );
+    let out = text(&a[0]);
+    assert_eq!(a[0]["result"]["isError"], true, "{out}");
+    assert!(out.contains("[1] update") && out.contains("stopped at step 1") && out.contains("1 step(s) not run"), "{out}");
+    assert!(text(&a[1]).contains("first-note") && !text(&a[1]).contains("third-note"), "{}", text(&a[1]));
+}
+
+/// Checks that the list offers the reads and `run` only, and that a write called on its own is an unknown tool whose error points to `run`.
+#[test]
+fn a_removed_tool_points_to_run() {
+    let mut names: Vec<String> = session(&[], &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})])[0]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["boards", "bookmarks", "brief", "column_templates", "columns", "create_board", "inbox", "requests", "run", "search", "show", "summary", "tags"]);
+    let removed = ["update", "claim", "release", "ask", "reply", "diverge", "verify", "column", "advance", "tag", "archive", "restore", "import", "column_template", "batch"];
+    let mut msgs: Vec<Value> = removed.iter().enumerate().map(|(i, n)| call(i as i64 + 1, n, json!({"board": "p", "card": "1"}))).collect();
+    msgs.push(call(90, "brief", json!({"board": "p", "set": "new brief"})));
+    msgs.push(call(91, "bookmarks", json!({"board": "p", "add": "https://example.com"})));
+    msgs.push(call(92, "teleport", json!({})));
+    let a = session(&[&["init", "p", "--title", "P"], &["add", "1", "--title", "One", "--board", "p"]], &msgs);
+    for (i, n) in removed.iter().enumerate() {
+        let out = text(&a[i]);
+        assert!(a[i]["result"]["isError"] == true && out.contains(&format!("unknown tool {n}")) && out.contains("run"), "{n}: {out}");
+    }
+    for r in &a[removed.len()..removed.len() + 2] {
+        assert!(r["result"]["isError"] == true && text(r).contains("run"), "{r}");
+    }
+    assert!(text(&a[removed.len() + 2]).contains("unknown tool teleport"));
+}

@@ -157,3 +157,49 @@ fn a_round_is_measured() {
         writeln!(f, "a_round_is_measured: {line}").unwrap();
     }
 }
+
+/// Runs the round of `a_round_is_measured` the way an agent does it now (`summary`, then one `run` that claims, notes and concludes), checks it takes at most 2 calls and writes `calls=<n> ms=<t>` to stderr and to `$GITHUB_STEP_SUMMARY` when set.
+#[test]
+fn the_round_takes_two_calls_at_most() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path();
+    let bin = env!("CARGO_BIN_EXE_devboard");
+    let setup = |args: &[&str]| assert!(Command::new(bin).args(args).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").status().unwrap().success());
+    setup(&["init", "p", "--title", "P"]);
+    setup(&["add", "1", "--title", "Work", "--board", "p"]);
+    let call = |id: i64, name: &str, args: serde_json::Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    let round = vec![
+        call(1, "summary", json!({"board": "p"})),
+        call(2, "run", json!({"board": "p", "steps": [
+            {"tool": "claim", "arguments": {"card": "1", "no_checklist": "measuring"}},
+            {"tool": "update", "arguments": {"ops": [{"op": "note", "card": "1", "text": "working"}]}},
+            {"tool": "update", "arguments": {"ops": [{"op": "set", "card": "1", "changes": {"status": "done"}}]}},
+        ]})),
+    ];
+    let start = Instant::now();
+    let mut child = Command::new(bin)
+        .arg("mcp")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for m in &round {
+        writeln!(input, "{m}").unwrap();
+    }
+    drop(input);
+    let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    let ms = start.elapsed().as_millis();
+    let answers: Vec<serde_json::Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(answers.iter().all(|a| a["result"]["isError"] == false), "{out}");
+    let calls = answers.len();
+    assert!(calls <= 2, "{out}");
+    let line = format!("calls={calls} ms={ms}");
+    writeln!(std::io::stderr(), "{line}").unwrap();
+    if let Ok(p) = std::env::var("GITHUB_STEP_SUMMARY") {
+        let mut f = std::fs::OpenOptions::new().append(true).create(true).open(p).unwrap();
+        writeln!(f, "the_round_takes_two_calls_at_most: {line}").unwrap();
+    }
+}
