@@ -21,7 +21,7 @@ pub struct Remote {
     pub talk: bool,
 }
 
-/// Checks that a remote caller may run tool `name` with arguments `a`: `create_board` only for an editor whose board list already names the new id (the gateway grants a creation that way) and without `repo` (a folder of the caller's machine), no `verify` (it runs the card's commands on the machine that serves the board), a board it may open (named in the `board` argument; `search`, `requests` and `run` need one and a search query may not name boards; For you, `user`, only when it may open every board For you reads, see `whole`), and the role the tool needs. Returns the refusal message otherwise.
+/// Checks that a remote caller may run tool `name` with arguments `a`: `create_board` only for an editor whose board list already names the new id and without `repo` (a folder of the caller's machine), no `verify` (it runs the card's commands on the machine that serves the board), a board it may open (named in the `board` argument; `search`, `requests` and `run` need one and a search query may not name boards; For you, `user`, only when it may open every board For you reads, see `whole`), and the role the tool needs. Returns the refusal message otherwise.
 fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String> {
     if name == "create_board" {
         if !(r.edit && text(a, "board").is_some_and(|b| r.boards.contains(&b))) {
@@ -377,7 +377,7 @@ fn run(a: &Map<String, Value>, session: &Session) -> Value {
     result(out, false)
 }
 
-/// Checks that tool `name`, called with arguments `a` as a tool of its own and not as a step of `run`, is one the list offers: a write step of `run` (see `writes`) or the old `batch` gets `unknown tool <name>: writes go through run, ...` with the call to make instead, and `brief` with set or replace, or `bookmarks` with add, gets the same pointer to `run`. Any other name passes (an unknown one fails later as `unknown tool <name>`).
+/// Checks that tool `name`, called with arguments `a` as a tool of its own and not as a step of `run`, is one the list offers: a write step of `run` (see `writes`) or `batch` gets `unknown tool <name>: writes go through run, ...` with the call to make instead, and `brief` with set or replace, or `bookmarks` with add, gets the same pointer to `run`. Any other name passes (an unknown one fails later as `unknown tool <name>`).
 fn top(name: &str, a: &Map<String, Value>) -> Result<(), String> {
     let step = format!("{{\"board\": …, \"steps\": [{{\"tool\": \"{name}\", \"arguments\": {{…}}}}]}}");
     match name {
