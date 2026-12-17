@@ -60,3 +60,26 @@ test('Save board as template keeps the columns, card titles and the automatic ph
   expect((await api(base, '/api/b/from-launch-kit'))[1].board.background).toEqual(tpl.meta.background);
   for (const [title] of before) await expect(page.locator('.c', { hasText: title }).first()).toBeVisible();
 });
+
+test('signed out, "AnyBoard Cloud" in Save board as template opens Settings on Cloud and starts the sign-in', async ({ open, page }) => {
+  await page.addInitScript(() => { window.open = () => null; });
+  await open('#/b/checkout');
+  await page.click('#tb-name');
+  await page.locator('#ctx-menu .mi', { hasText: 'Save board as template' }).click();
+  const login = page.waitForRequest((r) => r.url().endsWith('/api/cloud/login'));
+  await page.locator('#btpl .loc', { hasText: 'Share with the team' }).getByText('AnyBoard Cloud').click();
+  await login;
+  await expect(page.locator('#settings')).toHaveClass(/\bon\b/);
+  await expect(page.locator('#btpl')).not.toHaveClass(/\bon\b/);
+});
+
+test('signed out, "Discover AnyBoard Cloud" in New board opens Settings on Cloud and starts the sign-in', async ({ open, page }) => {
+  await page.addInitScript(() => { window.open = () => null; });
+  await open('#/');
+  await page.click('.tile.nb');
+  const login = page.waitForRequest((r) => r.url().endsWith('/api/cloud/login'));
+  await page.locator('#nbd .lock').getByRole('link', { name: 'Discover AnyBoard Cloud' }).click();
+  await login;
+  await expect(page.locator('#settings')).toHaveClass(/\bon\b/);
+  await expect(page.locator('#nbd')).not.toHaveClass(/\bon\b/);
+});
