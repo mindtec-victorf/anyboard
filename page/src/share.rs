@@ -263,7 +263,7 @@ fn share_target(text: &str, space: &Value) -> Result<(Target, String), &'static 
 }
 
 /// Returns one entry of a menu of the popover: `label` with `help` under it and, when `on`, a check at the end (`menuitemradio`); a click closes the menu and runs `run`, and without `run` the entry is disabled and saves nothing.
-fn radio(label: String, help: String, on: bool, run: Option<Rc<dyn Fn()>>) -> Item {
+pub(crate) fn radio(label: String, help: String, on: bool, run: Option<Rc<dyn Fn()>>) -> Item {
     let b = el("button.mi")
         .cls(if on { "cur" } else { "" })
         .a("type", "button")
@@ -335,7 +335,7 @@ fn role_menu(path: &str, role: &str, target: Rc<Target>, agents: Option<(i64, St
 }
 
 /// Returns a button that opens, under itself, the house menu (`#ctx-menu`) of the entries `items` builds, showing `label` with a chevron.
-fn opener(label: String, items: impl Fn() -> Vec<Item> + 'static) -> El {
+pub(crate) fn opener(label: String, items: impl Fn() -> Vec<Item> + 'static) -> El {
     el("button.sel").a("type", "button").a("aria-haspopup", "menu").a("aria-expanded", "false").c(label).c(icon("chev")).on("click", move |e| {
         let Some(b) = e.current_target().and_then(|x| x.dyn_into::<Element>().ok()) else { return };
         let _ = b.set_attribute("aria-expanded", "true");

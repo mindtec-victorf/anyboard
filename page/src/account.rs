@@ -1,15 +1,19 @@
 use crate::api::{self, ApiErr};
-use crate::dom::{by_id, copy, doc, el, focus, icon, key, listen, modal, set_timeout, spawn, target_value, window, El};
+use crate::dom::{by_id, clear_timeout, copy, doc, el, enc, focus, icon, key, listen, modal, set_timeout, spawn, target_value, window, El};
 use crate::i18n::{t, tf};
+use crate::menu::{self, Item};
 use crate::ui::toast;
 use crate::val::{arr, get, has, n, s};
 use serde_json::{json, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::HtmlInputElement;
+use web_sys::{Element, HtmlInputElement};
 
 const COLORS: [&str; 8] = ["#9065b0", "#337ea9", "#d44c47", "#448361", "#d9730d", "#2d7d8a", "#c14c8a", "#787774"];
+const TAGS: [&str; 8] = ["t-purple", "t-blue", "t-red", "t-orange", "t-green", "t-pink", "t-yellow", "t-gray"];
 const LEVEL: [&str; 4] = ["viewer", "commenter", "editor", "admin"];
+const MANAGED: [&str; 4] = ["pessoas", "convidados", "times", "time"];
 
 #[derive(Clone)]
 enum View {
@@ -21,14 +25,23 @@ enum View {
 
 thread_local! {
     static SCREEN: RefCell<&'static str> = const { RefCell::new("conta") };
+    static ARG: RefCell<String> = const { RefCell::new(String::new()) };
+    static LINK: RefCell<Option<String>> = const { RefCell::new(None) };
     static VIEW: RefCell<View> = const { RefCell::new(View::Loading) };
     static ESC: RefCell<Option<JsValue>> = const { RefCell::new(None) };
     static PREV: RefCell<Option<web_sys::Element>> = const { RefCell::new(None) };
 }
 
-/// Opens the account window over the page on screen `screen` (`conta` for My account, `agentes` for Agents and keys), the same window the AnyBoard Cloud shows over its boards: the side menu on the left, the screen on the right. It reads the account again each time it opens (see `load`); while open, Escape that no dialog stopped, the close button or a click on the dimmed page around it closes it (see `close`), and the focus goes back where it was.
+/// Opens the account window over the page on screen `screen` with no argument (see `show`).
 pub(crate) fn open(screen: &'static str) {
+    show(screen, String::new());
+}
+
+/// Opens the account window over the page on screen `screen`, the same window the AnyBoard Cloud shows over its boards: the side menu on the left, the screen on the right. Screens: `conta` My account, `agentes` Agents and keys, `pessoas` People (members), `convidados` People (guests), `times` Teams, `time` one team (`arg` its id), `acesso` Board access, `quadro` who opens one board (`arg` its id), `novo` New space. Owners and admins of the space see every screen; anyone else asking for People or Teams gets Board access (see `allowed`). Showing a screen forgets the invite link made on the last one. It reads the account again each time the window opens (see `load`); while open, Escape that no dialog stopped, the close button or a click on the dimmed page around it closes it (see `close`), and the focus goes back where it was.
+fn show(screen: &'static str, arg: String) {
     SCREEN.with(|s| *s.borrow_mut() = screen);
+    ARG.with(|a| *a.borrow_mut() = arg);
+    LINK.with(|l| *l.borrow_mut() = None);
     if by_id("conta").is_none() {
         PREV.with(|p| *p.borrow_mut() = doc().active_element());
         VIEW.with(|v| *v.borrow_mut() = View::Loading);
@@ -98,26 +111,61 @@ async fn load() {
 
 /// Sends `body` to panel route `route` of the Cloud (see `base`) and reads the account again; a failure shows a toast, and a 401 the invitation to connect.
 fn send(route: String, body: Value) {
+    send_all(vec![(route, body)], None);
+}
+
+/// Sends each `(route, body)` of `list` to the panel of the Cloud in order (see `base`), stopping at the first that fails with a toast saying why; when all went through and `next` names a screen, the window moves to it. Then it reads the account again, which redraws the window (a 401 shows the invitation to connect).
+fn send_all(list: Vec<(String, Value)>, next: Option<&'static str>) {
     spawn(async move {
-        if let Err(e) = api::panel_post(&format!("{}{route}", base()), &body).await {
-            toast(&tf("toast.fail", &[("err", &e.msg())]));
+        let mut ok = true;
+        for (route, body) in list {
+            if let Err(e) = api::panel_post(&format!("{}{route}", base()), &body).await {
+                toast(&tf("toast.fail", &[("err", &e.msg())]));
+                ok = false;
+                break;
+            }
+        }
+        if let Some(screen) = next.filter(|_| ok) {
+            SCREEN.with(|s| *s.borrow_mut() = screen);
+            ARG.with(|a| a.borrow_mut().clear());
         }
         load().await;
     });
 }
 
-/// Draws the open window: the close button, the side menu (see `side`) and the screen chosen, under its title.
+/// Draws the open window: the close button, the side menu (see `side`) and the screen chosen (see `show`; with the account read, the one the person's role allows, see `allowed`), under its title.
 fn paint() {
     let Some(w) = by_id("conta") else { return };
-    let screen = SCREEN.with(|s| *s.borrow());
+    let asked = SCREEN.with(|s| *s.borrow());
+    let arg = ARG.with(|a| a.borrow().clone());
     let view = VIEW.with(|v| v.borrow().clone());
-    let title = t(if screen == "agentes" { "conta.agents" } else { "conta.title" });
+    let screen = match &view {
+        View::Ready { space, .. } => allowed(asked, &s(space, "role")),
+        _ => asked,
+    };
+    let title = t(match screen {
+        "agentes" => "conta.agents",
+        "pessoas" | "convidados" => "conta.people",
+        "times" | "time" => "conta.teams",
+        "acesso" | "quadro" => "conta.access",
+        "novo" => "conta.new_space",
+        _ => "conta.title",
+    });
     let body: Vec<El> = match &view {
         View::Loading => vec![el("p.muted").c(t("conta.loading"))],
         View::Out { again } => vec![invite(*again)],
         View::Failed(m) => vec![el("p.err").a("role", "alert").c(m)],
-        View::Ready { me, space, titles } if screen == "agentes" => agents(me, space, titles),
-        View::Ready { me, space, .. } => account(me, space),
+        View::Ready { me, space, titles } => match screen {
+            "agentes" => agents(me, space, titles),
+            "pessoas" => people(me, space),
+            "convidados" => guests(me, space, titles),
+            "times" => teams(space),
+            "time" => team(space, titles, &arg),
+            "acesso" => access(space, titles),
+            "quadro" => board_access(space, titles, &arg),
+            "novo" => new_space(),
+            _ => account(me, space),
+        },
     };
     w.replace_children_with_node_0();
     crate::dom::add(&w, el("div.nm")
@@ -127,8 +175,14 @@ fn paint() {
         .into());
 }
 
-/// Returns the side menu of the window: with the account read, the head with the person's avatar, name and e-mail; the link My account, the space's name and the link Agents and keys (the one open highlighted), and Sign out at the bottom; signed out or still loading, only the two links.
-fn side(view: &View, on: &'static str) -> El {
+/// Returns the side menu of the window, as the Cloud draws it: with the account read, the head with the person's avatar, name and e-mail and the link My account; under the space's name, People and Teams (owners and admins only), Board access and Agents and keys; Switch space with each other space of the person (a click moves the account there, `POST spaces/<id>/use`); at the bottom New space and Sign out. The link of the screen open is highlighted (People also for its guests, Teams for one team, Board access for one board). Signed out or still loading, only My account and Agents and keys.
+fn side(view: &View, screen: &'static str) -> El {
+    let on = match screen {
+        "convidados" => "pessoas",
+        "time" => "times",
+        "quadro" => "acesso",
+        x => x,
+    };
     let link = |id: &'static str, ic: &str, label: String| {
         el("a").cls(if on == id { "on" } else { "" }).a("href", "#").on("click", move |e| {
             e.prevent_default();
@@ -148,13 +202,27 @@ fn side(view: &View, on: &'static str) -> El {
         e.prevent_default();
         sign_out();
     }).c(icon("logout")).c(t("avatar.sign_out")));
+    let manage = ready.is_some_and(|(_, v)| manages(&s(v, "role")));
+    let others: Vec<El> = ready.map(|(me, _)| arr(me, "spaces").iter().filter(|x| get(x, "id") != get(me, "space")).map(|x| {
+        let id = s(x, "id");
+        el("a").a("href", "#").on("click", move |e| {
+            e.prevent_default();
+            send(format!("spaces/{id}/use"), json!({}));
+        }).c(sq(&s(x, "name")).cls("xs")).c(s(x, "name"))
+    }).collect()).unwrap_or_default();
     el("aside")
         .c(el("div.sec").c(t("conta.account")))
         .c(head)
         .c(link("conta", "user", t("conta.title")))
         .c(el("div.sec").c(space_name))
+        .c(manage.then(|| link("pessoas", "users", t("conta.people"))))
+        .c(manage.then(|| link("times", "teams", t("conta.teams"))))
+        .c(ready.map(|_| link("acesso", "lock", t("conta.access"))))
         .c(link("agentes", "bot", t("conta.agents")))
+        .c((!others.is_empty()).then(|| el("div.sec").c(t("conta.switch"))))
+        .c(others)
         .c(el("span.sp"))
+        .c(ready.map(|_| link("novo", "plus", t("conta.new_space"))))
         .c(out)
 }
 
@@ -353,18 +421,12 @@ fn agents(me: &Value, space: &Value, titles: &Value) -> Vec<El> {
             .c(el("td.r").c(end))
     }).collect();
     let rows = if rows.is_empty() { vec![el("tr").c(el("td.muted").a("colspan", "6").c(t("conta.no_keys")))] } else { rows };
-    let search = el("input").a("placeholder", t("conta.search")).a("aria-label", t("conta.search")).on("input", |e| {
-        let q = target_value(&e).to_lowercase();
-        for r in crate::dom::qsa(&doc().into(), "#conta tr[data-text]") {
-            let _ = r.toggle_attribute_with_force("hidden", !r.get_attribute("data-text").unwrap_or_default().contains(&q));
-        }
-    });
     let (me, space, titles) = (me.clone(), space.clone(), titles.clone());
     let head: Vec<El> = ["conta.col_agent", "conta.col_owner", "conta.col_can", "conta.col_key", "conta.col_used"].iter().enumerate().map(|(i, k)| el(if i == 0 { "th" } else { "th.hm" }).c(t(k))).chain([el("th")]).collect();
     let fixed = |title: &str, sub: &str, value: &str, why: &str| row(t(title), t(sub), Some(el("select.r0").flag("disabled", true).a("title", t(why)).a("aria-label", t(title)).c(el("option").c(t(value)))));
     vec![
         el("p.lead").c(t("conta.agents_lead")),
-        el("div.tool").c(el("label.in").c(icon("search")).c(search)).c(el("span.sp")).c(btn("pri", Some("key"), t("conta.new_key"), move || spawn(new_key(me.clone(), space.clone(), titles.clone()))).a("id", "new-key")),
+        el("div.tool").c(search(t("conta.search"))).c(el("span.sp")).c(btn("pri", Some("key"), t("conta.new_key"), move || spawn(new_key(me.clone(), space.clone(), titles.clone()))).a("id", "new-key")),
         el("table").c(el("thead").c(el("tr").c(head))).c(el("tbody").c(rows)),
         el("h2").c(t("conta.rules")),
         fixed("conta.rule_who", "conta.rule_who_sub", "conta.rule_who_v", "conta.rule_who_why"),
@@ -471,6 +533,650 @@ async fn made(me: &Value, space: &Value, titles: &Value, d: &Value) {
         .e()
     })
     .await;
+}
+
+/// Returns whether role `role` in the space manages it: `owner` or `admin`.
+fn manages(role: &str) -> bool {
+    role == "owner" || role == "admin"
+}
+
+/// Returns the screen a person with role `role` in the space sees when asking for `screen`: People (members and guests) and Teams (the list and one team) only for owners and admins, Board access in their place for anyone else; every other screen as asked.
+fn allowed(screen: &'static str, role: &str) -> &'static str {
+    if MANAGED.contains(&screen) && !manages(role) { "acesso" } else { screen }
+}
+
+/// Returns the screen that Spaces and teams of the avatar menu opens for role `role` in the space: Teams for owners and admins, else Board access.
+pub(crate) fn teams_screen(role: &str) -> &'static str {
+    if manages(role) { "times" } else { "acesso" }
+}
+
+/// Returns text `key` for count `n`: `<key>_one` for one, else `key` with `{n}`.
+fn plural(key: &str, n: usize) -> String {
+    if n == 1 { t(&format!("{key}_one")) } else { tf(key, &[("n", &n)]) }
+}
+
+/// Returns the title of board `b` in `titles` (as the core lists it in `/api/boards`), else its id.
+fn title_of(titles: &Value, b: &str) -> String {
+    Some(s(titles, b)).filter(|x| !x.is_empty()).unwrap_or_else(|| b.to_string())
+}
+
+/// Returns the first letter of `name` in upper case, "" for an empty name.
+fn letter(name: &str) -> String {
+    name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()
+}
+
+/// Returns the square logo `.sq` of team or space `name`: its first letter on its colour (see `pick`).
+fn sq(name: &str) -> El {
+    el("span.sq").style(format!("background:{}", pick(name))).c(letter(name))
+}
+
+/// Returns the square icon `.bi` of board `b`: the first letter of its title (see `title_of`) on the colour of its id (see `pick`).
+fn bi(titles: &Value, b: &str) -> El {
+    el("span.bi").style(format!("background:{}", pick(b))).c(letter(&title_of(titles, b)))
+}
+
+/// Returns tag `.tag` showing `text` in the colour class of `TAGS` picked from `key`, the same for the same key.
+fn tag(text: String, key: &str) -> El {
+    el("span.tag").cls(TAGS[key.chars().map(|c| c as usize).sum::<usize>() % TAGS.len()]).c(text)
+}
+
+/// Returns the boards of `list` a row shows as tags, the first two, and how many more there are.
+fn tags_shown(list: &[String]) -> (Vec<String>, usize) {
+    (list.iter().take(2).cloned().collect(), list.len().saturating_sub(2))
+}
+
+/// Returns the tags of boards `list` (see `tags_shown`), each with the board's title (see `title_of`), and a `+N` tag for the rest.
+fn board_tags(titles: &Value, list: &[String]) -> El {
+    let (shown, more) = tags_shown(list);
+    el("span.tags").c(shown.iter().map(|b| tag(title_of(titles, b), b)).collect::<Vec<_>>()).c((more > 0).then(|| el("span.tag.more").c(format!("+{more}"))))
+}
+
+/// Returns the overlapping small avatars of `people`, three at most and an avatar `+N` for the rest, or a muted dash with none.
+fn stack(people: &[&Value]) -> El {
+    if people.is_empty() {
+        return el("span.muted").c("—");
+    }
+    let more = people.len().saturating_sub(3);
+    el("span.stack").c(people.iter().take(3).map(|m| av(&name_of(m), "s", &s(m, "photo"))).collect::<Vec<_>>()).c((more > 0).then(|| el("span.av.s.more").c(format!("+{more}"))))
+}
+
+/// Returns the lockup of person `m`: avatar, name with `badge` after it, and e-mail under it.
+fn person(m: &Value, badge: Option<El>) -> El {
+    let name = name_of(m);
+    el("div.who").c(av(&name, "", &s(m, "photo"))).c(el("div").c(el("b").c(name).c(badge)).c(el("span").c(s(m, "email"))))
+}
+
+/// Returns the member of answer `space` whose id is `id`.
+fn member_of<'a>(space: &'a Value, id: &Value) -> Option<&'a Value> {
+    arr(space, "members").iter().find(|m| get(m, "id") == id)
+}
+
+/// Returns the teams of answer `space` that person `id` is in.
+fn teams_of<'a>(space: &'a Value, id: &Value) -> Vec<&'a Value> {
+    arr(space, "teams").iter().filter(|t| arr(t, "members").contains(id)).collect()
+}
+
+/// Returns the boards of answer `space` that team `id` opens, each with the team's grant on it.
+fn boards_of_team<'a>(space: &'a Value, id: &Value) -> Vec<(&'a Value, &'a Value)> {
+    arr(space, "boards").iter().filter_map(|b| arr(b, "grants").iter().find(|g| s(g, "kind") == "team" && get(g, "subject") == id).map(|g| (b, g))).collect()
+}
+
+/// Returns the ids of the people of answer `space` who open board `b`, each once, in this order: the people it was given to, the people of the teams it was given to, then the owner and admins of the space and, when the whole space opens it (`access` `space`), every member who is not a guest.
+fn opens(space: &Value, b: &Value) -> Vec<i64> {
+    let mut ids: Vec<i64> = Vec::new();
+    let mut put = |id: Option<f64>| {
+        if let Some(id) = id.map(|x| x as i64).filter(|x| !ids.contains(x)) {
+            ids.push(id);
+        }
+    };
+    let grants = arr(b, "grants");
+    grants.iter().filter(|g| s(g, "kind") == "user").for_each(|g| put(n(g, "subject")));
+    for g in grants.iter().filter(|g| s(g, "kind") == "team") {
+        if let Some(tm) = arr(space, "teams").iter().find(|x| get(x, "id") == get(g, "subject")) {
+            arr(tm, "members").iter().for_each(|m| put(m.as_f64()));
+        }
+    }
+    let whole = s(b, "access") == "space";
+    arr(space, "members").iter().filter(|m| manages(&s(m, "role")) || (whole && s(m, "role") != "guest")).for_each(|m| put(n(m, "id")));
+    ids
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Pending {
+    email: String,
+    by: i64,
+    sent: f64,
+    boards: Vec<(String, String)>,
+}
+
+/// Returns the pending e-mail invites of the boards of answer `space` the person administers, one `Pending` per e-mail in the order they first appear: the e-mail, every board it is invited to with the role on it, and who sent its latest invite and when (epoch milliseconds).
+fn pending_guests(space: &Value) -> Vec<Pending> {
+    let mut out: Vec<Pending> = Vec::new();
+    for b in arr(space, "boards") {
+        for i in arr(b, "invites") {
+            let (email, sent, by) = (s(i, "email"), n(i, "sent").unwrap_or(0.0), n(i, "by").unwrap_or(0.0) as i64);
+            let at = match out.iter().position(|p| p.email == email) {
+                Some(k) => k,
+                None => {
+                    out.push(Pending { email, by, sent, boards: vec![] });
+                    out.len() - 1
+                }
+            };
+            let p = &mut out[at];
+            p.boards.push((s(b, "board"), s(i, "role")));
+            if sent > p.sent {
+                (p.by, p.sent) = (by, sent);
+            }
+        }
+    }
+    out
+}
+
+/// Returns the value of form field `e` (an input, select or textarea).
+fn value(e: &Element) -> String {
+    crate::dom::prop(e.as_ref(), "value").as_string().unwrap_or_default()
+}
+
+/// Shows `msg` in the error line of the dialog open over the page.
+fn dlg_err(msg: &str) {
+    if let Some(p) = crate::dom::qs("#veil .dlg .err") {
+        p.set_text_content(Some(msg));
+    }
+}
+
+/// Returns the search box of a screen, labelled and hinted `ph`: typing hides every row or card of the window whose `data-text` does not hold the text, case aside.
+fn search(ph: String) -> El {
+    let input = el("input").a("placeholder", &ph).a("aria-label", &ph).on("input", |e| {
+        let q = target_value(&e).to_lowercase();
+        for r in crate::dom::qsa(&doc().into(), "#conta [data-text]") {
+            let _ = r.toggle_attribute_with_force("hidden", !r.get_attribute("data-text").unwrap_or_default().contains(&q));
+        }
+    });
+    el("label.in").c(icon("search")).c(input)
+}
+
+/// Returns a button of kind `kind` that asks to be held, as the Cloud's: `label` over a bar that fills while the pointer, Enter or Space stays pressed on it; after 1.6 s pressed it runs `run`, and letting go earlier (or the pointer leaving it) runs nothing. A plain click runs nothing.
+fn hold(kind: &str, label: String, run: impl Fn() + 'static) -> El {
+    let timer: Rc<Cell<i32>> = Rc::default();
+    let run: Rc<dyn Fn()> = Rc::new(run);
+    let start = {
+        let timer = timer.clone();
+        move || {
+            clear_timeout(timer.get());
+            let r = run.clone();
+            timer.set(set_timeout(1600, move || r()));
+        }
+    };
+    let stop = move || clear_timeout(timer.get());
+    let (start2, stop2, stop3) = (start.clone(), stop.clone(), stop.clone());
+    el("button.btn.hold").cls(kind).a("type", "button")
+        .on("pointerdown", move |_| start())
+        .on("keydown", move |e| {
+            let k = key(&e);
+            if (k == "Enter" || k == " ") && !e.dyn_ref::<web_sys::KeyboardEvent>().is_some_and(|x| x.repeat()) {
+                e.prevent_default();
+                start2();
+            }
+        })
+        .on("pointerup", move |_| stop())
+        .on("pointerleave", move |_| stop2())
+        .on("keyup", move |_| stop3())
+        .c(el("i")).c(el("span").c(label))
+}
+
+/// Returns the board-role picker of the panel, labelled `label`: View only, Can edit and Admin, `cur` chosen, and with `none` also Remove access (value ""); a change runs `pick` with the value chosen.
+fn role_select(cur: &str, none: bool, label: String, pick: impl Fn(String) + 'static) -> El {
+    let opts: Vec<El> = ["viewer", "editor", "admin"].iter().map(|r| el("option").a("value", *r).flag("selected", *r == cur).c(t(&format!("conta.brole_{r}")))).collect();
+    el("select.r0").a("aria-label", label).c(opts).c(none.then(|| el("option").a("value", "").c(t("conta.remove_access")))).on("change", move |e| pick(target_value(&e)))
+}
+
+/// Returns a link of the window that shows screen `screen` with argument `arg` (see `show`), with `kids` inside.
+fn to(screen: &'static str, arg: String, kids: impl Into<crate::dom::Kid>) -> El {
+    el("a").a("href", "#").on("click", move |e| {
+        e.prevent_default();
+        show(screen, arg.clone());
+    }).c(kids)
+}
+
+/// Returns the two tabs of People: Members with how many members are not guests, and Guests with how many guests and pending invites there are (see `pending_guests`); `guests` marks Guests as the one open.
+fn people_tabs(space: &Value, guests: bool) -> El {
+    let ms = arr(space, "members");
+    let members = ms.iter().filter(|m| s(m, "role") != "guest").count();
+    let others = ms.len() - members + pending_guests(space).len();
+    let tab = |id: &'static str, label: &str, count: usize, on: bool| to(id, String::new(), vec![el("span").c(t(label)), el("span.n").c(count)]).cls(if on { "on" } else { "" });
+    el("div.tabs").c(tab("pessoas", "conta.members", members, !guests)).c(tab("convidados", "conta.guests", others, guests))
+}
+
+/// Returns the People screen, as the Cloud draws it: the tabs (see `people_tabs`), the search by name or e-mail, Add members (see `add_members`) and the table of the members who are not guests: each with their teams as tags, the person's own active agent keys, and the role in the space, the owner's as text and anyone else's as a picker that opens the role menu (see `role_menu`).
+fn people(me: &Value, space: &Value) -> Vec<El> {
+    let my_id = get(get(me, "user"), "id");
+    let rows: Vec<El> = arr(space, "members").iter().filter(|m| s(m, "role") != "guest").map(|m| {
+        let ts: Vec<El> = teams_of(space, get(m, "id")).iter().map(|x| tag(s(x, "name"), &s(x, "name"))).collect();
+        let keys: Vec<El> = if get(m, "id") == my_id { arr(space, "keys").iter().filter(|k| get(k, "revoked").is_null()).map(|k| av(&s(k, "name"), "bot", "")).collect() } else { vec![] };
+        let role = s(m, "role");
+        let cell = if role == "owner" {
+            el("span.sel").c(t("conta.role_owner"))
+        } else {
+            let (m2, sp) = (m.clone(), space.clone());
+            crate::share::opener(t(&format!("conta.role_{role}")), move || role_menu(&m2, &sp))
+        };
+        el("tr").a("data-text", format!("{} {}", name_of(m), s(m, "email")).to_lowercase())
+            .c(el("td").c(person(m, None)))
+            .c(el("td.hm").c(if ts.is_empty() { el("span.muted").c("—") } else { el("span.tags").c(ts) }))
+            .c(el("td.hm").c(if keys.is_empty() { el("span.muted").c("—") } else { el("span.stack").c(keys) }))
+            .c(el("td").c(cell))
+    }).collect();
+    let head: Vec<El> = vec![el("th").c(t("conta.col_user")), el("th.hm").c(t("conta.col_teams")), el("th.hm").c(t("conta.col_agents")), el("th").c(t("conta.col_role"))];
+    vec![
+        people_tabs(space, false),
+        el("div.tool").c(search(t("conta.search_people"))).c(el("span.sp")).c(btn("pri", Some("plus"), t("conta.add_members"), || spawn(add_members())).a("id", "add")),
+        el("table").c(el("thead").c(el("tr").c(head))).c(el("tbody").c(rows)),
+    ]
+}
+
+/// Returns the role menu of member `m` of answer `space`: Admin, Member and Guest with what each can do, the current one checked (a choice sends `POST members/<id>` `{role}`), then Remove from space, which asks first (see `remove_member`).
+fn role_menu(m: &Value, space: &Value) -> Vec<Item> {
+    let (id, role) = (s(m, "id"), s(m, "role"));
+    let mut items: Vec<Item> = ["admin", "member", "guest"].iter().map(|r| {
+        let (id, r2) = (id.clone(), *r);
+        crate::share::radio(t(&format!("conta.role_{r}")), t(&format!("conta.help_{r}")), role == *r, Some(Rc::new(move || send(format!("members/{id}"), json!({"role": r2})))))
+    }).collect();
+    let (m2, sp) = (m.clone(), space.clone());
+    items.push(Item::Sep);
+    items.push(Item::Raw(el("button.mi.bad").a("type", "button").a("role", "menuitem")
+        .c(el("span.mi-l").c(t("conta.remove_space")).c(el("small").c(t("conta.remove_space_help"))))
+        .on("click", move |_| {
+            menu::close();
+            spawn(remove_member(m2.clone(), sp.clone()));
+        })));
+    items
+}
+
+/// Asks in a dialog whether to remove member `m` from the space (the person with their e-mail and teams of answer `space`, that they lose the boards and leave the teams while cards and comments stay, and that their agents' keys stop): Cancel, or the button held for 1.6 s (see `hold`), which sends `POST members/<id>` `{remove: true}`.
+async fn remove_member(m: Value, space: Value) {
+    let name = name_of(&m);
+    let line = std::iter::once(s(&m, "email")).chain(teams_of(&space, get(&m, "id")).iter().map(|x| s(x, "name"))).collect::<Vec<_>>().join(" · ");
+    let shown = json!({"name": name, "email": line, "photo": get(&m, "photo")});
+    let out = modal(move |close| {
+        let c2 = close.clone();
+        dialog(&tf("conta.remove_title", &[("name", &name)]), vec![
+            person(&shown, None),
+            el("p").c(t("conta.remove_text")),
+            el("div.note.warn").c(icon("info")).c(el("div").c(t("conta.remove_keys"))),
+        ], vec![
+            btn("", None, t("ui.cancel"), { let c = close.clone(); move || c(Value::Null) }),
+            hold("badf", t("conta.hold_remove"), move || c2(json!(true))),
+        ], close)
+        .e()
+    })
+    .await;
+    if out == json!(true) {
+        send(format!("members/{}", s(&m, "id")), json!({"remove": true}));
+    }
+}
+
+/// Asks in a dialog for people to add to the space: e-mails, several at once separated by commas, semicolons, spaces or lines, and the role they join as (Member, the default, Guest or Admin, each with what it can do). Add sends `POST members` `{email, role}` for each e-mail in order; an error stays in the dialog and stops there. Once all went in, it closes and reads the account again.
+async fn add_members() {
+    let done = modal(move |close| {
+        let c2 = close.clone();
+        let submit = move || {
+            let Some(area) = by_id("add-emails") else { return };
+            let emails: Vec<String> = value(&area).split(|c: char| c.is_whitespace() || c == ',' || c == ';').filter(|x| !x.is_empty()).map(str::to_string).collect();
+            if emails.is_empty() {
+                crate::dom::call(area.as_ref(), "reportValidity", &[]);
+                return;
+            }
+            let role = crate::dom::qs("#veil input[name=add-role]:checked").map(|r| value(&r)).unwrap_or_else(|| "member".into());
+            let close = c2.clone();
+            spawn(async move {
+                for email in emails {
+                    if let Err(e) = api::panel_post(&format!("{}members", base()), &json!({"email": email, "role": role})).await {
+                        return dlg_err(&e.msg());
+                    }
+                }
+                close(json!(true));
+            });
+        };
+        let opts: Vec<El> = ["member", "guest", "admin"].iter().map(|r| {
+            el("label.opt").c(el("input").a("type", "radio").a("name", "add-role").a("value", *r).flag("checked", *r == "member"))
+                .c(el("div").c(el("b").c(t(&format!("conta.role_{r}")))).c(el("span").c(t(&format!("conta.help_{r}")))))
+        }).collect();
+        dialog(&t("conta.add_members"), vec![
+            el("label.f").c(t("conta.emails")).c(el("div.fi.foc").c(el("textarea#add-emails").a("rows", "2").a("placeholder", t("conta.emails_ph")).flag("required", true))),
+            el("div.f").c(t("conta.join_as")).c(el("div.opts").a("role", "radiogroup").a("aria-label", t("conta.join_as")).c(opts)),
+        ], vec![
+            btn("", None, t("ui.cancel"), { let c = close.clone(); move || c(Value::Null) }),
+            btn("pri", None, t("conta.add"), submit),
+        ], close)
+        .e()
+    })
+    .await;
+    if !done.is_null() {
+        load().await;
+    }
+}
+
+/// Returns the Guests tab of People, as the Cloud draws it: what a guest sees; Copy board link, which copies the Cloud address of the board open behind the window (`<origin>/boards#/b/<id>`, `origin` of `me`), off with a hint when no board is open; and the table of the guests (the boards each reaches as tags, when they joined, Make member, `POST members/<id>` `{role: "member"}`, and Remove, see `remove_member`) and of the pending e-mail invites (see `pending_guests`: who sent the latest and when, the boards, Pending, Resend, see `resend`, and Cancel, which sends `POST boards/<b>/people` `{email, role: null}` for each of its boards), or that there is none.
+fn guests(me: &Value, space: &Value, titles: &Value) -> Vec<El> {
+    let board = crate::board();
+    let copy_link = if board.is_empty() || board == "user" {
+        el("button.btn").a("type", "button").flag("disabled", true).a("title", t("conta.copy_link_off")).c(icon("link")).c(t("conta.copy_link"))
+    } else {
+        let link = format!("{}/boards#/b/{}", s(me, "origin"), enc(&board));
+        btn("", Some("link"), t("conta.copy_link"), move || {
+            copy(&link);
+            toast(&t("welcome.copied"));
+        })
+    };
+    let mut rows: Vec<El> = arr(space, "members").iter().filter(|m| s(m, "role") == "guest").map(|m| {
+        let boards: Vec<String> = arr(m, "boards").iter().filter_map(|b| b.as_str().map(str::to_string)).collect();
+        let (id, m2, sp) = (s(m, "id"), m.clone(), space.clone());
+        el("tr")
+            .c(el("td").c(person(m, None)))
+            .c(el("td").c(if boards.is_empty() { el("span.muted").c("—") } else { board_tags(titles, &boards) }))
+            .c(el("td.muted.nw").c(n(m, "joined").map(|j| tf("conta.joined", &[("ago", &ago(j))])).unwrap_or_else(|| "—".into())))
+            .c(el("td.r").c(el("span.acts")
+                .c(btn("sm", None, t("conta.make_member"), move || send(format!("members/{id}"), json!({"role": "member"}))))
+                .c(btn("sm bad", Some("trash"), t("conta.remove"), move || spawn(remove_member(m2.clone(), sp.clone()))))))
+    }).collect();
+    rows.extend(pending_guests(space).into_iter().map(|p| {
+        let by = member_of(space, &json!(p.by)).map(name_of).unwrap_or_else(|| "?".into());
+        let boards: Vec<String> = p.boards.iter().map(|b| b.0.clone()).collect();
+        let (again, gone) = (p.clone(), p.clone());
+        el("tr")
+            .c(el("td").c(who(av(&p.email, "", ""), p.email.clone(), Some(tf("conta.invited_by", &[("ago", &ago(p.sent)), ("name", &by)])), "")))
+            .c(el("td").c(board_tags(titles, &boards)))
+            .c(el("td").c(el("span.tag.t-yellow").c(t("conta.pending"))))
+            .c(el("td.r").c(el("span.acts")
+                .c(btn("sm", Some("mail"), t("conta.resend"), move || resend(again.clone())).a("title", t("conta.resend_why")))
+                .c(btn("sm bad", Some("x"), t("ui.cancel"), move || send_all(gone.boards.iter().map(|(b, _)| (format!("boards/{}/people", enc(b)), json!({"email": gone.email, "role": null}))).collect(), None)))))
+    }));
+    if rows.is_empty() {
+        rows.push(el("tr").c(el("td.muted").a("colspan", "4").c(t("conta.no_guests"))));
+    }
+    let head: Vec<El> = ["conta.col_guest", "conta.col_boards", "conta.col_status"].iter().map(|k| el("th").c(t(k))).chain([el("th")]).collect();
+    vec![
+        people_tabs(space, true),
+        el("p.lead").c(t("conta.guests_lead")),
+        el("div.line.end").c(copy_link),
+        el("table").c(el("thead").c(el("tr").c(head))).c(el("tbody").c(rows)),
+    ]
+}
+
+/// Sends invite `p` again: `POST boards/<b>/people` `{email, role}` for each of its boards, which makes a new 7-day link and mails it; copies the last link and says Invite resent, or, when the Cloud's sending limits held the e-mail back, that the link is new but the e-mail did not go out. A failure shows a toast and stops. Then it reads the account again.
+fn resend(p: Pending) {
+    spawn(async move {
+        let (mut url, mut mailed) = (String::new(), true);
+        for (b, role) in &p.boards {
+            match api::panel_post(&format!("{}boards/{}/people", base(), enc(b)), &json!({"email": p.email, "role": role})).await {
+                Ok(v) => {
+                    url = s(&v, "url");
+                    mailed &= has(&v, "mailed");
+                }
+                Err(e) => {
+                    toast(&tf("toast.fail", &[("err", &e.msg())]));
+                    url.clear();
+                    break;
+                }
+            }
+        }
+        if !url.is_empty() {
+            copy(&url);
+            toast(&t(if mailed { "conta.resent" } else { "conta.resent_unmailed" }));
+        }
+        load().await;
+    });
+}
+
+/// Returns the Teams screen, as the Cloud draws it: what a team carries, the search by name, Create team (see `new_team`) and one card per team (a strip in the team's colour, the name, its people's avatars, how many people and boards; a click opens the team, see `team`), or that there is none.
+fn teams(space: &Value) -> Vec<El> {
+    let cards: Vec<El> = arr(space, "teams").iter().map(|tm| {
+        let name = s(tm, "name");
+        let people: Vec<&Value> = arr(tm, "members").iter().filter_map(|id| member_of(space, id)).collect();
+        let boards = boards_of_team(space, get(tm, "id")).len();
+        to("time", s(tm, "id"), vec![
+            el("div.h").c(el("b").c(&name)).c(stack(&people)),
+            el("div.s").c(el("span").c(plural("conta.n_people", people.len()))).c(el("span").c(plural("conta.n_boards", boards))),
+        ]).cls("team").a("data-text", name.to_lowercase()).style(format!("--c:{}", pick(&name)))
+    }).collect();
+    let space2 = space.clone();
+    vec![
+        el("p.lead").c(t("conta.teams_lead")),
+        el("div.tool").c(search(t("conta.search_team"))).c(el("span.sp")).c(btn("pri", Some("plus"), t("conta.new_team"), move || spawn(new_team(space2.clone()))).a("id", "new-team")),
+        if cards.is_empty() { el("p.muted").c(t("conta.no_teams")) } else { el("div.teams").c(cards) },
+    ]
+}
+
+/// Asks in a dialog for a new team: its name (80 characters at most) and its first people, from the members of answer `space`. Create team sends `POST teams` `{name}`, then `POST teams/<id>` `{add}` for each person picked; an error stays in the dialog. Once made, it closes and reads the account again.
+async fn new_team(space: Value) {
+    let done = modal(move |close| {
+        let c2 = close.clone();
+        let submit = move || {
+            let Some(name) = by_id("team-name").map(|i| i.unchecked_into::<HtmlInputElement>()) else { return };
+            if !name.report_validity() {
+                return;
+            }
+            let ids: Vec<i64> = crate::dom::qsa(&doc().into(), "#veil input[name=team-ids]:checked").iter().filter_map(|c| value(c).parse().ok()).collect();
+            let (name, close) = (name.value().trim().to_string(), c2.clone());
+            spawn(async move {
+                let made = match api::panel_post(&format!("{}teams", base()), &json!({"name": name})).await {
+                    Ok(v) => s(&v, "id"),
+                    Err(e) => return dlg_err(&e.msg()),
+                };
+                for add in ids {
+                    if let Err(e) = api::panel_post(&format!("{}teams/{made}", base()), &json!({"add": add})).await {
+                        return dlg_err(&e.msg());
+                    }
+                }
+                close(json!(true));
+            });
+        };
+        let people: Vec<El> = arr(&space, "members").iter().map(|m| el("label.opt").c(el("input").a("type", "checkbox").a("name", "team-ids").a("value", s(m, "id"))).c(person(m, None))).collect();
+        dialog(&t("conta.new_team"), vec![
+            el("label.f").c(t("conta.team_name")).c(el("div.fi.foc").c(el("input#team-name").a("placeholder", t("conta.team_ph")).flag("required", true).a("maxlength", "80"))),
+            el("div.f").c(t("conta.people")).c(el("div.opts.scroll").c(people)),
+        ], vec![
+            btn("", None, t("ui.cancel"), { let c = close.clone(); move || c(Value::Null) }),
+            btn("pri", None, t("conta.new_team"), submit),
+        ], close)
+        .e()
+    })
+    .await;
+    if !done.is_null() {
+        load().await;
+    }
+}
+
+/// Returns the screen of team `id` of answer `space`, as the Cloud draws it: its logo, name and how many people, with Hold to delete (see `hold`; `POST teams/<id>` `{drop: true}`, then Teams); its people, each with the role in the space and Take out of the team (`{remove: <person>}`), and a picker of the other members with Add person (`{add: <person>}`); the boards it opens, each with its role on it, changed or removed in place (`POST boards/<b>/access` `{kind: "team", subject, role}`, null to remove), and a picker of the other boards the person administers with a role and Give access to another board. A team that is gone says so.
+fn team(space: &Value, titles: &Value, id: &str) -> Vec<El> {
+    let Some(tm) = arr(space, "teams").iter().find(|x| s(x, "id") == id) else { return vec![el("p.muted").c(t("conta.team_missing"))] };
+    let (name, tid) = (s(tm, "name"), get(tm, "id").clone());
+    let ids = arr(tm, "members");
+    let bs = boards_of_team(space, &tid);
+    let route = format!("teams/{id}");
+    let r0 = route.clone();
+    let head = el("div.row.top").c(who(sq(&name), name.clone(), Some(plural("conta.n_people", ids.len())), "head"))
+        .c(hold("sm bad", t("conta.hold_delete"), move || send_all(vec![(r0.clone(), json!({"drop": true}))], Some("times"))));
+    let people: Vec<El> = ids.iter().filter_map(|mid| member_of(space, mid)).map(|m| {
+        let (r, mid) = (route.clone(), get(m, "id").clone());
+        el("tr").c(el("td").c(person(m, None))).c(el("td.muted").c(t(&format!("conta.role_{}", s(m, "role")))))
+            .c(el("td.r").c(btn("sm ghost", None, t("conta.take_out"), move || send(r.clone(), json!({"remove": mid.clone()})))))
+    }).collect();
+    let out: Vec<El> = arr(space, "members").iter().filter(|m| !ids.contains(get(m, "id"))).map(|m| el("option").a("value", s(m, "id")).c(format!("{} · {}", name_of(m), s(m, "email")))).collect();
+    let add = (!out.is_empty()).then(|| {
+        let pick = el("select").a("aria-label", t("conta.person_to_add")).c(out).e();
+        let (p2, r) = (pick.clone(), route.clone());
+        el("div.line").c(pick).c(btn("sm ghost", Some("plus"), t("conta.add_person"), move || {
+            if let Ok(who) = value(&p2).parse::<i64>() {
+                send(r.clone(), json!({"add": who}));
+            }
+        }))
+    });
+    let boards: Vec<El> = bs.iter().map(|(b, g)| {
+        let (board, tid) = (s(b, "board"), tid.clone());
+        el("tr").c(el("td").c(who(bi(titles, &board), title_of(titles, &board), None, "")))
+            .c(el("td.r").c(role_select(&s(g, "role"), true, t("conta.col_role"), move |r| send(format!("boards/{}/access", enc(&board)), json!({"kind": "team", "subject": tid, "role": if r.is_empty() { Value::Null } else { json!(r) }})))))
+    }).collect();
+    let boards = if boards.is_empty() { vec![el("tr").c(el("td.muted").c(t("conta.no_team_boards")))] } else { boards };
+    let free: Vec<El> = arr(space, "boards").iter().filter(|b| s(b, "role") == "admin" && !bs.iter().any(|(x, _)| get(x, "board") == get(b, "board"))).map(|b| el("option").a("value", s(b, "board")).c(title_of(titles, &s(b, "board")))).collect();
+    let give = (!free.is_empty()).then(|| {
+        let pick = el("select").a("aria-label", t("conta.board_to_open")).c(free).e();
+        let role = role_select("editor", false, t("conta.col_role"), |_| {}).e();
+        let (p2, r2) = (pick.clone(), role.clone());
+        el("div.line").c(pick).c(role).c(btn("sm ghost", Some("plus"), t("conta.give_other"), move || {
+            send(format!("boards/{}/access", enc(&value(&p2))), json!({"kind": "team", "subject": tid, "role": value(&r2)}));
+        }))
+    });
+    vec![
+        head,
+        el("h2").c(tf("conta.people_h", &[("n", &ids.len())])),
+        el("table").c(el("tbody").c(people)),
+        el("div").c(add),
+        el("h2").c(tf("conta.boards_h", &[("n", &bs.len())])),
+        el("table").c(el("tbody").c(boards)),
+        el("div").c(give),
+    ]
+}
+
+/// Returns the Board access screen, as the Cloud draws it: who opens each board; the space's two settings, Who can create boards (members and admins, or admins only) and Default access of a new board (only those invited, or the whole space), each a picker for owners and admins (a change sends `POST space` `{<setting>: <value>}`) and text for anyone else; and the boards the person opens, each with how many people and teams open it, a tag of who opens it (the person's role when not a board admin, else the whole space, Teams or Private), the people who open it (see `opens`), how many agents with an active key, and Manage for board admins (see `board_access`), or that there is none.
+fn access(space: &Value, titles: &Value) -> Vec<El> {
+    let manage = manages(&s(space, "role"));
+    let setting = |key: &'static str, label: &str, opts: [(&'static str, &'static str); 2]| -> El {
+        let cur = s(get(space, "space"), key);
+        if manage {
+            el("select.r0").a("aria-label", t(label)).c(opts.iter().map(|(v, l)| el("option").a("value", *v).flag("selected", *v == cur).c(t(l))).collect::<Vec<_>>())
+                .on("change", move |e| send("space".into(), json!({key: target_value(&e)})))
+        } else {
+            el("span.sel").c(opts.iter().find(|(v, _)| *v == cur).map(|(_, l)| t(l)).unwrap_or(cur))
+        }
+    };
+    let boards = arr(space, "boards");
+    let rows: Vec<El> = boards.iter().map(|b| {
+        let id = s(b, "board");
+        let admin = s(b, "role") == "admin";
+        let people: Vec<&Value> = opens(space, b).iter().filter_map(|x| member_of(space, &json!(x))).collect();
+        let teams = arr(b, "grants").iter().filter(|g| s(g, "kind") == "team").count();
+        let role = t(&format!("conta.brole_{}", s(b, "role")));
+        let sub = if !admin {
+            role.clone()
+        } else if teams > 0 {
+            format!("{} · {}", plural("conta.n_people", people.len()), plural("conta.n_teams", teams))
+        } else {
+            plural("conta.n_people", people.len())
+        };
+        let open = if !admin {
+            el("span.tag.t-blue").c(tf("conta.your_role", &[("role", &role)]))
+        } else if s(b, "access") == "space" {
+            el("span.tag.t-green").c(t("conta.access_space"))
+        } else if teams > 0 {
+            el("span.tag.t-purple").c(t("conta.teams"))
+        } else {
+            el("span.tag.t-gray").c(icon("lock")).c(t("conta.private"))
+        };
+        let agents = n(b, "agents").filter(|x| *x > 0.0).map(|x| (x as i64).to_string()).unwrap_or_else(|| "—".into());
+        el("tr")
+            .c(el("td").c(who(bi(titles, &id), title_of(titles, &id), Some(sub), "")))
+            .c(el("td.hm").c(open))
+            .c(el("td.hm").c(if admin { stack(&people) } else { el("span.muted").c("—") }))
+            .c(el("td.hm").c(agents))
+            .c(el("td.r").c(admin.then(|| btn("sm act", Some("sliders"), t("conta.manage"), move || show("quadro", id.clone())))))
+    }).collect();
+    let rows = if rows.is_empty() { vec![el("tr").c(el("td.muted").a("colspan", "5").c(t("conta.no_boards")))] } else { rows };
+    let head: Vec<El> = vec![el("th").c(t("conta.col_board")), el("th.hm").c(t("conta.col_opens")), el("th.hm").c(t("conta.col_people")), el("th.hm").c(t("conta.col_agents")), el("th")];
+    vec![
+        el("p.lead").c(t("conta.access_lead")),
+        row(t("conta.creators"), t("conta.creators_sub"), Some(setting("creators", "conta.creators", [("members", "conta.creators_members"), ("admins", "conta.creators_admins")]))).cls("top"),
+        row(t("conta.default_access"), t("conta.default_access_sub"), Some(setting("board_access", "conta.default_access", [("invited", "conta.access_invited"), ("space", "conta.access_space")]))),
+        el("h2").c(tf("conta.boards_h", &[("n", &boards.len())])),
+        el("table").c(el("thead").c(el("tr").c(head))).c(el("tbody").c(rows)),
+    ]
+}
+
+/// Returns the screen of who opens board `id` of answer `space`, as the Cloud draws it, for an admin of the board (anyone else reads that only board admins manage it): the board's icon and title with how many have access and how many agents have an active key, and Open the board, which closes the window and shows the board; who opens it, each person (Guest tagged) or team with its role, changed or removed in place (`POST boards/<b>/access` `{kind, subject, role}`, null to remove); a picker of the members and teams with a role and Give access; inviting someone from outside, a role and Generate link (`POST boards/<b>/invites` `{role}`), whose link shows with Copy until another screen opens; and that an agent never goes beyond its owner's access.
+fn board_access(space: &Value, titles: &Value, id: &str) -> Vec<El> {
+    let Some(b) = arr(space, "boards").iter().find(|x| s(x, "board") == id && s(x, "role") == "admin") else { return vec![el("p.muted").c(t("conta.only_admins"))] };
+    let route = format!("boards/{}/access", enc(id));
+    let grants = arr(b, "grants");
+    let agents = n(b, "agents").unwrap_or(0.0) as usize;
+    let board = id.to_string();
+    let head = el("div.row.top")
+        .c(who(bi(titles, id), title_of(titles, id), Some(tf("conta.board_sub", &[("n", &grants.len()), ("agents", &plural("conta.n_agents_key", agents))])), "head"))
+        .c(btn("sm", Some("board"), t("conta.open_board"), move || {
+            close();
+            let _ = window().location().set_hash(&format!("/b/{}", enc(&board)));
+        }));
+    let rows: Vec<El> = grants.iter().map(|g| {
+        let kind = s(g, "kind");
+        let name = if kind == "team" {
+            match arr(space, "teams").iter().find(|x| get(x, "id") == get(g, "subject")) {
+                Some(tm) => who(sq(&s(tm, "name")), tf("conta.team_named", &[("name", &s(tm, "name"))]), Some(plural("conta.n_people", arr(tm, "members").len())), ""),
+                None => who(sq("T"), t("conta.team_gone"), None, ""),
+            }
+        } else {
+            let m = member_of(space, get(g, "subject")).cloned().unwrap_or(Value::Null);
+            person(&m, (s(&m, "role") == "guest").then(|| el("span.tag.t-orange").c(t("conta.role_guest"))))
+        };
+        let (r, subject) = (route.clone(), get(g, "subject").clone());
+        el("tr").c(el("td").c(name)).c(el("td.r").c(role_select(&s(g, "role"), true, t("conta.col_role"), move |role| {
+            send(r.clone(), json!({"kind": kind, "subject": subject, "role": if role.is_empty() { Value::Null } else { json!(role) }}));
+        })))
+    }).collect();
+    let options: Vec<El> = arr(space, "members").iter().map(|m| el("option").a("value", format!("user:{}", s(m, "id"))).c(format!("{} · {}", name_of(m), s(m, "email"))))
+        .chain(arr(space, "teams").iter().map(|tm| el("option").a("value", format!("team:{}", s(tm, "id"))).c(tf("conta.team_named", &[("name", &s(tm, "name"))]))))
+        .collect();
+    let pick = el("select").a("aria-label", t("conta.who_gets")).c(options).e();
+    let role = role_select("editor", false, t("conta.col_role"), |_| {}).e();
+    let (p2, r2, give_route) = (pick.clone(), role.clone(), route.clone());
+    let give = el("div.line").c(pick).c(role).c(btn("pri", None, t("conta.give"), move || {
+        let v = value(&p2);
+        if let Some((kind, subject)) = v.split_once(':').and_then(|(k, x)| x.parse::<i64>().ok().map(|x| (k.to_string(), x))) {
+            send(give_route.clone(), json!({"kind": kind, "subject": subject, "role": value(&r2)}));
+        }
+    }));
+    let invite_role = role_select("viewer", false, t("conta.invite_role"), |_| {}).e();
+    let (ir, invites) = (invite_role.clone(), format!("{}boards/{}/invites", base(), enc(id)));
+    let make = btn("", Some("link"), t("conta.make_link"), move || {
+        let (path, role) = (invites.clone(), value(&ir));
+        spawn(async move {
+            match api::panel_post(&path, &json!({"role": role})).await {
+                Ok(v) => LINK.with(|l| *l.borrow_mut() = Some(s(&v, "url"))),
+                Err(e) => toast(&tf("toast.fail", &[("err", &e.msg())])),
+            }
+            load().await;
+        });
+    });
+    let link = LINK.with(|l| l.borrow().clone()).map(|u| {
+        let c = u.clone();
+        el("div.kbox").c(el("span").c(u)).c(btn("sm", Some("copy"), t("welcome.copy"), move || {
+            copy(&c);
+            toast(&t("welcome.copied"));
+        }))
+    });
+    vec![
+        head,
+        el("h2").c(t("conta.col_opens")),
+        el("table").c(el("tbody").c(rows)),
+        give,
+        el("h2").c(t("conta.invite_h")),
+        el("p.lead.near").c(t("conta.invite_lead")),
+        el("div.line").c(invite_role).c(make),
+        el("div").c(link),
+        el("div.note").c(icon("info")).c(el("div").c(t("conta.agent_note"))),
+    ]
+}
+
+/// Returns the New space screen, as the Cloud draws it: what a space keeps, the name (80 characters at most) and Create space, which sends `POST spaces` `{name}` (the account moves to the new space) and then shows Board access.
+fn new_space() -> Vec<El> {
+    let name = el("input.in#space-name").a("placeholder", t("conta.space_name")).a("aria-label", t("conta.space_name")).flag("required", true).a("maxlength", "80").e();
+    let n2: HtmlInputElement = name.clone().unchecked_into();
+    vec![
+        el("p.lead").c(t("conta.new_space_lead")),
+        el("div.line").c(name).c(btn("pri", None, t("conta.create_space"), move || {
+            if n2.report_validity() {
+                send_all(vec![("spaces".into(), json!({"name": n2.value().trim()}))], Some("acesso"));
+            }
+        })),
+    ]
 }
 
 #[cfg(test)]
