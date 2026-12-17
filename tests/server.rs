@@ -429,3 +429,17 @@ fn local_links_show_and_take_writes_on_the_source_board() {
     assert_eq!(r.status, 201);
     assert_eq!(req(&s, "GET", "/api/b/q/cards/2", None, false).json()["messages_open"], 1);
 }
+
+#[test]
+fn setup_serves_the_claude_code_instructions_for_this_server() {
+    let s = start(|_| {});
+    let r = req(&s, "GET", "/setup", None, false);
+    assert_eq!((r.status, r.header("content-type").as_deref()), (200, Some("text/markdown; charset=utf-8")));
+    let md = String::from_utf8_lossy(&r.body).to_string();
+    for want in ["claude plugin marketplace add mindtec-victorf/anyboard", "claude plugin install devboard@devboard", &format!("claude mcp add --transport http --scope user anyboard http://127.0.0.1:{}/mcp", s.port)] {
+        assert!(md.contains(want), "{want} missing in {md}");
+    }
+    let l = raw(s.port, "GET", "/setup", &[], b"", Some(&format!("localhost:{}", s.port)));
+    assert!(String::from_utf8_lossy(&l.body).contains(&format!("http://localhost:{}/mcp", s.port)));
+    assert_eq!(raw(s.port, "GET", "/setup", &[], b"", Some("evil.com")).status, 403);
+}
