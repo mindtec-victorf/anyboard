@@ -5,7 +5,7 @@ use crate::i18n::{t, tf};
 use crate::menu::{self, Item};
 use crate::val::{arr, get, has, n, s};
 use serde_json::{json, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
@@ -29,6 +29,8 @@ enum Target {
 
 thread_local! {
     static CTX: RefCell<Value> = const { RefCell::new(Value::Null) };
+    static ME: RefCell<Value> = const { RefCell::new(Value::Null) };
+    static ME_ASKED: Cell<bool> = const { Cell::new(false) };
     static PEOPLE: RefCell<HashMap<String, Value>> = RefCell::default();
     static POP: RefCell<Pop> = RefCell::default();
 }
@@ -146,10 +148,48 @@ fn toggle(anchor: Element, board: String) {
     spawn(load());
 }
 
+/// Returns the answer of `GET /cloud/api/me`, read once per page and kept; Null while it has not come or when the read failed (it is not tried again).
+async fn me() -> Value {
+    if !ME_ASKED.with(|a| a.replace(true)) {
+        if let Ok(m) = api::get("/cloud/api/me").await {
+            ME.with(|c| *c.borrow_mut() = m);
+        }
+    }
+    ME.with(|c| c.borrow().clone())
+}
+
+/// Returns the first name of the person behind AnyBoard Cloud, for the greeting of the home: the first word of the name, else the first part of the handle up to a `.`, `_` or `-`, with its first letter in capitals. None on this computer (no Cloud route is called), while `GET /cloud/api/me` has not answered (it is read once per page, and the greeting already drawn gets the name when it comes), when it failed, or when the person has neither a name nor a handle.
+pub fn first_name() -> Option<String> {
+    if !crate::behind() {
+        return None;
+    }
+    if !ME_ASKED.with(Cell::get) {
+        spawn(async {
+            if let Some(f) = name_of_me(&me().await) {
+                if let Some(h2) = doc().query_selector("#view .home .hero h2").ok().flatten().filter(|h| !h.text_content().unwrap_or_default().contains(", ")) {
+                    h2.set_text_content(Some(&format!("{}, {f}", h2.text_content().unwrap_or_default())));
+                }
+            }
+        });
+        return None;
+    }
+    name_of_me(&ME.with(|c| c.borrow().clone()))
+}
+
+/// Returns the first name of the person in answer `m` of `GET /cloud/api/me` (see `first_name`), None without a name or a handle.
+fn name_of_me(m: &Value) -> Option<String> {
+    let u = get(m, "user");
+    let (name, handle) = (s(&u, "name"), s(&u, "handle"));
+    let word = if name.is_empty() { handle.split(['.', '_', '-']).next().unwrap_or("").to_string() } else { name.split_whitespace().next().unwrap_or("").to_string() };
+    let mut c = word.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect())
+}
+
 /// Reads, once per page, the person (`GET /cloud/api/me`) and the space (`GET /cloud/api/space`: its name, members and teams), then who opens the board of the popover (`GET /cloud/api/boards/<b>/people`, which also redraws the avatars of the top bar), and draws the popover (see `paint`); a read of the board that fails says so in the status line.
 async fn load() {
     if CTX.with(|c| c.borrow().is_null()) {
-        if let (Ok(me), Ok(space)) = (api::get("/cloud/api/me").await, api::get("/cloud/api/space").await) {
+        let me = me().await;
+        if let (false, Ok(space)) = (me.is_null(), api::get("/cloud/api/space").await) {
             CTX.with(|c| *c.borrow_mut() = json!({"me": get(get(&me, "user"), "id"), "space": space}));
         }
     }
