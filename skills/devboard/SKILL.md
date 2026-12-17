@@ -1,11 +1,13 @@
 ---
 name: devboard
-description: Use when a project, a multi-session task or a multi-repo rollout needs a living progress board instead of a growing PROGRESS.md, and whenever several agents (or an agent and a person) share the work — "set up a board for this project", "update the board", "mark stage N done", "what is blocked", "check my messages on the board", "who is working on what", "take card N", "attach this PRD to the card", "open the board". One local Kanban board per project (cards + checklist + append-only history + attachments + messages + agent claims) that agents update with ONE deterministic command and people drive from a localhost page. Data lives in ~/.devboard, never in a repo. Also shows rollout ledgers (STATUS.json) read-only.
+description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard desktop app and AnyBoard Cloud. Use when a project, a multi-session task or a multi-repo rollout needs a living progress board instead of a growing PROGRESS.md, and whenever several agents (or an agent and a person) share the work — "set up a board for this project", "update the board", "mark stage N done", "what is blocked", "check my messages on the board", "who is working on what", "take card N", "attach this PRD to the card", "open the board". One local Kanban board per project (cards + checklist + append-only history + attachments + messages + agent claims) that agents update with ONE deterministic command and people drive from the app or a localhost page. Data lives in ~/.devboard, never in a repo. Also shows rollout ledgers (STATUS.json) read-only.
 ---
 
-# AnyBoard — the shared board for people and agents
+# AnyBoard (devboard) — the shared board for people and agents
 
-**AnyBoard** is the product; `devboard` is the command. Don't have it yet? In Claude Code:
+**AnyBoard** is the product: the desktop app (on Windows `%LOCALAPPDATA%\AnyBoard\devboard-app.exe`), the page and
+AnyBoard Cloud. `devboard` is its engine: the CLI, and the data in `~/.devboard` that the app shows. With the default
+data folder, a board made with `devboard` is a board of the AnyBoard app. Don't have it yet? In Claude Code:
 
 ```
 /plugin marketplace add mindtec-victorf/anyboard
