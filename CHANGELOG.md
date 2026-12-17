@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.12.0-rc.2
+Pre-release; the plugin keeps installing 1.11.0.
+- **Empty home like the Cloud.** With no boards, the home shows "Your boards will appear here" with Connect Claude Code
+  and + Create a board; the dialog walks through three steps, copies a message that points the agent to `/setup`, and
+  notices on its own when the first board arrives.
+- **`GET /setup`.** The local server answers the Claude Code instructions for itself in Markdown: install the plugin,
+  add the MCP and check it.
+- **Sync every board.** Sync everything also covers boards created later, and each board can be switched off.
+- **MCP in two calls.** Reads stay top-level tools and every write goes through `run`, with steps that reference
+  earlier results; the old write tools answer with the new form.
+- **Behind the Cloud.** Save board as template works for anyone who can edit, and templates are listed and used only
+  from boards the person sees; the Cloud links in the template panels start the connection.
+
 ## 1.12.0-rc.1
 Pre-release for the Cloud gateway; the plugin keeps installing 1.11.0.
 - **The WSL uses the Windows app.** Inside WSL, `devboard` talks to the AnyBoard installed on Windows, with one set of
