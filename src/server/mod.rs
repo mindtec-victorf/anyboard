@@ -543,7 +543,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
     }
 }
 
-/// Streams changes as Server-Sent Events (`text/event-stream`), checking every 500 ms for events after `since` (None = from now) and edited card texts (see `live::Watch::poll`), with a `: ping` comment every 15 s; a failed check ends the stream. With a guest, events and card texts of boards it may not open are left out.
+/// Streams changes as Server-Sent Events (`text/event-stream`), checking every 500 ms for events after `since` (None = from now) and every 5 s for edited card texts (see `live::Watch::poll`), with a `: ping` comment every 15 s; a failed check ends the stream. With a guest, events and card texts of boards it may not open are left out.
 fn events(home: PathBuf, since: Option<i64>, who: Option<Arc<Guest>>) -> Response {
     use futures_util::stream;
     let state = (home, since, None::<live::Watch>, 0u32);

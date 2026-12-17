@@ -307,7 +307,7 @@ fn prepare(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// Prints `render`'s text; with `watch`, keeps checking every 500 ms and, after each change to events or card texts, prints one empty line and the text again, until the process is stopped.
+/// Prints `render`'s text; with `watch`, keeps checking every 500 ms for events and every 5 s for card texts and, after each change, prints one empty line and the text again, until the process is stopped.
 fn print_watching(ctx: &Ctx, watch: bool, render: impl Fn(&Db) -> Result<String>) -> Result<()> {
     let db = ctx.ro()?.expect("ro always opens");
     out(&render(&db)?);
