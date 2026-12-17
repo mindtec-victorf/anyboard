@@ -373,7 +373,7 @@ pub fn spawn(home: PathBuf) -> Result<u16> {
     Ok(port)
 }
 
-/// Opens a URL in the browser without waiting: the command of `BROWSER` (split on whitespace, the URL added last) when set, else the default browser (xdg-open, open, or cmd start).
+/// Opens a URL in the browser without waiting: the command of `BROWSER` (split on whitespace, the URL added last) when set, else the default browser: xdg-open, open, or on Windows `rundll32 url.dll,FileProtocolHandler`, which hands the URL to the shell without a command interpreter, so characters such as `&`, `|` or `^` in it stay part of the address.
 pub fn open_browser(url: &str) {
     let browser = std::env::var("BROWSER").unwrap_or_default();
     let mut words = browser.split_whitespace();
@@ -382,8 +382,8 @@ pub fn open_browser(url: &str) {
         c.args(words).arg(url);
         c
     } else if cfg!(windows) {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/c", "start", "", url]);
+        let mut c = std::process::Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", url]);
         c
     } else if cfg!(target_os = "macos") {
         let mut c = std::process::Command::new("open");
