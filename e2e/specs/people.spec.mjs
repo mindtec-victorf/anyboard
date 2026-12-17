@@ -290,6 +290,7 @@ test('Switch space moves the account to the other space and New space creates on
   const w = page.locator('#conta');
   await w.locator('aside a', { hasText: 'Casa' }).click();
   await expect.poll(() => posts(calls)).toEqual([['spaces/2/use', {}]]);
+  await expect.poll(() => calls.findLastIndex((c) => c.method === 'GET') > calls.findIndex((c) => c.method === 'POST')).toBe(true);
   await w.locator('aside a', { hasText: 'New space' }).click();
   await expect(w.locator('section h1')).toHaveText('New space');
   await w.getByPlaceholder('Space name').fill('Loja');
