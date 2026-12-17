@@ -152,6 +152,42 @@ fn static_file(path: &str) -> Option<(String, String)> {
     Some((name.to_string(), ctype))
 }
 
+/// Returns the instructions served at `/setup`, written for the agent the person pasted the page's message into: add the AnyBoard marketplace and install the `devboard` plugin with the `claude plugin` commands, add this server's MCP at `<origin>/mcp` for every project of the person, check it with `claude mcp list`, and tell the person to open a new conversation and ask for the project's board. They hold no key nor secret.
+fn setup_text(origin: &str) -> String {
+    format!(
+        "# Set up AnyBoard in Claude Code
+
+You are an agent reading this at the person's request. Follow the steps, then answer them in a few lines, in their language.
+
+1. Install the AnyBoard plugin:
+
+   ```
+   claude plugin marketplace add mindtec-victorf/anyboard
+   claude plugin install devboard@devboard
+   ```
+
+   If either command says it is already there, go on.
+
+2. Add the MCP of the AnyBoard running on this computer, for every project of the person:
+
+   ```
+   claude mcp add --transport http --scope user anyboard {origin}/mcp
+   ```
+
+   If the command says `anyboard` already exists, go on.
+
+3. Check with `claude mcp list` that `anyboard` is on the list.
+
+4. Tell the person:
+   - open a new Claude Code conversation, because the AnyBoard only shows up in a new conversation;
+   - the AnyBoard page or app must be open for the MCP to answer;
+   - in the new conversation, ask for the board of the project.
+
+No key nor password is needed: the AnyBoard runs on this computer ({origin}).
+"
+    )
+}
+
 /// Returns the page languages: `en` first, then the other embedded `i18n/<lang>.json` names sorted.
 fn languages() -> Vec<String> {
     let mut found: Vec<String> = Web::iter()
@@ -384,7 +420,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     }
 }
 
-/// Serves GET routes (see the HTTP API section of the compatibility contract). With a guest, a board it may not open answers 404, the board list, the search and the live events leave those boards out, and For you (`user`) shows only cards of the boards it may open (a card of another board answers 404); `/api/board-templates` (the board templates of this machine, or of the space behind AnyBoard Cloud, see `board_templates::list`) lists to a guest only the templates saved from a board it may open.
+/// Serves GET routes (see the HTTP API section of the compatibility contract), and `/setup`, the Claude Code instructions of `setup_text` for the origin of the request's Host, in Markdown. With a guest, a board it may not open answers 404, the board list, the search and the live events leave those boards out, and For you (`user`) shows only cards of the boards it may open (a card of another board answers 404); `/api/board-templates` (the board templates of this machine, or of the space behind AnyBoard Cloud, see `board_templates::list`) lists to a guest only the templates saved from a board it may open.
 async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: HeaderMap, who: Option<Arc<Guest>>) -> Response {
     let hidden = |bid: &str| who.as_ref().is_some_and(|g| !g.sees(bid));
     let board_of = match parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -413,6 +449,10 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             Some(f) => Response::builder().status(200).header("Content-Type", "application/json; charset=utf-8").body(Body::from(f.data.into_owned())).expect("response"),
             None => err(404, "not found"),
         };
+    }
+    if path == "/setup" {
+        let host = headers.get("host").and_then(|h| h.to_str().ok()).unwrap_or_default();
+        return Response::builder().status(200).header("Content-Type", "text/markdown; charset=utf-8").header("Cache-Control", "no-store").body(Body::from(setup_text(&format!("http://{host}")))).expect("response");
     }
     let home = app.home.clone();
     let p: Vec<&str> = parts.iter().map(String::as_str).collect();

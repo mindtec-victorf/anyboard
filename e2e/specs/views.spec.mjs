@@ -131,15 +131,45 @@ test("home groups are named by the folder's last name, and by the whole path whe
   expect(docs).not.toContain('acme-docs');
 });
 
-test("with no active board the home shows the welcome panel with this server's MCP address; creating Café Novo opens cafe-novo and the panel goes away", async ({ open, page, base }) => {
+test("with no active board the home says the space is ready and shows the empty state without For you; Connect Claude Code opens the three steps with the message to /setup, Copy copies it, the foot gives this server's MCP address, and the dialog turns connected when a board arrives", async ({ open, page, base }) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await open('#/');
   await expect(page.locator('.welcome')).toHaveCount(0);
   for (const b of ['checkout', 'docs-site']) expect((await api(base, `/api/boards/${b}/archive`, { archived: true }))[0]).toBe(200);
   await page.reload();
   await page.waitForSelector('.welcome');
-  expect(await page.innerText('.welcome')).toContain(`${base}/mcp`);
-  await page.fill('.wl-form input', 'Café Novo');
-  await page.click('.wl-form button');
+  await expect(page.locator('.home .hero p')).toHaveText('Your space is ready.');
+  await expect(page.locator('.welcome h3')).toHaveText('Your boards will show up here');
+  await expect(page.locator('.welcome .wl-mini')).toHaveCount(1);
+  await expect(page.locator('.welcome .wl-later')).toHaveCount(0);
+  await expect(page.locator('.tile[data-board="user"]')).toHaveCount(0);
+  await expect(page.locator('.welcome .wl-form')).toBeHidden();
+  await page.click('.welcome [data-connect]');
+  await page.waitForSelector('#veil.on .dialog.cc');
+  await expect(page.locator('#veil .cc-steps > li')).toHaveCount(3);
+  const msg = await page.innerText('#veil .cc-msg q');
+  expect(msg).toContain(`${base}/setup`);
+  expect(await page.innerText('#veil .cc-wait')).toContain('Waiting for Claude Code');
+  expect(await page.innerText('#veil .acts .l')).toContain(`${base}/mcp`);
+  await page.click('#veil .cc-msg button');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(msg);
+  expect((await api(base, '/api/boards', { id: 'from-agent', title: 'From agent' }))[0]).toBe(201);
+  await page.waitForSelector('#veil .cc-wait.ok', { timeout: 8000 });
+  await expect(page.locator('#veil .cc-steps > li.done')).toHaveCount(3);
+  await expect(page.locator('#veil .acts .btn')).toHaveText('Done');
+  await page.click('#veil .acts .btn');
+  await expect(page.locator('#veil.on')).toHaveCount(0);
+});
+
+test('the empty home creates a board in two clicks: Create a board shows the name field, Café Novo opens cafe-novo and the empty state goes away', async ({ open, page, base }) => {
+  await open('#/');
+  for (const b of ['checkout', 'docs-site']) expect((await api(base, `/api/boards/${b}/archive`, { archived: true }))[0]).toBe(200);
+  await page.reload();
+  await page.waitForSelector('.welcome');
+  await page.click('.welcome [data-create]');
+  await expect(page.locator('.welcome .wl-form input')).toBeFocused();
+  await page.fill('.welcome .wl-form input', 'Café Novo');
+  await page.click('.welcome .wl-form button');
   await page.waitForSelector('#view[data-route="#/b/cafe-novo"]');
   expect((await api(base, '/api/b/cafe-novo'))[1].board.title).toBe('Café Novo');
   await page.goto(`${base}/#/`);
