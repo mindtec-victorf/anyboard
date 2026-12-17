@@ -705,6 +705,10 @@ function __wbg_get_imports() {
         __wbg_remove_d0b0029ab01038e1: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
             arg0.remove(getStringFromWasm0(arg1, arg2), getStringFromWasm0(arg3, arg4));
         }, arguments); },
+        __wbg_repeat_f86675ce521ba584: function(arg0) {
+            const ret = arg0.repeat;
+            return ret;
+        },
         __wbg_replaceChildren_956c1e736dcc84be: function(arg0, arg1) {
             arg0.replaceChildren(arg1);
         },
