@@ -1,6 +1,7 @@
 mod cloud;
 pub mod live;
 mod ops;
+mod panel;
 
 use crate::error::{BoardError, Result};
 use crate::model::text::json_text;
@@ -18,6 +19,7 @@ use std::sync::Arc;
 
 const MAX_BODY: usize = 256_000;
 const MAX_SYNC: usize = 64 << 20;
+const MAX_PANEL: usize = 4 << 20;
 const MAX_BACKGROUND: usize = 10 * 1024 * 1024;
 const BACKGROUND_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "avif"];
 
@@ -397,7 +399,7 @@ pub fn open_browser(url: &str) {
     let _ = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }
 
-/// Answers one request: the Host must be `127.0.0.1:<port>` or `localhost:<port>` (403 otherwise); behind AnyBoard Cloud the request must also name its guest (see `guest`); GET serves static files, translations and reads; POST (which needs `X-Board: 1`) serves writes; other methods are 501.
+/// Answers one request: the Host must be `127.0.0.1:<port>` or `localhost:<port>` (403 otherwise); behind AnyBoard Cloud the request must also name its guest (see `guest`); GET serves static files, translations and reads; POST (which needs `X-Board: 1`) serves writes, and so do DELETE and PUT under `/api/cloud/api/` (the account panel, see `panel::write`); other methods are 501.
 async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let host = req.headers().get("host").and_then(|h| h.to_str().ok()).unwrap_or("").to_string();
     if host != format!("127.0.0.1:{}", app.port) && host != format!("localhost:{}", app.port) {
@@ -416,6 +418,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     match *req.method() {
         Method::GET => get(app, &path, parts, &q, req.headers().clone(), who).await,
         Method::POST => post(app, parts, req, who).await,
+        Method::DELETE | Method::PUT if path.starts_with("/api/cloud/api/") => post(app, parts, req, who).await,
         _ => Response::builder().status(501).body(Body::from("Unsupported method")).expect("response"),
     }
 }
@@ -459,6 +462,10 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
     match p.as_slice() {
         ["api", "config"] => json_resp(200, &config(&home, who.as_deref())),
         ["api", "cloud"] if who.is_none() => blocking(move || cloud::status(&home), false).await,
+        ["api", "cloud", "api", ..] if who.is_none() => {
+            let rest = parts[3..].to_vec();
+            blocking(move || panel::read(&home, &rest), false).await
+        }
         ["api", "sync", bid] => {
             let (bid, since) = (bid.to_string(), query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0));
             blocking(move || Ok((200, crate::sync::changes(&ro_as(&home, &who)?, &bid, since)?)), false).await
@@ -666,7 +673,7 @@ async fn download(home: PathBuf, bid: String, cid: String, name: String, headers
     b.body(Body::from_stream(stream)).expect("response")
 }
 
-/// Serves POST routes: MCP at `/mcp`, the Cloud sign-in of this machine (`/api/cloud/...`, see `cloud::post`; 404 behind AnyBoard Cloud), board creation (`/api/boards` with {id, title, template?}: 201 {id}; with `template`, from that board template of this machine (of the space behind AnyBoard Cloud), see `board_templates::create`), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the sync of several boards in one request (`/api/sync`, see `sync_batch`), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, a commenter on everything but card messages, replies and reactions (also inside `/api/ops`), a guest creates a board from a template only when it may open the board the template was saved from (404 otherwise); an editor saves a board as a template (`save_board_template`, in the data folder of the space, where every member creates boards from it) like any editor, and gets 403 on `move_board` (a card never leaves its board for a guest), and anyone on For you (`user`), whose cards are written on their own board.
+/// Serves POST routes: MCP at `/mcp`, the Cloud sign-in of this machine (`/api/cloud/...`, see `cloud::post`; 404 behind AnyBoard Cloud), the writes of the account panel (`/api/cloud/api/...`, also DELETE and PUT, the body passed on as it came, 4 MiB at most, see `panel::write`; 404 behind AnyBoard Cloud), board creation (`/api/boards` with {id, title, template?}: 201 {id}; with `template`, from that board template of this machine (of the space behind AnyBoard Cloud), see `board_templates::create`), a terminal with the agent on a card (`/api/b/<board>/cards/<card>/agent`: 202 {dir, prompt}, see `agent::launch`), the home group (`/api/boards/<id>/group` with {group}: 200 with the metadata), the sync of several boards in one request (`/api/sync`, see `sync_batch`), the archive switch and every card write, signed `human`; rollout and user boards answer 405. With a guest (`serve --behind`), writes are signed with its user; `/mcp` runs as the guest (see `mcp`) and the agent route answers 403; a board it may not open answers 404; a viewer gets 403 on every write, a commenter on everything but card messages, replies and reactions (also inside `/api/ops`), a guest creates a board from a template only when it may open the board the template was saved from (404 otherwise); an editor saves a board as a template (`save_board_template`, in the data folder of the space, where every member creates boards from it) like any editor, and gets 403 on `move_board` (a card never leaves its board for a guest), and anyone on For you (`user`), whose cards are written on their own board.
 async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<Guest>>) -> Response {
     let by = who.as_ref().map_or_else(|| "human".to_string(), |g| g.user.clone());
     if let Some(g) = &who {
@@ -740,6 +747,13 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
     if p.len() > 2 && p[0] == "api" && p[1] == "cloud" {
         if who.is_some() {
             return err(404, "not found");
+        }
+        if p.len() > 3 && p[2] == "api" {
+            let method = req.method().as_str().to_string();
+            let ctype = req.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_PANEL).await else { return err(413, "body too large") };
+            let rest = p[3..].to_vec();
+            return blocking(move || panel::write(&home, &method, &rest, &ctype, &bytes), true).await;
         }
         let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_BODY).await else { return err(400, "body is not JSON") };
         let body = match serde_json::from_slice::<Value>(if bytes.is_empty() { b"{}" } else { &bytes }) {
