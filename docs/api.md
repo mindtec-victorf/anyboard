@@ -11,26 +11,48 @@ AnyBoard speaks to other programs in two ways. Both run on your machine and read
 
 ## MCP
 
-Twelve tools, named after the CLI commands they run, so rules, history and claims behave exactly as
-on the command line:
+The tools that read answer in one call each and never write. Every write goes through `run`, whose
+steps are named after the CLI commands they run, so rules, history and claims behave exactly as on the
+command line.
 
 | Tool | What it does |
 |---|---|
-| `column_templates` · `column_template` | List the column templates of every board · add a column with its cards from one (`save: <column>` keeps a column as one instead) |
 | `boards` | List the boards (`all: true` includes archived ones) |
 | `summary` | One line per card of a board |
 | `show` | A card in full: fields, text, messages, latest events |
 | `search` | Find cards across boards (`for:user is:blocked is:late tag:x p:1 col:doing claimed:<agent> board:<id> due:<YYYY-MM-DD[THH:MM]>`, free text) |
 | `inbox` | Messages people left for the agents on a board |
 | `requests` | Questions agents left for the person (one board, or all) |
-| `update` | Write a batch of ops; all apply or none do |
-| `ask` · `reply` | Ask the person on a card · answer message *n* |
-| `claim` · `release` | Say you are on a card for 2 h · let it go with a note |
-| `bookmarks` | The board's links (addresses the team keeps on it); `add` (with `name`, `icon`, `pin`) adds one |
-
-| `tags` · `tag` | The board's tags with their colors · set the color of one (`color` empty: the automatic one) |
-| `batch` | Make several calls in one: `{board?, calls: [{tool, arguments}]}`, in order, stopping at the first that fails |
+| `brief` | The briefs to work from: the board's, the parents' and the card's |
+| `columns` · `tags` · `bookmarks` · `column_templates` | The board's columns, tags with their colors, links, and the column templates of every board |
+| `run` | Every write, in one call: `{board?, by?, steps: [{tool, arguments}]}`, in order, stopping at the first that fails |
 | `create_board` | Create a board |
+
+Steps of `run`:
+
+| Step | What it does |
+|---|---|
+| `update` | Write a batch of ops; all apply or none do |
+| `claim` · `release` | Say you are on a card for 2 h · let it go with a note |
+| `ask` · `reply` · `diverge` | Ask the person on a card · answer message *n* · declare a gap with the brief |
+| `brief` (`set` or `replace`) · `bookmarks` (`add`, with `name`, `icon`, `pin`) | Write a brief · add a link |
+| `column` · `advance` · `tag` | Create or change a column · move a card to the next column · set the color of a tag |
+| `archive` · `restore` · `import` · `column_template` · `verify` | Archive or bring back a card or column · import from another tool · add a column from a template · run the card's references |
+| any read above | `summary`, `show`, `search` with `deep`, `inbox`, `requests`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`; `brief` and `search` without `deep` answer with their text |
+
+A step argument `{"$ref": n, "path": "/json/pointer"}` takes the value step *n* (from 0) returned, so a
+read can feed a write in the same call:
+
+```json
+{"board": "p", "steps": [
+  {"tool": "search", "arguments": {"query": "is:open p:1", "deep": true}},
+  {"tool": "claim", "arguments": {"card": {"$ref": 0, "path": "/0/card/id"}, "note": "on it"}}
+]}
+```
+
+A typical round is two calls: `summary`, then `run` with `claim`, `update` (a note) and `update` (status
+done). A write called as a tool of its own answers `unknown tool <name>: writes go through run`.
+`board` of the run is the board of every step; over AnyBoard Cloud it is required.
 
 The agent guide is the resource `anyboard://guide`. Writes are signed with the `by` argument, else
 `DEVBOARD_AGENT`, else the MCP client's name (`CERNE Bot` writes as `cerne-bot`).
@@ -96,7 +118,7 @@ The board metadata (`board` in `GET /api/b/<board>`) carries `tag_colors`, `{"<t
 for each tag on that board, which the page uses for the tag's pill. A tag left out has its automatic color, one of the
 six board colors picked by its name: the FNV-1a hash (32 bits) of its UTF-8 bytes modulo 6, in the order `#e0a526`,
 `#d9534f`, `#7b61ff`, `#2f9e8f`, `#3aa55d`, `#8a8f98`. The CLI shows them with `devboard tags` and sets one with
-`devboard tag <tag> --color '#rrggbb'` (an empty color goes back to the automatic one); MCP has the tools `tags` and `tag`.
+`devboard tag <tag> --color '#rrggbb'` (an empty color goes back to the automatic one); MCP has the tool `tags` and the `run` step `tag`.
 
 An event, message or answer an agent wrote from an agent session carries `session`, `host` (the app's id of it, when
 known) and `back`, the way back to that session: `claude://code/continue?session=<host>` (Claude desktop app),
@@ -120,7 +142,7 @@ curl -s http://127.0.0.1:8765/api/ops -H 'X-Board: 1' -H 'Content-Type: applicat
 
 All ops apply or none do. The answer is `{applied, seq, cards: {<id>: <card>}}`; errors are 400
 (`op <n>: ...`), 409 (the card changed, or an agent holds it: send `"force": true` on a `move` to
-`done`) and 405 (read-only board). The ops are those of the `update` tool, plus an optional `etag` on
+`done`) and 405 (read-only board). The ops are those of the `update` step of the MCP `run`, plus an optional `etag` on
 each to refuse writing over a newer card.
 
 The page also sends `message`, `reply`, `unsay`, `resay`, `move`, `detach`, `reattach` and `react`. `{"op": "react", "card": "30", "n": 2,
@@ -230,11 +252,11 @@ no link to a board the guest cannot open. In `related_cards`, a card of a board 
 `{ref, dir: "out", hidden: true}` (no title, column or text), and a card of such a board that names this one is left out.
 
 `/mcp` serves the gateway's agents under the same headers: tools write as `X-AnyBoard-User` whatever `by` says,
-`boards` lists only the allowed boards, `user` opens only for whoever may open every board, `search`, `requests` and `batch` need a `board`, a search query may not name boards, and
+`boards` lists only the allowed boards, `user` opens only for whoever may open every board, `search`, `requests` and `run` need a `board` (the board of every step of the run), a search query may not name boards, and
 `create_board` works when the gateway grants it, by sending the editor role and listing the new id in
 `X-AnyBoard-Boards` (without `repo`), and `verify`, which runs the card's commands, is refused: run it on your own
-machine and let the sync carry the result. The role decides the rest: a viewer only reads, a
-commenter also uses `ask` and `reply`, an editor also uses `update`, `claim`, `release`, `column` and `advance`. A
+machine and let the sync carry the result. The role decides the rest, checked on every step of `run`: a viewer only reads, a
+commenter also uses the steps `ask` and `reply`, an editor also uses `update`, `claim`, `release`, `column` and `advance`. A
 refused call is a tool result with `isError` set. On AnyBoard Cloud an agent reaches it with its key:
 
 ```bash

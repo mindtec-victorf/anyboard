@@ -366,7 +366,7 @@ fn claims_requests_reply_rank_and_user_board() {
 #[test]
 fn mcp_over_http_runs_tools_and_refuses_foreign_pages() {
     let s = start(|_| {});
-    let call = |args: Value| json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "update", "arguments": args}});
+    let call = |args: Value| json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "run", "arguments": {"board": "p", "steps": [{"tool": "update", "arguments": args}]}}});
     let r = req(&s, "POST", "/mcp", Some(call(json!({"board": "p", "by": "cerne", "ops": [{"op": "note", "card": "1", "text": "from mcp"}]}))), false);
     assert_eq!(r.status, 200);
     assert_eq!(r.json()["result"]["isError"], false, "{}", r.json());
@@ -408,7 +408,7 @@ fn writes_through_the_server_name_no_agent_session() {
     let s = start(|_| {});
     assert_eq!(req(&s, "POST", "/api/b/p/cards/1/message", Some(json!({"text": "hi"})), true).status, 201);
     assert_eq!(req(&s, "POST", "/api/ops", Some(json!({"board": "p", "ops": [{"op": "move", "card": "1", "status": "doing"}]})), true).status, 200);
-    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "update", "arguments": {"board": "p", "by": "cerne", "ops": [{"op": "note", "card": "1", "text": "from mcp"}]}}});
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "run", "arguments": {"board": "p", "by": "cerne", "steps": [{"tool": "update", "arguments": {"ops": [{"op": "note", "card": "1", "text": "from mcp"}]}}]}}});
     assert_eq!(req(&s, "POST", "/mcp", Some(call), false).json()["result"]["isError"], false);
     let hist = req(&s, "GET", "/api/b/p/history", None, false);
     let body = String::from_utf8_lossy(&hist.body).to_string();

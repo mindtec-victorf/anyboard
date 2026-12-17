@@ -114,9 +114,9 @@ fn perf_overview_50_boards() {
 }
 
 
-/// Runs one typical agent round over MCP (read what is pending, take a card, note on it, conclude it) and writes `calls=<n> ms=<t>` straight to stderr (so the test harness does not capture it); also appends that line to `$GITHUB_STEP_SUMMARY` when set.
+/// Runs one typical agent round over MCP (read what is pending with `summary`, then one `run` that takes a card, notes on it and concludes it), checks it takes at most 2 calls and writes `calls=<n> ms=<t>` to stderr and to `$GITHUB_STEP_SUMMARY` when set.
 #[test]
-fn a_round_is_measured() {
+fn the_round_takes_two_calls_at_most() {
     let t = tempfile::tempdir().unwrap();
     let home = t.path();
     let bin = env!("CARGO_BIN_EXE_devboard");
@@ -126,9 +126,11 @@ fn a_round_is_measured() {
     let call = |id: i64, name: &str, args: serde_json::Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
     let round = vec![
         call(1, "summary", json!({"board": "p"})),
-        call(2, "claim", json!({"board": "p", "card": "1", "no_checklist": "measuring"})),
-        call(3, "update", json!({"board": "p", "ops": [{"op": "note", "card": "1", "text": "working"}]})),
-        call(4, "update", json!({"board": "p", "ops": [{"op": "set", "card": "1", "changes": {"status": "done"}}]})),
+        call(2, "run", json!({"board": "p", "steps": [
+            {"tool": "claim", "arguments": {"card": "1", "no_checklist": "measuring"}},
+            {"tool": "update", "arguments": {"ops": [{"op": "note", "card": "1", "text": "working"}]}},
+            {"tool": "update", "arguments": {"ops": [{"op": "set", "card": "1", "changes": {"status": "done"}}]}},
+        ]})),
     ];
     let start = Instant::now();
     let mut child = Command::new(bin)
@@ -149,11 +151,11 @@ fn a_round_is_measured() {
     let answers: Vec<serde_json::Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert!(answers.iter().all(|a| a["result"]["isError"] == false), "{out}");
     let calls = answers.len();
-    assert!(calls >= 1);
+    assert!(calls <= 2, "{out}");
     let line = format!("calls={calls} ms={ms}");
     writeln!(std::io::stderr(), "{line}").unwrap();
     if let Ok(p) = std::env::var("GITHUB_STEP_SUMMARY") {
         let mut f = std::fs::OpenOptions::new().append(true).create(true).open(p).unwrap();
-        writeln!(f, "a_round_is_measured: {line}").unwrap();
+        writeln!(f, "the_round_takes_two_calls_at_most: {line}").unwrap();
     }
 }

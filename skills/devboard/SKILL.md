@@ -208,12 +208,33 @@ claude mcp add --transport http anyboard https://anyboard.ocerne.org/mcp
 ```
 
 Their browser opens; they sign in with the code sent to their e-mail and authorize. No key. The `anyboard` MCP tools
-then read and write the boards of their space as them. They sign up at `https://anyboard.ocerne.org/cloud/`.
+then read and write the boards of their space as them (see Over MCP below). They sign up at `https://anyboard.ocerne.org/cloud/`.
 
 To send a local board there, the person signs in once with `devboard login` (or **Conectar ao Cloud** under the gear
 of the page), then `devboard sync --board <id>` sends it; from then on it syncs on its own. An agent key they create
 under Minha conta › Criar chave, set by them in `DEVBOARD_CLOUD_KEY`, works in place of the login. Never ask for the
 e-mail code, a token or a key in the chat.
+
+## Over MCP
+
+The MCP tools that read take one call each and never write: `boards`, `summary`, `show`, `search`, `inbox`,
+`requests`, `brief`, `columns`, `tags`, `bookmarks`, `column_templates`. Every write goes through `run`, one call
+with steps in order, each `{tool, arguments}`: `update` (the ops of `apply`), `claim`, `release`, `ask`, `reply`,
+`diverge`, `brief` with `set`, `bookmarks` with `add`, `column`, `advance`, `tag`, `archive`, `restore`, `import`,
+`column_template`, `verify`, or a read. `create_board` stays a tool of its own. A round is two calls:
+
+```json
+{"name": "summary", "arguments": {"board": "checkout"}}
+{"name": "run", "arguments": {"board": "checkout", "steps": [
+  {"tool": "claim", "arguments": {"card": "3"}},
+  {"tool": "update", "arguments": {"ops": [{"op": "note", "card": "3", "text": "score API wired"}]}},
+  {"tool": "update", "arguments": {"ops": [{"op": "set", "card": "3", "changes": {"status": "done"}}]}}]}}
+```
+
+`board` of the run is the board of every step. A step argument `{"$ref": n, "path": "/json/pointer"}` takes what
+step n (from 0) returned: reads answer in JSON inside `run` (`summary` `{board, cards}`, `show` the card, `search`
+with `deep` `[{board, card, found}]`), so `{"$ref": 0, "path": "/cards/0/id"}` is the first card of a `summary` in
+step 0. `run` stops at the first step that fails and says which; the steps before it stay done.
 
 ## Reference
 
@@ -290,7 +311,7 @@ blocked/waiting, estimate, due) and run it. From then on, update the board and s
 
 ## Importing a board from another tool (Unidade, Trello)
 
-One `import` (CLI `devboard import <file> --board B`, MCP tool `import` with `data`) writes columns and
+One `import` (CLI `devboard import <file> --board B`, MCP: the `import` step of `run`, with `data`) writes columns and
 cards into an existing board; it checks everything first and writes nothing when one entry is wrong.
 
 ```json
