@@ -1,5 +1,5 @@
 use crate::api::{create_board, get, set_group};
-use crate::dom::{el, enc, icon, key, modal, spawn, window, El, Kid};
+use crate::dom::{el, enc, icon, key, modal, set_timeout, spawn, window, El, Kid};
 use crate::i18n::{t, tf};
 use crate::picker::background_css;
 use crate::ui::{ago, toast};
@@ -67,7 +67,7 @@ fn last(g: &str) -> &str {
     g.split(['\\', '/']).rfind(|x| !x.is_empty()).unwrap_or(g)
 }
 
-/// Renders the home: a greeting with what waits for the person and how many agents work (just the greeting, then the first-run panel, while there is no active board), the For you tile first with the My deadlines tile beside it (see `deadlines::tile`, left out on first run), then the boards grouped by their first repository folder (named by its last folder name, or by the whole path when two groups share that name; "Other" without one), rollouts in their own group, and archived boards behind "Show archived (n)"; a "New board" tile ends the last group that is not the rollouts (see `templates::new_board`). Each tile shows its background, title, counts and badges (agents working, for you, read only); a right click on a regular board's tile asks for its home group.
+/// Renders the home: a greeting with what waits for the person and how many agents work (while there is no active board, the greeting, "Your space is ready." and the empty state of `welcome`, without the For you and My deadlines tiles), the For you tile first with the My deadlines tile beside it (see `deadlines::tile`), then the boards grouped by their first repository folder (named by its last folder name, or by the whole path when two groups share that name; "Other" without one), rollouts in their own group, and archived boards behind "Show archived (n)"; a "New board" tile ends the last group that is not the rollouts (see `templates::new_board`). Each tile shows its background, title, counts and badges (agents working, for you, read only); a right click on a regular board's tile asks for its home group.
 pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     let user = d.rows.iter().find(|r| s(r, "kind") == "user");
     let boards: Vec<&Value> = d.rows.iter().filter(|r| s(r, "kind") != "user").collect();
@@ -93,16 +93,16 @@ pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     let keys: Vec<String> = groups.iter().map(|(k, _)| k.clone()).collect();
     let name = |g: &str| if keys.iter().filter(|k| last(k) == last(g)).count() > 1 { g.to_string() } else { last(g).to_string() };
     let archived = boards.iter().filter(|r| has(r, "archived")).count();
-    let first = !boards.iter().any(|r| s(r, "kind") == "board" && !has(r, "archived"));
+    let first = !has_board(&d.rows);
     let greet = t(if hour < 12 { "home.morning" } else if hour < 18 { "home.afternoon" } else { "home.evening" });
     let cards_of = |r: Option<&Value>| r.and_then(|r| n(r, "cards")).unwrap_or(0.0) as i64;
-    let summary = if first { " ".to_string() } else { tf("home.summary", &[("waiting", &cards_of(user)), ("agents", &working), ("boards", &busy)]) };
+    let summary = if first { t("home.ready") } else { tf("home.summary", &[("waiting", &cards_of(user)), ("agents", &working), ("boards", &busy)]) };
     let names: Vec<String> = keys.iter().filter(|k| **k != rollouts && **k != other).cloned().collect();
     let fy = json!({"id": "user", "kind": "user", "title": t("home.for_you"), "cards": cards_of(user), "requests_open": user.and_then(|u| n(u, "requests_open")).unwrap_or(0.0)});
     let mut parts: Vec<Kid> = vec![
         el("div.hero").c(el("h2").c(greet)).c(el("p").c(summary)).into(),
         first.then(|| welcome(o.open.clone())).into(),
-        el("div.tiles").c(tile(&fy, d, &o, None)).c((!first).then(crate::deadlines::tile)).into(),
+        (!first).then(|| el("div.tiles").c(tile(&fy, d, &o, None)).c(crate::deadlines::tile())).into(),
     ];
     let last = groups.iter().rposition(|(g, _)| *g != rollouts);
     for (i, (g, rows)) in groups.iter().enumerate() {
@@ -141,15 +141,13 @@ fn slug_of_nfd(nfd: &str) -> String {
     if s.is_empty() { "board".into() } else { s }
 }
 
-/// Renders the first-run panel shown while there is no active board: how to connect an agent (the Claude Code plugin commands and this server's MCP address, each with a copy button), a form that creates a board from its title and opens it, and the sentence to ask an agent instead.
+/// Returns whether the home rows hold an active board: a regular board that is not archived.
+fn has_board(rows: &[Value]) -> bool {
+    rows.iter().any(|r| s(r, "kind") == "board" && !has(r, "archived"))
+}
+
+/// Renders the empty state shown while there is no active board, the same as AnyBoard Cloud's: a card titled "Your boards will show up here" with what Claude Code does once connected, Connect Claude Code (it opens `connect`) and Create a board, which swaps the two buttons for a form that creates a board from its title and opens it; behind AnyBoard Cloud, a line saying the boards of the desktop app arrive when it syncs; and the picture of a board on the right.
 fn welcome(open: Rc<dyn Fn(Value)>) -> El {
-    let line = |label: String, txt: String| {
-        let tx = txt.clone();
-        el("div.wl-line").c(el("small").c(label)).c(el("code").c(&txt)).c(el("button.wl-copy").a("type", "button").on("click", move |_| {
-            crate::dom::copy(&tx);
-            toast(&t("welcome.copied"));
-        }).c(t("welcome.copy")))
-    };
     let input: HtmlInputElement = el("input").a("name", "title").a("placeholder", t("welcome.board_ph")).a("aria-label", t("welcome.board_label")).a("autocomplete", "off").e().unchecked_into();
     let i2 = input.clone();
     let form = el("form.wl-form").on("submit", move |e| {
@@ -167,16 +165,94 @@ fn welcome(open: Rc<dyn Fn(Value)>) -> El {
                 Err(err) => toast(&if s(&err.body, "error").is_empty() { t("welcome.failed") } else { s(&err.body, "error") }),
             }
         });
-    }).c(web_sys::Element::from(input)).c(el("button.btn").a("type", "submit").c(t("welcome.create")));
+    }).c(web_sys::Element::from(input.clone())).c(el("button.btn").a("type", "submit").c(t("welcome.create")));
+    let card = el("section.welcome").a("aria-label", t("welcome.label")).e();
+    let c2 = card.clone();
+    let acts = el("div.wl-acts")
+        .c(el("button.btn").a("type", "button").a("aria-haspopup", "dialog").data("connect", "").on("click", |_| spawn(connect())).c(icon("link")).c(t("welcome.connect_cc")))
+        .c(el("button.btn.g").a("type", "button").data("create", "").on("click", move |_| {
+            let _ = c2.class_list().add_1("creating");
+            let _ = input.focus();
+        }).c(icon("plus")).c(t("welcome.new")));
+    let mini = el("div.wl-mini").a("aria-hidden", "true")
+        .c(el("div").c(el("i")).c(el("b")).c(el("b")))
+        .c(el("div").c(el("i")).c(el("b.ag").c(el("em").c("claude"))))
+        .c(el("div").c(el("i")).c(el("b")))
+        .c(el("div").c(el("i")).c(el("b")).c(el("b")));
+    let text = el("div").c(el("h3").c(t("welcome.head"))).c(el("p").c(t("welcome.body"))).c(acts).c(form)
+        .c(crate::behind().then(|| el("p.wl-later").c(icon("sync")).c(t("welcome.later"))));
+    El(card).c(text).c(mini)
+}
+
+/// Opens the Connect Claude Code dialog: three numbered steps (copy the message that points Claude Code to this page's `<origin>/setup`, with Copy, which puts it on the clipboard and then reads Copied; paste it in Claude Code; open a new conversation, and behind AnyBoard Cloud authorize the AnyBoard there) and a line that waits for Claude Code; at its foot, "Other agent?" with a key (behind AnyBoard Cloud, a link to the Cloud's Agents and keys) or this server's MCP address (`<origin>/mcp`, which a click copies), and Close. While it is open it reads `/api/boards` every 3 seconds (a read that fails counts as no board); when an active board appears (see `has_board`), the steps show checked, the line says Claude Code connected and Close becomes Done. Close, Done, Escape or a click outside closes it.
+async fn connect() {
     let origin = window().location().origin().unwrap_or_default();
-    el("section.welcome").a("aria-label", t("welcome.title"))
-        .c(el("h3").c(t("welcome.title"))).c(el("p").c(t("welcome.intro")))
-        .c(el("h4").c("1 · ").c(t("welcome.connect")))
-        .c(line("Claude Code".into(), "/plugin marketplace add mindtec-victorf/anyboard".into()))
-        .c(line(String::new(), "/plugin install devboard@devboard".into()))
-        .c(line(t("welcome.mcp"), format!("{origin}/mcp")))
-        .c(el("h4").c("2 · ").c(t("welcome.create_title"))).c(form)
-        .c(el("p.wl-hint").c(t("welcome.ask")))
+    let msg = tf("welcome.message", &[("url", &format!("{origin}/setup"))]);
+    let behind = crate::behind();
+    modal(|close| {
+        let m2 = msg.clone();
+        let copied = el("span").c(t("welcome.copy")).e();
+        let cp = copied.clone();
+        let step = |title: String, body: El| el("li").c(el("div").c(el("b").c(title)).c(body));
+        let (s3, b3) = if behind { ("welcome.step3", "welcome.step3_body") } else { ("welcome.step3_local", "welcome.step3_local_body") };
+        let steps = el("ol.cc-steps")
+            .c(step(t("welcome.step1"), el("div.cc-msg").c(el("q").c(&msg)).c(el("button.btn").a("type", "button").on("click", move |_| {
+                crate::dom::copy(&m2);
+                cp.set_text_content(Some(&t("welcome.copied")));
+            }).c(icon("copy")).c(copied))))
+            .c(step(t("welcome.step2"), el("p").c(t("welcome.step2_body"))))
+            .c(step(t(s3), el("p").c(t(b3))));
+        let wait = el("div.cc-wait").a("role", "status").c(el("i")).c(el("span").c(t("welcome.waiting")));
+        let other = if behind {
+            el("a.l").a("href", "/cloud/#/agentes").c(t("welcome.other_key"))
+        } else {
+            let mcp = format!("{origin}/mcp");
+            el("button.l").a("type", "button").on("click", move |_| {
+                crate::dom::copy(&mcp);
+                toast(&t("welcome.copied"));
+            }).c(tf("welcome.other_mcp", &[("url", &format!("{origin}/mcp"))]))
+        };
+        let (c1, c2) = (close.clone(), close);
+        let done = el("button.btn.g").a("type", "button").on("click", move |_| c1(Value::Null)).c(t("ui.close")).e();
+        let dlg = el("div.dialog.cc").a("role", "dialog").a("aria-modal", "true").a("aria-label", t("welcome.connect_cc"))
+            .c(el("div.hd").c(el("h3").c(t("welcome.connect_cc"))).c(el("button.ib").a("type", "button").a("aria-label", t("ui.close")).on("click", move |_| c2(Value::Null)).c(icon("x"))))
+            .c(steps).c(wait).c(el("div.acts").c(other).c(done.clone())).e();
+        watch(dlg.clone(), done);
+        dlg
+    })
+    .await;
+}
+
+/// Reads `/api/boards` 3 seconds from now, and again every 3 seconds while `dlg` stays on the page and no active board has appeared; once one appears, marks the steps of `dlg` done, turns its waiting line into the connected one and `done` into Done.
+fn watch(dlg: web_sys::Element, done: web_sys::Element) {
+    set_timeout(3000, move || {
+        if !dlg.is_connected() {
+            return;
+        }
+        spawn(async move {
+            let rows = get("/api/boards").await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+            if !dlg.is_connected() {
+                return;
+            }
+            if !has_board(&rows) {
+                return watch(dlg, done);
+            }
+            if let Ok(li) = dlg.query_selector_all(".cc-steps > li") {
+                for i in 0..li.length() {
+                    if let Some(e) = li.item(i).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) {
+                        let _ = e.class_list().add_1("done");
+                    }
+                }
+            }
+            if let Ok(Some(w)) = dlg.query_selector(".cc-wait") {
+                let _ = w.class_list().add_1("ok");
+                if let Some(sp) = w.last_element_child() {
+                    sp.set_text_content(Some(&t("welcome.connected")));
+                }
+            }
+            done.set_text_content(Some(&t("welcome.done")));
+        });
+    });
 }
 
 /// Asks for the home group of a board in a dialog (a name field suggesting the groups in use, Save, Automatic to group it by its repository folder again, Cancel) and saves the answer; `changed` runs after a save.
