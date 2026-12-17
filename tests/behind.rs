@@ -800,12 +800,23 @@ fn an_editor_saves_a_board_as_a_template_of_the_space_and_a_member_creates_a_boa
     let s = start();
     let save = json!({"board": "p", "ops": [{"op": "save_board_template", "name": "Mine", "cards": "titles"}]});
     assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(save)).0, 200);
-    let (code, list) = call(&s, "GET", "/api/board-templates", "bia", "viewer", "q", None);
+    let (code, list) = call(&s, "GET", "/api/board-templates", "bia", "viewer", "p,q", None);
     assert_eq!(code, 200);
     assert_eq!(list[0]["name"], "Mine");
     let make = json!({"id": "z", "title": "Z", "template": "Mine"});
-    assert_eq!(call(&s, "POST", "/api/boards", "bia", "editor", "q", Some(make)).0, 201);
-    assert_eq!(call(&s, "GET", "/api/b/z/cards/1", "bia", "editor", "q,z", None).1["title"], "A");
+    assert_eq!(call(&s, "POST", "/api/boards", "bia", "editor", "p,q", Some(make)).0, 201);
+    assert_eq!(call(&s, "GET", "/api/b/z/cards/1", "bia", "editor", "p,q,z", None).1["title"], "A");
+}
+
+#[test]
+fn a_guest_neither_lists_nor_uses_a_board_template_saved_from_a_board_it_cannot_open() {
+    let s = start();
+    let save = json!({"board": "p", "ops": [{"op": "save_board_template", "name": "Mine", "cards": "titles"}]});
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(save)).0, 200);
+    assert_eq!(call(&s, "GET", "/api/board-templates", "bia", "editor", "q", None).1, json!([]));
+    let make = json!({"id": "z", "title": "Z", "template": "Mine"});
+    assert_eq!(call(&s, "POST", "/api/boards", "bia", "editor", "q", Some(make)).0, 404);
+    assert_eq!(call(&s, "GET", "/api/board-templates", "ana", "editor", "p", None).1[0]["name"], "Mine");
 }
 
 #[test]
