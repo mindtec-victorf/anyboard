@@ -27,12 +27,12 @@ const STATUS = {
 };
 
 /**
- * Puts a fake Cloud behind the page at `prefix` (`/api/cloud/api/` for the local app, `/cloud/api/` behind the Cloud) and answers `GET /api/cloud` with `status`. Reads of `me` and `space` answer as the Cloud does for Ana Souza (see `space`); `pending` first answers each read once with 503 `{pending: true}`, as the local copy does before its first read; `signed: false` answers every route with 401 `{signed: false}`. `POST keys` answers the new key `ab_live_SECRET123`; every other POST answers 204. Every request to the prefix lands in the returned list as {method, path, type, xboard}.
+ * Puts a fake Cloud behind the page at `prefix` (`/api/cloud/api/` for the local app, `/cloud/api/` behind the Cloud) and answers `GET /api/cloud` with `status`. `reconnect` answers every route with 401 `{signed: true, reconnect: true}`, as the local server does when the login of this machine lacks the account scope. Reads of `me` and `space` answer as the Cloud does for Ana Souza (see `space`); `pending` first answers each read once with 503 `{pending: true}`, as the local copy does before its first read; `signed: false` answers every route with 401 `{signed: false}`. `POST keys` answers the new key `ab_live_SECRET123`; every other POST answers 204. Every request to the prefix lands in the returned list as {method, path, type, xboard}.
  * @param {import('@playwright/test').Page} page
- * @param {{prefix: string, status?: object, keys?: boolean, pending?: boolean, signed?: boolean}} o
+ * @param {{prefix: string, status?: object, keys?: boolean, pending?: boolean, signed?: boolean, reconnect?: boolean}} o
  * @returns {Promise<{method: string, path: string, type: string, xboard: string|undefined, body: string|null}[]>}
  */
-async function cloud(page, { prefix, status = STATUS, keys = true, pending = false, signed = true }) {
+async function cloud(page, { prefix, status = STATUS, keys = true, pending = false, signed = true, reconnect = false }) {
   const calls = [];
   const waited = new Set();
   await page.route('**/api/cloud', (r) => r.fulfill({ json: status }));
@@ -41,6 +41,7 @@ async function cloud(page, { prefix, status = STATUS, keys = true, pending = fal
     const path = new URL(q.url()).pathname.slice(prefix.length);
     calls.push({ method: q.method(), path, type: q.headers()['content-type'], xboard: q.headers()['x-board'], body: q.method() === 'POST' && !path.endsWith('photo') ? q.postData() : null });
     if (!signed) return r.fulfill({ status: 401, json: { error: 'not signed in to the Cloud', signed: false } });
+    if (reconnect) return r.fulfill({ status: 401, json: { error: 'the login of this machine has no account scope', signed: true, reconnect: true } });
     if (q.method() === 'POST') return path === 'keys' ? r.fulfill({ json: { id: 3, key: 'ab_live_SECRET123' } }) : r.fulfill({ status: 204 });
     if (pending && !waited.has(path)) {
       waited.add(path);
@@ -137,7 +138,7 @@ test('with no key, Agents says so', async ({ open, page }) => {
   await open('#/');
   await pick(page, /^Connected agents/);
   await expect(page.locator('#conta tbody')).toHaveText('No keys yet.');
-  await pick(page, 'My account');
+  await page.locator('#conta aside a', { hasText: 'My account' }).click();
   await expect(page.locator('#conta section .row', { hasText: 'No agent with an active key.' }).getByRole('button', { name: 'Create key' })).toBeVisible();
 });
 
@@ -201,6 +202,21 @@ test('not connected, the avatar menu still offers My account and Agents, and bot
   await expect(w.locator('.invite')).toBeVisible();
   await expect(w.locator('table')).toHaveCount(0);
   await w.locator('.invite').getByRole('button', { name: 'Connect to the Cloud' }).click();
+  await expect.poll(() => login).toBe(1);
+  await expect(page.locator('#settings.on')).toBeVisible();
+  expect(calls.every((c) => c.method === 'GET')).toBe(true);
+});
+
+test('signed in with a login that lacks the account scope, the window invites to connect again and Sign in again starts the sign-in', async ({ open, page }) => {
+  const calls = await cloud(page, { prefix: LOCAL, reconnect: true });
+  let login = 0;
+  await page.route('**/api/cloud/login', (r) => { login += 1; r.fulfill({ json: { ...STATUS, connecting: true } }); });
+  await open('#/');
+  await pick(page, 'My account');
+  const invite = page.locator('#conta .invite');
+  await expect(invite).toContainText('Connect to the Cloud again');
+  await expect(page.locator('#conta section .who.head')).toHaveCount(0);
+  await invite.getByRole('button', { name: 'Sign in again' }).click();
   await expect.poll(() => login).toBe(1);
   await expect(page.locator('#settings.on')).toBeVisible();
   expect(calls.every((c) => c.method === 'GET')).toBe(true);
