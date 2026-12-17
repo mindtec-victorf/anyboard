@@ -34,7 +34,7 @@ async function behind(page, answer = () => null) {
       return out === null ? r.fulfill({ status: 204 }) : r.fulfill({ json: out });
     }
     if (path === 'me') return r.fulfill({ json: { user: { id: 1, email: 'ana@x.test', handle: 'ana', name: 'Ana Souza' }, space: 1, spaces: [], origin: 'https://c.example.test' } });
-    if (path === 'space') return r.fulfill({ json: { space: { id: 1, name: 'Casa' }, members: [{ id: 1, email: 'ana@x.test', handle: 'ana', name: 'Ana Souza' }, { id: 2, email: 'bruno@x.test', handle: 'bruno', name: 'Bruno Lima' }, { id: 3, email: 'dora@x.test', handle: 'dora', name: 'Dora Reis' }], teams: [{ id: 7, name: 'Design' }], apps: [], keys: [] } });
+    if (path === 'space') return r.fulfill({ json: { space: { id: 1, name: 'Casa' }, members: [{ id: 1, email: 'ana@x.test', handle: 'ana', name: 'Ana Souza' }, { id: 2, email: 'bruno@x.test', handle: 'bruno', name: 'Bruno Lima' }, { id: 4, email: 'eli@x.test', handle: 'dora@x.test', name: 'Dora Reis' }, { id: 3, email: 'dora@x.test', handle: 'dora', name: 'Dora Reis' }, { id: 5, email: 'rui@x.test', handle: 'rui', name: 'Rui Alves' }], teams: [{ id: 7, name: 'Design' }], apps: [], keys: [] } });
     if (path === 'boards/checkout/people') return r.fulfill({ json: PEOPLE });
     return r.fulfill({ status: 404, json: {} });
   });
@@ -103,16 +103,24 @@ test('Invite asks the Cloud for the e-mail as Can view and offers the invite lin
   await expect(page.locator('#share .msg button')).toHaveText('Copy the invite');
 });
 
-test('Invite names a member by name and a team by name', async ({ open, page }) => {
+test('Invite matches a typed e-mail only by e-mail, a name or handle only when one member has it, and says the e-mail it resolved', async ({ open, page }) => {
   const posts = await behind(page, (path) => (path.endsWith('/people') ? { id: 3, pending: false } : null));
   await openShare(page, open);
+  await page.fill('#share .add input', 'DORA@x.test');
+  await page.click('#share .add button');
+  await expect(page.locator('#share .msg')).toHaveText('dora@x.test now opens the board.');
   await page.fill('#share .add input', 'Dora Reis');
   await page.click('#share .add button');
-  await expect(page.locator('#share .msg')).toHaveText('Dora Reis now opens the board.');
+  await expect(page.locator('#share .msg')).toHaveText('More than one person in the space has that name; write their e-mail.');
+  await page.fill('#share .add input', 'rui');
+  await page.click('#share .add button');
+  await expect(page.locator('#share .msg')).toHaveText('rui@x.test now opens the board.');
   await page.fill('#share .add input', 'design');
   await page.click('#share .add button');
+  await expect(page.locator('#share .msg')).toHaveText('Design now opens the board.');
   await expect.poll(() => posts).toEqual([
     { path: 'boards/checkout/people', body: { email: 'dora@x.test', role: 'viewer' } },
+    { path: 'boards/checkout/people', body: { email: 'rui@x.test', role: 'viewer' } },
     { path: 'boards/checkout/access', body: { kind: 'team', subject: 7, role: 'viewer' } },
   ]);
   await page.fill('#share .add input', 'nobody');
