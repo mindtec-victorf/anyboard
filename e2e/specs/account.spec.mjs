@@ -88,9 +88,9 @@ test('My account opens inside the page, from the local copy, with the photo, nam
   await expect(w.locator('aside .me')).toContainText('Ana Souza');
   await expect(w.locator('aside .me')).toContainText('ana@x.test');
   await expect(w.locator('section .who.head b')).toHaveText('Ana Souza');
-  await expect(w.locator('section .who.head span')).toHaveText('Space owner · space Casa');
+  await expect(w.locator('section .who.head span:not(.av)')).toHaveText('Space owner · space Casa');
   await expect(w.locator('section .ph[aria-label="Change the profile photo"]')).toBeVisible();
-  await expect(w.locator('section .row', { hasText: 'E-mail' })).toContainText('ana@x.test');
+  await expect(w.locator('section .row', { hasText: /^E-mail/ })).toContainText('ana@x.test');
   await expect(w.locator('section h2')).toHaveText(['Sign in', 'My agents', 'Connect Claude Code']);
   await expect(w.locator('section .row', { hasText: 'claude-notebook' })).toContainText('all your boards');
   await expect(w.locator('section .row', { hasText: 'ci-bot' })).toHaveCount(0);

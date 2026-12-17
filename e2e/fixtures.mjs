@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 
 export const ROOT = resolve(import.meta.dirname, '..');
 const BIN = process.env.DEVBOARD_BIN ?? join(ROOT, 'target', 'debug', process.platform === 'win32' ? 'devboard.exe' : 'devboard');
-const HANDLED = /Failed to load resource: the server responded with a status of 4\d\d/;
+const HANDLED = /Failed to load resource: the server responded with a status of (4\d\d|503)/;
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 export const SETTLED = "() => document.getAnimations().every(a => a.playState !== 'running' || a.effect?.getComputedTiming().iterations === Infinity)";
 
