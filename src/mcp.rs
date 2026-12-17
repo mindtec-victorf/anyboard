@@ -103,13 +103,24 @@ fn writes() -> Vec<Value> {
     ]
 }
 
-/// Returns the tool list: the reads (one call each, they never write), `run` (every write, as steps; its `steps` schema offers each write step of `writes` with its arguments, and the reads) and `create_board`.
+/// Returns the tool list: the reads (one call each, they never write), `run` (every write, as steps; its `steps` schema offers each write step of `writes` with its arguments, each argument that is not a list or an object also taking a `{"$ref", "path"}`, and the reads) and `create_board`.
 fn tools() -> Value {
     let board = json!({"type": "string", "description": "board id, as `boards` lists it"});
     let card = json!({"type": ["string", "integer"], "description": "card id"});
     let by = json!({"type": "string", "description": "who writes (default: DEVBOARD_AGENT, else the MCP client's name)"});
     let tool = |name: &str, desc: &str, props: Value, req: &[&str]| json!({"name": name, "description": desc, "inputSchema": {"type": "object", "properties": props, "required": req}});
-    let mut steps: Vec<Value> = writes().into_iter().map(|w| json!({"type": "object", "description": w["description"], "properties": {"tool": {"const": w["name"]}, "arguments": w["inputSchema"]}, "required": ["tool"]})).collect();
+    let refable = json!({"type": "object", "description": "the value an earlier step returned", "properties": {"$ref": {"type": "integer", "description": "step number, from 0"}, "path": {"type": "string", "description": "JSON pointer into what it returned"}}, "required": ["$ref"]});
+    let mut steps: Vec<Value> = writes()
+        .into_iter()
+        .map(|mut w| {
+            for p in w["inputSchema"]["properties"].as_object_mut().into_iter().flat_map(|ps| ps.values_mut()) {
+                if !matches!(p["type"].as_str(), Some("array" | "object")) {
+                    *p = json!({"anyOf": [p.clone(), refable]});
+                }
+            }
+            json!({"type": "object", "description": w["description"], "properties": {"tool": {"const": w["name"]}, "arguments": w["inputSchema"]}, "required": ["tool"]})
+        })
+        .collect();
     steps.push(json!({"type": "object", "description": "a read, answering in JSON", "properties": {"tool": {"enum": READS}, "arguments": {"type": "object"}}, "required": ["tool"]}));
     json!([
         tool("boards", "List the boards: id, title, card counts and who is working where.", json!({"all": {"type": "boolean", "description": "include archived boards"}}), &[]),
