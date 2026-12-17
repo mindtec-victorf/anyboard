@@ -293,8 +293,10 @@ devboard logout                       # forgets the login on this machine
 ```
 
 `login` is OAuth 2.1 with a loopback redirect and PKCE (S256): it reads the Cloud's
-`/.well-known/oauth-authorization-server`, registers devboard as a public client whose redirect is
-`http://127.0.0.1:<free port>/callback`, opens the Cloud's consent page and trades the code for an access token
+`/.well-known/oauth-authorization-server`, signs in as the app's own public client `devboard` (no registration; the
+Cloud sends it back only to `http://127.0.0.1:<free port>/callback`) asking the `account` scope, opens the Cloud's
+consent page, which says the app will manage the account too (the account panel of the app; agents never get this
+scope and reach the boards only) and trades the code for an access token
 (`ab_oat_…`, one hour) and a refresh token (`ab_ort_…`, 90 days, replaced on each use). Both stay in the data root, in
 `cloud.json`, readable only by you (mode 0600; on Windows only your user has access), never in a repository or in the
 backup. `sync`, `serve` and the app renew the access token on their own before it expires, and once more when the Cloud
