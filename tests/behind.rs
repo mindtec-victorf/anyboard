@@ -263,9 +263,9 @@ fn viewer_reads_and_never_writes() {
 }
 
 #[test]
-fn the_board_is_read_only_to_a_viewer_and_a_commenter() {
+fn the_board_is_read_only_to_a_viewer_only() {
     let s = start();
-    for (role, ro) in [("viewer", true), ("commenter", true), ("editor", false)] {
+    for (role, ro) in [("viewer", true), ("commenter", false), ("editor", false)] {
         assert_eq!(call(&s, "GET", "/api/b/p", "vera", role, "p", None).1["readonly"], json!(ro), "{role}");
     }
 }

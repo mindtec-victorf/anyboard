@@ -420,7 +420,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     }
 }
 
-/// Serves GET routes (see the HTTP API section of the compatibility contract), and `/setup`, the Claude Code instructions of `setup_text` for the origin of the request's Host, in Markdown. With a guest, a board it may not open answers 404, a board other than For you answers `readonly: true` to a viewer or a commenter (the page then offers no writes), the board list, the search and the live events leave those boards out, and For you (`user`) shows only cards of the boards it may open (a card of another board answers 404); `/api/board-templates` (the board templates of this machine, or of the space behind AnyBoard Cloud, see `board_templates::list`) lists to a guest only the templates saved from a board it may open.
+/// Serves GET routes (see the HTTP API section of the compatibility contract), and `/setup`, the Claude Code instructions of `setup_text` for the origin of the request's Host, in Markdown. With a guest, a board it may not open answers 404, a board other than For you answers `readonly: true` to a viewer (the page then offers no writes; a commenter keeps the page as an editor sees it and gets 403 on the writes it may not make), the board list, the search and the live events leave those boards out, and For you (`user`) shows only cards of the boards it may open (a card of another board answers 404); `/api/board-templates` (the board templates of this machine, or of the space behind AnyBoard Cloud, see `board_templates::list`) lists to a guest only the templates saved from a board it may open.
 async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: HeaderMap, who: Option<Arc<Guest>>) -> Response {
     let hidden = |bid: &str| who.as_ref().is_some_and(|g| !g.sees(bid));
     let board_of = match parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -518,7 +518,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             }
             let limit = int_query(q, "limit", 200);
             let events = int_query(q, "events", 0);
-            let reader = bid != crate::store::board::USER_BOARD && who.as_ref().is_some_and(|g| !matches!(g.role, Role::Editor));
+            let reader = bid != crate::store::board::USER_BOARD && who.as_ref().is_some_and(|g| g.role == Role::Viewer);
             blocking(move || {
                 let db = ro_as(&home, &who)?;
                 let b = crate::special::open(&db, &bid)?;
