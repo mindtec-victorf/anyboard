@@ -225,7 +225,7 @@ fn switcher(board: &str) -> El {
 }
 
 /// Returns the items of the menu under the name of board `board` (titled `title`): the board search with the recent boards (see `switcher`), Switch board (the home, what a click on the name did before), New board (the home with the new board panel open, see `new_board`), then, when `writable`, Save board as template (see `save_panel`; left out unless `templatable`, which a guest of AnyBoard Cloud is not) and Archive board (archives it and goes home).
-pub fn name_menu(board: String, title: String, writable: bool, templatable: bool) -> Vec<Item> {
+pub fn name_menu(board: String, title: String, writable: bool) -> Vec<Item> {
     let mut items = vec![
         Item::Raw(switcher(&board)),
         Item::Sep,
@@ -238,9 +238,7 @@ pub fn name_menu(board: String, title: String, writable: bool, templatable: bool
     if writable {
         let (b, tt) = (board.clone(), title.clone());
         items.push(Item::Sep);
-        if templatable {
-            items.push(crate::menu::hint_act("tpl", t("btpl.save"), t("btpl.save_hint"), move || save_panel(b.clone(), tt.clone())));
-        }
+        items.push(crate::menu::hint_act("tpl", t("btpl.save"), t("btpl.save_hint"), move || save_panel(b.clone(), tt.clone())));
         items.push(crate::menu::icon_act("archive", t("btpl.archive"), move || {
             let (b, tt) = (board.clone(), title.clone());
             spawn(async move {
@@ -267,7 +265,7 @@ fn cards_n(n: usize) -> String {
     if n == 1 { t("btpl.one_card") } else { tf("tpl.cards", &[("n", &n)]) }
 }
 
-/// Opens side panel `#btpl` that saves board `board` (titled `title`, the shown board) as a personal board template of this machine: the template name (the board title until the person types one); its columns, which always go, each with its glyph, color, name and card count; what to do with the cards (none, only titles, checked first, or with content and attachments); whether to keep the background, with a thumbnail, also when the board shows the automatic photo (then the template keeps that photo, sent as `auto_background`); where it is kept (this computer only; sharing with the team is AnyBoard Cloud). "Save template" sends `save_board_template`, says so and closes the panel; Cancel closes it.
+/// Opens side panel `#btpl` that saves board `board` (titled `title`, the shown board) as a personal board template of this machine: the template name (the board title until the person types one); its columns, which always go, each with its glyph, color, name and card count; what to do with the cards (none, only titles, checked first, or with content and attachments); whether to keep the background, with a thumbnail, also when the board shows the automatic photo (then the template keeps that photo, sent as `auto_background`); where it is kept (this computer only, with the way to share with the team through AnyBoard Cloud; behind AnyBoard Cloud, the space keeps it and no such line shows). "Save template" sends `save_board_template`, says so and closes the panel; Cancel closes it.
 fn save_panel(board: String, title: String) {
     let Some(d) = crate::data() else { return };
     let cards: Vec<Value> = arr(&d, "cards").iter().filter(|c| !has(c, "archived")).cloned().collect();
@@ -296,13 +294,13 @@ fn save_panel(board: String, title: String) {
         .c(sec("card", "#2563eb", t("btpl.cards")))
         .c(el("div.scope").c(scope("none", t("btpl.none"), t("btpl.none_hint"), false)).c(scope("titles", t("btpl.titles"), tf("btpl.titles_hint", &[("n", &total)]), true)).c(scope("full", t("btpl.full"), t("btpl.full_hint"), false)))
         .c(look)
-        .c(el("div.loc").c(icon("monitor")).c(t("btpl.local")))
-        .c(el("div.loc").c(icon("cloud")).c(t("btpl.share")).c(el("b").a("role", "button").a("tabindex", "0").on("click", |_| crate::cloud::connect()).on("keydown", |e| {
+        .c((!crate::behind()).then(|| el("div.loc").c(icon("monitor")).c(t("btpl.local"))))
+        .c((!crate::behind()).then(|| el("div.loc").c(icon("cloud")).c(t("btpl.share")).c(el("b").a("role", "button").a("tabindex", "0").on("click", |_| crate::cloud::connect()).on("keydown", |e| {
             if matches!(key(&e).as_str(), "Enter" | " ") {
                 e.prevent_default();
                 crate::cloud::connect();
             }
-        }).c("AnyBoard Cloud")));
+        }).c("AnyBoard Cloud"))));
     let p2 = p.clone();
     let save = el("button.btn").a("type", "button").on("click", move |_| {
         let n = name.dyn_ref::<HtmlInputElement>().map(|x| x.value().trim().to_string()).unwrap_or_default();
@@ -385,7 +383,7 @@ fn draw_new(p: &Element, list: &[Value], cloud: &Value) {
         let color = crate::board::SWATCHES[(i + 2) % crate::board::SWATCHES.len()];
         models.push(item(s(tp, "name"), color, "tpl", s(tp, "name"), count, chips, Some(el("span.kp").c(icon(glyph)).c(what)), false));
     }
-    let team = (!has(cloud, "signed")).then(|| {
+    let team = (!has(cloud, "signed") && !crate::behind()).then(|| {
         el("div")
             .c(el("div.sx").c(icon("globe")).c(t("btpl.team")))
             .c(el("div.lock")
