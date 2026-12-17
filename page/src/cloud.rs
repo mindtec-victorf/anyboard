@@ -314,6 +314,14 @@ fn head(c: &Value) -> Item {
     menu::header(avatar(), name, line)
 }
 
+/// Connects to the Cloud, the action of the avatar menu's Connect to the Cloud and of the Cloud links in the template panels: opens Settings on Cloud, focus first on the avatar, and, with no account, starts the sign-in there (see `act`); with an account already connected it only opens Settings on Cloud, where the account is, and starts no new sign-in.
+pub(crate) fn connect() {
+    settings_from_menu("cloud");
+    if !has(&status(), "signed") {
+        act("login".into(), json!({}));
+    }
+}
+
 /// Opens the Settings side panel on tab `tab` from the avatar menu, with the focus first on the avatar so it goes back there when the panel closes.
 fn settings_from_menu(tab: &'static str) {
     if let Some(p) = by_id("profile") {
@@ -347,10 +355,7 @@ pub fn profile_items(deadlines: Item) -> Vec<Item> {
                 "teams" => menu::icon_act("teams", t("avatar.teams"), open("teams")),
                 "panel" => menu::icon_act("sliders", t("avatar.panel"), open("panel")),
                 "deadlines" => deadlines.take()?,
-                "connect" => menu::icon_act("cloud", t("cloud.connect"), || {
-                    settings_from_menu("cloud");
-                    act("login".into(), json!({}));
-                }),
+                "connect" => menu::icon_act("cloud", t("cloud.connect"), connect),
                 "theme" => menu::segment("sun", t("ajustes.theme"), vec![("light".into(), t("ajustes.light")), ("dark".into(), t("ajustes.dark"))], theme.clone(), |v| {
                     local_set("devboard.theme", &v);
                     crate::apply_theme();

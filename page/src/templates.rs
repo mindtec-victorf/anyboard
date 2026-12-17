@@ -297,7 +297,12 @@ fn save_panel(board: String, title: String) {
         .c(el("div.scope").c(scope("none", t("btpl.none"), t("btpl.none_hint"), false)).c(scope("titles", t("btpl.titles"), tf("btpl.titles_hint", &[("n", &total)]), true)).c(scope("full", t("btpl.full"), t("btpl.full_hint"), false)))
         .c(look)
         .c(el("div.loc").c(icon("monitor")).c(t("btpl.local")))
-        .c(el("div.loc").c(icon("cloud")).c(t("btpl.share")).c(el("b").c("AnyBoard Cloud")));
+        .c(el("div.loc").c(icon("cloud")).c(t("btpl.share")).c(el("b").a("role", "button").a("tabindex", "0").on("click", |_| crate::cloud::connect()).on("keydown", |e| {
+            if matches!(key(&e).as_str(), "Enter" | " ") {
+                e.prevent_default();
+                crate::cloud::connect();
+            }
+        }).c("AnyBoard Cloud")));
     let p2 = p.clone();
     let save = el("button.btn").a("type", "button").on("click", move |_| {
         let n = name.dyn_ref::<HtmlInputElement>().map(|x| x.value().trim().to_string()).unwrap_or_default();
@@ -381,14 +386,16 @@ fn draw_new(p: &Element, list: &[Value], cloud: &Value) {
         models.push(item(s(tp, "name"), color, "tpl", s(tp, "name"), count, chips, Some(el("span.kp").c(icon(glyph)).c(what)), false));
     }
     let team = (!has(cloud, "signed")).then(|| {
-        let url = Some(s(cloud, "cloud")).filter(|u| u.starts_with("https://")).unwrap_or_else(|| "https://anyboard.ocerne.org".into());
         el("div")
             .c(el("div.sx").c(icon("globe")).c(t("btpl.team")))
             .c(el("div.lock")
                 .c(el("div.lt").c(icon("cloud")).c(t("btpl.team_title")).c(el("span").c(t("btpl.team_badge"))))
                 .c(el("p").c(t("btpl.team_body")))
                 .c(el("div.ghostm").c(el("span").c(t("btpl.team_ex1"))).c(el("span").c(t("btpl.team_ex2"))).c(el("span").c(t("btpl.team_ex3"))))
-                .c(el("a").a("href", url).a("target", "_blank").a("rel", "noopener").c(t("btpl.team_link"))))
+                .c(el("a").a("href", "#").on("click", |e| {
+                    e.prevent_default();
+                    crate::cloud::connect();
+                }).c(t("btpl.team_link"))))
     });
     let body = el("div.btm")
         .c(el("label.lbl").a("for", "nbd-name").c(t("btpl.board_name")))
