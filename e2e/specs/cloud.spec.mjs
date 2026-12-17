@@ -53,7 +53,7 @@ test('signed in, the account shows with its photo, a board switched on syncs, th
       const signed = req.headers.authorization === 'Bearer ab_oat_e2e';
       const me = req.method === 'GET' && req.url === '/api/me';
       const ok = signed && (me || req.url.startsWith('/api/sync/'));
-      res.writeHead(ok ? 200 : 401, { 'Content-Type': 'application/json' });
+      res.writeHead(ok ? 200 : signed ? 404 : 401, { 'Content-Type': 'application/json' });
       res.end(!ok ? '{}' : me ? JSON.stringify({ name: 'Ana Souza', email: 'ana@x.com', photo: PHOTO, spaces: [1] }) : '{"seq":0,"cards":[]}');
     });
   });
