@@ -661,7 +661,7 @@ fn will_not_start_without_a_token() {
 #[test]
 fn the_cloud_login_of_the_machine_is_not_served_to_guests() {
     let s = start();
-    for (m, path) in [("GET", "/api/cloud"), ("POST", "/api/cloud/login"), ("POST", "/api/cloud/logout"), ("POST", "/api/cloud/boards/p")] {
+    for (m, path) in [("GET", "/api/cloud"), ("POST", "/api/cloud/login"), ("POST", "/api/cloud/logout"), ("POST", "/api/cloud/boards/p"), ("GET", "/api/cloud/api/me"), ("POST", "/api/cloud/api/space"), ("DELETE", "/api/cloud/api/me/photo")] {
         assert_eq!(call(&s, m, path, "ana", "editor", "p,q", Some(json!({"on": true}))).0, 404, "{m} {path}");
     }
 }

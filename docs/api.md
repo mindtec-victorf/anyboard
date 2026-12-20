@@ -293,8 +293,10 @@ devboard logout                       # forgets the login on this machine
 ```
 
 `login` is OAuth 2.1 with a loopback redirect and PKCE (S256): it reads the Cloud's
-`/.well-known/oauth-authorization-server`, registers devboard as a public client whose redirect is
-`http://127.0.0.1:<free port>/callback`, opens the Cloud's consent page and trades the code for an access token
+`/.well-known/oauth-authorization-server`, signs in as the app's own public client `devboard` (no registration; the
+Cloud sends it back only to `http://127.0.0.1:<free port>/callback`) asking the `account` scope, opens the Cloud's
+consent page, which says the app will manage the account too (the account panel of the app; agents never get this
+scope and reach the boards only) and trades the code for an access token
 (`ab_oat_…`, one hour) and a refresh token (`ab_ort_…`, 90 days, replaced on each use). Both stay in the data root, in
 `cloud.json`, readable only by you (mode 0600; on Windows only your user has access), never in a repository or in the
 backup. `sync`, `serve` and the app renew the access token on their own before it expires, and once more when the Cloud
@@ -316,6 +318,36 @@ They use these routes of the local server, which never answer behind a gateway a
 | `POST /api/cloud/boards/<board>` with `{"on": true}` or `{"on": false}` | Syncs the board now and keeps it syncing, or takes it out; the status |
 
 The POST routes need the `X-Board: 1` header, like every write.
+
+#### The account panel (Minha conta, Agentes, Times, Acesso, Pessoas)
+
+The local server mirrors the panel API of the Cloud (`/cloud/api/<route>`) at `/api/cloud/api/<route>`, signed with the
+login of this machine; the token never reaches the page. Behind a gateway these routes answer 404 and the page calls
+`/cloud/api/<route>` on the Cloud itself.
+
+- **Reads** (`GET`) answer at once from a copy kept in memory and never wait for the Cloud: `me`, `space`,
+  `boards/<board>/people`. The answer is the Cloud's last status and body for that route. One thread of the server reads
+  again every route a page asked for in the last minute, every 5 seconds, one request after the other; after a 401, a
+  5xx or a Cloud that cannot be reached it keeps the copy as it was and waits twice as long each time, up to 60 seconds.
+  A `403` with `"scope": "account"` (a login made before the account scope, see `devboard login`) is never kept in the
+  copy: reads and writes then answer `401 {"signed": true, "reconnect": true}` until a login with the scope.
+  The copy is forgotten on logout and on a new sign-in, and is never written to disk.
+- **Writes** go to the Cloud at once and answer with the Cloud's status and body; the copy is read again right after.
+  They need `X-Board: 1`, and the body goes on as it came, with its `Content-Type` (4 MiB at most): `POST` `me/photo`,
+  `spaces`, `spaces/<id>/use`, `invites/<code>/accept`, `apps/<id>/revoke`, `space`, `members`, `members/<id>`, `teams`,
+  `teams/<id>`, `boards/<board>`, `boards/<board>/access`, `boards/<board>/agents`, `boards/<board>/people`,
+  `boards/<board>/invites`, `keys`, `keys/<id>/revoke`; `DELETE me/photo`. Any other route or method answers 404.
+
+The page tells the states apart by the answer:
+
+| Answer | Meaning | What the page shows |
+|---|---|---|
+| `401 {"error": "…", "signed": false}` | This machine is not signed in to the Cloud, or the login expired | The invitation to connect (`POST /api/cloud/login`) |
+| `503 {"error": "…", "signed": true, "pending": true}` | Signed in, the copy is reading this route for the first time | Loading; ask again in a moment |
+| `401 {"error": "…", "signed": true}` | The Cloud refused the login of this machine (writes only) | The invitation to sign in again |
+| `401 {"error": "…", "signed": true, "reconnect": true}` | The login of this machine reaches the boards but not the account (made before the `account` scope) | The invitation to connect again (`POST /api/cloud/login`) |
+| `502 {"error": "…"}` | The Cloud could not be reached (writes only) | The error |
+| anything else | The Cloud's own answer | As on the Cloud |
 
 A board that has synced once keeps syncing on its own with that same address, signed in the same way (`DEVBOARD_CLOUD_BOARDS=site,app`
 names the boards instead):
