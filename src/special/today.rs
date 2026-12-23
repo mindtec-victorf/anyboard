@@ -66,7 +66,23 @@ fn root_of<'a>(by_id: &HashMap<&'a str, &'a Map<String, Value>>, id: &'a str) ->
     at
 }
 
-/// Returns the row of card `c`, standing for itself and the other cards of the same top card in `members`: board, board_title, id, title, more and updated (the newest among them), plus the parts it has: progress, next, who (the agent holding the card, else its assignee; for a card with neither, the newest of `members` that has one), ask (the open request), stale, finished (when, for a card finished today), and parent {id, title} when the top card is another one.
+/// Returns the names of the agents on the cards a row stands for, each once, the one of card `c` first and then in the order of `members`: the agent holding a card, else the agent it is assigned to (`agent:<name>@<repo>` gives `<name>`). The person is never in it, and `agent`, an assignee that names no one, is in it only when no named agent is.
+fn agents_of(c: &Map<String, Value>, members: &[&Map<String, Value>]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for m in std::iter::once(c).chain(members.iter().copied()) {
+        let raw = m.get("claimed_by").and_then(|v| v.get("agent")).and_then(Value::as_str).unwrap_or(text(m, "assignee"));
+        let name = raw.strip_prefix("agent:").unwrap_or(raw).split('@').next().unwrap_or_default();
+        if !name.is_empty() && name != "user" && !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    }
+    if names.len() > 1 {
+        names.retain(|n| n != "agent");
+    }
+    names
+}
+
+/// Returns the row of card `c`, standing for itself and the other cards of the same top card in `members`: board, board_title, id, title, more and updated (the newest among them), plus the parts it has: progress, next, who (the agent holding the card, else its assignee; for a card with neither, the newest of `members` that has one), agents (see `agents_of`), ask (the open request), stale, finished (when, for a card finished today), and parent {id, title} when the top card is another one.
 fn row(s: &Source, c: &Map<String, Value>, top: Option<&Map<String, Value>>, members: &[&Map<String, Value>]) -> Value {
     let mut r = Map::new();
     r.insert("board".into(), json!(s.id));
@@ -78,6 +94,10 @@ fn row(s: &Source, c: &Map<String, Value>, top: Option<&Map<String, Value>>, mem
     let with = |m: &Map<String, Value>| Some(m.get("claimed_by").and_then(|v| v.get("agent")).and_then(Value::as_str).unwrap_or(text(m, "assignee")).to_string()).filter(|w| !w.is_empty());
     if let Some(w) = with(c).or_else(|| members.iter().find_map(|m| with(m))) {
         r.insert("who".into(), json!(w));
+    }
+    let agents = agents_of(c, members);
+    if !agents.is_empty() {
+        r.insert("agents".into(), json!(agents));
     }
     if let Some(at) = s.finished.get(text(c, "id")) {
         r.insert("finished".into(), json!(at));
@@ -262,6 +282,20 @@ mod tests {
         assert_eq!((&day["doing"][0]["more"], &day["doing"][0]["updated"]), (&json!(2), &json!("2026-12-22T09:00:00-03:00")));
         assert!(day["doing"][0].get("parent").is_none());
         assert_eq!((ids(&day, "waiting"), &day["waiting"][0]["parent"]["title"]), (vec!["a:4".to_string()], &json!("Top")));
+    }
+
+    #[test]
+    fn a_row_names_every_agent_under_it_once() {
+        let day = group(&[source("a", vec![
+            json!({"id": "1", "title": "Top", "column": "doing", "assignee": "agent"}),
+            json!({"id": "2", "title": "A", "column": "doing", "parent": "1", "claimed_by": {"agent": "claude-a"}, "updated": "2026-12-23T09:00:00-03:00"}),
+            json!({"id": "3", "title": "B", "column": "doing", "parent": "1", "assignee": "agent:codex@site", "updated": "2026-12-23T08:00:00-03:00"}),
+            json!({"id": "4", "title": "C", "column": "doing", "parent": "1", "claimed_by": {"agent": "claude-a"}, "updated": "2026-12-23T07:00:00-03:00"}),
+            json!({"id": "5", "title": "Alone", "column": "doing"}),
+            json!({"id": "6", "title": "Mine", "column": "todo", "assignee": "user"}),
+        ])]);
+        assert_eq!(day["doing"][0]["agents"], json!(["claude-a", "codex"]));
+        assert!(day["doing"][1].get("agents").is_none() && day["waiting"][0].get("agents").is_none(), "{day}");
     }
 
     #[test]
