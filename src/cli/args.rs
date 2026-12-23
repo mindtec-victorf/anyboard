@@ -138,11 +138,12 @@ pub enum Cmd {
     },
     #[command(about = "one line per card; past 10 done cards, those are counted and left out (list done)")]
     Summary { #[command(flatten)] c: Common, #[arg(long)] column: Option<String>, #[arg(long)] watch: bool },
-    #[command(about = "card + .md + last events")]
+    #[command(about = "card + .md (its first 6,000 characters and the open items after them) + last events")]
     Show {
         #[command(flatten)] c: Common,
         card: String,
         #[arg(long, default_value_t = 5, allow_negative_numbers = true, help = "how many events (0 = all)")] events: i64,
+        #[arg(long, help = "the whole card text, however long")] full: bool,
     },
     #[command(about = "board timeline, newest first")]
     History { #[command(flatten)] c: Common, #[arg(long, default_value_t = 30, allow_negative_numbers = true)] limit: i64 },

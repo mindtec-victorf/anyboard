@@ -367,6 +367,25 @@ pub fn on_board(cmd: &mut Cmd, board: &str) {
     }
 }
 
+/// The most characters of a card text that `show` prints without `--full`.
+const TEXT_SHOWN: usize = 6000;
+
+/// Returns the card text `md` as it is up to `TEXT_SHOWN` characters; a longer one is cut at the end of the last whole line that fits, then lists the open checklist items of the part left out (at most 20) and ends with how many characters are missing and `cmd`, which prints them.
+pub fn shortened(md: &str, cmd: &str) -> String {
+    let Some((limit, _)) = md.char_indices().nth(TEXT_SHOWN) else { return md.to_string() };
+    let cut = md[..limit].rfind('\n').map_or(limit, |i| i + 1);
+    let (head, rest) = md.split_at(cut);
+    let open: Vec<&str> = rest.lines().map(str::trim).filter(|l| l.starts_with("- [ ]")).collect();
+    let mut s = format!("{}\n", head.trim_end());
+    for l in open.iter().take(20) {
+        s.push_str(&format!("{l}\n"));
+    }
+    if open.len() > 20 {
+        s.push_str(&format!("  +{} more open items\n", open.len() - 20));
+    }
+    s + &format!("  {} more characters of text: {cmd}\n", rest.chars().count())
+}
+
 /// Returns the line that says how many of a card's or board's events were left out and the command that shows all, or nothing when none was.
 pub fn left_out(n: usize, cmd: &str) -> String {
     if n == 0 { String::new() } else { format!("  {n} older event(s) left out: {cmd}\n") }
@@ -375,6 +394,16 @@ pub fn left_out(n: usize, cmd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Checks that a short text stays whole and a long one is cut at a line, keeps the open items left out and says how to read the rest.
+    #[test]
+    fn a_long_text_is_cut_and_keeps_its_open_items() {
+        assert_eq!(shortened("ação\n", "x"), "ação\n");
+        let md = format!("{}- [x] feito\n- [ ] falta\n", "ação\n".repeat(2000));
+        let s = shortened(&md, "show 1 --full");
+        assert!(s.starts_with("ação\n") && s.contains("ação\n- [ ] falta\n") && !s.contains("feito"), "{s}");
+        assert!(s.ends_with("more characters of text: show 1 --full\n") && s.chars().count() < 6200, "{s}");
+    }
 
     /// Returns `n` cards of column doing with ids `c1`, `c2`, ...
     fn cards(n: usize) -> Vec<Value> {

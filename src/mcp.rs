@@ -173,7 +173,7 @@ fn command(name: &str, a: &Map<String, Value>, by: &str, json: bool) -> Result<(
             }
             v
         }
-        "show" => s(&["show", &need(a, "card")?, "--board", &need(a, "board")?, "--events", &text(a, "events").unwrap_or_else(|| "5".into())]),
+        "show" => s(&["show", &need(a, "card")?, "--board", &need(a, "board")?, "--full", "--events", &text(a, "events").unwrap_or_else(|| "5".into())]),
         "search" => {
             let mut v = s(&["search", &need(a, "query")?]);
             if a.get("deep").and_then(Value::as_bool) == Some(true) {

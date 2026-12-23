@@ -562,7 +562,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             };
             print_watching(&ctx, watch, render)?;
         }
-        Cmd::Show { c, card, events } => {
+        Cmd::Show { c, card, events, full } => {
             let db = ctx.ro()?;
             let b = board_of(&ctx, db.as_ref(), &c)?;
             if c.json {
@@ -575,6 +575,10 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let left = all.len() - shown.len();
             d.insert("events".into(), Value::Array(shown));
             let at = c.board.as_deref().filter(|b| !b.is_empty()).map(|b| format!(" --board {}", navigate::arg(b))).unwrap_or_default();
+            if let Some(md) = d.get("md").and_then(Value::as_str).filter(|_| !full) {
+                let short = navigate::shortened(md, &format!("show {} --full{at}", navigate::arg(&card)));
+                d.insert("md".into(), json!(short));
+            }
             out(&format!("{}{}", show_text(&d), navigate::left_out(left, &format!("show {} --events 0{at}", navigate::arg(&card)))));
         }
         Cmd::History { c, limit } => {

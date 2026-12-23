@@ -17,7 +17,8 @@ The board as the agents' memory.
   finished today; For you and Deadlines are now filters in it. `devboard today` answers the same in the chat, for every
   board or one (`--board`), and a column marked Ideas and future stays out.
 - **Less text to read.** A session starts pointed at `where`, `today` and `search`; `summary` only counts the done cards
-  past 10; `search` takes several words without quotes.
+  past 10; `search` takes several words without quotes; `show` cuts a card text past 6,000 characters, keeps its open
+  items and prints it whole with `--full`.
 - **The page answers at once.** Home, Today and its filters appear from what was already loaded and refresh behind.
 - **Open in the app.** `devboard open` and `anyboard://` links open the desktop app on a card or on Today.
 
