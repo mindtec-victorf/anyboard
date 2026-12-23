@@ -477,7 +477,7 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 out(&links.iter().map(line).collect::<String>());
             }
         }
-        Cmd::Column { c, key, title, status, free, default, no_default, after, first, next, no_next, when, color, remove } => {
+        Cmd::Column { c, key, title, status, free, default, no_default, after, first, next, no_next, when, color, later, no_later, remove } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let mut tb = b.writable()?.clone();
@@ -493,7 +493,10 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 archived: None,
                 remove,
             };
-            let ls = tb.set_lane(&mut db, &key, change, &by_of(&c))?;
+            let mut ls = tb.set_lane(&mut db, &key, change, &by_of(&c))?;
+            if later || no_later {
+                ls = crate::special::today::set_later(&mut db, &mut tb, &key, later, &by_of(&c))?;
+            }
             let cs = tb.all_cards(&db.conn, false)?;
             out(&columns_text(&ls, &cs, c.json));
         }
@@ -778,6 +781,10 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 s.push_str(&format!("{} request(s) waiting for the user\n", msgs.len()));
             }
             out(&s);
+        }
+        Cmd::Today { c } => {
+            let day = crate::special::today::gather(ctx.ro()?.as_ref().expect("db"))?;
+            out(&if c.json { json_out(&day) } else { crate::cli::today::text(&day) });
         }
         Cmd::Reply { c, card, n, text } => {
             let mut db = ctx.rw()?;
@@ -1164,7 +1171,7 @@ pub fn summary_text(b: &AnyBoard, db: &Db, cs: &[Map<String, Value>]) -> String 
     s
 }
 
-/// Returns the columns text, one line per column: key, name when set, the status it stands for (`free` for none, `default` when cards of that status land there), `→ <next>`, `when: <condition>`, `color: <#rrggbb>` and `archived` when set, and its card count (archived cards included); with `json`, the columns as JSON objects with `cards` added.
+/// Returns the columns text, one line per column: key, name when set, the status it stands for (`free` for none, `default` when cards of that status land there), `→ <next>`, `when: <condition>`, `color: <#rrggbb>`, `archived` and `later` when set, and its card count (archived cards included); with `json`, the columns as JSON objects with `cards` added.
 pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>], json: bool) -> String {
     let count = |k: &str| cs.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(k)).count();
     if json {
@@ -1201,6 +1208,9 @@ pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>],
         }
         if l.archived {
             row.push_str(" archived");
+        }
+        if l.later {
+            row.push_str(" later");
         }
         row.push_str(&format!(" · {} card(s)\n", count(&l.key)));
         s.push_str(&row);

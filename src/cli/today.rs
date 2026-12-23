@@ -1,0 +1,104 @@
+use crate::cli::fmt::plain;
+use crate::model::time::short_time;
+use serde_json::Value;
+
+/// The most characters `text` returns.
+pub const LIMIT: usize = 2000;
+
+/// The heading of each group of `special::today::GROUPS`, in the same order.
+const HEADINGS: [&str; 4] = ["Waiting for you", "In progress", "Behind", "Finished today"];
+
+/// Returns `s` on one line (runs of spaces and line breaks become one space), cut to `max` characters with `…` as the last one when longer.
+fn clip(s: &str, max: usize) -> String {
+    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max {
+        return one;
+    }
+    one.chars().take(max - 1).collect::<String>().trim_end().to_string() + "…"
+}
+
+/// Returns why a card is behind in plain words: `<n> commit(s) since the last note` for `why` commits, else `no news since <time>`.
+fn why(stale: &Value) -> String {
+    if stale["why"] == "commits" {
+        return format!("{} commit(s) since the last note", plain(&stale["commits"]));
+    }
+    format!("no news since {}", short_time(stale["since"].as_str().unwrap_or("")))
+}
+
+/// Returns the line of row `r` in group `g`: `- <title> [<board>:<card>]`, then what matters there: the request or the next action when waiting, who, the progress and the next action when in progress, and why when behind; `+N under it` ends it when it stands for N other cards.
+fn line(g: &str, r: &Value) -> String {
+    let of = |k: &str| r[k].as_str().filter(|s| !s.is_empty());
+    let mut parts = vec![format!("- {} [{}:{}]", clip(of("title").unwrap_or(""), 60), plain(&r["board"]), plain(&r["id"]))];
+    match g {
+        "waiting" => parts.extend(of("ask").or(of("next")).map(|t| clip(t, 90))),
+        "doing" => {
+            parts.extend(of("who").map(|w| clip(w, 30)));
+            parts.extend(r["progress"].as_i64().map(|p| format!("{p}%")));
+            parts.extend(of("next").map(|t| format!("next: {}", clip(t, 60))));
+        }
+        "behind" => parts.push(why(&r["stale"])),
+        _ => {}
+    }
+    if let Some(n) = r["more"].as_u64().filter(|n| *n > 0) {
+        parts.push(format!("+{n} under it"));
+    }
+    parts.join(" · ") + "\n"
+}
+
+/// Returns Today with at most `per` rows in each group: per group that has rows, its heading with how many there are, the rows, and `  +N more` for those left out.
+fn build(day: &Value, per: usize) -> String {
+    let mut s = String::new();
+    for (g, heading) in crate::special::today::GROUPS.into_iter().zip(HEADINGS) {
+        let rows = day[g].as_array().map(Vec::as_slice).unwrap_or_default();
+        if rows.is_empty() {
+            continue;
+        }
+        s.push_str(&format!("{heading} ({})\n", rows.len()));
+        s.extend(rows.iter().take(per).map(|r| line(g, r)));
+        if rows.len() > per {
+            s.push_str(&format!("  +{} more\n", rows.len() - per));
+        }
+    }
+    s
+}
+
+/// Returns the text of Today (see `special::today::gather`), at most `LIMIT` characters: every group shows as many rows as fit, the same maximum for all, and counts the rest; a day with no rows reads `nothing waiting, in progress, behind or finished today`.
+pub fn text(day: &Value) -> String {
+    let s = (1..=40).rev().map(|per| build(day, per)).find(|s| s.chars().count() <= LIMIT).unwrap_or_else(|| build(day, 0));
+    if s.is_empty() { "nothing waiting, in progress, behind or finished today\n".into() } else { s }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn text_shows_what_matters_in_each_group() {
+        let day = json!({
+            "date": "2026-12-23",
+            "waiting": [{"board": "a", "id": "1", "title": "Pick a name", "ask": "Which\none?", "next": "wait", "more": 2}],
+            "doing": [{"board": "a", "id": "2", "title": "Import", "who": "claude", "progress": 40, "next": "the page", "more": 0}],
+            "behind": [{"board": "b", "id": "3", "title": "Sync", "stale": {"why": "commits", "commits": 6}, "more": 0}],
+            "finished": [],
+        });
+        assert_eq!(
+            text(&day),
+            "Waiting for you (1)\n- Pick a name [a:1] · Which one? · +2 under it\nIn progress (1)\n- Import [a:2] · claude · 40% · next: the page\nBehind (1)\n- Sync [b:3] · 6 commit(s) since the last note\n"
+        );
+    }
+
+    #[test]
+    fn text_stays_under_the_limit_and_counts_what_was_cut() {
+        let rows: Vec<Value> = (0..150).map(|i| json!({"board": "quadro", "id": i.to_string(), "title": "ação ".repeat(40), "ask": "é".repeat(300), "next": "ç".repeat(300), "stale": {"why": "silent", "since": "2026-12-20T10:00:00-03:00"}, "more": 0})).collect();
+        let day = json!({"date": "2026-12-23", "waiting": rows, "doing": rows, "behind": rows, "finished": rows});
+        let s = text(&day);
+        assert!(s.chars().count() <= LIMIT, "{}", s.chars().count());
+        assert!(HEADINGS.iter().all(|h| s.contains(&format!("{h} (150)\n"))) && s.matches(" more\n").count() == 4, "{s}");
+    }
+
+    #[test]
+    fn an_empty_day_says_so() {
+        assert_eq!(text(&json!({"date": "2026-12-23"})), "nothing waiting, in progress, behind or finished today\n");
+    }
+}
