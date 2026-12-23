@@ -131,7 +131,7 @@ fn warn_long_brief(brief: Option<&str>) {
 }
 
 /// Returns the briefs an agent works from for card `cid` of `tb`, one block per level from the widest: `board: <brief>`, then each ancestor and the card as `#<id> <title>: <brief>`; levels without a brief are left out, and no brief at all gives an empty text.
-fn brief_chain(tb: &crate::store::board::Board, db: &Db, cid: &str) -> Result<String> {
+pub(super) fn brief_chain(tb: &crate::store::board::Board, db: &Db, cid: &str) -> Result<String> {
     let mut levels: Vec<String> = Vec::new();
     let mut next = Some(cid.to_string());
     let mut seen: Vec<String> = Vec::new();
@@ -223,7 +223,7 @@ fn repeat_line(question: &str) -> String {
 }
 
 /// Returns the checklist of card text as `checklist:` and one `  <n> [ ] <item>` line per item (`[x]` when ticked), or an empty text when there is none.
-fn checklist_text(md: &str) -> String {
+pub(super) fn checklist_text(md: &str) -> String {
     let items = crate::model::derive::checklist(md);
     if items.is_empty() {
         return String::new();
@@ -236,7 +236,7 @@ fn checklist_text(md: &str) -> String {
 }
 
 /// Returns the agent name of claim/release: `--as`, else `DEVBOARD_AGENT`; fails with `say who you are: --as <agent-name> or DEVBOARD_AGENT=<agent-name> (e.g. codex-1)`.
-fn agent_name(as_: Option<&str>) -> Result<String> {
+pub(super) fn agent_name(as_: Option<&str>) -> Result<String> {
     as_.filter(|a| !a.is_empty())
         .map(str::to_string)
         .or_else(|| std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty()))
@@ -285,12 +285,12 @@ fn message_line(m: &Map<String, Value>) -> String {
 }
 
 /// Opens the board of a command (from `--board` or the current folder) on an open database.
-fn board_of(ctx: &Ctx, db: Option<&Db>, c: &Common) -> Result<AnyBoard> {
+pub(super) fn board_of(ctx: &Ctx, db: Option<&Db>, c: &Common) -> Result<AnyBoard> {
     pick(db, c.board.as_deref(), &ctx.cwd)
 }
 
 /// Returns a written card's view as the board of the command shows it: linked cards keep their `<board>:<card>` id.
-fn shown(src: &Board, linked: bool, view: Map<String, Value>) -> Map<String, Value> {
+pub(super) fn shown(src: &Board, linked: bool, view: Map<String, Value>) -> Map<String, Value> {
     if linked { link_view(src, view) } else { view }
 }
 
@@ -687,10 +687,12 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let (tb, tc, linked) = b.target(&db, &card)?;
             let agent = crate::model::ids::check_agent(&agent_name(as_.as_deref())?)?;
             require_checklist(&tb, &mut db, &tc, &card, &agent, no_checklist.as_deref())?;
-            let view = shown(&tb, linked, tb.claim(&mut db, &tc, &agent, &ttl, note.as_deref(), force, None)?);
-            let (_, md, _) = tb.read_card(&db.conn, &tc)?;
-            out(&format!("{}\n{}{}", line(&view), brief_chain(&tb, &db, &tc)?, checklist_text(&md)));
+            let view = tb.claim(&mut db, &tc, &agent, &ttl, note.as_deref(), force, None)?;
+            out(&crate::cli::flow::claimed(&ctx, &tb, &db, &tc, view, linked)?);
         }
+        Cmd::Finish { c, card, did, next, note, as_ } => crate::cli::flow::finish(&ctx, &c, card, &did, next.as_deref(), note.as_deref(), as_.as_deref())?,
+        Cmd::Next { c, claim, as_ } => crate::cli::flow::next(&ctx, &c, claim, as_.as_deref())?,
+        Cmd::Watch { c: _, once, timeout, as_ } => crate::cli::notice::watch(&ctx.home, &crate::cli::notice::caller(as_.as_deref())?, once, std::time::Duration::from_secs(timeout))?,
         Cmd::Release { c, card, as_, note } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;

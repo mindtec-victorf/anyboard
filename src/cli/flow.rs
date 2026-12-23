@@ -1,0 +1,99 @@
+use crate::cli::args::Common;
+use crate::cli::commands::{agent_name, board_of, brief_chain, checklist_text, shown, Ctx};
+use crate::cli::fmt::{line, out, plain};
+use crate::cli::hook::cli_invocation;
+use crate::cli::notice::{caller, held, how_to_watch};
+use crate::error::{BoardError, Result};
+use crate::model::ids::check_agent;
+use crate::store::board::Board;
+use crate::store::db::Db;
+use crate::store::read::state_of;
+use serde_json::{Map, Value};
+
+/// Returns (board, card, agent) of the one card the caller holds, on the board of `--board` when given (see `notice::caller`); fails with `you hold no card; name one: devboard finish <card>` when it holds none, and with the list of them when it holds several.
+fn only_held(db: &Db, board: Option<&str>, as_: Option<&str>) -> Result<(Board, String, String)> {
+    let mut mine = held(db, &caller(as_)?)?;
+    mine.retain(|h| board.is_none_or(|b| b == h.board));
+    match mine.as_slice() {
+        [h] => Ok((Board::open(&db.conn, &db.home, &h.board)?, h.card.clone(), h.agent.clone())),
+        [] => Err(BoardError::Usage("you hold no card; name one: devboard finish <card>".into())),
+        many => Err(BoardError::Usage(format!(
+            "you hold {} cards; name one: {}",
+            many.len(),
+            many.iter().map(|h| format!("devboard finish {} --board {}", h.card, h.board)).collect::<Vec<_>>().join(" · ")
+        ))),
+    }
+}
+
+/// Returns the lines about the next card of board `b` that `agent` can start, leaving out card `but`: its id and title with the command that takes it, or that none is ready, and how many cards wait for a checklist when none is.
+fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&str>) -> Result<String> {
+    let ready = b.ready(&db.conn, agent, &ctx.cwd)?;
+    let id = |c: &Map<String, Value>| c.get("id").map(plain).unwrap_or_default();
+    Ok(match ready.cards.iter().find(|c| Some(id(*c).as_str()) != but) {
+        Some(c) => format!("next ready card: {} · {}\n  start: {} next --claim --board {}\n", id(c), c.get("title").map(plain).unwrap_or_default(), cli_invocation(), b.id),
+        None if ready.unplanned > 0 => format!("no card is ready: {} in To do need a checklist first (devboard set <card> --item \"...\")\n", ready.unplanned),
+        None => "no card is ready\n".into(),
+    })
+}
+
+/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints what was ticked, the next step, the release, the items still open and the next ready card of that board. Fails with `nothing to finish with: ...` when neither items nor a next step are given.
+pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Option<&str>, note: Option<&str>, as_: Option<&str>) -> Result<()> {
+    if did.is_empty() && next.is_none_or(|n| n.trim().is_empty()) {
+        return Err(BoardError::Usage("nothing to finish with: give --did <items>, --next \"<next step>\" or both".into()));
+    }
+    let mut db = ctx.rw()?;
+    let (tb, tc, agent) = match card {
+        Some(card) => {
+            let (tb, tc, _) = board_of(ctx, Some(&db), c)?.target(&db, &card)?;
+            (tb, tc, agent_name(as_)?)
+        }
+        None => only_held(&db, c.board.as_deref(), as_)?,
+    };
+    let view = tb.finish(&mut db, &tc, &agent, did, next, note, None)?;
+    let mut s = String::new();
+    if !did.is_empty() {
+        s.push_str(&format!("ticked: {}\n", did.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")));
+    }
+    if state_of(&view) == Some("done") {
+        s.push_str(&format!("card {tc} is done and released\n"));
+    } else {
+        if let Some(n) = view.get("next").filter(|n| !n.is_null()) {
+            s.push_str(&format!("next step: {}\n", plain(n)));
+        }
+        s.push_str(&format!("card {tc} released\n"));
+    }
+    for (n, text) in tb.open_items(&db.conn, &tc)? {
+        s.push_str(&format!("still open: {n}. {text}\n"));
+    }
+    s.push_str(&next_lines(ctx, &tb, &db, Some(&agent), Some(&tc))?);
+    out(&s);
+    Ok(())
+}
+
+/// Runs `next`: prints the first card of the board the caller can start (see `Board::ready`) with the command that takes it. With `claim`, takes it instead (see `Board::claim_next`) and prints what `claim` prints: the card line, the briefs, the checklist and how to hear about comments; when none is ready it says so and claims nothing.
+pub fn next(ctx: &Ctx, c: &Common, claim: bool, as_: Option<&str>) -> Result<()> {
+    if !claim {
+        let db = ctx.ro()?.expect("ro always opens");
+        let b = board_of(ctx, Some(&db), c)?;
+        let agent = agent_name(as_).ok();
+        out(&next_lines(ctx, b.writable()?, &db, agent.as_deref(), None)?);
+        return Ok(());
+    }
+    let agent = check_agent(&agent_name(as_)?)?;
+    let mut db = ctx.rw()?;
+    let b = board_of(ctx, Some(&db), c)?;
+    let tb = b.writable()?;
+    let Some(view) = tb.claim_next(&mut db, &agent, &ctx.cwd, "2h", None)? else {
+        out(&next_lines(ctx, tb, &db, Some(&agent), None)?);
+        return Ok(());
+    };
+    let id = view.get("id").map(plain).unwrap_or_default();
+    out(&claimed(ctx, tb, &db, &id, view, false)?);
+    Ok(())
+}
+
+/// Returns what a claim prints: the card line, the briefs to work from, the checklist and, for an agent session no watch serves, how to start one (see `how_to_watch`).
+pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Value>, linked: bool) -> Result<String> {
+    let (_, md, _) = tb.read_card(&db.conn, cid)?;
+    Ok(format!("{}\n{}{}{}", line(&shown(tb, linked, view)), brief_chain(tb, db, cid)?, checklist_text(&md), how_to_watch(&ctx.home)))
+}

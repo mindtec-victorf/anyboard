@@ -378,3 +378,37 @@ fn tool_and_subagent_events_print_nothing() {
         assert_eq!(context(&home, &repo, event), "", "{event}");
     }
 }
+
+#[test]
+fn a_comment_on_the_held_card_reaches_the_session_once() {
+    let (t, home, repo) = board("x", &[]);
+    let other = other_board(t.path(), &home, &["opens in Excel"]);
+    context(&home, &repo, "SessionStart");
+    assert_eq!(run(&home, &other, &["ask", "7", "When?"], &SESSION, "").2, 0);
+    assert_eq!(run(&home, &other, &["reply", "7", "1", "on Friday", "--by", "human"], &[], "").2, 0);
+    context(&home, &repo, "SessionStart");
+    let stop = |again: bool| run(&home, &repo, &["hook"], &[], &serde_json::json!({"hook_event_name": "Stop", "cwd": repo, "session_id": "s1", "stop_hook_active": again}).to_string()).0;
+    assert_eq!(stop(true), "");
+    let v: serde_json::Value = serde_json::from_str(&stop(false)).unwrap();
+    assert!(v["decision"] == "block" && v["reason"].as_str().unwrap().contains("on Friday"), "{v}");
+    assert_eq!(stop(false), "");
+    assert!(!context(&home, &repo, "UserPromptSubmit").contains("on Friday"));
+    let (out, err, code, _) = run(&home, &repo, &["watch", "--once", "--timeout", "0"], &SESSION, "");
+    assert_eq!((out.as_str(), code), ("no new comment on your cards\n", 0), "{err}");
+    assert_eq!(run(&home, &other, &["reply", "7", "1", "after lunch", "--by", "human"], &[], "").2, 0);
+    let (out, _, _, _) = run(&home, &repo, &["watch", "--once", "--timeout", "0"], &SESSION, "");
+    assert!(out.contains("after lunch") && out.lines().count() == 1, "{out}");
+}
+
+#[test]
+fn a_claim_says_how_to_hear_comments_until_a_watch_runs() {
+    let (t, home, repo) = board("x", &[]);
+    let other = other_board(t.path(), &home, &["opens in Excel"]);
+    let claim = || run(&home, &other, &["claim", "7"], &SESSION, "").0;
+    assert!(claim().contains(" watch` running in the background"));
+    std::fs::create_dir_all(home.join(".seen")).unwrap();
+    std::fs::write(home.join(".seen/s1.watch"), "1 1").unwrap();
+    assert!(!claim().contains("watch`"));
+    context(&home, &repo, "SessionEnd");
+    assert!(!home.join(".seen/s1.watch").exists());
+}

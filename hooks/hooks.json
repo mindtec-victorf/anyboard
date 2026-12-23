@@ -25,6 +25,18 @@
         ]
       }
     ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/devboard\" hook",
+            "timeout": 5,
+            "shell": "bash"
+          }
+        ]
+      }
+    ],
     "SessionEnd": [
       {
         "hooks": [
