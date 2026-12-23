@@ -41,8 +41,8 @@ fn subtasks_sum_into_the_parent() {
     dev(h, &["move", "2", "done"]);
     let p = card(h, "1");
     assert_eq!((p["progress"].as_i64(), p["children"].clone()), (Some(75), serde_json::json!([2, 1])));
-    assert_eq!(dev(h, &["search", "parent:1"]).0.lines().count(), 1);
-    assert_eq!(dev(h, &["search", "parent:1 is:done"]).0.lines().count(), 1);
+    assert_eq!(dev(h, &["search", "parent:1"]).0.matches(" · doing").count(), 1);
+    assert_eq!(dev(h, &["search", "parent:1 is:done"]).0.matches(" · done").count(), 1);
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn columns_map_statuses_and_advance() {
     dev(h, &["move", "1", "pos-mvp"]);
     let c = card(h, "1");
     assert_eq!((c["column"].as_str(), c["state"].as_str()), (Some("pos-mvp"), Some("todo")));
-    assert_eq!(dev(h, &["search", "col:todo"]).0.lines().count(), 1);
+    assert_eq!(dev(h, &["search", "col:todo"]).0.matches(" · pos-mvp").count(), 1);
     dev(h, &["move", "1", "doing"]);
     assert_eq!(card(h, "1")["advance"], serde_json::json!({"to": "review", "when": "PR open"}));
     let (out, _, code) = dev(h, &["advance", "1"]);

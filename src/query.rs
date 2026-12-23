@@ -33,6 +33,7 @@ enum Term {
 #[derive(Debug, Clone)]
 pub struct Query {
     terms: Vec<(bool, Term)>,
+    done: bool,
 }
 
 /// Returns `s` lowercased with the accents of Latin-1 letters removed (`Ação` → `acao`).
@@ -128,7 +129,7 @@ fn term(key: &str, v: &str) -> Result<Term> {
     })
 }
 
-/// Parses a query: words are ANDed, `-word` negates, `key:value` filters on for, is, col (the column or the status it stands for), tag, p, due, claimed, parent (subtasks of a card), board, has and re (a case-insensitive regular expression of at most 200 characters over the same texts as free words; values may be `"quoted"`), and other words are free text. `due:` takes a date `YYYY-MM-DD`, compared with the card's day, or a local date and time `YYYY-MM-DDTHH:MM`, compared with the card's moment, a due date without a time lasting to the end of its day; `is:late` holds once a card's due moment has passed. Aliases: `for:me` = `for:user`; `p:high` = `p:1`, `p:medium` = `p:2`, `p:low` = `p:>=3`. Fails with `unknown filter '<key>' (...)` for an unknown key and `unknown value '<v>' for <key>: (...)` for a value a key does not take.
+/// Parses a query: words are ANDed, `-word` negates, `key:value` filters on for, is, col (the column or the status it stands for), tag, p, due, claimed, parent (subtasks of a card), board, has and re (a case-insensitive regular expression of at most 200 characters over the same texts as free words, the id aside; values may be `"quoted"`), and other words are free text, looked up in the id (see `id_hit`), title, next, situation and text of the card. `due:` takes a date `YYYY-MM-DD`, compared with the card's day, or a local date and time `YYYY-MM-DDTHH:MM`, compared with the card's moment, a due date without a time lasting to the end of its day; `is:late` holds once a card's due moment has passed. Aliases: `for:me` = `for:user`; `p:high` = `p:1`, `p:medium` = `p:2`, `p:low` = `p:>=3`. Fails with `unknown filter '<key>' (...)` for an unknown key and `unknown value '<v>' for <key>: (...)` for a value a key does not take.
 pub fn parse(q: &str) -> Result<Query> {
     let mut terms = Vec::new();
     for w in words(q) {
@@ -142,13 +143,29 @@ pub fn parse(q: &str) -> Result<Query> {
         };
         terms.push((neg, t));
     }
-    Ok(Query { terms })
+    Ok(Query { terms, done: false })
 }
 
 impl Query {
-    /// Returns whether the query names done cards (`is:done` or `col:done`, not negated), which are otherwise left out.
+    /// Returns whether the query takes done cards, which are otherwise left out: it names them (`is:done` or `col:done`, not negated) or was widened by `with_done`.
     pub fn wants_done(&self) -> bool {
-        self.terms.iter().any(|(n, t)| !n && matches!(t, Term::Is(v) | Term::Col(v) if v == "done"))
+        self.done || self.terms.iter().any(|(n, t)| !n && matches!(t, Term::Is(v) | Term::Col(v) if v == "done"))
+    }
+
+    /// Returns the same query taking done cards too.
+    pub fn with_done(mut self) -> Query {
+        self.done = true;
+        self
+    }
+
+    /// Returns the free-text words that are not negated, folded (see `fold`).
+    pub fn text_words(&self) -> Vec<String> {
+        self.terms.iter().filter_map(|(n, t)| match t { Term::Text(w) if !n => Some(w.clone()), _ => None }).collect()
+    }
+
+    /// Returns the query without the words of `text_words`.
+    pub fn filters(&self) -> Query {
+        Query { terms: self.terms.iter().filter(|(n, t)| *n || !matches!(t, Term::Text(_))).cloned().collect(), done: self.done }
     }
 
     /// Returns whether the query names archived cards (`is:archived`, not negated), which are otherwise left out.
@@ -183,6 +200,12 @@ fn compare<T: PartialOrd>(c: &Cmp, a: T, b: T) -> bool {
     }
 }
 
+/// Returns whether card id `id` answers the folded word `word`: it is that word, or contains it when the word is not just digits (`1` finds card 1, not card 10).
+pub fn id_hit(id: &str, word: &str) -> bool {
+    let id = fold(id);
+    id == word || (!word.bytes().all(|b| b.is_ascii_digit()) && id.contains(word))
+}
+
 /// Returns whether one term holds for a card view of board `board` whose text is `md`.
 fn holds(t: &Term, board: &str, c: &Map<String, Value>, md: &str) -> bool {
     let assignee = text(c, "assignee");
@@ -211,7 +234,7 @@ fn holds(t: &Term, board: &str, c: &Map<String, Value>, md: &str) -> bool {
         Term::Has(h) if h == "due" => !text(c, "due").is_empty(),
         Term::Has(_) => num(c, "messages_open") + num(c, "requests_open") > 0,
         Term::Re(re) => [text(c, "title"), text(c, "next"), text(c, "situation"), md].iter().any(|f| re.is_match(f)),
-        Term::Text(w) => [text(c, "title"), text(c, "next"), text(c, "situation"), md].iter().any(|f| fold(f).contains(w.as_str())),
+        Term::Text(w) => id_hit(text(c, "id"), w) || [text(c, "title"), text(c, "next"), text(c, "situation"), md].iter().any(|f| fold(f).contains(w.as_str())),
     }
 }
 
@@ -247,7 +270,7 @@ pub fn search(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<S
 }
 
 /// Returns a short excerpt of `text` around the first place its folded form contains `word` (a folded word): up to 30 characters before and 60 after, with `…` where it was cut, on one line.
-fn excerpt(text: &str, word: &str) -> String {
+pub fn excerpt(text: &str, word: &str) -> String {
     let folded = fold(text);
     let chars: Vec<char> = text.chars().collect();
     let at = folded.find(word).map(|b| folded[..b].chars().count()).filter(|_| folded.chars().count() == chars.len()).unwrap_or(0);
@@ -290,17 +313,26 @@ fn places(d: &Map<String, Value>) -> Vec<(&'static str, String, Value)> {
     out
 }
 
-/// Returns the deep search: like `search`, but the free-text words (not negated) may be found in the title, the card text, next and situation, the messages and their replies, the events and the attachment names; every word must be found somewhere. Each hit is (board id, card view, where it was found as [{in: title|content|message|event|file, text: excerpt, by?, field?}], one entry per place in that order, from the first text of that place holding a word; `by` is who wrote that message or event, `field` the card field an event changed).
+/// Returns the deep search: like `search`, but the free-text words (not negated) may be found in the id (see `id_hit`), the title, the card text, next and situation, the messages and their replies, the events and the attachment names; every word must be found somewhere. Each hit is (board id, card view, where it was found as [{in: title|content|message|event|file, text: excerpt, by?, field?}], one entry per place in that order, from the first text of that place holding a word; `by` is who wrote that message or event, `field` the card field an event changed); a card found only by its id has no entry.
 pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>, Vec<Value>)>> {
-    let words: Vec<String> = q.terms.iter().filter_map(|(n, t)| match t { Term::Text(w) if !n => Some(w.clone()), _ => None }).collect();
-    let rest = Query { terms: q.terms.iter().filter(|(n, t)| *n || !matches!(t, Term::Text(_))).cloned().collect() };
+    let words = q.text_words();
+    let mut open: Option<crate::store::board::Board> = None;
     let mut out = Vec::new();
-    for (bid, c) in search(db, &rest)? {
+    for (bid, c) in search(db, &q.filters())? {
         let cid = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-        let Ok(b) = crate::store::board::Board::open(&db.conn, &db.home, &bid) else { continue };
-        let d = b.detail(&db.conn, &cid, 0)?;
+        if open.as_ref().is_none_or(|b| b.id != bid) {
+            open = crate::store::board::Board::open(&db.conn, &db.home, &bid).ok();
+        }
+        let Some(b) = &open else { continue };
+        let evs = b.events(&db.conn, &cid)?;
+        let list = |rows: Vec<Map<String, Value>>| Value::Array(rows.into_iter().map(Value::Object).collect());
+        let mut d = c.clone();
+        d.insert("md".into(), Value::String(String::from_utf8_lossy(&b.read_md(&db.conn, &cid)).into_owned()));
+        d.insert("messages".into(), list(crate::store::read::messages_of(&evs)));
+        d.insert("files".into(), list(crate::store::read::files_of(&evs)));
+        d.insert("events".into(), list(evs));
         let texts = places(&d);
-        if !words.iter().all(|w| texts.iter().any(|(_, t, _)| fold(t).contains(w.as_str()))) {
+        if !words.iter().all(|w| id_hit(&cid, w) || texts.iter().any(|(_, t, _)| fold(t).contains(w.as_str()))) {
             continue;
         }
         let mut found: Vec<Value> = Vec::new();

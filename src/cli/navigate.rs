@@ -1,0 +1,447 @@
+use crate::cli::args::{Cmd, Common};
+use crate::cli::context::{focus, Focus, OwnCard};
+use crate::cli::fmt::json_out;
+use crate::cli::hook::cli_invocation;
+use crate::error::{BoardError, Result};
+use crate::model::derive::COLUMNS;
+use crate::model::ids::assignee_for;
+use crate::model::lanes;
+use crate::model::text::{plain, quoted, truthy};
+use crate::query::fold;
+use crate::special::{open, AnyBoard};
+use crate::store::board::{Board, USER_BOARD};
+use crate::store::db::{sql_err, Db};
+use crate::store::home::{archived, pick, resolve};
+use crate::store::read::state_of;
+use serde_json::{json, Map, Value};
+use std::ops::Range;
+use std::path::Path;
+
+const PAGE: usize = 20;
+
+const FEW: usize = 5;
+
+/// Returns `s` as one argument of a command line: as is when it has only letters, digits and `-_.:/@`, else in double quotes, or in single quotes when it has a double quote itself.
+pub fn arg(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "-_.:/@".contains(c)) {
+        s.to_string()
+    } else if s.contains('"') {
+        format!("'{s}'")
+    } else {
+        format!("\"{s}\"")
+    }
+}
+
+/// Returns the positions of page `page` (from 1) of `total` rows, `size` a page; no rows make one empty page. Fails with `page <n> does not exist: <total> result(s) make <pages> page(s)` past the last one.
+pub fn page_of(total: usize, page: usize, size: usize) -> Result<Range<usize>> {
+    let pages = total.div_ceil(size).max(1);
+    if page == 0 || page > pages {
+        return Err(BoardError::Usage(format!("page {page} does not exist: {total} result(s) make {pages} page(s)")));
+    }
+    let from = (page - 1) * size;
+    Ok(from..(from + size).min(total))
+}
+
+/// Returns the line that ends a page: `<shown> of <total>`, the shown rows as `<first>-<last>` after page 1, then ` · more: <cmd> --page <next>` when rows follow; empty when the page holds every row.
+pub fn page_line(shown: &Range<usize>, total: usize, page: usize, cmd: &str) -> String {
+    if shown.len() == total {
+        return String::new();
+    }
+    let rows = if shown.start == 0 { shown.end.to_string() } else { format!("{}-{}", shown.start + 1, shown.end) };
+    let more = if shown.end < total { format!(" · more: {cmd} --page {}", page + 1) } else { String::new() };
+    format!("{rows} of {total}{more}\n")
+}
+
+/// Returns a field of a card as text, empty when missing or null.
+fn get(c: &Value, k: &str) -> String {
+    c.get(k).filter(|v| !v.is_null()).map(plain).unwrap_or_default()
+}
+
+/// Returns a card's progress as `<n>%`, or `—` when it has none.
+fn percent(c: &Value) -> String {
+    c.get("progress").and_then(Value::as_i64).map_or_else(|| "—".into(), |p| format!("{p}%"))
+}
+
+/// Returns one line per card, ids and progress aligned: `  <id>  <progress>  <title>`, then ` · <column>` when it is not `column`, ` · blocked`, ` · waiting` and ` · with <agent>` for a claimed card.
+fn rows(cards: &[Value], column: &str) -> String {
+    let width = cards.iter().map(|c| get(c, "id").chars().count()).max().unwrap_or(0);
+    let mut s = String::new();
+    for c in cards {
+        s.push_str(&format!("  {:<width$}  {:>4}  {}", get(c, "id"), percent(c), get(c, "title")));
+        if get(c, "column") != column {
+            s.push_str(&format!(" · {}", get(c, "column")));
+        }
+        for k in ["blocked", "waiting"] {
+            if truthy(c.get(k)) {
+                s.push_str(&format!(" · {k}"));
+            }
+        }
+        if let Some(a) = c.get("claimed_by").and_then(|v| v.get("agent")) {
+            s.push_str(&format!(" · with {}", plain(a)));
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// What `devboard list` was asked for: the name, whether it must be a column or a card, the page (from 1), whether to answer in JSON, and the board as the command named it.
+pub struct Listing<'a> {
+    pub what: &'a str,
+    pub column: bool,
+    pub card: bool,
+    pub page: usize,
+    pub json: bool,
+    pub board: Option<&'a str>,
+}
+
+/// Returns the column of a board that `what` names: its key, else its title (case and accents aside), else a base status that columns stand for; None when nothing matches.
+fn column_named(meta: &Map<String, Value>, what: &str) -> Option<String> {
+    let keys = lanes::keys(meta);
+    if keys.iter().any(|k| k == what) {
+        return Some(what.to_string());
+    }
+    let titled = lanes::lanes(meta).into_iter().find(|l| keys.contains(&l.key) && l.title.as_deref().is_some_and(|t| fold(t) == fold(what)));
+    titled.map(|l| l.key).or_else(|| COLUMNS.contains(&what).then(|| what.to_string()))
+}
+
+/// Returns the text of one page of a list: `<head> · <summary>`, the rows (see `rows`) and the page line; `cmd` is the command that lists it.
+fn list_text(head: &str, cards: &[Value], column: &str, page: usize, cmd: &str) -> Result<String> {
+    let shown = page_of(cards.len(), page, PAGE)?;
+    Ok(format!("{head}\n{}{}", rows(&cards[shown.clone()], column), page_line(&shown, cards.len(), page, cmd)))
+}
+
+/// Returns the cards of a column or the subcards of a card of board `b`, `PAGE` a page. A column (its key or title) also lists the cards of other columns that stand for the same status, like `summary --column`; a card lists its own subcards, not the ones under them. JSON has every card, whatever the page: {board, column, cards} or {board, card: {id, title}, cards}. Fails when the name is both a column and a card, saying how to choose, and with `<name> is not a column or a card of board <id>; columns: ...` when it is neither.
+pub fn list(db: &Db, b: &AnyBoard, l: &Listing) -> Result<String> {
+    let meta = b.meta(db);
+    let column = if l.card { None } else { column_named(&meta, l.what) };
+    let card = if l.column {
+        None
+    } else {
+        match b.detail(db, l.what, 1) {
+            Ok(d) => Some(Value::Object(d)),
+            Err(BoardError::NotFound(_) | BoardError::Usage(_)) => None,
+            Err(e) => return Err(e),
+        }
+    };
+    let at = l.board.map(|x| format!(" --board {}", arg(x))).unwrap_or_default();
+    let name = arg(l.what);
+    match (column, card) {
+        (Some(_), Some(_)) => Err(BoardError::Usage(format!(
+            "{} is a column and a card of board {}; choose one:\n  the column  list {name} --column{at}\n  the card    list {name} --card{at}",
+            quoted(l.what),
+            quoted(&b.id())
+        ))),
+        (Some(key), None) => {
+            let mut cards = b.cards_with(db, l.json)?;
+            cards.retain(|c| c.get("column").and_then(Value::as_str) == Some(key.as_str()) || state_of(c) == Some(key.as_str()));
+            let cards: Vec<Value> = cards.into_iter().map(Value::Object).collect();
+            if l.json {
+                return Ok(json_out(&json!({"board": b.id(), "column": key, "cards": cards})));
+            }
+            let title = lanes::lanes(&meta).into_iter().find(|x| x.key == key).and_then(|x| x.title).map(|t| format!(" · {t}")).unwrap_or_default();
+            let flag = if l.column { " --column" } else { "" };
+            list_text(&format!("{key}{title} · {} card(s)", cards.len()), &cards, &key, l.page, &format!("list {name}{flag}{at}"))
+        }
+        (None, Some(d)) => {
+            let kids: Vec<Value> = d["subtasks"].as_array().into_iter().flatten().filter(|k| k["depth"] == 0).cloned().collect();
+            if l.json {
+                return Ok(json_out(&json!({"board": b.id(), "card": {"id": d["id"], "title": d["title"]}, "cards": kids})));
+            }
+            if kids.is_empty() {
+                return Ok(format!("{} · {} · no subcards (show {name}{at} has the card)\n", get(&d, "id"), get(&d, "title")));
+            }
+            let done = d["children"].get(1).and_then(Value::as_i64).unwrap_or(0);
+            let flag = if l.card { " --card" } else { "" };
+            list_text(&format!("{} · {} · {} subcard(s), {done} done", get(&d, "id"), get(&d, "title"), kids.len()), &kids, "", l.page, &format!("list {name}{flag}{at}"))
+        }
+        (None, None) => Err(BoardError::NotFound(format!("{} is not a column or a card of board {}; columns: {}", quoted(l.what), quoted(&b.id()), lanes::keys(&meta).join(", ")))),
+    }
+}
+
+/// Returns a card of the session as `where` answers it: {board, id, title, column, progress, next, parent: {id, title} or null, siblings: the cards beside it, under the same parent}.
+fn around(db: &Db, card: &OwnCard) -> Result<Value> {
+    let v = Value::Object(card.view.clone());
+    let short = |c: &Value| json!({"id": c["id"], "title": c["title"], "column": c["column"], "progress": c["progress"]});
+    let mut out = short(&v);
+    out["board"] = json!(card.board);
+    out["next"] = v.get("next").cloned().unwrap_or(Value::Null);
+    out["parent"] = Value::Null;
+    out["siblings"] = json!([]);
+    if let Some(p) = v.get("parent").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+        let cards = Board::open(&db.conn, &db.home, &card.board)?.cards_with(&db.conn, false)?;
+        let title = cards.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(p)).and_then(|c| c.get("title").cloned());
+        out["parent"] = json!({"id": p, "title": title});
+        let beside = cards.into_iter().filter(|c| c.get("parent").and_then(Value::as_str) == Some(p) && c.get("id") != v.get("id"));
+        out["siblings"] = beside.map(|c| short(&Value::Object(c))).collect();
+    }
+    Ok(out)
+}
+
+/// Returns the cards of a regular board that agent `agent` in folder `cwd` can take now, as {id, title, column, progress}, the most urgent priority first: cards in a todo column that is not for later, neither blocked, waiting, claimed nor asking the person, and for nobody or for this agent (see `assignee_for`). Other boards have none.
+fn free(db: &Db, b: &AnyBoard, cwd: &Path, agent: Option<&str>) -> Result<Vec<Value>> {
+    let AnyBoard::Board(b) = b else { return Ok(Vec::new()) };
+    let later: Vec<String> = b.lanes().into_iter().filter(|l| l.later).map(|l| l.key).collect();
+    let mut cards = b.cards_with(&db.conn, false)?;
+    cards.retain(|c| {
+        let who = c.get("assignee").and_then(Value::as_str).filter(|a| !a.is_empty());
+        state_of(c) == Some("todo")
+            && !["kind", "blocked", "waiting", "claimed_by", "requests_open"].iter().any(|k| truthy(c.get(*k)))
+            && !c.get("column").and_then(Value::as_str).is_some_and(|k| later.iter().any(|l| l == k))
+            && (who.is_none() || assignee_for(who, cwd, agent))
+    });
+    cards.sort_by_key(|c| c.get("priority").and_then(Value::as_i64).filter(|p| *p > 0).unwrap_or(i64::MAX));
+    Ok(cards.iter().map(|c| json!({"id": c.get("id"), "title": c.get("title"), "column": c.get("column"), "progress": c.get("progress")})).collect())
+}
+
+/// Returns where agent session `session` stands, as {board: {id, title}, held, cards, free}: its cards (see `focus` and `around`), only those of `board` when given; without a card, the board (`board`, else the one the session last wrote on, else the one of folder `cwd`) and the cards free to take on it (see `free`). A reader limited to some boards (`db.only`) has no session or folder here, so it always gets the board view. Fails like `pick` when there is no board.
+pub fn gather(db: &Db, session: &str, board: Option<&str>, cwd: &Path, agent: Option<&str>) -> Result<Value> {
+    let mut f = if db.only.is_some() { Focus::default() } else { focus(db, session)? };
+    if let Some(b) = board {
+        f.cards.retain(|c| c.board == b);
+    }
+    let head = |b: &AnyBoard| json!({"id": b.id(), "title": b.meta(db).get("title")});
+    if let Some(first) = f.cards.first() {
+        let cards = f.cards.iter().map(|c| around(db, c)).collect::<Result<Vec<_>>>()?;
+        return Ok(json!({"board": head(&open(db, &first.board)?), "held": f.held, "cards": cards, "free": []}));
+    }
+    let b = match (board, f.boards.first()) {
+        (None, Some(b)) => open(db, &b.id)?,
+        _ => pick(Some(db), board, cwd)?,
+    };
+    Ok(json!({"board": head(&b), "held": false, "cards": [], "free": free(db, &b, cwd, agent)?}))
+}
+
+/// Returns the text of `where` from what `gather` returned: for each card its board, title, column, progress, parent, up to `FEW` siblings, next step and the commands to go on; without a card, the board, up to `FEW` free cards and the commands. What is left out is counted with the command that shows it. `here` is the board commands find on their own, the others get `--board`; `cli` is how to run devboard.
+pub fn where_text(w: &Value, here: Option<&str>, cli: &str) -> String {
+    let at = |b: &str| if here == Some(b) { String::new() } else { format!(" --board {}", arg(b)) };
+    let mut s = String::new();
+    for c in w["cards"].as_array().into_iter().flatten() {
+        let (bid, id) = (get(c, "board"), get(c, "id"));
+        let (at, column) = (at(&bid), get(c, "column"));
+        if !s.is_empty() {
+            s.push('\n');
+        }
+        let lead = if w["held"] == true { "Card" } else { "Last card (not held now)" };
+        s.push_str(&format!("Board {bid}\n{lead} {id} · {} · {column} {}\n", get(c, "title"), percent(c)));
+        let mut go = format!("  the card    show {}{at}\n", arg(&id));
+        let parent = get(&c["parent"], "id");
+        if !parent.is_empty() {
+            s.push_str(&format!("In {parent} · {}\n", get(&c["parent"], "title")));
+            go.push_str(&format!("  its parent  show {}{at}\n", arg(&parent)));
+            let beside: Vec<String> = c["siblings"].as_array().into_iter().flatten().map(|x| get(x, "id")).collect();
+            if !beside.is_empty() {
+                let more = if beside.len() > FEW { format!(" · +{} more: list {}{at}", beside.len() - FEW, arg(&parent)) } else { String::new() };
+                s.push_str(&format!("Beside {}{more}\n", beside.iter().take(FEW).cloned().collect::<Vec<_>>().join(", ")));
+            }
+        }
+        if truthy(c.get("next")) {
+            s.push_str(&format!("Next {}\n", get(c, "next")));
+        }
+        s.push_str(&format!("Go to ({cli} ...)\n{go}  the column  list {}{at}\n", arg(&column)));
+    }
+    if !s.is_empty() {
+        return s;
+    }
+    let bid = get(&w["board"], "id");
+    let at = at(&bid);
+    let free = w["free"].as_array().map(Vec::as_slice).unwrap_or_default();
+    s.push_str(&format!("Board {bid} · {}\nNo card of yours\n", get(&w["board"], "title")));
+    if free.is_empty() {
+        s.push_str("Nothing free to take\n");
+    } else {
+        s.push_str(&format!("Free to take ({})\n{}", free.len(), rows(&free[..free.len().min(FEW)], "todo")));
+        if free.len() > FEW {
+            s.push_str(&format!("  +{} more: list todo{at}\n", free.len() - FEW));
+        }
+    }
+    s + &format!("Go to ({cli} ...)\n  a card      show <card>{at}\n  the column  list doing{at}\n  the board   summary{at}\n")
+}
+
+/// Runs `devboard where` (see `gather`) and returns what it prints: the text, or every card with `json`.
+pub fn whereabouts(db: &Db, board: Option<&str>, cwd: &Path, json: bool) -> Result<String> {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let w = gather(db, &env("DEVBOARD_SESSION").unwrap_or_default(), board, cwd, env("DEVBOARD_AGENT").as_deref())?;
+    if json {
+        return Ok(json_out(&w));
+    }
+    let here = if db.only.is_some() { None } else { resolve(Some(db), cwd)? };
+    Ok(where_text(&w, here.as_deref(), &cli_invocation()))
+}
+
+/// The card a command names: the command, the card, the board of `--board`, whether the command only reads and whether it answers in JSON.
+pub struct Asked {
+    pub verb: &'static str,
+    pub card: String,
+    pub board: Option<String>,
+    pub read: bool,
+    pub json: bool,
+}
+
+/// Returns the card a command reads or writes, or None for a command that names no existing card.
+pub fn asked(cmd: &Cmd) -> Option<Asked> {
+    let make = |verb: &'static str, c: &Common, card: &str, read: bool| {
+        Some(Asked { verb, card: card.to_string(), board: c.board.clone().filter(|b| !b.is_empty()), read, json: c.json })
+    };
+    match cmd {
+        Cmd::Show { c, card, .. } => make("show", c, card, true),
+        Cmd::Files { c, card } => make("files", c, card, true),
+        Cmd::List { c, what, column: false, .. } => make("list", c, what, true),
+        Cmd::Brief { c, card: Some(card), set, replace, .. } => make("brief", c, card, set.is_none() && replace.is_none()),
+        Cmd::Set { c, card, .. } => make("set", c, card, false),
+        Cmd::Note { c, card, .. } => make("note", c, card, false),
+        Cmd::Check { c, card, .. } => make("check", c, card, false),
+        Cmd::Move { c, card, .. } => make("move", c, card, false),
+        Cmd::Advance { c, card } => make("advance", c, card, false),
+        Cmd::Diverge { c, card, .. } => make("diverge", c, card, false),
+        Cmd::Verify { c, card } => make("verify", c, card, false),
+        Cmd::Claim { c, card, .. } => make("claim", c, card, false),
+        Cmd::Release { c, card, .. } => make("release", c, card, false),
+        Cmd::Ask { c, card, .. } => make("ask", c, card, false),
+        Cmd::Reply { c, card, .. } => make("reply", c, card, false),
+        Cmd::Attach { c, card, .. } => make("attach", c, card, false),
+        Cmd::Detach { c, card, .. } => make("detach", c, card, false),
+        Cmd::Relate { c, card, .. } => make("relate", c, card, false),
+        Cmd::Unrelate { c, card, .. } => make("unrelate", c, card, false),
+        Cmd::Archive { c, card: Some(card), .. } => make("archive --card", c, card, false),
+        Cmd::Restore { c, card: Some(card), .. } => make("restore --card", c, card, false),
+        _ => None,
+    }
+}
+
+/// Returns (board, card view) of every card with id `cid` on the regular boards other than `current`, in board order, archived boards and those outside `db.only` left out.
+fn others(db: &Db, cid: &str, current: Option<&str>) -> Result<Vec<(String, Value)>> {
+    let hidden = archived(Some(db))?;
+    let mut st = db.conn.prepare_cached("SELECT board FROM cards WHERE id = ?1 ORDER BY board").map_err(sql_err)?;
+    let ids: Vec<String> = st.query_map([cid], |r| r.get(0)).map_err(sql_err)?.flatten().collect();
+    let seen = |b: &String| Some(b.as_str()) != current && b != USER_BOARD && !hidden.contains(b) && db.only.as_ref().is_none_or(|o| o.contains(b));
+    let view = |b: String| Board::open(&db.conn, &db.home, &b).and_then(|x| x.view(&db.conn, cid)).ok().map(|v| (b, Value::Object(v)));
+    Ok(ids.into_iter().filter(seen).filter_map(view).collect())
+}
+
+/// Returns the lines that say on which boards a card is, each with its title, column, progress and the command to run there, at most `FEW` of them, the rest counted.
+fn options(a: &Asked, found: &[(String, Value)]) -> String {
+    let lead = match (a.read, found.len()) {
+        (true, 1) => "it is on another board:".to_string(),
+        (true, n) => format!("it is on {n} other boards; choose one:"),
+        (false, 1) => "nothing was written; it is on another board:".to_string(),
+        (false, n) => format!("nothing was written; it is on {n} other boards, choose one:"),
+    };
+    let rest = if a.read { "" } else { " ..." };
+    let mut s = lead;
+    for (b, v) in found.iter().take(FEW) {
+        s.push_str(&format!("\n  {b} · {} · {} {} → {} {}{rest} --board {}", get(v, "title"), get(v, "column"), percent(v), a.verb, arg(&a.card), arg(b)));
+    }
+    if found.len() > FEW {
+        s.push_str(&format!("\n  +{} more: search {}", found.len() - FEW, arg(&a.card)));
+    }
+    s
+}
+
+/// Decides what follows when a command on a card failed with `e`. The card must be missing from its regular board, or the folder must have no board, and other boards must have a card with that id; else the answer is `e` itself. A read in text without `--board` whose card is on one other board returns that board, to run there. Every other case fails telling the boards that have the card and the command for each (see `options`), so a write never changes boards on its own.
+pub fn elsewhere(db: &Db, cwd: &Path, a: &Asked, e: BoardError) -> Result<String> {
+    let current = match &a.board {
+        Some(b) => Some(b.clone()),
+        None => resolve(Some(db), cwd)?,
+    };
+    let lost = current.is_none() && matches!(e, BoardError::Usage(_));
+    let missing = matches!(e, BoardError::NotFound(_))
+        && current.as_deref().is_some_and(|b| matches!(open(db, b), Ok(AnyBoard::Board(x)) if x.read_card(&db.conn, &a.card).is_err()));
+    if !lost && !missing {
+        return Err(e);
+    }
+    let found = others(db, &a.card, current.as_deref())?;
+    match found.as_slice() {
+        [] => Err(e),
+        [(b, _)] if a.read && !a.json && a.board.is_none() => Ok(b.clone()),
+        _ => {
+            let head = if lost { format!("no board for {}", cwd.display()) } else { e.message() };
+            Err(BoardError::NotFound(format!("{head}\n{}", options(a, &found))))
+        }
+    }
+}
+
+/// Points a read to board `board` (see `elsewhere`); any other command stays as it is.
+pub fn on_board(cmd: &mut Cmd, board: &str) {
+    if let Cmd::Show { c, .. } | Cmd::Files { c, .. } | Cmd::List { c, .. } | Cmd::Brief { c, .. } = cmd {
+        c.board = Some(board.to_string());
+    }
+}
+
+/// Returns the line that says how many of a card's or board's events were left out and the command that shows all, or nothing when none was.
+pub fn left_out(n: usize, cmd: &str) -> String {
+    if n == 0 { String::new() } else { format!("  {n} older event(s) left out: {cmd}\n") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns `n` cards of column doing with ids `c1`, `c2`, ...
+    fn cards(n: usize) -> Vec<Value> {
+        (1..=n).map(|i| json!({"id": format!("c{i}"), "title": format!("Card {i}"), "column": "doing", "progress": i})).collect()
+    }
+
+    #[test]
+    fn a_page_says_the_total_and_the_next_command() {
+        let s = list_text("doing · 45 card(s)", &cards(45), "doing", 1, "list doing").unwrap();
+        assert!(s.starts_with("doing · 45 card(s)\n  c1     1%  Card 1\n"), "{s}");
+        assert!(s.ends_with("20 of 45 · more: list doing --page 2\n"), "{s}");
+        assert!(list_text("d", &cards(45), "doing", 3, "list doing").unwrap().ends_with("41-45 of 45\n"));
+        assert!(!list_text("d", &cards(20), "doing", 1, "list doing").unwrap().contains(" of "));
+        assert_eq!(list_text("d", &cards(3), "doing", 2, "x").err().unwrap().message(), "page 2 does not exist: 3 result(s) make 1 page(s)");
+        assert_eq!(page_of(0, 1, 20).unwrap(), 0..0);
+    }
+
+    #[test]
+    fn a_row_tells_what_holds_the_card() {
+        let c = json!({"id": "1", "title": "Import", "column": "review", "progress": null, "blocked": "DBA", "claimed_by": {"agent": "claude-a"}});
+        assert_eq!(rows(&[c], "doing"), "  1     —  Import · review · blocked · with claude-a\n");
+    }
+
+    #[test]
+    fn a_column_is_found_by_key_title_or_status() {
+        let meta = json!({"lanes": [{"key": "todo"}, {"key": "revisao", "title": "Revisão", "status": "final"}]}).as_object().cloned().unwrap();
+        assert_eq!(column_named(&meta, "revisao").as_deref(), Some("revisao"));
+        assert_eq!(column_named(&meta, "REVISÃO").as_deref(), Some("revisao"));
+        assert_eq!(column_named(&meta, "final").as_deref(), Some("final"));
+        assert_eq!(column_named(&meta, "qm-hoje"), None);
+    }
+
+    #[test]
+    fn where_places_the_card_and_gives_the_commands() {
+        let beside: Vec<Value> = cards(7);
+        let w = json!({"board": {"id": "a", "title": "A"}, "held": true, "free": [], "cards": [
+            {"board": "a", "id": "hoje", "title": "Tela", "column": "doing", "progress": 40, "next": "a página", "parent": {"id": "pai", "title": "Pacote"}, "siblings": beside}]});
+        assert_eq!(
+            where_text(&w, Some("a"), "devboard"),
+            "Board a\nCard hoje · Tela · doing 40%\nIn pai · Pacote\nBeside c1, c2, c3, c4, c5 · +2 more: list pai\nNext a página\nGo to (devboard ...)\n  the card    show hoje\n  its parent  show pai\n  the column  list doing\n"
+        );
+        assert!(where_text(&w, Some("b"), "devboard").contains("show hoje --board a\n"));
+    }
+
+    #[test]
+    fn where_without_a_card_shows_what_is_free() {
+        let mut w = json!({"board": {"id": "a", "title": "A"}, "held": false, "cards": [], "free": cards(7)});
+        let s = where_text(&w, Some("a"), "devboard");
+        assert!(s.starts_with("Board a · A\nNo card of yours\nFree to take (7)\n") && s.contains("  +2 more: list todo\n"), "{s}");
+        w["free"] = json!([]);
+        assert!(where_text(&w, None, "devboard").contains("Nothing free to take\n"));
+    }
+
+    #[test]
+    fn a_write_is_refused_with_the_right_command() {
+        let found = vec![("shell".to_string(), json!({"title": "Pacote 2", "column": "doing", "progress": 60}))];
+        let mut a = Asked { verb: "note", card: "pacote-2".into(), board: None, read: false, json: false };
+        assert_eq!(options(&a, &found), "nothing was written; it is on another board:\n  shell · Pacote 2 · doing 60% → note pacote-2 ... --board shell");
+        a.read = true;
+        a.verb = "show";
+        let many: Vec<_> = (0..7).map(|i| (format!("b{i}"), found[0].1.clone())).collect();
+        let s = options(&a, &many);
+        assert!(s.starts_with("it is on 7 other boards; choose one:\n  b0 · ") && s.ends_with("\n  +2 more: search pacote-2"), "{s}");
+    }
+
+    #[test]
+    fn an_argument_is_quoted_only_when_needed() {
+        assert_eq!((arg("qm-hoje"), arg("limite de uso"), arg("tag:\"fase 0\"")), ("qm-hoje".into(), "\"limite de uso\"".into(), "'tag:\"fase 0\"'".into()));
+    }
+}

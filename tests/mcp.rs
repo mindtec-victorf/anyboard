@@ -300,7 +300,7 @@ fn search_keeps_to_the_board_it_names_and_local_links_still_show() {
     );
     assert!(a[..6].iter().all(|r| r["result"]["isError"] == false), "{a:?}");
     assert!(text(&a[0]).contains("Alfa") && !text(&a[0]).contains("Plano"), "{}", text(&a[0]));
-    assert!(!text(&a[1]).contains("Plano"), "{}", text(&a[1]));
+    assert!(!text(&a[1]).contains("Plano") && text(&a[1]).starts_with("nothing found"), "{}", text(&a[1]));
     assert!(text(&a[2]).contains("Alfa") && text(&a[2]).contains("Plano"), "{}", text(&a[2]));
     assert!(text(&a[3]).contains("Plano") && text(&a[3]).contains("SEGREDO-Q"), "{}", text(&a[3]));
     assert!(text(&a[4]).contains("Plano de Q"), "{}", text(&a[4]));
@@ -364,7 +364,7 @@ fn a_removed_tool_points_to_run() {
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
     names.sort();
-    assert_eq!(names, ["boards", "bookmarks", "brief", "column_templates", "columns", "create_board", "inbox", "requests", "run", "search", "show", "summary", "tags", "today", "watch"]);
+    assert_eq!(names, ["boards", "bookmarks", "brief", "column_templates", "columns", "create_board", "inbox", "list", "requests", "run", "search", "show", "summary", "tags", "today", "watch", "where"]);
     let removed = ["update", "claim", "release", "ask", "reply", "diverge", "verify", "column", "advance", "tag", "archive", "restore", "import", "column_template", "batch"];
     let mut msgs: Vec<Value> = removed.iter().enumerate().map(|(i, n)| call(i as i64 + 1, n, json!({"board": "p", "card": "1"}))).collect();
     msgs.push(call(90, "brief", json!({"board": "p", "set": "new brief"})));
