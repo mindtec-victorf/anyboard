@@ -76,7 +76,7 @@ fn marked(text: &str, n: &str) -> Kid {
 /// Returns the color of column `key`: as drawn on the board shown last, else the color of the status of that name.
 fn col_color(key: &str) -> String {
     let lane = current_lanes().into_iter().find(|l| l.key == key);
-    lane_color(&lane.unwrap_or(Lane { key: key.into(), status: Some(key.into()), title: None, color: None }))
+    lane_color(&lane.unwrap_or(Lane { key: key.into(), status: Some(key.into()), title: None, color: None, later: false }))
 }
 
 /// Returns the line under a card found by the plain search: a dot in the color of its column, the column's name, and where `n` matched: "title" when the title holds it, else a quoted excerpt of the content around it; just the column when `n` is empty or matches neither.

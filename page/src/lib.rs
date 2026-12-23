@@ -29,6 +29,7 @@ mod table;
 mod tags;
 mod templates;
 mod timeline;
+mod today;
 mod ui;
 mod val;
 
@@ -138,7 +139,7 @@ fn without_card() -> Route {
 fn render_top() {
     let (route, d, rows, view) = with(|s| (s.route.clone(), s.data.clone(), s.rows.clone(), s.view.clone()));
     let fy = rows.iter().find(|r| s(r, "kind") == "user").cloned();
-    let on_board = route.name != "home" && route.name != "deadlines" && d.is_some();
+    let on_board = !matches!(route.name.as_str(), "home" | "deadlines" | "today") && d.is_some();
     let title = if route.name == "foryou" {
         t("home.for_you")
     } else {
@@ -161,6 +162,8 @@ fn render_top() {
         }).c(icon("board")).c(&title).c(el("span.chev").c(icon("chev")))
     } else if dl {
         el("span.pill").c(icon("cal")).c(t("deadlines.title"))
+    } else if route.name == "today" {
+        el("span.pill").c(icon("board")).c(t("today.title"))
     } else {
         el("span.pill").c(icon("board")).c(t("home.title"))
     });
@@ -246,7 +249,7 @@ fn set_view(key: &'static str, v: &str) {
     draw(true);
 }
 
-/// Loads what the current route needs: the home rows and the cards with a due date (see `deadlines::load`), those cards alone on My deadlines, or the board with its open requests (and the filter's matches). Returns false when a board came back as it was already loaded (cards, requests and board list) and no filter is set, true otherwise.
+/// Loads what the current route needs: the home rows, the cards with a due date (see `deadlines::load`) and Today (see `today::load`), only those cards on My deadlines, only Today on its own page, or the board with its open requests (and the filter's matches). Returns false when a board came back as it was already loaded (cards, requests and board list) and no filter is set, true otherwise.
 async fn fetch_route() -> Result<bool, api::ApiErr> {
     let rows = api::get("/api/boards").await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
     let mut changed = with(|s| s.rows != rows);
@@ -256,8 +259,14 @@ async fn fetch_route() -> Result<bool, api::ApiErr> {
         upd(|s| s.data = None);
         return Ok(true);
     }
+    if with(|s| s.route.name == "today") {
+        today::load().await;
+        upd(|s| s.data = None);
+        return Ok(true);
+    }
     if with(|s| s.route.name == "home") {
         deadlines::load().await;
+        today::load().await;
         let h = load_home().await?;
         upd(|s| {
             s.home = Some(Rc::new(h));
@@ -305,6 +314,10 @@ fn draw(enter: bool) {
             open: Rc::new(open_tile),
             changed: Rc::new(refresh),
         })
+    } else if route.name == "today" {
+        doc().set_title(&format!("{} · devboard", t("today.title")));
+        spawn(async { apply_background(&picker::home_background(), "home").await });
+        today::render()
     } else if route.name == "deadlines" {
         doc().set_title(&format!("{} · devboard", t("deadlines.title")));
         spawn(async { apply_background(&picker::home_background(), "home").await });
@@ -510,6 +523,10 @@ fn board_actions() -> Rc<BoardAct> {
         }),
         color: Rc::new(|key, color| write(board(), vec![json!({"op": "column", "key": key, "color": color})], t("toast.column_color"))),
         rename: Rc::new(|key, title| write(board(), vec![json!({"op": "column", "key": key, "title": title})], t("toast.column_renamed"))),
+        later: Rc::new(|key, on| {
+            let msg = tf(if on { "toast.column_later" } else { "toast.column_not_later" }, &[("col", &col_name(&key))]);
+            write(board(), vec![json!({"op": "column", "key": key, "later": on})], msg);
+        }),
         archive: Rc::new(|key| {
             let msg = tf("toast.column_archived", &[("col", &col_name(&key))]);
             write(board(), vec![json!({"op": "column", "key": key, "archived": true})], msg);

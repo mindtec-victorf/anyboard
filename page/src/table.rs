@@ -28,7 +28,7 @@ type Col = (&'static str, String, fn(&Value) -> Sv, fn(&Value) -> Kid);
 /// Returns the hex color of the column a card sits in: the color of its lane on the board shown last, else that of the status of the same name.
 pub fn col_hex(key: &str) -> String {
     let lane = current_lanes().into_iter().find(|l| l.key == key);
-    lane_color(&lane.unwrap_or(Lane { key: key.into(), status: Some(key.into()), title: None, color: None }))
+    lane_color(&lane.unwrap_or(Lane { key: key.into(), status: Some(key.into()), title: None, color: None, later: false }))
 }
 
 /// Returns a `YYYY-MM-DD` date, or a time that starts with one, as `DD/MM` (the text as is when it is not one).

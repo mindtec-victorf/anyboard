@@ -23,12 +23,17 @@ pub(super) fn span_text(secs: f64) -> String {
     }
 }
 
-/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card followed, when its claim leads back to the agent session, by a "Back to the session" button that opens that menu (see `session::open_menu`), one chip per filled field (click to edit; the card color is in the bar's ··· menu, see `bar_actions`), Spent as the typed time plus the time agents spent on the card in their sessions once that is a minute or more (the tooltip splits the two; a click edits the typed part), `+ Priority` and `+ Due` when empty, one chip per tag in its color with × to take it off, `+ Tags` that opens the tag field (see `tags_editor`), and a More menu for the other fields; the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
+/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: why the card is behind when it is (see `today::stale_text`, with when its last note was), the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card followed, when its claim leads back to the agent session, by a "Back to the session" button that opens that menu (see `session::open_menu`), one chip per filled field (click to edit; the card color is in the bar's ··· menu, see `bar_actions`), Spent as the typed time plus the time agents spent on the card in their sessions once that is a minute or more (the tooltip splits the two; a click edits the typed part), `+ Priority` and `+ Due` when empty, one chip per tag in its color with × to take it off, `+ Tags` that opens the tag field (see `tags_editor`), and a More menu for the other fields; the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
 pub(super) fn chips() -> El {
     let x = st();
     let d = x.d.clone();
     let ro = x.o.readonly;
     let mut out = el("div.chips");
+    if let Some(why) = crate::today::stale_text(&d, "stale.long") {
+        let st = field(&d, "stale");
+        let tail = if s(st, "why") == "commits" { format!(" · {}", crate::ui::ago(&s(st, "since"))) } else { String::new() };
+        out = out.c(el("span.chip.old").c(crate::dom::icon("lock")).c(why).c(tail));
+    }
     if has(&d, "source_board") && x.board != s(&d, "source_board") {
         let label = if has(&d, "source_title") { s(&d, "source_title") } else { s(&d, "source_board") };
         out = out.c(el("a.chip.src").a("href", format!("#/b/{}/c/{}", enc(&s(&d, "source_board")), enc(&s(&d, "source_id")))).a("title", &label).a("aria-label", format!("{} · {label}", t("drawer.open_board"))).c(crate::dom::icon("board")).c(el("span.cv").c(label)));

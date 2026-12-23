@@ -18,6 +18,7 @@ pub struct Lane {
     pub status: Option<String>,
     pub title: Option<String>,
     pub color: Option<String>,
+    pub later: bool,
 }
 
 pub const SWATCHES: [&str; 6] = ["#e0a526", "#d9534f", "#7b61ff", "#2f9e8f", "#3aa55d", "#8a8f98"];
@@ -44,7 +45,7 @@ thread_local! {
 
 /// Returns the five base columns, each standing for its own status.
 fn base() -> Vec<Lane> {
-    COLUMNS.iter().map(|k| Lane { key: k.to_string(), status: Some(k.to_string()), title: None, color: None }).collect()
+    COLUMNS.iter().map(|k| Lane { key: k.to_string(), status: Some(k.to_string()), title: None, color: None, later: false }).collect()
 }
 
 /// Returns the icon of a column from the status it stands for.
@@ -67,7 +68,7 @@ pub fn lanes_of(data: &Value) -> Vec<Lane> {
             .map(|l| {
                 let k = s(l, "key");
                 let status = if COLUMNS.contains(&k.as_str()) { Some(k.clone()) } else { Some(s(l, "status")).filter(|x| !x.is_empty()) };
-                Lane { key: k, status, title: Some(s(l, "title")).filter(|x| !x.is_empty()), color: Some(s(l, "color")).filter(|x| !x.is_empty()) }
+                Lane { key: k, status, title: Some(s(l, "title")).filter(|x| !x.is_empty()), color: Some(s(l, "color")).filter(|x| !x.is_empty()), later: has(l, "later") }
             })
             .collect(),
         None => base(),
@@ -120,6 +121,7 @@ pub struct BoardAct {
     pub set: Rc<dyn Fn(String, Value)>,
     pub archive: Rc<dyn Fn(String)>,
     pub rename: Rc<dyn Fn(String, String)>,
+    pub later: Rc<dyn Fn(String, bool)>,
 }
 
 pub struct BoardOpts {
@@ -319,7 +321,7 @@ fn copy_card_link(board: &str, id: &str) {
     crate::ui::toast(&t("card.link_copied"));
 }
 
-/// Opens the column menu under its ··· button (see `menu::open_under_end`): "Collapse column" with "only for you" under it (private to the person), "Rename column" (see `rename`) and, when `archive` holds the column's card count, "Archive column" with a line saying it leaves the board with its cards; then the section "Column color" with the six swatches (the current one marked; a click sets it); then the section "Move all to…" with one entry per other column, led by its color.
+/// Opens the column menu under its ··· button (see `menu::open_under_end`): "Collapse column" with "only for you" under it (private to the person), "Rename column" (see `rename`), "Ideas and future" (its cards stay out of Today; a check when it is on, and a click turns it on or off) and, when `archive` holds the column's card count, "Archive column" with a line saying it leaves the board with its cards; then the section "Column color" with the six swatches (the current one marked; a click sets it); then the section "Move all to…" with one entry per other column, led by its color.
 fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>, archive: Option<usize>) {
     use crate::menu::{dot_act, hint_act, icon_act, swatches, Item};
     e.stop_propagation();
@@ -330,6 +332,16 @@ fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>, archive: Option<usize
     };
     let (a1, k1) = (act.clone(), key.to_string());
     let mut items = vec![hint_act("fold", t("col.collapse"), t("col.collapse_hint"), on(act.fold.clone())), icon_act("type", t("col.rename"), move || rename(&k1, &a1))];
+    let is_later = current_lanes().iter().any(|l| l.key == key && l.later);
+    let (a3, k3) = (act.clone(), key.to_string());
+    items.push(Item::Act {
+        icon: Some("bolt"),
+        tint: None,
+        label: t("col.later"),
+        kbd: is_later.then(|| "✓".to_string()),
+        hint: Some(t("col.later_hint")),
+        run: Rc::new(move || (a3.later)(k3.clone(), !is_later)),
+    });
     if let Some(n) = archive {
         items.push(hint_act("archive", t("col.archive"), tf("col.archive_hint", &[("n", &n)]), on(act.archive.clone())));
     }

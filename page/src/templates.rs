@@ -72,7 +72,7 @@ fn list_view(panel: &Element, board: &str, list: &[Value], close: &Rc<dyn Fn()>)
     for tp in list {
         let name = s(tp, "name");
         let opt = |k: &str| Some(s(tp, k)).filter(|x| !x.is_empty());
-        let color = lane_color(&Lane { key: String::new(), status: opt("status"), title: None, color: opt("color") });
+        let color = lane_color(&Lane { key: String::new(), status: opt("status"), title: None, color: opt("color"), later: false });
         let cards = arr(tp, "cards");
         let chips: Vec<El> = cards.iter().map(|c| el("span").c(s(c, "title"))).collect();
         let op = json!({"op": "new_column", "from": {"board": s(tp, "board"), "template": name}});
@@ -364,7 +364,7 @@ fn draw_new(p: &Element, list: &[Value], cloud: &Value) {
         .c(kp)
     };
     let chip = |label: String, color: String| el("span").style(format!("--mc:{color}")).c(label);
-    let base: Vec<El> = crate::board::COLUMNS.iter().map(|k| chip(t(&format!("col.{k}")), lane_color(&Lane { key: k.to_string(), status: Some(k.to_string()), title: None, color: None }))).collect();
+    let base: Vec<El> = crate::board::COLUMNS.iter().map(|k| chip(t(&format!("col.{k}")), lane_color(&Lane { key: k.to_string(), status: Some(k.to_string()), title: None, color: None, later: false }))).collect();
     let mut models = vec![item(String::new(), "#64748b", "board", t("btpl.blank"), tf("btpl.n_cols", &[("n", &base.len())]), base, None, true)];
     for (i, tp) in list.iter().enumerate() {
         let cols = arr(tp, "columns");
@@ -372,7 +372,7 @@ fn draw_new(p: &Element, list: &[Value], cloud: &Value) {
         let count = if s(tp, "keep") == "none" { tf("btpl.n_cols", &[("n", &cols.len())]) } else { format!("{} · {}", tf("btpl.n_cols", &[("n", &cols.len())]), cards_n(n)) };
         let chips: Vec<El> = cols.iter().map(|c| {
             let opt = |k: &str| Some(s(c, k)).filter(|x| !x.is_empty());
-            chip(s(c, "title"), lane_color(&Lane { key: s(c, "key"), status: opt("status"), title: None, color: opt("color") }))
+            chip(s(c, "title"), lane_color(&Lane { key: s(c, "key"), status: opt("status"), title: None, color: opt("color"), later: false }))
         }).collect();
         let (glyph, what) = match s(tp, "keep").as_str() {
             "full" => ("clip", t("btpl.kp_full")),
