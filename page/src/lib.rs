@@ -261,33 +261,46 @@ fn set_view(key: &'static str, v: &str) {
     draw(true);
 }
 
-/// Loads what the current route needs: the board list; the cards with a due date (see `deadlines::load`) and Today (see `today::load`) at home and in every place of Today; the home rows at home; and the board with its open requests (and the filter's matches) on a board and on For you. On a board, Today's count is brought up to date in the background (see `today::soon`). Returns false when a board came back as it was already loaded (cards, requests and board list) and no filter is set, true otherwise.
+/// Loads what the current route needs: the board list; the cards with a due date (see `deadlines::keep`) and Today (see `today::load`) at home and in every place of Today; the home rows at home; and the board with its open requests (and the filter's matches) on a board and on For you. On a board, Today's count is brought up to date in the background (see `today::soon`). Returns false when a board came back as it was already loaded (cards, requests and board list) and no filter is set, true otherwise. The requests that do not depend on each other go out at once. An answer that arrives after the person went to another view is dropped, and counts as unchanged.
 async fn fetch_route() -> Result<bool, api::ApiErr> {
-    let rows = api::get("/api/boards").await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
-    let mut changed = with(|s| s.rows != rows);
-    upd(|s| s.rows = rows);
-    let name = with(|s| s.route.name.clone());
-    if name == "home" || in_today(&name) {
-        changed |= deadlines::load().await;
-        changed |= today::load().await;
+    let route = with(|s| s.route.clone());
+    let left = || with(|s| s.route.name != route.name || s.route.board != route.board);
+    let name = route.name.as_str();
+    let places = name == "home" || in_today(name);
+    let ((boards, due), day) = home::both(home::both(api::get("/api/boards"), async { if places { deadlines::fetch().await } else { None } }), async { places && today::load().await }).await;
+    let boards = if name == "home" { Some(boards?) } else { boards.ok() };
+    let rows = boards.and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    let mut changed = with(|s| s.rows != rows) | day;
+    upd(|s| s.rows = rows.clone());
+    if places {
+        changed |= due.is_some_and(deadlines::keep);
     } else {
         today::soon();
+    }
+    if left() {
+        return Ok(false);
     }
     if name == "today" || name == "deadlines" {
         upd(|s| s.data = None);
         return Ok(true);
     }
     if name == "home" {
-        let h = load_home().await?;
+        let h = load_home(rows).await;
+        if left() {
+            return Ok(false);
+        }
         upd(|s| {
             s.home = Some(Rc::new(h));
             s.data = None;
         });
         return Ok(true);
     }
-    let b = dom::enc(&board());
+    let b = dom::enc(route.board.as_deref().unwrap_or_default());
     let d = api::get(&format!("/api/b/{b}")).await?;
     let reqs = api::get(&format!("/api/b/{b}/requests")).await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    if left() {
+        return Ok(false);
+    }
     let mut requests = HashMap::new();
     for m in reqs {
         requests.entry(s(&m, "card")).or_insert((s(&m, "by"), s(&m, "text")));
@@ -352,7 +365,7 @@ fn draw(enter: bool) {
         if s(&d, "kind") == "board" {
             session::remember(&board());
         }
-        let (bg, b) = (get(get(&d, "board"), "background").clone(), board());
+        let (bg, b) = if route.name == "foryou" { (picker::home_background(), "home".to_string()) } else { (get(get(&d, "board"), "background").clone(), board()) };
         spawn(async move { apply_background(&bg, &b).await });
         let shown = if view == "list" {
             today::mine()
@@ -600,7 +613,17 @@ fn drawer_opts(tab: Option<String>, compose: bool) -> DrawerOpts {
     DrawerOpts { on_close: Rc::new(|| go_to(&without_card())), on_changed: Rc::new(refresh), readonly: readonly(), tab, compose }
 }
 
-/// Renders a route: loads its data, draws the view (animated when the view kind changes) and opens or closes the drawer; a route that fails to load shows the error, and a card that cannot be opened goes back to its board with a notice. A route on the view already drawn (only the open card differs) opens or closes the drawer at once, marks the selected card, and reloads the view in the background (see `refresh`).
+/// Returns whether what route `r` shows was loaded before, so it can be drawn before its data is asked for again: the home, Today, the deadlines, and For you as a list.
+fn at_hand(r: &Route) -> bool {
+    match r.name.as_str() {
+        "home" => with(|s| s.home.is_some()),
+        "today" | "deadlines" => today::loaded(),
+        "foryou" => today::loaded() && with(cur_view) == "list",
+        _ => false,
+    }
+}
+
+/// Renders a route: a view already loaded in this page (see `at_hand`) is drawn at once and brought up to date in the background; any other loads its data, draws the view (animated when the view kind changes) and opens or closes the drawer; a route that fails to load shows the error, and a card that cannot be opened goes back to its board with a notice. A route on the view already drawn (only the open card differs) opens or closes the drawer at once, marks the selected card, and reloads the view in the background (see `refresh`).
 async fn show(r: Route) {
     let key = format!("{}:{}", r.name, r.board.clone().unwrap_or_default());
     let changed = with(|s| s.rendered != key);
@@ -623,7 +646,20 @@ async fn show(r: Route) {
         }
         return refresh();
     }
-    if let Err(e) = fetch_route().await {
+    if at_hand(&r) {
+        upd(|s| {
+            s.data = (r.name == "foryou").then(|| Rc::new(json!({"kind": "user"})));
+            s.rendered = key;
+        });
+        draw(true);
+        open_route_card(r.card).await;
+        return refresh();
+    }
+    let loaded = fetch_route().await;
+    if with(|s| s.route.name != r.name || s.route.board != r.board) {
+        return;
+    }
+    if let Err(e) = loaded {
         if let Some(v) = by_id("view") {
             let msg = if s(&e.body, "error").is_empty() { e.status.to_string() } else { s(&e.body, "error") };
             v.replace_children_with_node_1(&el("div.home").c(el("div.hero").c(el("h2").c(t("load.fail"))).c(el("p").c(msg))).e());

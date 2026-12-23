@@ -166,12 +166,15 @@ fn finished_since(evs: &[Map<String, Value>], lanes: &[Lane], start: f64) -> Opt
     evs.iter().rev().filter(|e| parse_ts(text(e, "ts")).is_some_and(|t| t >= start)).find(|e| finishes(e)).map(|e| text(e, "ts").to_string())
 }
 
-/// Returns Today as {date, waiting, doing, behind, finished, blocked} (see `group`), read from every board that is not archived (see `sources`, which honours `db.only`). `date` is the local date, whose midnight starts "finished today". A card linked on other boards appears once, from its own board.
-pub fn gather(db: &Db) -> Result<Value> {
+/// Returns Today as {date, waiting, doing, behind, finished, blocked} (see `group`), read from every board that is not archived (see `sources`, which honours `db.only`), or from `board` alone when given, whose id then comes as `only`; an unknown board fails with `NotFound`. `date` is the local date, whose midnight starts "finished today". A card linked on other boards appears once, from its own board.
+pub fn gather(db: &Db, board: Option<&str>) -> Result<Value> {
+    if let Some(id) = board {
+        crate::store::home::open_any(db, id)?;
+    }
     let date: String = now().chars().take(10).collect();
     let start = parse_ts(&date).unwrap_or(0.0);
     let mut boards = Vec::new();
-    for b in sources(db)? {
+    for b in sources(db)?.into_iter().filter(|b| board.is_none_or(|id| id == b.id)) {
         let mut s = Source { id: b.id.clone(), title: b.meta.get("title").and_then(Value::as_str).unwrap_or(&b.id).to_string(), lanes: b.lanes(), cards: b.cards_with(&db.conn, false)?, ..Default::default() };
         for m in b.inbox(&db.conn, "user")? {
             s.asks.insert(text(&m, "card").to_string(), text(&m, "text").to_string());
@@ -185,6 +188,9 @@ pub fn gather(db: &Db) -> Result<Value> {
     }
     let mut day = group(&boards);
     day["date"] = json!(date);
+    if let Some(id) = board {
+        day["only"] = json!(id);
+    }
     Ok(day)
 }
 
@@ -321,12 +327,14 @@ mod tests {
         let mut meta = b.meta.clone();
         meta.insert("links".into(), json!(["a:1"]));
         db.conn.execute("UPDATE boards SET meta_json = ?1 WHERE id = 'b'", [pretty(&Value::Object(meta))]).unwrap();
-        let day = gather(&db).unwrap();
+        let day = gather(&db, None).unwrap();
         assert_eq!((ids(&day, "doing"), ids(&day, "finished")), (vec!["a:1".to_string()], vec!["a:2".to_string()]));
         set_later(&mut db, &mut a, "doing", true, "claude").unwrap();
-        assert!(ids(&gather(&db).unwrap(), "doing").is_empty());
+        assert!(ids(&gather(&db, None).unwrap(), "doing").is_empty());
         set_later(&mut db, &mut a, "doing", false, "claude").unwrap();
-        assert_eq!(ids(&gather(&db).unwrap(), "doing"), ["a:1"]);
+        assert_eq!(ids(&gather(&db, None).unwrap(), "doing"), ["a:1"]);
+        assert_eq!(gather(&db, Some("a")).unwrap()["only"], "a");
+        assert!(gather(&db, Some("nope")).is_err());
         assert!(set_later(&mut db, &mut a, "nope", true, "claude").is_err());
     }
 }

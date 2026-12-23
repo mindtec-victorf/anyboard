@@ -934,6 +934,7 @@ name = "devboard-app"
 version = "1.12.0-rc.2"
 dependencies = [
  "devboard",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

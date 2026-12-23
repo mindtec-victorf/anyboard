@@ -14,8 +14,11 @@ The board as the agents' memory.
 - **Comments reach the agent.** `watch` tells a session each new comment on the cards it holds, and the end of a turn
   checks that none was missed.
 - **Today.** One screen for every board, with what waits for you, what is in progress, what fell behind and what was
-  finished today; For you and Deadlines are now filters in it. `devboard today` answers the same in the chat, and a
-  column marked Ideas and future stays out.
+  finished today; For you and Deadlines are now filters in it. `devboard today` answers the same in the chat, for every
+  board or one (`--board`), and a column marked Ideas and future stays out.
+- **Less text to read.** A session starts pointed at `where`, `today` and `search`; `summary` only counts the done cards
+  past 10; `search` takes several words without quotes.
+- **The page answers at once.** Home, Today and its filters appear from what was already loaded and refresh behind.
 - **Open in the app.** `devboard open` and `anyboard://` links open the desktop app on a card or on Today.
 
 ## 1.12.0-rc.2

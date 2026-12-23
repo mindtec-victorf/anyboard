@@ -558,7 +558,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 if let Some(col) = column.as_deref().filter(|c| !c.is_empty()) {
                     cs.retain(|c| c.get("column").and_then(Value::as_str) == Some(col) || crate::store::read::state_of(c) == Some(col));
                 }
-                Ok(if c.json { json_out(&json!({"board": b.meta(db), "cards": cs})) } else { summary_text(&b, db, &cs) })
+                Ok(if c.json { json_out(&json!({"board": b.meta(db), "cards": cs})) } else { summary_text(&b, db, &cs, column.is_some()) })
             };
             print_watching(&ctx, watch, render)?;
         }
@@ -743,6 +743,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             out(&s);
         }
         Cmd::Search { c, query, deep, page } => {
+            let query = query.join(" ");
             let board = c.board.as_deref().filter(|b| !b.is_empty());
             out(&crate::cli::find::run(ctx.ro()?.expect("ro always opens"), &crate::cli::find::Ask { query: &query, board, deep, page, json: c.json })?);
         }
@@ -797,7 +798,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             out(&s);
         }
         Cmd::Today { c } => {
-            let day = crate::special::today::gather(ctx.ro()?.as_ref().expect("db"))?;
+            let day = crate::special::today::gather(ctx.ro()?.as_ref().expect("db"), c.board.as_deref().filter(|b| !b.is_empty()))?;
             out(&if c.json { json_out(&day) } else { crate::cli::today::text(&day) });
         }
         Cmd::Open { c, what, port } => {
@@ -1162,8 +1163,11 @@ fn archive_part(ctx: &Ctx, c: &Common, card: Option<String>, column: Option<Stri
     Ok(())
 }
 
-/// Returns the summary text: the header `<id> — <title> · <N> cards · avg <A> · <column> <n> ...` (plus ` · inbox <M> (devboard inbox)` when messages wait) and one line per card.
-pub fn summary_text(b: &AnyBoard, db: &Db, cs: &[Map<String, Value>]) -> String {
+/// How many done cards the summary prints before it only counts them.
+const DONE_SHOWN: usize = 10;
+
+/// Returns the summary text: the header `<id> — <title> · <N> cards · avg <A> · <column> <n> ...` (plus ` · inbox <M> (devboard inbox)` when messages wait) and one line per card. Unless `whole`, a board with more than `DONE_SHOWN` done cards leaves those out and ends with how many they are and the command that lists them.
+pub fn summary_text(b: &AnyBoard, db: &Db, cs: &[Map<String, Value>], whole: bool) -> String {
     let meta = b.meta(db);
     let known: Vec<i64> = cs.iter().filter_map(|c| c.get("progress").and_then(Value::as_i64)).collect();
     let avg = if known.is_empty() {
@@ -1182,9 +1186,15 @@ pub fn summary_text(b: &AnyBoard, db: &Db, cs: &[Map<String, Value>]) -> String 
         s.push_str(&format!(" · inbox {waiting} (devboard inbox)"));
     }
     s.push('\n');
-    for c in cs {
+    let done = |c: &Map<String, Value>| crate::store::read::state_of(c) == Some("done");
+    let left = cs.iter().filter(|c| done(c)).count();
+    let cut = !whole && left > DONE_SHOWN;
+    for c in cs.iter().filter(|c| !(cut && done(c))) {
         s.push_str(&line(c));
         s.push('\n');
+    }
+    if cut {
+        s.push_str(&format!("{left} done card(s) left out: list done --board {}\n", b.id()));
     }
     s
 }
@@ -1236,7 +1246,7 @@ pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>],
     s
 }
 
-/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/related/color/kind/url/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`.
+/// Returns the `show` text: the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/related/color/kind/url/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`, given once for events in a row from the same session.
 pub fn show_text(d: &Map<String, Value>) -> String {
     let mut s = line(d) + "\n";
     if crate::model::text::truthy(d.get("source_board")) {
@@ -1282,8 +1292,14 @@ pub fn show_text(d: &Map<String, Value>) -> String {
     let evs = d.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
     if !evs.is_empty() {
         s.push_str("--- events\n");
-        for e in evs {
-            if let Some(o) = e.as_object() {
+        let mut last = Value::Null;
+        for mut e in evs {
+            if let Some(o) = e.as_object_mut() {
+                let back = o.get("back").cloned().unwrap_or(Value::Null);
+                if back == last {
+                    o.remove("back");
+                }
+                last = back;
                 s.push_str(&format!("  {}\n", ev_line(o)));
             }
         }

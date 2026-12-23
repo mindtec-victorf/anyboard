@@ -1,5 +1,5 @@
 {
-  "stdout": "Board p: 2 cards (0 in progress, 1 blocked) · 1 assigned to agents here · 1 waiting for the user (devboard requests) · 1 claimed by agents (devboard who) — <CLI> summary\n",
+  "stdout": "Board p: 2 cards (0 in progress, 1 blocked) · 1 assigned to agents here · 1 waiting for the user (devboard requests) · 1 claimed by agents (devboard who) — where you are and what to do next: <CLI> where · how things stand: today [--board p] · find a card: search <words>\n",
   "stderr": "",
   "code": 0
 }

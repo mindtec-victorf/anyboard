@@ -38,7 +38,7 @@ fn open_quiet(home: &Path) -> crate::error::Result<Option<Db>> {
     Ok(None)
 }
 
-/// Returns the one-line board summary of the hint and of SessionStart: `Board <id>: <N> cards (<doing+final> in progress, <blocked> blocked)` plus, when non-zero, messages for the agent, cards assigned to agents here, cards waiting for the user and cards claimed by agents, then ` — <cli> summary`.
+/// Returns the one-line board summary of the hint and of SessionStart: `Board <id>: <N> cards (<doing+final> in progress, <blocked> blocked)` plus, when non-zero, messages for the agent, cards assigned to agents here, cards waiting for the user and cards claimed by agents, then the commands to start with: `where`, `today` and `search`.
 pub fn hint_line(bid: &str, cs: &[Map<String, Value>], cwd: &Path) -> String {
     let col = |c: &Map<String, Value>| crate::store::read::state_of(c).unwrap_or("").to_string();
     let doing = cs.iter().filter(|c| matches!(col(c).as_str(), "doing" | "final")).count();
@@ -61,7 +61,7 @@ pub fn hint_line(bid: &str, cs: &[Map<String, Value>], cwd: &Path) -> String {
     if claimed > 0 {
         s.push_str(&format!(" · {claimed} claimed by agents (devboard who)"));
     }
-    s.push_str(&format!(" — {} summary", cli_invocation()));
+    s.push_str(&format!(" — where you are and what to do next: {} where · how things stand: today [--board {bid}] · find a card: search <words>", cli_invocation()));
     s
 }
 

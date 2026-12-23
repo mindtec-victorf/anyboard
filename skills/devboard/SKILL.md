@@ -77,7 +77,9 @@ moves the card on the page gets a warning instead of a refusal.
 2. **Inbox first.** `devboard inbox`. Handle every message before your own plan: do what it asks, or
    explain why not, then `devboard reply <card> <n> "what you did"`. The first reply closes the message and
    later replies continue its thread; an unanswered message is the one thing a person checks first.
-3. **See the board.** `devboard summary` (one line per card) and `devboard who` (active claims).
+3. **See where you are.** `devboard where`: your card and its next step, or what is free to take. `devboard today` says
+   how things stand, `list <column>` shows a column and `search <words>` finds a card. `devboard summary` prints every
+   open card: use it only when you need them all.
    Read `devboard show <card>` only for the card you will work on. Never open the board files.
 4. **Claim before you work.** Choose a card nobody holds, highest priority first, write its checklist (see Before you
    work), then: `devboard claim <card> --note "what you are about to do"`. Default length 2 h (`--ttl 30m|4h|1d`).

@@ -501,7 +501,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             Ok((200, json!(seen)))
         }, false)
         .await,
-        ["api", "today"] => blocking(move || Ok((200, crate::special::today::gather(&ro_as(&home, &who)?)?)), false).await,
+        ["api", "today"] => blocking(move || Ok((200, crate::special::today::gather(&ro_as(&home, &who)?, None)?)), false).await,
         ["api", "board-templates"] => blocking(move || {
             let all = crate::cli::board_templates::list(&ro(&home)?)?;
             let seen: Vec<_> = all.into_iter().filter(|t| who.as_ref().is_none_or(|g| t.get("board").and_then(Value::as_str).is_some_and(|b| g.sees(b)))).collect();

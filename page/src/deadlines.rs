@@ -76,9 +76,13 @@ pub fn board_dot(id: &str) -> &'static str {
     ["#2f9e8f", "#2563eb", "#7b61ff", "#c8612b", "#0891b2", "#d9534f"][id.bytes().map(usize::from).sum::<usize>() % 6]
 }
 
-/// Loads every open card with a due date from the boards of this machine (the search `has:due -is:done`, archived boards left out) and keeps them, each with id `<board>:<card>`, source_board, source_id, source_title (the board title from the last `/api/boards` answer) and its status as `column`, soonest first (a date alone after the times of its day); a failed search keeps the last ones. Returns whether they changed.
-pub async fn load() -> bool {
-    let Ok(found) = crate::api::search("has:due -is:done").await else { return false };
+/// Loads every open card with a due date from the boards of this machine (the search `has:due -is:done`, archived boards left out); a failed request returns None.
+pub async fn fetch() -> Option<Vec<Value>> {
+    crate::api::search("has:due -is:done").await.ok()
+}
+
+/// Keeps the cards with a due date `found` by `fetch`, each with id `<board>:<card>`, source_board, source_id, source_title (the board title from the last `/api/boards` answer) and its status as `column`, soonest first (a date alone after the times of its day); a failed search keeps the last ones. Returns whether they changed.
+pub fn keep(found: Vec<Value>) -> bool {
     let rows = crate::rows();
     let title = |b: &str| rows.iter().find(|r| s(r, "id") == b).map(|r| s(r, "title")).filter(|x| !x.is_empty()).unwrap_or_else(|| b.to_string());
     let mut cards: Vec<Value> = found
@@ -101,7 +105,7 @@ pub async fn load() -> bool {
     CARDS.with(|x| x.replace(cards.clone()) != cards)
 }
 
-/// Returns the loaded cards as a table payload: kind `deadlines` and the cards (see `load`).
+/// Returns the loaded cards as a table payload: kind `deadlines` and the cards (see `keep`).
 pub fn payload() -> Value {
     json!({"kind": "deadlines", "cards": CARDS.with(|x| x.borrow().clone())})
 }

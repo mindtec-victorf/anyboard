@@ -135,7 +135,7 @@ fn tools() -> Value {
         tool("inbox", "Messages people left for the agents on a board, unanswered first. Read it at the start of a round.", json!({"board": board}), &["board"]),
         tool("watch", "Wait for the next comment another person or agent leaves on the cards you hold, and return it with the command that answers it (or answer with the reply step of run); each comment is told once. Returns 'no new comment on your cards' when the time runs out: call it again to keep waiting. Other calls wait while it runs.", json!({"timeout": {"type": "integer", "description": "seconds to wait, 0 to 300 (default 50)"}, "by": by}), &[]),
         tool("requests", "Questions agents left for the person, on one board or on every board.", json!({"board": board}), &[]),
-        tool("today", "Today across every board, in at most 2,000 characters: what waits for the person, what is in progress, what fell behind and what was finished today. Read it to answer how things are going.", json!({}), &[]),
+        tool("today", "Today across every board, or on `board` alone, in at most 2,000 characters: what waits for the person, what is in progress, what fell behind and what was finished today. Read it to answer how things are going.", json!({"board": board}), &[]),
         tool("columns", "The board's columns in order: the status each stands for (or free), which one is the default of its status, where advance takes a card and the condition to advance.", json!({"board": board}), &["board"]),
         tool("brief", "Read the briefs to work from: the board's, the parents' and the card's. No card = the board's brief. Write one with the brief step of run.", json!({"board": board, "card": card}), &["board"]),
         tool("tags", "The board's tags in name order, each with its color (#rrggbb: the one chosen for the board, or auto, derived from the name) and how many cards carry it.", json!({"board": board}), &["board"]),
@@ -257,7 +257,10 @@ fn command(name: &str, a: &Map<String, Value>, by: &str, json: bool) -> Result<(
             file = Some(path.clone());
             s(&["import", &path.to_string_lossy(), "--board", &board])
         }
-        "today" => s(&["today"]),
+        "today" => match a.get("board").and_then(Value::as_str).filter(|b| !b.is_empty()) {
+            Some(b) => s(&["today", "--board", b]),
+            None => s(&["today"]),
+        },
         "watch" => {
             let secs = a.get("timeout").and_then(Value::as_u64).unwrap_or(50).min(300).to_string();
             s(&["watch", "--once", "--timeout", &secs, "--as", by])

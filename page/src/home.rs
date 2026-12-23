@@ -16,9 +16,8 @@ pub struct HomeData {
     pub bgs: HashMap<String, Value>,
 }
 
-/// Loads the home rows (`/api/boards`) and, for each regular board, its active claims (to count the agents working) and its background.
-pub async fn load_home() -> Result<HomeData, crate::api::ApiErr> {
-    let rows = get("/api/boards").await?.as_array().cloned().unwrap_or_default();
+/// Returns the home of the board rows `rows` (the answer of `/api/boards`) with, for each regular board, its active claims (to count the agents working) and its background.
+pub async fn load_home(rows: Vec<Value>) -> HomeData {
     let mut claims = HashMap::new();
     let mut bgs = HashMap::new();
     let boards: Vec<String> = rows.iter().filter(|r| s(r, "kind") == "board" && !has(r, "archived") && !has(r, "error")).map(|r| s(r, "id")).collect();
@@ -32,7 +31,34 @@ pub async fn load_home() -> Result<HomeData, crate::api::ApiErr> {
         claims.insert(id.clone(), count);
         bgs.insert(id, bg);
     }
-    Ok(HomeData { rows, claims, bgs })
+    HomeData { rows, claims, bgs }
+}
+
+/// Runs two futures of any types at once and returns both outputs.
+pub async fn both<A: std::future::Future, B: std::future::Future>(a: A, b: B) -> (A::Output, B::Output) {
+    use std::task::Poll;
+    let (mut a, mut b) = (Box::pin(a), Box::pin(b));
+    let (mut x, mut y) = (None, None);
+    std::future::poll_fn(move |cx| {
+        if x.is_none() {
+            if let Poll::Ready(v) = a.as_mut().poll(cx) {
+                x = Some(v);
+            }
+        }
+        if y.is_none() {
+            if let Poll::Ready(v) = b.as_mut().poll(cx) {
+                y = Some(v);
+            }
+        }
+        match (x.take(), y.take()) {
+            (Some(v), Some(w)) => Poll::Ready((v, w)),
+            (v, w) => {
+                (x, y) = (v, w);
+                Poll::Pending
+            }
+        }
+    })
+    .await
 }
 
 /// Runs futures at once and returns their outputs in order.

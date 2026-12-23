@@ -74,10 +74,14 @@ fn build(day: &Value, per: usize) -> String {
     s
 }
 
-/// Returns the text of Today (see `special::today::gather`), at most `LIMIT` characters: every group shows as many rows as fit, the same maximum for all, and counts the rest; a day with no rows reads `nothing waiting, in progress, behind or finished today`.
+/// Returns the text of Today (see `special::today::gather`), at most `LIMIT` characters: a line saying whether it covers every board or one (and that nothing was finished today, when so), then every group shows as many rows as fit, the same maximum for all, and counts the rest; a day with no rows reads `nothing waiting, in progress, behind or finished today`.
 pub fn text(day: &Value) -> String {
-    let s = (1..=40).rev().map(|per| build(day, per)).find(|s| s.chars().count() <= LIMIT).unwrap_or_else(|| build(day, 0));
-    if s.is_empty() { "nothing waiting, in progress, behind or finished today\n".into() } else { s }
+    let none = day["finished"].as_array().is_none_or(Vec::is_empty);
+    let scope = day["only"].as_str().map_or("Every board".to_string(), |id| format!("Board {id}"));
+    let head = format!("{scope}{}\n", if none { " · nothing finished today yet" } else { "" });
+    let room = LIMIT - head.chars().count();
+    let s = (1..=40).rev().map(|per| build(day, per)).find(|s| s.chars().count() <= room).unwrap_or_else(|| build(day, 0));
+    if s.is_empty() { "nothing waiting, in progress, behind or finished today\n".into() } else { format!("{head}{s}") }
 }
 
 #[cfg(test)]
@@ -97,7 +101,7 @@ mod tests {
         });
         assert_eq!(
             text(&day),
-            "Waiting for you (1)\n- Pick a name [a:1] · Which one? · +2 under it\nIn progress (2)\n- Import [a:2] · claude · 40% · next: the page\n- Memory [a:4] · 2 agents: ana, bia · +1 under it\nBehind (1)\n- Sync [b:3] · 6 commit(s) since the last note\n73 blocked by others\n"
+            "Every board · nothing finished today yet\nWaiting for you (1)\n- Pick a name [a:1] · Which one? · +2 under it\nIn progress (2)\n- Import [a:2] · claude · 40% · next: the page\n- Memory [a:4] · 2 agents: ana, bia · +1 under it\nBehind (1)\n- Sync [b:3] · 6 commit(s) since the last note\n73 blocked by others\n"
         );
     }
 
@@ -112,6 +116,8 @@ mod tests {
 
     #[test]
     fn an_empty_day_says_so() {
+        let one = json!({"only": "a", "waiting": [], "doing": [], "behind": [], "finished": [{"board": "a", "id": "1", "title": "Done"}]});
+        assert!(text(&one).starts_with("Board a\nFinished today (1)\n"), "{}", text(&one));
         assert_eq!(text(&json!({"date": "2026-12-23"})), "nothing waiting, in progress, behind or finished today\n");
     }
 }

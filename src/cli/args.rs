@@ -136,7 +136,7 @@ pub enum Cmd {
         #[arg(allow_negative_numbers = true)] item: i64,
         #[arg(long, help = "untick instead")] undo: bool,
     },
-    #[command(about = "one line per card")]
+    #[command(about = "one line per card; past 10 done cards, those are counted and left out (list done)")]
     Summary { #[command(flatten)] c: Common, #[arg(long)] column: Option<String>, #[arg(long)] watch: bool },
     #[command(about = "card + .md + last events")]
     Show {
@@ -273,7 +273,7 @@ pub enum Cmd {
     #[command(about = "find cards across boards, the most likely first, 10 a page; when nothing matches, similar ones (for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files re:<regex>, plus free text)")]
     Search {
         #[command(flatten)] c: Common,
-        query: String,
+        #[arg(required = true, num_args = 1..)] query: Vec<String>,
         #[arg(long, help = "also look in messages and replies, events and attachment names, and say where each card was found")] deep: bool,
         #[arg(long, default_value_t = 1, help = "page of the results (--json has them all)")] page: usize,
     },
@@ -291,7 +291,7 @@ pub enum Cmd {
     Ask { #[command(flatten)] c: Common, card: String, text: String },
     #[command(about = "requests the agents left for the user (--all: every board)")]
     Requests { #[command(flatten)] c: Common, #[arg(long, help = "across all boards (the automatic 'user' board)")] all: bool },
-    #[command(about = "today across every board: what waits for the user, is in progress, fell behind and was finished today (at most 2,000 characters; --json has every card)")]
+    #[command(about = "today across every board, or on one with --board: what waits for the user, is in progress, fell behind and was finished today (at most 2,000 characters; --json has every card)")]
     Today { #[command(flatten)] c: Common },
     #[command(about = "open a place for the person: today, a card or a board, in the AnyBoard app (without it, in the browser)")]
     Open {
