@@ -30,12 +30,13 @@ pub enum Who {
     Agent(String),
 }
 
-/// An active claim: the board and card, the agent and session that made it and when it began (epoch seconds).
+/// A claim: the board and card, the agent and session that made it, whether it is still active and when it began (epoch seconds).
 pub struct Held {
     pub board: String,
     pub card: String,
     pub agent: String,
     pub session: Option<String>,
+    pub active: bool,
     since: f64,
 }
 
@@ -58,20 +59,21 @@ pub fn caller(as_: Option<&str>) -> Result<Who> {
         .ok_or_else(|| BoardError::Usage("say who you are: --as <agent-name>, DEVBOARD_AGENT=<agent-name> or DEVBOARD_SESSION=<session>".into()))
 }
 
-/// Returns the active claims of `who` on every board, by board and card.
+/// Returns the claims of `who` on every board, by board and card. Those of a session count after they expire too, until the card is released or claimed by another, so a session that stopped for hours still hears about its cards; those of an agent name count only while active.
 pub fn held(db: &Db, who: &Who) -> Result<Vec<Held>> {
-    let (column, value) = match who {
-        Who::Session(s) => ("session", s),
-        Who::Agent(a) => ("agent", a),
+    let (column, value, from) = match who {
+        Who::Session(s) => ("session", s, 0.0),
+        Who::Agent(a) => ("agent", a, now_ts()),
     };
     let mut st = db
         .conn
-        .prepare(&format!("SELECT board, card, agent, session, since FROM claims WHERE {column} = ?1 AND until_ts > ?2 ORDER BY board, card"))
+        .prepare(&format!("SELECT board, card, agent, session, since, until_ts FROM claims WHERE {column} = ?1 AND until_ts > ?2 ORDER BY board, card"))
         .map_err(sql_err)?;
     let rows = st
-        .query_map(params![value, now_ts()], |r| {
+        .query_map(params![value, from], |r| {
             let since: Option<String> = r.get(4)?;
-            Ok(Held { board: r.get(0)?, card: r.get(1)?, agent: r.get(2)?, session: r.get(3)?, since: since.as_deref().and_then(parse_ts).unwrap_or(0.0) })
+            let active = r.get::<_, f64>(5)? > now_ts();
+            Ok(Held { active, board: r.get(0)?, card: r.get(1)?, agent: r.get(2)?, session: r.get(3)?, since: since.as_deref().and_then(parse_ts).unwrap_or(0.0) })
         })
         .map_err(sql_err)?;
     Ok(rows.flatten().collect())
@@ -241,7 +243,7 @@ fn newest(home: &Path) -> Result<i64> {
 
 /// Prints one line per comment on the cards `who` holds (see `tell`), looking every 2 s and reading the cards only after a new event. A failed look is tried again on the next one; output that nobody reads any more ends the watch, and what it could not print stays untold.
 ///
-/// Without `once`, it runs until the session ends (see `end_watch`), until a newer watch of the same `who` starts, or until `who` holds no card and the session has been silent for 24 h, and prints nothing else. With `once`, it returns after the first look that finds a comment, or after `timeout` with `no new comment on your cards`; it fails with `you hold no card to watch; ...` when `who` holds none at the start, and leaves another watch running.
+/// Without `once`, it runs until the session ends (see `end_watch`), until a newer watch of the same `who` starts, or until the session has been silent for 24 h, and prints nothing else. With `once`, it returns after the first look that finds a comment, or after `timeout` with `no new comment on your cards`; it fails with `you hold no card to watch; ...` when `who` holds none at the start, and leaves another watch running.
 pub fn watch(home: &Path, who: &Who, once: bool, timeout: Duration) -> Result<()> {
     let start = Instant::now();
     let file = watch_file(home, who).filter(|_| !once);
@@ -265,7 +267,7 @@ pub fn watch(home: &Path, who: &Who, once: bool, timeout: Duration) -> Result<()
                 _ => {}
             }
             let quiet = || f.with_extension("json").metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|t| t > IDLE);
-            if tick % TICKS_PER_CHECK == 0 && start.elapsed() > IDLE && quiet() && !holds().unwrap_or(true) {
+            if tick % TICKS_PER_CHECK == 0 && start.elapsed() > IDLE && quiet() {
                 let _ = std::fs::remove_file(f);
                 return Ok(());
             }
@@ -303,7 +305,7 @@ mod tests {
 
     /// Returns the claim of session `s1` by agent `a1` on card 1 of board `p`, begun at `since`.
     fn claim(since: f64) -> Held {
-        Held { board: "p".into(), card: "1".into(), agent: "a1".into(), session: Some("s1".into()), since }
+        Held { board: "p".into(), card: "1".into(), agent: "a1".into(), session: Some("s1".into()), active: true, since }
     }
 
     /// Returns a data root with board `p` and card 1, holding the given events.
@@ -383,6 +385,22 @@ mod tests {
         }
         assert!(got.len() == 1 && got[0].contains("look here"), "{got:?}");
         assert_eq!(on_stop(t.path(), "s1", false).unwrap(), None);
+    }
+
+    #[test]
+    fn an_expired_claim_still_hears_until_another_agent_takes_the_card() {
+        let (t, mut db) = root(&[]);
+        let b = Board::open(&db.conn, &db.home, "p").unwrap();
+        b.hold(&mut db, "1", "a1", "s1").unwrap();
+        db.person = true;
+        b.message(&mut db, "1", "look here", "human", None).unwrap();
+        db.conn.execute("UPDATE claims SET until_ts = 1", []).unwrap();
+        let count = |s: &str| tell(t.path(), &Who::Session(s.into()), &mut |_| Ok(())).unwrap();
+        assert!(!held(&db, &Who::Session("s1".into())).unwrap()[0].active);
+        assert_eq!(count("s1"), 1);
+        b.message(&mut db, "1", "and here", "human", None).unwrap();
+        b.hold(&mut db, "1", "a2", "s2").unwrap();
+        assert_eq!(count("s1"), 0);
     }
 
     #[test]

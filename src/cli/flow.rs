@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 /// Returns (board, card, agent) of the one card the caller holds, on the board of `--board` when given (see `notice::caller`); fails with `you hold no card; name one: devboard finish <card>` when it holds none, and with the list of them when it holds several.
 fn only_held(db: &Db, board: Option<&str>, as_: Option<&str>) -> Result<(Board, String, String)> {
     let mut mine = held(db, &caller(as_)?)?;
+    mine.retain(|h| h.active);
     mine.retain(|h| board.is_none_or(|b| b == h.board));
     match mine.as_slice() {
         [h] => Ok((Board::open(&db.conn, &db.home, &h.board)?, h.card.clone(), h.agent.clone())),
