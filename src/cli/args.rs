@@ -7,7 +7,7 @@ The board is found from --board, or from the current folder (board.json \"repos\
 Exit codes: 0 ok · 1 findings (validate/audit) · 2 usage error · 3 conflict.
 Run `devboard <command> --help` for the flags of each command.";
 
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Clone)]
 #[command(name = "devboard", about = ABOUT, disable_version_flag = true)]
 pub struct Cli {
     #[command(subcommand)]
@@ -81,7 +81,7 @@ pub struct Fields {
     pub url: Option<String>,
 }
 
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand, Debug, Clone)]
 pub enum Cmd {
     #[command(about = "list boards, rollouts included (archived ones with --all)")]
     Boards { #[command(flatten)] c: Common, #[arg(long, help = "include archived boards")] all: bool },
@@ -248,8 +248,23 @@ pub enum Cmd {
     },
     #[command(about = "messages the humans left for the agent (read at the start of a round)")]
     Inbox { #[command(flatten)] c: Common, #[arg(long)] watch: bool },
-    #[command(about = "find cards across boards (for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files re:<regex>, plus free text)")]
-    Search { #[command(flatten)] c: Common, query: String, #[arg(long, help = "also look in messages and replies, events and attachment names, and say where each card was found")] deep: bool },
+    #[command(about = "find cards across boards, the most likely first, 10 a page; when nothing matches, similar ones (for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files re:<regex>, plus free text)")]
+    Search {
+        #[command(flatten)] c: Common,
+        query: String,
+        #[arg(long, help = "also look in messages and replies, events and attachment names, and say where each card was found")] deep: bool,
+        #[arg(long, default_value_t = 1, help = "page of the results (--json has them all)")] page: usize,
+    },
+    #[command(about = "where you are: your board and card, its parent and siblings, the next step and the commands to go on; without a card, what is free to take")]
+    Where { #[command(flatten)] c: Common },
+    #[command(about = "the cards of a column, or the subcards of a card, 20 a page")]
+    List {
+        #[command(flatten)] c: Common,
+        #[arg(value_name = "COLUMN|CARD", help = "column key, column title or card id")] what: String,
+        #[arg(long, conflicts_with = "card", help = "the name is a column (when a card has it too)")] column: bool,
+        #[arg(long, help = "the name is a card (when a column has it too)")] card: bool,
+        #[arg(long, default_value_t = 1, help = "page of the list (--json has every card)")] page: usize,
+    },
     #[command(about = "ask the user for something; the card is for the user until they answer")]
     Ask { #[command(flatten)] c: Common, card: String, text: String },
     #[command(about = "requests the agents left for the user (--all: every board)")]

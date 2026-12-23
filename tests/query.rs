@@ -106,20 +106,104 @@ fn search_cli_line() {
     dev(&home, &["add", "1", "--title", "Login", "--board", "p"]);
     dev(&home, &["add", "2", "--title", "Deploy", "--board", "p", "--block", "DBA"]);
     dev(&home, &["add", "1", "--title", "Other", "--board", "q", "--block", "x"]);
-    let summary_line = dev(&home, &["summary", "--board", "p", "--column", "blocked"]).0.lines().nth(1).unwrap().to_string();
     let (out, _, code) = dev(&home, &["search", "is:blocked"]);
     assert_eq!(code, 0);
-    let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.len(), 2, "{out}");
-    assert_eq!(lines[0], format!("p  {summary_line}"));
-    assert!(lines[1].starts_with("q  "));
-    assert_eq!(dev(&home, &["search", "nothing-matches-this"]), (String::new(), String::new(), 0));
+    assert_eq!(out, " 1 2 · Deploy\n    p · blocked\n    blocked: DBA\n 2 1 · Other\n    q · blocked\n    blocked: x\n");
+    let (out, err, code) = dev(&home, &["search", "nothing-matches-this"]);
+    assert!(out.starts_with("nothing found") && err.is_empty() && code == 0, "{out}{err}");
+    let (out, _, _) = dev(&home, &["search", "depoly", "--board", "p"]);
+    assert!(out.starts_with("nothing found") && !out.contains("Login"), "{out}");
+    assert!(dev(&home, &["search", "Deplou", "--board", "p"]).0.contains("similar cards:\n 1 2 · Deploy\n"));
+    let all: Value = serde_json::from_str(&dev(&home, &["search", "is:blocked", "--json"]).0).unwrap();
+    assert_eq!((all[0]["board"].as_str(), all[1]["card"]["title"].as_str()), (Some("p"), Some("Other")));
     let (_, err, code) = dev(&home, &["search", "foo:bar"]);
     assert_eq!(code, 2);
     assert!(err.contains("unknown filter 'foo'"), "{err}");
     dev(&home, &["archive", "q"]);
-    assert_eq!(dev(&home, &["search", "is:blocked"]).0.lines().count(), 1);
-    assert_eq!(dev(&home, &["search", "is:blocked board:q"]).0.lines().count(), 1);
+    assert_eq!(dev(&home, &["search", "is:blocked"]).0.matches("· blocked\n").count(), 1);
+    assert_eq!(dev(&home, &["search", "is:blocked board:q"]).0.matches("· blocked\n").count(), 1);
+}
+
+/// Checks that a search in text puts the id and title first, cuts at 10 with the total and the next command, and counts the done cards it leaves out.
+#[test]
+fn search_ranks_pages_and_counts_what_it_leaves_out() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    dev(&home, &["init", "p", "--title", "P"]);
+    for i in 1..=11 {
+        dev(&home, &["add", &i.to_string(), "--title", &format!("Card {i}"), "--next", "medir o limite", "--board", "p"]);
+    }
+    dev(&home, &["add", "limite", "--title", "Uso", "--board", "p"]);
+    dev(&home, &["add", "fim", "--title", "Limite antigo", "--status", "done", "--board", "p"]);
+    let (out, _, _) = dev(&home, &["search", "limite", "--board", "p"]);
+    assert!(out.starts_with(" 1 limite · Uso\n    p · todo\n    in id\n 2 1 · Card 1\n    p · todo\n    in next: medir o limite\n"), "{out}");
+    assert!(out.contains("10 of 12 · more: search limite --board p --page 2\n"), "{out}");
+    assert!(out.ends_with("1 done card(s) left out: search \"limite is:done\" --board p\n"), "{out}");
+    let (out, _, _) = dev(&home, &["search", "limite", "--board", "p", "--page", "2"]);
+    assert!(out.starts_with("11 10 · Card 10\n") && out.contains("11-12 of 12\n"), "{out}");
+    assert!(dev(&home, &["search", "1", "--board", "p"]).0.starts_with(" 1 1 · Card 1\n    p · todo\n    in id\n"));
+}
+
+/// Checks that `list` shows the cards of a column and the subcards of a card, and says how to choose when the name is both.
+#[test]
+fn list_shows_a_column_or_the_subcards_of_a_card() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    dev(&home, &["init", "p", "--title", "P"]);
+    dev(&home, &["add", "pai", "--title", "Pacote", "--board", "p"]);
+    dev(&home, &["add", "a", "--title", "Tela", "--parent", "pai", "--board", "p"]);
+    dev(&home, &["add", "b", "--title", "Hook", "--parent", "pai", "--status", "done", "--board", "p"]);
+    let (out, _, code) = dev(&home, &["list", "pai", "--board", "p"]);
+    assert!(code == 0 && out.starts_with("pai · Pacote · 2 subcard(s), 1 done\n") && out.contains("Tela · todo\n"), "{out}");
+    let (out, _, _) = dev(&home, &["list", "done", "--board", "p"]);
+    assert!(out.starts_with("done · 1 card(s)\n  b "), "{out}");
+    let all: Value = serde_json::from_str(&dev(&home, &["list", "pai", "--board", "p", "--json"]).0).unwrap();
+    assert_eq!((all["card"]["id"].as_str(), all["cards"].as_array().unwrap().len()), (Some("pai"), 2));
+    assert!(dev(&home, &["list", "nada", "--board", "p"]).1.contains("\"nada\" is not a column or a card of board \"p\"; columns: todo, "));
+    dev(&home, &["add", "todo", "--title", "Homônimo", "--board", "p"]);
+    let (_, err, code) = dev(&home, &["list", "todo", "--board", "p"]);
+    assert!(code == 2 && err.contains("list todo --column --board p") && err.contains("list todo --card --board p"), "{err}");
+}
+
+/// Checks that a read finds a card of another board and says which, and that a write there is refused with the command to run and leaves the card as it was.
+#[test]
+fn a_card_of_another_board_is_read_there_but_never_written() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    let here = std::env::current_dir().unwrap();
+    dev(&home, &["init", "p", "--title", "P", "--repo", here.to_str().unwrap()]);
+    dev(&home, &["init", "q", "--title", "Q"]);
+    dev(&home, &["add", "pacote", "--title", "Pacote 2", "--board", "q"]);
+    let (out, _, code) = dev(&home, &["show", "pacote"]);
+    assert!(code == 0 && out.starts_with("on another board: q\n") && out.contains("Pacote 2"), "{out}");
+    let (_, err, code) = dev(&home, &["note", "pacote", "oi"]);
+    assert!(code == 2 && err.contains("nothing was written; it is on another board:") && err.contains("note pacote ... --board q"), "{err}");
+    assert!(!dev(&home, &["show", "pacote", "--board", "q", "--events", "0"]).0.contains("note oi"));
+    assert!(dev(&home, &["show", "pacote", "--board", "p"]).1.contains("show pacote --board q"));
+    dev(&home, &["init", "r", "--title", "R"]);
+    dev(&home, &["add", "pacote", "--title", "Outro", "--board", "r"]);
+    let (_, err, code) = dev(&home, &["show", "pacote"]);
+    assert!(code == 2 && err.contains("it is on 2 other boards; choose one:"), "{err}");
+}
+
+/// Checks that `where` shows the card the agent session holds with what is around it, and what is free to a session without one.
+#[test]
+fn where_shows_the_card_of_the_session_or_what_is_free() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    let as_session = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_devboard")).args(args).env("DEVBOARD_HOME", &home).env("DEVBOARD_NOTIFY", "0").env("DEVBOARD_AGENT", "claude-t").env("DEVBOARD_SESSION", "s1").output().unwrap();
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    dev(&home, &["init", "p", "--title", "P"]);
+    dev(&home, &["add", "pai", "--title", "Pacote", "--board", "p"]);
+    dev(&home, &["add", "a", "--title", "Tela", "--parent", "pai", "--next", "a página", "--board", "p"]);
+    dev(&home, &["add", "b", "--title", "Hook", "--parent", "pai", "--board", "p"]);
+    let free = as_session(&["where", "--board", "p"]);
+    assert!(free.starts_with("Board p · P\nNo card of yours\nFree to take (3)\n"), "{free}");
+    as_session(&["claim", "a", "--sem-checklist", "teste", "--board", "p"]);
+    let mine = as_session(&["where"]);
+    assert!(mine.contains("Card a · Tela · ") && mine.contains("In pai · Pacote\nBeside b\nNext a página\n") && mine.contains("show a --board p\n"), "{mine}");
 }
 
 #[test]
@@ -137,7 +221,7 @@ fn deep_search_looks_in_messages_events_and_files_and_says_where() {
     dev(&home, &["add", "4", "--title", "Identidade", "--board", "p"]);
     dev(&home, &["attach", "4", pdf.to_str().unwrap(), "--board", "p"]);
     dev(&home, &["add", "5", "--title", "Nada aqui", "--board", "p"]);
-    assert_eq!(dev(&home, &["search", "panet"]).0.lines().count(), 1);
+    assert_eq!(dev(&home, &["search", "panet"]).0.matches("    p · ").count(), 1);
     let (out, _, code) = dev(&home, &["search", "panet", "--deep", "--json"]);
     assert_eq!(code, 0, "{out}");
     let hits: Value = serde_json::from_str(&out).unwrap();
@@ -146,6 +230,6 @@ fn deep_search_looks_in_messages_events_and_files_and_says_where() {
     assert_eq!(got, want);
     assert!(hits[1]["found"][0]["text"].as_str().unwrap().contains("plano aberto do panetone"));
     let (out, _, _) = dev(&home, &["search", "panet", "--deep"]);
-    assert!(out.contains("      in file: referencias-panetone.pdf"), "{out}");
-    assert_eq!(dev(&home, &["search", "panet trufado", "--deep"]).0.lines().filter(|l| l.starts_with("p  ")).count(), 1);
+    assert!(out.contains("    in file: referencias-panetone.pdf\n"), "{out}");
+    assert_eq!(dev(&home, &["search", "panet trufado", "--deep"]).0.matches("    p · ").count(), 1);
 }

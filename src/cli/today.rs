@@ -45,9 +45,9 @@ fn line(g: &str, r: &Value) -> String {
     parts.join(" · ") + "\n"
 }
 
-/// Returns Today with at most `per` rows in each group: per group that has rows, its heading with how many there are, the rows, and `  +N more` for those left out; then `<n> blocked by others` when there are any.
+/// Returns Today with at most `per` rows in each group: per group that has rows, its heading with how many there are, the rows, and `  +N more` for those left out; then `every card: today --json` when some were, `<n> blocked by others` when there are any.
 fn build(day: &Value, per: usize) -> String {
-    let mut s = String::new();
+    let (mut s, mut cut) = (String::new(), false);
     for (g, heading) in crate::special::today::GROUPS.into_iter().zip(HEADINGS) {
         let rows = day[g].as_array().map(Vec::as_slice).unwrap_or_default();
         if rows.is_empty() {
@@ -57,7 +57,11 @@ fn build(day: &Value, per: usize) -> String {
         s.extend(rows.iter().take(per).map(|r| line(g, r)));
         if rows.len() > per {
             s.push_str(&format!("  +{} more\n", rows.len() - per));
+            cut = true;
         }
+    }
+    if cut {
+        s.push_str("every card: today --json\n");
     }
     if let Some(n) = day["blocked"].as_u64().filter(|n| *n > 0) {
         s.push_str(&format!("{n} blocked by others\n"));
@@ -98,7 +102,7 @@ mod tests {
         let day = json!({"date": "2026-12-23", "waiting": rows, "doing": rows, "behind": rows, "finished": rows});
         let s = text(&day);
         assert!(s.chars().count() <= LIMIT, "{}", s.chars().count());
-        assert!(HEADINGS.iter().all(|h| s.contains(&format!("{h} (150)\n"))) && s.matches(" more\n").count() == 4, "{s}");
+        assert!(HEADINGS.iter().all(|h| s.contains(&format!("{h} (150)\n"))) && s.matches(" more\n").count() == 4 && s.contains("every card: today --json\n"), "{s}");
     }
 
     #[test]

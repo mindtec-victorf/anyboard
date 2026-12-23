@@ -4,8 +4,8 @@ use std::io::{BufRead, Write};
 
 const GUIDE: &str = include_str!("../skills/devboard/SKILL.md");
 const PROTOCOL: &str = "2025-06-18";
-const READS: &[&str] = &["boards", "summary", "show", "search", "inbox", "requests", "today", "brief", "columns", "tags", "bookmarks", "column_templates"];
-const INSTRUCTIONS: &str = "AnyBoard keeps one Kanban board per project for agents and people. The tools read, one call each: start a round with `inbox` (messages people left you) and `summary` (the cards). Every write goes through `run`, in one call: steps in order, such as `claim` (say you are on a card), `update` (ops: add, set, note, check, ask, ...), `ask` (ask the person); a step can use what an earlier step returned with {\"$ref\": n, \"path\": \"/json/pointer\"}. A typical round is two calls: `summary`, then `run` [claim, update note, update set status done]. The full guide is the resource anyboard://guide.";
+const READS: &[&str] = &["boards", "summary", "show", "where", "list", "search", "inbox", "requests", "today", "brief", "columns", "tags", "bookmarks", "column_templates"];
+const INSTRUCTIONS: &str = "AnyBoard keeps one Kanban board per project for agents and people. The tools read, one call each: start a round with `inbox` (messages people left you) and `summary` (the cards). Lost? `where` (your card and what is around it), `list` (a column or the subcards of a card), `search`, `show`. Every write goes through `run`, in one call: steps in order, such as `claim` (say you are on a card), `update` (ops: add, set, note, check, ask, ...), `ask` (ask the person); a step can use what an earlier step returned with {\"$ref\": n, \"path\": \"/json/pointer\"}. A typical round is two calls: `summary`, then `run` [claim, update note, update set status done]. The full guide is the resource anyboard://guide.";
 
 #[derive(Default)]
 pub struct Session {
@@ -21,7 +21,7 @@ pub struct Remote {
     pub talk: bool,
 }
 
-/// Checks that a remote caller may run tool `name` with arguments `a`: `create_board` only for an editor whose board list already names the new id and without `repo` (a folder of the caller's machine), no `verify` (it runs the card's commands on the machine that serves the board), a board it may open (named in the `board` argument; `search`, `requests` and `run` need one and a search query may not name boards; For you, `user`, only when it may open every board For you reads, see `whole`), and the role the tool needs. Returns the refusal message otherwise.
+/// Checks that a remote caller may run tool `name` with arguments `a`: `create_board` only for an editor whose board list already names the new id and without `repo` (a folder of the caller's machine), no `verify` (it runs the card's commands on the machine that serves the board), a board it may open (named in the `board` argument; `search`, `requests`, `where` and `run` need one and a search query may not name boards; For you, `user`, only when it may open every board For you reads, see `whole`), and the role the tool needs. Returns the refusal message otherwise.
 fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String> {
     if name == "create_board" {
         if !(r.edit && text(a, "board").is_some_and(|b| r.boards.contains(&b))) {
@@ -39,7 +39,7 @@ fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String>
     }
     match text(a, "board") {
         Some(b) if !r.boards.contains(&b) || (b == crate::store::board::USER_BOARD && !whole(r)) => return Err(format!("unknown board {b}")),
-        None if matches!(name, "search" | "requests" | "run") => return Err("missing argument board".into()),
+        None if matches!(name, "search" | "requests" | "where" | "run") => return Err("missing argument board".into()),
         _ => {}
     }
     if text(a, "from").is_some_and(|b| !r.boards.contains(&b)) {
@@ -126,7 +126,9 @@ fn tools() -> Value {
         tool("boards", "List the boards: id, title, card counts and who is working where.", json!({"all": {"type": "boolean", "description": "include archived boards"}}), &[]),
         tool("summary", "One line per card of a board: id, column, priority, title and next action.", json!({"board": board, "column": {"type": "string", "description": "only this column: one of the board's columns, or a status (todo, blocked, doing, final, done) for every column that stands for it"}}), &["board"]),
         tool("show", "A card in full: fields, its markdown text (goal, checklist, decisions), messages and its latest events; what an agent session wrote ends with (back: <link or command>), the way back to that session.", json!({"board": board, "card": card, "events": {"type": "integer", "description": "how many events (0 = all, default 5)"}}), &["board", "card"]),
-        tool("search", "Find cards across boards. Query words: for:user is:blocked is:archived is:late due:<YYYY-MM-DD[THH:MM] tag:x p:1 col:doing claimed:<agent> board:<id> has:files has:due re:<regex> (case-insensitive, at most 200 characters), plus free text. With deep, free text is also looked up in messages and replies, events and attachment names, and each card says where it was found (title, content, message, event or file).", json!({"query": {"type": "string"}, "board": board, "deep": {"type": "boolean", "description": "also search messages, events and attachment names"}}), &["query"]),
+        tool("where", "Where you are: your board and card, its parent and siblings, the next step and the commands to go on. Without a card of yours, the board and the cards free to take.", json!({"board": {"type": "string", "description": "board id (default: the board of your card, else the one of the folder; required over a remote connection)"}}), &[]),
+        tool("list", "The cards of a column, or the subcards of a card, 20 a page with the total.", json!({"board": board, "what": {"type": ["string", "integer"], "description": "column key, column title or card id"}, "as": {"type": "string", "enum": ["column", "card"], "description": "which one, when a column and a card have the same name"}, "page": {"type": "integer", "description": "from 1"}}), &["board", "what"]),
+        tool("search", "Find cards across boards, the most likely first (id, title, then the rest), 10 a page, each saying where it was found; when nothing matches, similar cards. Query words: for:user is:blocked is:archived is:late due:<YYYY-MM-DD[THH:MM] tag:x p:1 col:doing claimed:<agent> board:<id> has:files has:due re:<regex> (case-insensitive, at most 200 characters), plus free text. With deep, free text is also looked up in messages and replies, events and attachment names, and each card says where it was found (title, content, message, event or file).", json!({"query": {"type": "string"}, "board": board, "deep": {"type": "boolean", "description": "also search messages, events and attachment names"}, "page": {"type": "integer", "description": "from 1"}}), &["query"]),
         tool("inbox", "Messages people left for the agents on a board, unanswered first. Read it at the start of a round.", json!({"board": board}), &["board"]),
         tool("requests", "Questions agents left for the person, on one board or on every board.", json!({"board": board}), &[]),
         tool("today", "Today across every board, in at most 2,000 characters: what waits for the person, what is in progress, what fell behind and what was finished today. Read it to answer how things are going.", json!({}), &[]),
@@ -135,7 +137,7 @@ fn tools() -> Value {
         tool("tags", "The board's tags in name order, each with its color (#rrggbb: the one chosen for the board, or auto, derived from the name) and how many cards carry it.", json!({"board": board}), &["board"]),
         tool("bookmarks", "The board's links: addresses the team keeps on the board (a folder, a design file, a chat group), favorites first on the page. Add one with the bookmarks step of run.", json!({"board": board}), &["board"]),
         tool("column_templates", "The column templates of every board: a column with its cards, saved on one board and offered on all. Each shows its name, the board that keeps it and its card titles.", json!({}), &[]),
-        tool("run", "Every write, in one call: steps run in order, each {tool, arguments}, with tool one of update, claim, release, ask, reply, diverge, brief (set or replace), bookmarks (add), column, advance, tag, archive, restore, column_template, import, verify, or a read of this list. The steps schema says what each one takes and does. A step argument written {\"$ref\": n, \"path\": \"/json/pointer\"} takes the value step n (0-based) returned: reads answer in JSON inside run (summary {board, cards: [...]}, show the card, search with deep [{board, card, found}]), writes answer with their text. It stops at the first step that fails, says which and how many did not run; the steps before stay done. board, when given, is the board of every step (required over a remote connection). A typical round: summary, then run [claim, update note, update set status done].", json!({"board": board, "steps": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"anyOf": steps}}, "by": by}), &["steps"]),
+        tool("run", "Every write, in one call: steps run in order, each {tool, arguments}, with tool one of update, claim, release, ask, reply, diverge, brief (set or replace), bookmarks (add), column, advance, tag, archive, restore, column_template, import, verify, or a read of this list. The steps schema says what each one takes and does. A step argument written {\"$ref\": n, \"path\": \"/json/pointer\"} takes the value step n (0-based) returned: reads answer in JSON inside run (whole lists, never a page: summary {board, cards: [...]}, list {board, column or card, cards: [...]}, show the card, search [{board, card}], with deep also found), writes answer with their text. It stops at the first step that fails, says which and how many did not run; the steps before stay done. board, when given, is the board of every step (required over a remote connection). A typical round: summary, then run [claim, update note, update set status done].", json!({"board": board, "steps": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"anyOf": steps}}, "by": by}), &["steps"]),
         tool("create_board", "Create a board.", json!({"board": {"type": "string", "description": "new board id (letters, digits, - and _)"}, "title": {"type": "string"}, "repo": {"type": "array", "items": {"type": "string"}, "description": "folders linked to the board"}, "template": {"type": "string", "description": "board template (default: stages)"}, "by": by}), &["board", "title"]),
     ])
 }
@@ -175,6 +177,22 @@ fn command(name: &str, a: &Map<String, Value>, by: &str, json: bool) -> Result<(
             }
             if let Some(b) = text(a, "board") {
                 v.extend(["--board".into(), b]);
+            }
+            if let Some(p) = text(a, "page") {
+                v.extend(["--page".into(), p]);
+            }
+            v
+        }
+        "where" => s(&["where"]).into_iter().chain(text(a, "board").into_iter().flat_map(|b| ["--board".to_string(), b])).collect(),
+        "list" => {
+            let mut v = s(&["list", &need(a, "what")?, "--board", &need(a, "board")?]);
+            match text(a, "as").as_deref() {
+                None => {}
+                Some(k @ ("column" | "card")) => v.push(format!("--{k}")),
+                Some(_) => return Err("as must be column or card".into()),
+            }
+            if let Some(p) = text(a, "page") {
+                v.extend(["--page".into(), p]);
             }
             v
         }

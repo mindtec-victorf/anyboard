@@ -1,5 +1,6 @@
 use crate::cli::args::{default_by, Cli, Cmd, Common, Fields};
 use crate::cli::fmt::{ev_line, fmt_value, json_out, line, out, plain, warn};
+use crate::cli::navigate;
 use crate::error::{BoardError, Result};
 use crate::model::derive::round_half_even;
 use crate::store::board::Board;
@@ -350,8 +351,21 @@ pub fn run(cli: Cli) -> Result<()> {
     run_as(cli, None)
 }
 
-/// Runs one parsed command like `run`, seeing only the boards of `only` when set: a remote MCP caller behind AnyBoard Cloud (see `Db::only`).
+/// Runs one parsed command like `run`, seeing only the boards of `only` when set: a remote MCP caller behind AnyBoard Cloud (see `Db::only`). When the card it names is not on its board but is on others, a read may go to the board that has it, saying so on the first line, and anything else fails naming those boards (see `navigate::elsewhere`).
 pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
+    let Some(asked) = navigate::asked(&cli.cmd) else { return execute(cli, only) };
+    let again = asked.read.then(|| cli.clone());
+    let Err(e) = execute(cli, only.clone()) else { return Ok(()) };
+    let ctx = Ctx { only: only.clone(), ..Ctx::from_env() };
+    let board = navigate::elsewhere(ctx.ro()?.as_ref().expect("db"), &ctx.cwd, &asked, e)?;
+    let Some(mut again) = again else { return Ok(()) };
+    out(&format!("on another board: {board}\n"));
+    navigate::on_board(&mut again.cmd, &board);
+    execute(again, only)
+}
+
+/// Runs one parsed command and prints its output, seeing only the boards of `only` when set.
+fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
     let ctx = Ctx { only, ..Ctx::from_env() };
     if !matches!(cli.cmd, Cmd::Hook { .. } | Cmd::Hint { .. } | Cmd::Migrate { .. } | Cmd::Version { .. }) {
         prepare(&ctx)?;
@@ -551,12 +565,17 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
         Cmd::Show { c, card, events } => {
             let db = ctx.ro()?;
             let b = board_of(&ctx, db.as_ref(), &c)?;
-            let d = b.detail(db.as_ref().expect("db"), &card, events)?;
             if c.json {
-                out(&json_out(&Value::Object(d)));
+                out(&json_out(&Value::Object(b.detail(db.as_ref().expect("db"), &card, events)?)));
                 return Ok(());
             }
-            out(&show_text(&d));
+            let mut d = b.detail(db.as_ref().expect("db"), &card, 0)?;
+            let all = d.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
+            let shown = if b.kind() == "rollout" { all.clone() } else { crate::store::read::tail_of(&all, events) };
+            let left = all.len() - shown.len();
+            d.insert("events".into(), Value::Array(shown));
+            let at = c.board.as_deref().filter(|b| !b.is_empty()).map(|b| format!(" --board {}", navigate::arg(b))).unwrap_or_default();
+            out(&format!("{}{}", show_text(&d), navigate::left_out(left, &format!("show {} --events 0{at}", navigate::arg(&card)))));
         }
         Cmd::History { c, limit } => {
             let db = ctx.ro()?;
@@ -566,7 +585,10 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 out(&json_out(&Value::Array(evs.into_iter().map(Value::Object).collect())));
                 return Ok(());
             }
-            out(&evs.iter().map(|e| ev_line(e) + "\n").collect::<String>());
+            let cut = limit < 0 || (limit > 0 && evs.len() as i64 == limit);
+            let left = if cut { b.history(db.as_ref().expect("db"), 0)?.len() - evs.len() } else { 0 };
+            let at = c.board.as_deref().filter(|b| !b.is_empty()).map(|b| format!(" --board {}", navigate::arg(b))).unwrap_or_default();
+            out(&(evs.iter().map(|e| ev_line(e) + "\n").collect::<String>() + &navigate::left_out(left, &format!("history --limit 0{at}"))));
         }
         Cmd::Brief { c, card, set, replace, with } => {
             let mut db = ctx.rw()?;
@@ -718,29 +740,19 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             out(&s);
         }
-        Cmd::Search { c, query, deep: true } => {
-            let q = crate::query::parse(&query)?;
-            let db = ctx.ro()?.expect("ro always opens");
-            let hits = crate::query::search_deep(&db, &q)?.into_iter().filter(|(b, _, _)| c.board.as_deref().is_none_or(|x| x == b));
-            if c.json {
-                out(&json_out(&Value::Array(hits.into_iter().map(|(b, v, f)| json!({"board": b, "card": v, "found": f})).collect())));
-            } else {
-                let mut s = String::new();
-                for (b, v, found) in hits {
-                    s.push_str(&format!("{b}  {}\n", line(&v)));
-                    for f in found {
-                        s.push_str(&format!("      in {}: {}\n", plain(&f["in"]), plain(&f["text"])));
-                    }
-                }
-                out(&s);
-            }
+        Cmd::Search { c, query, deep, page } => {
+            let board = c.board.as_deref().filter(|b| !b.is_empty());
+            out(&crate::cli::find::run(ctx.ro()?.expect("ro always opens"), &crate::cli::find::Ask { query: &query, board, deep, page, json: c.json })?);
         }
-        Cmd::Search { c, query, .. } => {
-            let q = crate::query::parse(&query)?;
-            let db = ctx.ro()?.expect("ro always opens");
-            let s: String = crate::query::search(&db, &q)?.iter().filter(|(b, _)| c.board.as_deref().is_none_or(|x| x == b)).map(|(b, v)| format!("{b}  {}
-", line(v))).collect();
-            out(&s);
+        Cmd::Where { c } => {
+            let board = c.board.as_deref().filter(|b| !b.is_empty());
+            out(&navigate::whereabouts(ctx.ro()?.as_ref().expect("db"), board, &ctx.cwd, c.json)?);
+        }
+        Cmd::List { c, what, column, card, page } => {
+            let db = ctx.ro()?;
+            let b = board_of(&ctx, db.as_ref(), &c)?;
+            let board = c.board.as_deref().filter(|b| !b.is_empty());
+            out(&navigate::list(db.as_ref().expect("db"), &b, &navigate::Listing { what: &what, column, card, page, json: c.json, board })?);
         }
         Cmd::Inbox { c, watch } => {
             let render = |db: &Db| -> Result<String> {
