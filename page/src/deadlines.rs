@@ -73,7 +73,7 @@ fn short(due: &str) -> String {
 }
 
 /// Returns the dot color of board `id`: one of six fixed colors picked by the sum of its characters, so a board keeps its color on every row.
-fn board_dot(id: &str) -> &'static str {
+pub fn board_dot(id: &str) -> &'static str {
     ["#2f9e8f", "#2563eb", "#7b61ff", "#c8612b", "#0891b2", "#d9534f"][id.bytes().map(usize::from).sum::<usize>() % 6]
 }
 

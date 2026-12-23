@@ -222,8 +222,8 @@ e-mail code, a token or a key in the chat.
 ## Over MCP
 
 The MCP tools that read take one call each and never write: `boards`, `summary`, `show`, `search`, `inbox`,
-`requests`, `brief`, `columns`, `tags`, `bookmarks`, `column_templates`. Every write goes through `run`, one call
-with steps in order, each `{tool, arguments}`: `update` (the ops of `apply`), `claim`, `release`, `ask`, `reply`,
+`requests`, `today`, `brief`, `columns`, `tags`, `bookmarks`, `column_templates`. Every write goes through `run`,
+one call with steps in order, each `{tool, arguments}`: `update` (the ops of `apply`), `claim`, `release`, `ask`, `reply`,
 `diverge`, `brief` with `set`, `bookmarks` with `add`, `column`, `advance`, `tag`, `archive`, `restore`, `import`,
 `column_template`, `verify`, or a read. `create_board` stays a tool of its own. A round is two calls:
 
@@ -254,13 +254,14 @@ step 0. `run` stops at the first step that fails and says which; the steps befor
 | `timeline` | cards with a due date as bars from when each started (or was created) to the due date; the page reads `GET /api/b/<board>/timeline` |
 | `search --deep <words>` | also looks in messages and replies, events and attachment names; each card says where it was found (title, content, message, event, file) |
 | `archive --card <card>` · `archive --column <key>` · `restore --card <card>` / `--column <key>` · `search is:archived` | archive a card, or a column with its cards: they leave the board, summary and searches and keep their history · bring them back · find them |
-| `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --color #RRGGBB --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
+| `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --color #RRGGBB --later/--no-later --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
 | `tags` · `tag <tag> --color #RRGGBB` | the board's tags with their colors · set a tag's color (empty: the automatic one, from its name); give cards tags with `set --tag/--untag` |
 | `templates` · `template <name> [--from B --title T]` · `template <name> --save <column> [--content]` | the column templates of every board · add a column with its cards from one at the end of the board (existing cards stay put) · save a column as one (`--content`: with each card's text and attachments) |
 | `claim <card> [--as NAME --ttl 2h --note T --force --sem-checklist WHY]` · `release <card> [--note T]` · `who` | agent claims (refused on a card without checklist unless `--sem-checklist`) |
 | `diverge <card> "<item>: <why>" [--item N]` | declare a gap with the brief; with `--item`, Final and Done accept item N open once the person answers |
 | `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |
 | `ask <card> "text"` · `requests [--all]` | ask the person (card becomes `--for user` until they answer) · what waits for them |
+| `today [--json]` | how things are going on every board: waiting for the person, in progress, behind, finished today; a column with `--later` (ideas and future) stays out |
 | `attach <card> <file> [--link]` · `files <card>` · `detach <card> <name>` | attachments |
 | `summary` · `show <card>` · `history` · `pending` · `boards [--all]` | read (`--json` for scripts) |
 | `apply <ops.json> [--dry-run]` · `validate` · `audit` | batch · health · history vs files |

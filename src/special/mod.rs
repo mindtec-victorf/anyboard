@@ -1,4 +1,5 @@
 pub mod rollout;
+pub mod today;
 pub mod userboard;
 
 use crate::error::{BoardError, Result};

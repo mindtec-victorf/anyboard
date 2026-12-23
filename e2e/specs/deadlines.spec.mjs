@@ -28,10 +28,10 @@ test('the My deadlines tile sits beside For you and opens #/prazos, which groups
   const week = seed(home.env);
   await open('#/');
   const tiles = page.locator('.tiles').first().locator('.tile');
-  await expect(tiles).toHaveCount(2);
-  await expect(tiles.nth(1)).toHaveClass(/\bdl\b/);
-  await expect(tiles.nth(1).locator('.tag')).toHaveText(/\d+ late/);
-  await tiles.nth(1).click();
+  await expect(tiles).toHaveCount(3);
+  await expect(tiles.nth(2)).toHaveClass(/\bdl\b/);
+  await expect(tiles.nth(2).locator('.tag')).toHaveText(/\d+ late/);
+  await tiles.nth(2).click();
   await page.waitForSelector('#view[data-route="#/prazos"]');
   const panel = page.getByRole('region', { name: 'My deadlines' });
   await expect(panel.locator('.pz-g.late + .pz-l .pz-r[data-id="checkout:4"]')).toBeVisible();

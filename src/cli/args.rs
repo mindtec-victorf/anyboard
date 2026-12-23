@@ -223,6 +223,8 @@ pub enum Cmd {
         #[arg(long)] no_next: bool,
         #[arg(long, value_name = "TEXT", help = "condition to advance a card from this column (empty clears)")] when: Option<String>,
         #[arg(long, value_name = "#RRGGBB", help = "color line on top of the column (empty = the color of its status)")] color: Option<String>,
+        #[arg(long, conflicts_with_all = ["no_later", "remove"], help = "ideas and future: the cards of the column stay out of today")] later: bool,
+        #[arg(long, conflicts_with = "remove", help = "the cards of the column show in today again")] no_later: bool,
         #[arg(long, help = "remove the column (it must be empty; a base column only when another column is default for its status)")] remove: bool,
     },
     #[command(about = "the board's tags with their color (chosen, or auto: derived from the name) and how many cards carry each")]
@@ -252,6 +254,8 @@ pub enum Cmd {
     Ask { #[command(flatten)] c: Common, card: String, text: String },
     #[command(about = "requests the agents left for the user (--all: every board)")]
     Requests { #[command(flatten)] c: Common, #[arg(long, help = "across all boards (the automatic 'user' board)")] all: bool },
+    #[command(about = "today across every board: what waits for the user, is in progress, fell behind and was finished today (at most 2,000 characters; --json has every card)")]
+    Today { #[command(flatten)] c: Common },
     #[command(about = "answer message N of a card (the first answer closes it; later ones continue its thread)")]
     Reply { #[command(flatten)] c: Common, card: String, #[arg(allow_negative_numbers = true)] n: i64, text: String },
     #[command(about = "attach a file to a card (copied; --link keeps it in place)")]

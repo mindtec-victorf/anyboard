@@ -74,10 +74,11 @@ pub fn render_card(c: &Value, o: &CardOpts) -> Element {
         None
     };
     let pill = cls != "you" && cls != "work";
-    let row = if !pill && tags.is_empty() {
+    let stale = crate::today::stale_mark(c, "stale.short");
+    let row = if !pill && tags.is_empty() && stale.is_none() {
         None
     } else {
-        Some(el("div.row").c(pill.then(|| el("span.st").cls(cls).c(&st_text))).c(tags))
+        Some(el("div.row").c(pill.then(|| el("span.st").cls(cls).c(&st_text))).c(stale).c(tags))
     };
     let id = s(c, "id");
     let shown_id = if has(c, "source_id") { s(c, "source_id") } else { id.clone() };

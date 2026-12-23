@@ -103,7 +103,7 @@ pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     let mut parts: Vec<Kid> = vec![
         el("div.hero").c(el("h2").c(greet)).c(el("p").c(summary)).into(),
         first.then(|| welcome(o.open.clone())).into(),
-        (!first).then(|| el("div.tiles").c(tile(&fy, d, &o, None)).c(crate::deadlines::tile())).into(),
+        (!first).then(|| el("div.tiles").c(crate::today::tile()).c(tile(&fy, d, &o, None)).c(crate::deadlines::tile())).into(),
     ];
     let last = groups.iter().rposition(|(g, _)| *g != rollouts);
     for (i, (g, rows)) in groups.iter().enumerate() {
