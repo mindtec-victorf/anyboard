@@ -13,7 +13,6 @@ const PAGE: usize = 10;
 
 const SIMILAR: usize = 5;
 
-/// The most done cards a search names when it leaves them out.
 const DONE_NAMED: usize = 5;
 
 type Card = Map<String, Value>;
@@ -108,13 +107,11 @@ fn near(a: &str, b: &str) -> bool {
     row[b.len()] <= max
 }
 
-/// The endings `stem` takes off a word, tried in order.
 const ENDINGS: [&str; 44] = [
     "amento", "imento", "amentos", "imentos", "acoes", "icoes", "ations", "ation", "coes", "acao", "icao", "zido", "zida", "ados", "adas", "idos", "idas", "ando", "endo", "indo",
     "cao", "zir", "ado", "ada", "ido", "ida", "oes", "ing", "ion", "ens", "ais", "ar", "er", "ir", "ao", "em", "al", "ed", "es", "os", "as", "s", "e", "o",
 ];
 
-/// Groups of word beginnings that mean the same, folded; one of fewer than 4 letters stands for the whole word.
 const SAME: [&[&str]; 16] = [
     &["i18n", "traduc", "traduz", "translat", "idioma", "locale", "language"],
     &["login", "logon", "autentic", "authent", "auth", "sso"],
@@ -192,7 +189,6 @@ fn likeness(c: &Card, md: &str, words: &[String]) -> Option<(usize, usize)> {
     (!points.is_empty() && points.len() * 2 >= words.len()).then(|| (points.len(), points.iter().sum()))
 }
 
-/// Reads card texts, keeping the last board open.
 struct Texts<'a> {
     db: &'a Db,
     open: Option<Board>,
@@ -247,7 +243,6 @@ fn related(db: &Db, q: &Query, but: &HashSet<(String, String)>) -> Result<Vec<(S
     Ok(out)
 }
 
-/// What `devboard search` was asked for: the query, the only board to look on, whether to look in messages, events and files too, the page (from 1) and whether to answer in JSON.
 pub struct Ask<'a> {
     pub query: &'a str,
     pub board: Option<&'a str>,

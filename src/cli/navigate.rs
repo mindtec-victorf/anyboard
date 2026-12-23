@@ -84,7 +84,6 @@ fn rows(cards: &[Value], column: &str) -> String {
     s
 }
 
-/// What `devboard list` was asked for: the name, whether it must be a column or a card, the page (from 1), whether to answer in JSON, and the board as the command named it.
 pub struct Listing<'a> {
     pub what: &'a str,
     pub column: bool,
@@ -187,7 +186,6 @@ fn glance(c: &Value, kids: usize) -> String {
     s + "\n"
 }
 
-/// The most characters the overview of a board takes, unless one card a column already takes more.
 const GLANCE: usize = 4000;
 
 /// Returns board `b` as a person sees it, what `devboard list` prints without a name: a line with its title and id, then each column in order as `<title> [<key>] · <cards>` with its cards (see `glance`) in board order. A card whose parent is in the same column is only counted on the top-most card above it there; dividers and archived cards are left out; a done column has only its count. Every column shows the same number of cards at most, as many as fit in `GLANCE` characters, and says how many it left out and the command that lists them. With `json`, {board, title, columns: [{key, title, status, later, cards}]} with every card in full. `at` is the board as the command named it.
@@ -357,7 +355,6 @@ pub fn whereabouts(db: &Db, board: Option<&str>, cwd: &Path, json: bool) -> Resu
     Ok(where_text(&w, here.as_deref(), &cli_invocation()))
 }
 
-/// The card a command names: the command, the card, the board of `--board`, whether the command only reads and whether it answers in JSON.
 pub struct Asked {
     pub verb: &'static str,
     pub card: String,
@@ -456,7 +453,6 @@ pub fn on_board(cmd: &mut Cmd, board: &str) {
     }
 }
 
-/// The most characters of a card text that `show` prints without `--full`.
 const TEXT_SHOWN: usize = 2500;
 
 /// Returns the card text `md` as it is up to `TEXT_SHOWN` characters; a longer one is cut at the end of the last whole line that fits, then lists the open checklist items of the part left out (at most 20) and ends with how many characters are missing and `cmd`, which prints them.

@@ -13,7 +13,6 @@ thread_local! {
     static TOUCHED: RefCell<HashSet<String>> = RefCell::default();
 }
 
-/// A write of this page that the server has not answered yet; it ends when dropped.
 pub struct Going(());
 
 impl Drop for Going {
@@ -45,7 +44,6 @@ pub fn fresh(mark: u32) -> bool {
     idle() && EPOCH.with(Cell::get) == mark
 }
 
-/// The right to send a write; the next one in line gets it when this is dropped.
 pub struct Turn(());
 
 impl Drop for Turn {

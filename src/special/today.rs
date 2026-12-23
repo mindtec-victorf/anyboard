@@ -13,10 +13,8 @@ use rusqlite::params;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
-/// The groups of Today, in the order people read them.
 pub const GROUPS: [&str; 4] = ["waiting", "doing", "behind", "finished"];
 
-/// One board as Today reads it: its columns, the views of its own cards that are not archived, the cards finished today with the time of the event that finished them, by card id, and the newest open request to the person by card id.
 #[derive(Default)]
 pub struct Source {
     pub id: String,

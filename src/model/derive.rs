@@ -8,7 +8,6 @@ const BOM: char = '\u{feff}';
 const STALE_COMMITS: i64 = 3;
 const STALE_SECONDS: f64 = 3.0 * 86400.0;
 
-/// What a card's history says about how current the card is: the automatic commit entries since its last deliberate update, the time of that update, and the latest time anything happened on it.
 #[derive(Debug, Default)]
 pub struct Pulse {
     commits: i64,

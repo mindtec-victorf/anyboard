@@ -11,7 +11,6 @@ use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
-/// The cards an agent can take next: their views, the first to take first, and how many more would be ready but have no checklist.
 pub struct Ready {
     pub cards: Vec<Map<String, Value>>,
     pub unplanned: usize,

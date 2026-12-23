@@ -10,15 +10,12 @@ use std::sync::LazyLock;
 
 const LINE: usize = 200;
 
-/// Matches a command line that runs `git commit`, with any global options (`-C <folder>`, `-c <key>=<value>`, `--git-dir <folder>`) between the two words.
 static COMMIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\bgit(?:\.exe)?["']?(?:\s+(?:(?:-[Cc]|--git-dir|--work-tree)\s+(?:"[^"]*"|'[^']*'|\S+)|-\S+))*\s+commit\b"#).expect("commit pattern")
 });
 
-/// Matches the line git prints for a new commit, `[<branch> <short sha>] <subject>`, where the branch part may have spaces (`detached HEAD`, `main (root-commit)`).
 static MADE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[.+? ([0-9a-f]{7,40})\] (.+)$").expect("commit line pattern"));
 
-/// An automatic history entry: its text and, for a commit, its short sha.
 struct Entry {
     text: String,
     sha: Option<String>,

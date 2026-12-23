@@ -66,7 +66,6 @@ pub fn hint_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> String {
     s
 }
 
-/// The most characters of one text of a card the hook tells.
 const TOLD: usize = 300;
 
 /// Returns the text under `text` of a message or reply of card `id` as the hook tells it: on one line, in quotes with escapes, at most `TOLD` characters, and, when longer, followed by the command that shows it whole.

@@ -1,7 +1,7 @@
 # Changelog
 
-## Unreleased
-The board as the agents' memory.
+## 1.12.0
+The board as the agents' memory, on top of what 1.12.0-rc.1 and 1.12.0-rc.2 brought (below).
 - **The right card, on its own.** A session starts, and comes back from a summary, with the card it works on: goal, next
   step and open items, in at most 1,500 characters. The board comes from the session's work, not from the folder.
 - **The card follows the work.** Commits and finished subagents enter the card's history by themselves, and a card that

@@ -346,7 +346,6 @@ async fn fetch_route() -> Result<bool, api::ApiErr> {
     Ok(changed)
 }
 
-/// How long, in milliseconds, the longest entrance of a view takes (see `cascade`): 24 steps of 35 ms and the 320 ms of the last one.
 const ENTRANCE: f64 = 1160.0;
 
 /// Numbers what enters with view `t` in reading order, in the CSS variable `--i` that delays each entrance: the lines and tiles from top to bottom across their groups, and on a board each card after the one above it and after the column to its left; from a number on they enter together, so the end never waits long.

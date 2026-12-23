@@ -23,14 +23,12 @@ const TEXT: usize = 300;
 
 const TITLE: usize = 80;
 
-/// Whose cards a notice is about: those claimed from an agent session, or those claimed under an agent name.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Who {
     Session(String),
     Agent(String),
 }
 
-/// A claim: the board and card, the agent and session that made it, whether it is still active and when it began (epoch seconds).
 pub struct Held {
     pub board: String,
     pub card: String,
@@ -40,7 +38,6 @@ pub struct Held {
     since: f64,
 }
 
-/// A comment to tell: every key the seen-file may know it by, and the line that tells it.
 struct Comment {
     keys: Vec<String>,
     line: String,
@@ -399,7 +396,7 @@ mod tests {
         assert!(!held(&db, &Who::Session("s1".into())).unwrap()[0].active);
         assert_eq!(count("s1"), 1);
         b.message(&mut db, "1", "and here", "human", None).unwrap();
-        b.hold(&mut db, "1", "a2", "s2").unwrap();
+        b.claim(&mut db, "1", "a2", "2h", None, true, None).unwrap();
         assert_eq!(count("s1"), 0);
     }
 

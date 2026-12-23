@@ -7,7 +7,6 @@ use crate::store::home::pick;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// The scheme of the links that open the desktop app, registered by its installer: `anyboard://<route>`.
 pub const SCHEME: &str = "anyboard://";
 
 /// Returns the window hash of a page route (`hoje`, `b/<board>/c/<card>`), `#/<route>`, or None when the route holds anything besides ASCII letters, digits, `/`, `-`, `_` and `.`.

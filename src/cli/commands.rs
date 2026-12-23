@@ -1204,7 +1204,6 @@ fn archive_part(ctx: &Ctx, c: &Common, card: Option<String>, column: Option<Stri
     Ok(())
 }
 
-/// How many done cards the summary prints before it only counts them.
 const DONE_SHOWN: usize = 10;
 
 /// Returns the summary text: the header `<id> — <title> · <N> cards · avg <A> · <column> <n> ...` (plus ` · inbox <M> (devboard inbox)` when messages wait) and one line per card. Unless `whole`, a board with more than `DONE_SHOWN` done cards leaves those out and ends with how many they are and the command that lists them.
@@ -1287,10 +1286,8 @@ pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>],
     s
 }
 
-/// The most open subtasks whose next step `show` tells.
 const SUBTASKS_TOLD: usize = 12;
 
-/// The most subtasks `show` lists one by one, the settled ones included.
 const SUBTASKS_LISTED: usize = 8;
 
 /// Returns whether event `e` only takes or drops a card, with no note.

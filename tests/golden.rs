@@ -11,12 +11,13 @@ const CLEARED: [&str; 9] = [
     "BOARD_ACTOR", "DEVBOARD_SHARED", "DEVBOARD_BINARY", "CLAUDE_PLUGIN_DATA",
 ];
 
-/// Returns `text` with run-dependent parts as placeholders: the temp dir as <TMP>, ISO timestamps as <TS>, `YYYY-MM-DD HH:MM` as <TSM>, standalone `HH:MM` as <HM> (a claim's `until` time is always <HM>, also when it falls on another day and prints with its date), etags as <ETAG>, sha1 prefixes as <SHA>, apply sources as <SRC>, the seconds agents worked as <SECS> and the CLI invocation as <CLI>.
+/// Returns `text` with run-dependent parts as placeholders: the temp dir as <TMP>, ISO timestamps as <TS>, the day of a last news as <DAY>, `YYYY-MM-DD HH:MM` as <TSM>, standalone `HH:MM` as <HM> (a claim's `until` time is always <HM>, also when it falls on another day and prints with its date), etags as <ETAG>, sha1 prefixes as <SHA>, apply sources as <SRC>, the seconds agents worked as <SECS> and the CLI invocation as <CLI>.
 fn normalize(text: &str, tmp: &Path) -> String {
     let t = tmp.to_string_lossy();
     let escaped = serde_json::to_string(&t).unwrap();
     let mut s = text.replace(&*t, "<TMP>").replace(&escaped[1..escaped.len() - 1], "<TMP>");
-    let rules: [(&str, &str); 11] = [
+    let rules: [(&str, &str); 12] = [
+        (r"last news \d{4}-\d{2}-\d{2}", "last news <DAY>"),
         (r"until \d{4}-\d{2}-\d{2} (\d{2}:\d{2})", "until ${1}"),
         (r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:\d{2}|Z)", "<TS>"),
         (r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", "<TSM>"),

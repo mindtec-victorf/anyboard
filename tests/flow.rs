@@ -5,8 +5,9 @@ use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::path::Path;
 
-/// Returns a data root with an empty board `p`.
+/// Returns a data root with an empty board `p`, with the desktop notices of this process turned off.
 fn root() -> (tempfile::TempDir, Db, Board) {
+    std::env::set_var("DEVBOARD_NOTIFY", "0");
     let t = tempfile::tempdir().unwrap();
     let mut db = Db::open_rw(t.path()).unwrap();
     let b = Board::init(&mut db, "p", "P", &[], None, t.path()).unwrap();

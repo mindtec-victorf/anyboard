@@ -2,10 +2,8 @@ use crate::cli::fmt::plain;
 use crate::model::time::short_time;
 use serde_json::Value;
 
-/// The most characters `text` returns.
 pub const LIMIT: usize = 2000;
 
-/// The heading of each group of `special::today::GROUPS`, in the same order.
 const HEADINGS: [&str; 4] = ["Waiting for you", "In progress", "Behind", "Finished today"];
 
 /// Returns `s` on one line (runs of spaces and line breaks become one space), cut to `max` characters with `…` as the last one when longer.

@@ -13,7 +13,6 @@ const MAX_CARDS: usize = 3;
 
 const LAST_CARDS: usize = 5;
 
-/// A card of the session: the board it sits on, its view and its open checklist items as (number, text).
 pub struct OwnCard {
     pub board: String,
     pub view: Map<String, Value>,
@@ -27,7 +26,6 @@ impl OwnCard {
     }
 }
 
-/// Where a session works: its boards, the main one first, and its cards, the most recently written first; `held` says whether the session holds those cards or only worked on them last.
 #[derive(Default)]
 pub struct Focus {
     pub boards: Vec<Board>,
