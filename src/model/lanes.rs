@@ -14,11 +14,12 @@ pub struct Lane {
     pub when: Option<String>,
     pub color: Option<String>,
     pub archived: bool,
+    pub later: bool,
 }
 
 /// Returns the lane of a base column: its key is the status, with no title, next or condition.
 fn base(key: &str) -> Lane {
-    Lane { key: key.into(), title: None, status: Some(key.into()), default: false, next: None, when: None, color: None, archived: false }
+    Lane { key: key.into(), title: None, status: Some(key.into()), default: false, next: None, when: None, color: None, archived: false, later: false }
 }
 
 /// Returns a board's columns in order: the `lanes` list of its metadata when present (a base key always has its own status; `default` counts only on other keys), else the five base columns todo, blocked, doing, final, done.
@@ -40,13 +41,14 @@ pub fn lanes(meta: &Map<String, Value>) -> Vec<Lane> {
                 when: s(o, "when"),
                 color: s(o, "color"),
                 archived: o.get("archived").and_then(Value::as_bool).unwrap_or(false),
+                later: o.get("later").and_then(Value::as_bool).unwrap_or(false),
                 key,
             })
         })
         .collect()
 }
 
-/// Returns the metadata form of the columns: one object per lane with key and only the parts that are set (title, status for other keys, default when true, next, when, color, archived when true).
+/// Returns the metadata form of the columns: one object per lane with key and only the parts that are set (title, status for other keys, default when true, next, when, color, archived when true, later when true).
 pub fn to_meta(lanes: &[Lane]) -> Value {
     Value::Array(
         lanes
@@ -61,6 +63,9 @@ pub fn to_meta(lanes: &[Lane]) -> Value {
                 }
                 if l.archived {
                     o.insert("archived".into(), json!(true));
+                }
+                if l.later {
+                    o.insert("later".into(), json!(true));
                 }
                 if !COLUMNS.contains(&l.key.as_str()) {
                     if let Some(st) = &l.status {
@@ -149,7 +154,7 @@ pub fn apply(mut lanes: Vec<Lane>, key: &str, c: Change, cards_in: usize) -> Res
     let kept = lanes.iter().position(|l| l.key == key);
     let mut lane = match kept {
         Some(i) => lanes.remove(i),
-        None => Lane { key: key.into(), title: None, status: if is_base { Some(key.into()) } else { None }, default: false, next: None, when: None, color: None, archived: false },
+        None => Lane { key: key.into(), title: None, status: if is_base { Some(key.into()) } else { None }, default: false, next: None, when: None, color: None, archived: false, later: false },
     };
     if let Some(st) = c.status {
         if is_base && st.as_deref() != Some(key) {
@@ -202,4 +207,25 @@ pub fn apply(mut lanes: Vec<Lane>, key: &str, c: Change, cards_in: usize) -> Res
     };
     lanes.insert(at, lane);
     Ok(lanes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn later_is_read_and_stored_only_when_true() {
+        let meta = json!({"lanes": [{"key": "todo"}, {"key": "ideas", "title": "Ideas", "later": true}, {"key": "doing", "later": false}]}).as_object().cloned().unwrap();
+        let ls = lanes(&meta);
+        assert_eq!(ls.iter().map(|l| l.later).collect::<Vec<_>>(), [false, true, false]);
+        assert_eq!(to_meta(&ls), json!([{"key": "todo"}, {"key": "ideas", "title": "Ideas", "later": true}, {"key": "doing"}]));
+    }
+
+    #[test]
+    fn changing_another_part_of_a_column_keeps_later() {
+        let meta = json!({"lanes": [{"key": "ideas", "later": true}]}).as_object().cloned().unwrap();
+        let change = Change { title: Some(Some("Ideas".into())), status: None, default: None, next: None, when: None, after: None, color: None, archived: None, remove: false };
+        let ls = apply(lanes(&meta), "ideas", change, 0).unwrap();
+        assert_eq!((ls[0].later, ls[0].title.as_deref()), (true, Some("Ideas")));
+    }
 }
