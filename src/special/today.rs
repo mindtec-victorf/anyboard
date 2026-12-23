@@ -15,14 +15,14 @@ use std::collections::{HashMap, HashSet};
 /// The groups of Today, in the order people read them.
 pub const GROUPS: [&str; 4] = ["waiting", "doing", "behind", "finished"];
 
-/// One board as Today reads it: its columns, the views of its own cards that are not archived, the ids of the cards finished today and the newest open request to the person by card id.
+/// One board as Today reads it: its columns, the views of its own cards that are not archived, the cards finished today with the time of the event that finished them, by card id, and the newest open request to the person by card id.
 #[derive(Default)]
 pub struct Source {
     pub id: String,
     pub title: String,
     pub lanes: Vec<Lane>,
     pub cards: Vec<Map<String, Value>>,
-    pub finished: HashSet<String>,
+    pub finished: HashMap<String, String>,
     pub asks: HashMap<String, String>,
 }
 
@@ -37,7 +37,7 @@ fn group_of(s: &Source, c: &Map<String, Value>) -> Option<usize> {
         return None;
     }
     if state_of(c) == Some("done") {
-        return s.finished.contains(text(c, "id")).then_some(3);
+        return s.finished.contains_key(text(c, "id")).then_some(3);
     }
     if text(c, "assignee") == "user" || truthy(c.get("requests_open")) {
         return Some(0);
@@ -46,6 +46,11 @@ fn group_of(s: &Source, c: &Map<String, Value>) -> Option<usize> {
         return Some(2);
     }
     (matches!(state_of(c), Some("doing" | "final")) || truthy(c.get("claimed_by"))).then_some(1)
+}
+
+/// Returns whether a card that is in no group (see `group_of`) is blocked and waits for someone other than the person: its column stands for blocked and it is neither a divider or link card nor in a `later` column.
+fn blocked_by_others(s: &Source, c: &Map<String, Value>) -> bool {
+    state_of(c) == Some("blocked") && !truthy(c.get("kind")) && !s.lanes.iter().any(|l| l.later && l.key == text(c, "column"))
 }
 
 /// Returns the id of the top-most ancestor of card `id` among the cards of `by_id`, `id` itself when it has none; stops at a card already passed.
@@ -61,17 +66,23 @@ fn root_of<'a>(by_id: &HashMap<&'a str, &'a Map<String, Value>>, id: &'a str) ->
     at
 }
 
-/// Returns the row of card `c`, standing for itself and `more` other cards of the same top card: board, board_title, id, title, more and updated (the newest among them), plus the parts it has: progress, next, who (the agent holding the card, else its assignee), ask (the open request), stale, and parent {id, title} when the top card is another one.
-fn row(s: &Source, c: &Map<String, Value>, top: Option<&Map<String, Value>>, more: usize, updated: &str) -> Value {
+/// Returns the row of card `c`, standing for itself and the other cards of the same top card in `members`: board, board_title, id, title, more and updated (the newest among them), plus the parts it has: progress, next, who (the agent holding the card, else its assignee; for a card with neither, the newest of `members` that has one), ask (the open request), stale, finished (when, for a card finished today), and parent {id, title} when the top card is another one.
+fn row(s: &Source, c: &Map<String, Value>, top: Option<&Map<String, Value>>, members: &[&Map<String, Value>]) -> Value {
     let mut r = Map::new();
     r.insert("board".into(), json!(s.id));
     r.insert("board_title".into(), json!(s.title));
     r.insert("id".into(), json!(text(c, "id")));
     r.insert("title".into(), json!(text(c, "title")));
-    r.insert("more".into(), json!(more));
-    r.insert("updated".into(), json!(updated));
-    let who = c.get("claimed_by").and_then(|v| v.get("agent")).or_else(|| c.get("assignee"));
-    for (k, v) in [("progress", c.get("progress")), ("next", c.get("next")), ("who", who), ("stale", c.get("stale"))] {
+    r.insert("more".into(), json!(members.len() - 1));
+    r.insert("updated".into(), json!(members.first().map(|m| text(m, "updated")).unwrap_or("")));
+    let with = |m: &Map<String, Value>| Some(m.get("claimed_by").and_then(|v| v.get("agent")).and_then(Value::as_str).unwrap_or(text(m, "assignee")).to_string()).filter(|w| !w.is_empty());
+    if let Some(w) = with(c).or_else(|| members.iter().find_map(|m| with(m))) {
+        r.insert("who".into(), json!(w));
+    }
+    if let Some(at) = s.finished.get(text(c, "id")) {
+        r.insert("finished".into(), json!(at));
+    }
+    for (k, v) in [("progress", c.get("progress")), ("next", c.get("next")), ("stale", c.get("stale"))] {
         if let Some(v) = v.filter(|v| !v.is_null()) {
             r.insert(k.into(), v.clone());
         }
@@ -85,15 +96,19 @@ fn row(s: &Source, c: &Map<String, Value>, top: Option<&Map<String, Value>>, mor
     Value::Object(r)
 }
 
-/// Returns Today built from `boards`: {waiting, doing, behind, finished}, each a list of rows (see `row`), newest update first. Each card is in one group at most (see `group_of`). Within a group, the cards under the same top card are one row, shown as the top card when it is in the group itself, else as the most recently updated of them.
+/// Returns Today built from `boards`: {waiting, doing, behind, finished, blocked}: each group a list of rows (see `row`), newest update first, and blocked how many blocked cards are in no group (see `blocked_by_others`). Each card is in one group at most (see `group_of`). Within a group, the cards under the same top card are one row, shown as the top card when it is in the group itself, else as the most recently updated of them.
 pub fn group(boards: &[Source]) -> Value {
     let when = |c: &Map<String, Value>| parse_ts(text(c, "updated")).unwrap_or(0.0);
     let mut out: [Vec<(f64, Value)>; 4] = Default::default();
+    let mut blocked = 0;
     for s in boards {
         let by_id: HashMap<&str, &Map<String, Value>> = s.cards.iter().map(|c| (text(c, "id"), c)).collect();
         let mut rows: Vec<(usize, &str, Vec<&Map<String, Value>>)> = Vec::new();
         for c in &s.cards {
-            let Some(g) = group_of(s, c) else { continue };
+            let Some(g) = group_of(s, c) else {
+                blocked += usize::from(blocked_by_others(s, c));
+                continue;
+            };
             let root = root_of(&by_id, text(c, "id"));
             match rows.iter_mut().find(|r| r.0 == g && r.1 == root) {
                 Some(r) => r.2.push(c),
@@ -105,7 +120,7 @@ pub fn group(boards: &[Source]) -> Value {
             let newest = members[0];
             let lead = members.iter().copied().find(|c| text(c, "id") == root).unwrap_or(newest);
             let top = by_id.get(root).copied().filter(|_| text(lead, "id") != root);
-            out[g].push((when(newest), row(s, lead, top, members.len() - 1, text(newest, "updated"))));
+            out[g].push((when(newest), row(s, lead, top, &members)));
         }
     }
     let mut day = Map::new();
@@ -113,23 +128,25 @@ pub fn group(boards: &[Source]) -> Value {
         rows.sort_by(|a, b| b.0.total_cmp(&a.0));
         day.insert(name.into(), rows.into_iter().map(|r| r.1).collect());
     }
+    day.insert("blocked".into(), json!(blocked));
     Value::Object(day)
 }
 
-/// Returns whether one of the events `evs`, from epoch `start` on, finished the card: it moved from a column that does not stand for done to one that does, its progress reached 100, or a new text has every checklist item ticked when the text before had not.
-fn finished_since(evs: &[Map<String, Value>], lanes: &[Lane], start: f64) -> bool {
+/// Returns the time of the last of the events `evs`, from epoch `start` on, that finished the card, None when none did: it moved from a column that does not stand for done to one that does, its progress reached 100, or a new text has every checklist item ticked when the text before had not.
+fn finished_since(evs: &[Map<String, Value>], lanes: &[Lane], start: f64) -> Option<String> {
     let done = |v: &Value| v.as_str().is_some_and(|k| lanes.iter().any(|l| l.key == k && l.status.as_deref() == Some("done")));
     let full = |v: &Value| v.as_i64() == Some(100);
     let ticked = |v: &Value| v.as_str().map(checklist).is_some_and(|items| !items.is_empty() && items.iter().all(|i| i.1));
-    evs.iter().filter(|e| parse_ts(text(e, "ts")).is_some_and(|t| t >= start)).any(|e| {
+    let finishes = |e: &Map<String, Value>| {
         let changed = |k: &str| e.get("changes").and_then(|c| c.get(k));
         changed("status").is_some_and(|p| done(&p[1]) && !done(&p[0]))
             || changed("progress").or_else(|| e.get("progress")).is_some_and(|p| full(&p[1]) && !full(&p[0]))
             || e.get("md").is_some_and(|md| ticked(md) && !e.get("was").is_some_and(ticked))
-    })
+    };
+    evs.iter().rev().filter(|e| parse_ts(text(e, "ts")).is_some_and(|t| t >= start)).find(|e| finishes(e)).map(|e| text(e, "ts").to_string())
 }
 
-/// Returns Today as {date, waiting, doing, behind, finished} (see `group`), read from every board that is not archived (see `sources`, which honours `db.only`). `date` is the local date, whose midnight starts "finished today". A card linked on other boards appears once, from its own board.
+/// Returns Today as {date, waiting, doing, behind, finished, blocked} (see `group`), read from every board that is not archived (see `sources`, which honours `db.only`). `date` is the local date, whose midnight starts "finished today". A card linked on other boards appears once, from its own board.
 pub fn gather(db: &Db) -> Result<Value> {
     let date: String = now().chars().take(10).collect();
     let start = parse_ts(&date).unwrap_or(0.0);
@@ -140,8 +157,8 @@ pub fn gather(db: &Db) -> Result<Value> {
             s.asks.insert(text(&m, "card").to_string(), text(&m, "text").to_string());
         }
         for c in s.cards.iter().filter(|c| state_of(c) == Some("done") && parse_ts(text(c, "updated")).is_some_and(|t| t >= start)) {
-            if finished_since(&b.events(&db.conn, text(c, "id"))?, &s.lanes, start) {
-                s.finished.insert(text(c, "id").to_string());
+            if let Some(at) = finished_since(&b.events(&db.conn, text(c, "id"))?, &s.lanes, start) {
+                s.finished.insert(text(c, "id").to_string(), at);
             }
         }
         boards.push(s);
@@ -206,12 +223,15 @@ mod tests {
             json!({"id": "5", "title": "Later", "column": "todo"}),
             json!({"id": "6", "title": "Done today", "column": "done", "assignee": "user"}),
             json!({"id": "7", "title": "Done before", "column": "done", "assignee": "user"}),
+            json!({"id": "8", "title": "Stuck", "column": "blocked", "blocked": "the vendor"}),
+            json!({"id": "9", "title": "Stuck on me", "column": "blocked", "assignee": "user", "updated": "2026-12-22T10:00:00-03:00"}),
         ]);
-        a.finished.insert("6".into());
+        a.finished.insert("6".into(), "2026-12-23T09:14:00-03:00".into());
         a.asks.insert("1".into(), "Which one?".into());
         let b = source("b", vec![json!({"id": "1", "title": "B", "column": "x", "state": "final"})]);
         let day = group(&[a, b]);
-        assert_eq!(ids(&day, "waiting"), ["a:2", "a:1"]);
+        assert_eq!(ids(&day, "waiting"), ["a:2", "a:1", "a:9"]);
+        assert_eq!((&day["blocked"], day["finished"][0]["finished"].as_str()), (&json!(1), Some("2026-12-23T09:14:00-03:00")));
         assert_eq!(ids(&day, "doing"), ["a:4", "b:1"]);
         assert_eq!(ids(&day, "behind"), ["a:3"]);
         assert_eq!(ids(&day, "finished"), ["a:6"]);
@@ -224,8 +244,9 @@ mod tests {
             json!({"id": "1", "title": "D", "column": "doing", "kind": "divider"}),
             json!({"id": "2", "title": "L", "column": "doing", "kind": "link"}),
             json!({"id": "3", "title": "I", "column": "ideas", "state": null, "assignee": "user"}),
+            json!({"id": "4", "title": "B", "column": "ideas", "state": "blocked"}),
         ])]);
-        assert!(GROUPS.iter().all(|g| day[g] == json!([])), "{day}");
+        assert!(GROUPS.iter().all(|g| day[g] == json!([])) && day["blocked"] == 0, "{day}");
     }
 
     #[test]
@@ -247,7 +268,7 @@ mod tests {
     fn finished_needs_an_event_of_today_that_finished_the_card() {
         let ls = source("a", vec![]).lanes;
         let start = parse_ts("2026-12-23T00:00:00-03:00").unwrap();
-        let on = |e: Value| finished_since(&[obj(e)], &ls, start);
+        let on = |e: Value| finished_since(&[obj(e)], &ls, start).is_some();
         assert!(on(json!({"ts": "2026-12-23T08:00:00-03:00", "kind": "set", "changes": {"status": ["doing", "done"]}})));
         assert!(on(json!({"ts": "2026-12-23T08:00:00-03:00", "kind": "check", "progress": [80, 100]})));
         assert!(on(json!({"ts": "2026-12-23T08:00:00-03:00", "kind": "text", "was": "- [ ] a", "md": "- [x] a"})));

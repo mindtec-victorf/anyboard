@@ -45,7 +45,7 @@ fn line(g: &str, r: &Value) -> String {
     parts.join(" · ") + "\n"
 }
 
-/// Returns Today with at most `per` rows in each group: per group that has rows, its heading with how many there are, the rows, and `  +N more` for those left out.
+/// Returns Today with at most `per` rows in each group: per group that has rows, its heading with how many there are, the rows, and `  +N more` for those left out; then `<n> blocked by others` when there are any.
 fn build(day: &Value, per: usize) -> String {
     let mut s = String::new();
     for (g, heading) in crate::special::today::GROUPS.into_iter().zip(HEADINGS) {
@@ -58,6 +58,9 @@ fn build(day: &Value, per: usize) -> String {
         if rows.len() > per {
             s.push_str(&format!("  +{} more\n", rows.len() - per));
         }
+    }
+    if let Some(n) = day["blocked"].as_u64().filter(|n| *n > 0) {
+        s.push_str(&format!("{n} blocked by others\n"));
     }
     s
 }
@@ -81,10 +84,11 @@ mod tests {
             "doing": [{"board": "a", "id": "2", "title": "Import", "who": "claude", "progress": 40, "next": "the page", "more": 0}],
             "behind": [{"board": "b", "id": "3", "title": "Sync", "stale": {"why": "commits", "commits": 6}, "more": 0}],
             "finished": [],
+            "blocked": 73,
         });
         assert_eq!(
             text(&day),
-            "Waiting for you (1)\n- Pick a name [a:1] · Which one? · +2 under it\nIn progress (1)\n- Import [a:2] · claude · 40% · next: the page\nBehind (1)\n- Sync [b:3] · 6 commit(s) since the last note\n"
+            "Waiting for you (1)\n- Pick a name [a:1] · Which one? · +2 under it\nIn progress (1)\n- Import [a:2] · claude · 40% · next: the page\nBehind (1)\n- Sync [b:3] · 6 commit(s) since the last note\n73 blocked by others\n"
         );
     }
 
