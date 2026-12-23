@@ -23,6 +23,7 @@ command line.
 | `search` | Find cards across boards (`for:user is:blocked is:late tag:x p:1 col:doing claimed:<agent> board:<id> due:<YYYY-MM-DD[THH:MM]>`, free text) |
 | `inbox` | Messages people left for the agents on a board |
 | `requests` | Questions agents left for the person (one board, or all) |
+| `today` | How things are going on every board, in at most 2,000 characters: waiting for the person, in progress, behind, finished today, and how many cards others block |
 | `brief` | The briefs to work from: the board's, the parents' and the card's |
 | `columns` · `tags` · `bookmarks` · `column_templates` | The board's columns, tags with their colors, links, and the column templates of every board |
 | `run` | Every write, in one call: `{board?, by?, steps: [{tool, arguments}]}`, in order, stopping at the first that fails |
@@ -38,7 +39,7 @@ Steps of `run`:
 | `brief` (`set` or `replace`) · `bookmarks` (`add`, with `name`, `icon`, `pin`) | Write a brief · add a link |
 | `column` · `advance` · `tag` | Create or change a column · move a card to the next column · set the color of a tag |
 | `archive` · `restore` · `import` · `column_template` · `verify` | Archive or bring back a card or column · import from another tool · add a column from a template · run the card's references |
-| any read above | `summary`, `show`, `search` with `deep`, `inbox`, `requests`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`; `brief` and `search` without `deep` answer with their text |
+| any read above | `summary`, `show`, `search` with `deep`, `inbox`, `requests`, `today`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`; `brief` and `search` without `deep` answer with their text |
 
 A step argument `{"$ref": n, "path": "/json/pointer"}` takes the value step *n* (from 0) returned, so a
 read can feed a write in the same call:
@@ -100,6 +101,7 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | Request | Answer |
 |---|---|
 | `GET /api/boards` | Every board with counts, claims and what waits for the person |
+| `GET /api/today` | Today, across every board that is not archived: `{date, waiting, doing, behind, finished, blocked}`. Each group lists rows, newest update first: `{board, board_title, id, title, more, updated, progress?, next?, who?, ask?, stale?, finished?, parent?: {id, title}}`; cards under the same top card are one row, standing for `more` others. `blocked` counts the blocked cards that wait for someone else. Dividers, links and the cards of a `later` column stay out |
 | `GET /api/b/<board>` | `{board, kind, readonly, rev, cards: [...]}` |
 | `GET /api/b/<board>/cards/<card>?events=N` | One card in full (0 = every event) |
 | `GET /api/b/<board>/history?limit=N` | The board's timeline, newest first |
@@ -203,6 +205,9 @@ The page also sends the board op `{"op": "tag_color", "tag": "bug", "color": "#d
 goes back to the automatic one). It writes `tag_colors` and logs a `tag_color` board event `{tag, color}`, so the sync
 carries it like any other board change.
 
+The page op `{"op": "column", "key": "<column>", "later": true}` marks a column as "ideas and future": its cards stay out of
+Today (`false` clears it). It is stored as `later` in the column, only when true, like `devboard column <key> --later`.
+
 Two page ops work with column templates (a column with its cards, saved on one board and offered on all,
 kept under `column_templates` in the board metadata and logged as a `columns` event, so they sync like any column):
 `{"op": "save_template", "key": "<column>", "name": "<template>", "content": true}` keeps that column as the
@@ -240,13 +245,13 @@ stays out of the process list. Every request then needs these headers, set by th
 | `X-AnyBoard-Role` | `viewer`, `commenter` or `editor` on the board of the request (400 otherwise) |
 | `X-AnyBoard-Boards` | Comma list of the boards this person may open |
 
-A board outside the list answers 404, and `/api/boards`, search and `/api/events` leave it out. For you (`user`) is
+A board outside the list answers 404, and `/api/boards`, `/api/today`, search and `/api/events` leave it out. For you (`user`) is
 open to every guest and built only from the boards of the list; a For you card of another board answers 404, and a
 guest writes on the card's own board, never through `user` (403). A viewer only reads. `GET /api/b/<board>` answers
 `readonly: true` to a viewer, so the page offers no writes; a commenter keeps the full page and gets 403 on other writes.
 A commenter reads and leaves card messages, replies and reactions, also through `/api/ops`. An editor does everything on the
 
-A board outside the list answers 404, and `/api/boards`, `/api/templates`, search and `/api/events` leave it out; a `new_column` op whose template comes from such a board also answers 404. A viewer only reads.
+A board outside the list answers 404, and `/api/boards`, `/api/today`, `/api/templates`, search and `/api/events` leave it out; a `new_column` op whose template comes from such a board also answers 404. A viewer only reads.
 A commenter reads and leaves card messages and replies, also through `/api/ops`. An editor does everything on the
 board. Nothing a guest sends runs or reads anything else on the server's machine: the agent terminal answers 403, an
 attachment is served only when its bytes are stored in the data root (a linked file answers 404), and a sync push keeps
