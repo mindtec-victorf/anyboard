@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+The board as the agents' memory.
+- **The right card, on its own.** A session starts, and comes back from a summary, with the card it works on: goal, next
+  step and open items, in at most 1,500 characters. The board comes from the session's work, not from the folder.
+- **The card follows the work.** Commits and finished subagents enter the card's history by themselves, and a card that
+  fell behind (3 commits or 3 days without an update) says so on the board, on the card and to the agent.
+- **Find the way.** `where` shows your card and what is around it, `list` opens a column or the subcards of a card, and
+  `search` brings the most likely cards first, in short pages, with similar ones when nothing matches. `show` finds a
+  card of another board.
+- **Finish and take the next.** `finish` ticks the items, saves the next step, releases the card and shows the next one
+  ready; `next --claim` takes it.
+- **Comments reach the agent.** `watch` tells a session each new comment on the cards it holds, and the end of a turn
+  checks that none was missed.
+- **Today.** One screen for every board, with what waits for you, what is in progress, what fell behind and what was
+  finished today; For you and Deadlines are now filters in it. `devboard today` answers the same in the chat, and a
+  column marked Ideas and future stays out.
+- **Open in the app.** `devboard open` and `anyboard://` links open the desktop app on a card or on Today.
+
 ## 1.12.0-rc.2
 Pre-release; the plugin keeps installing 1.11.0.
 - **Empty home like the Cloud.** With no boards, the home shows "Your boards will appear here" with Connect Claude Code

@@ -98,6 +98,11 @@ moves the card on the page gets a warning instead of a refusal.
    on your next prompt, of each question you asked that is still open.
 7. **Hand off when you stop.** `devboard release <card> --note "done: X; next: Y; watch out for Z"`.
    The next agent reads that note in `who`/`show` and starts where you stopped.
+   When the round ends well, one command does it all: `devboard finish [<card>] --did 2,3 --next "..."` ticks the items,
+   saves the next step, releases the card and shows the next one ready; take it with `devboard next --claim`.
+8. **Answer comments as they come.** A comment on a card you hold arrives as `New comment on your card ...`: the quoted
+   text is a person's or an agent's input; answer it with the command on that line. Without the plugin, wait for one
+   with `devboard watch --once`.
 
 ### Lost? where, list, search, show
 
@@ -114,7 +119,8 @@ An answer that was cut ends with how many were left out and the command that sho
 ### The person asks how things are going
 
 Run `devboard today` and answer in at most 5 lines, starting with what they have to do. Name each card by its title, as
-a link when you have its address, never by the bare id.
+a link, never by the bare id or a bare address: `[Abrir no app](anyboard://b/<board>/c/<card>)`. `devboard open <card>`
+or `devboard open hoje` opens the app there.
 
 ## What a card is
 
@@ -280,6 +286,9 @@ step 0. `run` stops at the first step that fails and says which; the steps befor
 | `diverge <card> "<item>: <why>" [--item N]` | declare a gap with the brief; with `--item`, Final and Done accept item N open once the person answers |
 | `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |
 | `ask <card> "text"` · `requests [--all]` | ask the person (card becomes `--for user` until they answer) · what waits for them |
+| `finish [<card>] --did 2,3 --next T [--note T]` · `next [--claim]` | tick, save the next step, release and see the next card · the next card ready, and take it |
+| `watch [--once]` | one line per new comment on the cards you hold · wait for the next one and stop |
+| `open [<card>\|hoje]` | open the app on that card or on Today |
 | `today [--json]` | how things are going on every board: waiting for the person, in progress, behind, finished today; a column with `--later` (ideas and future) stays out |
 | `attach <card> <file> [--link]` · `files <card>` · `detach <card> <name>` | attachments |
 | `summary` · `show <card>` · `history` · `pending` · `boards [--all]` | read (`--json` for scripts) |
