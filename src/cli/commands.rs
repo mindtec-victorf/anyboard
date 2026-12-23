@@ -786,6 +786,10 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let day = crate::special::today::gather(ctx.ro()?.as_ref().expect("db"))?;
             out(&if c.json { json_out(&day) } else { crate::cli::today::text(&day) });
         }
+        Cmd::Open { c, what, port } => {
+            let to = crate::cli::open::route(ctx.ro()?.as_ref().expect("db"), c.board.as_deref(), &ctx.cwd, what.as_deref())?;
+            crate::cli::open::run(&ctx.home, port, &to)?;
+        }
         Cmd::Reply { c, card, n, text } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
@@ -1115,7 +1119,7 @@ pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             } else {
                 None
             };
-            crate::server::serve(ctx.home.clone(), port, open, token)?;
+            crate::server::serve(ctx.home.clone(), port, open.then_some(""), token)?;
         }
     }
     Ok(())

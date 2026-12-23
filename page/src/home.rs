@@ -67,9 +67,8 @@ fn last(g: &str) -> &str {
     g.split(['\\', '/']).rfind(|x| !x.is_empty()).unwrap_or(g)
 }
 
-/// Renders the home: a greeting ("Good afternoon, Ana" behind AnyBoard Cloud, with the person's first name; see `share::first_name`) with what waits for the person and how many agents work (while there is no active board, the greeting, "Your space is ready." and the empty state of `welcome`, without the For you and My deadlines tiles), the For you tile first with the My deadlines tile beside it (see `deadlines::tile`), then the boards grouped by their first repository folder (named by its last folder name, or by the whole path when two groups share that name; "Other" without one), rollouts in their own group, and archived boards behind "Show archived (n)"; a "New board" tile ends the last group that is not the rollouts (see `templates::new_board`). Each tile shows its background, title, counts and badges (agents working, for you, read only); a right click on a regular board's tile asks for its home group.
+/// Renders the home: a greeting ("Good afternoon, Ana" behind AnyBoard Cloud, with the person's first name; see `share::first_name`) with what waits for the person and how many agents work (while there is no active board, the greeting, "Your space is ready." and the empty state of `welcome`, without the Today tile), the Today tile (see `today::tile`), then the boards grouped by their first repository folder (named by its last folder name, or by the whole path when two groups share that name; "Other" without one), rollouts in their own group, and archived boards behind "Show archived (n)"; a "New board" tile ends the last group that is not the rollouts (see `templates::new_board`). Each tile shows its background, title, counts and badges (agents working, for you, read only); a right click on a regular board's tile asks for its home group.
 pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
-    let user = d.rows.iter().find(|r| s(r, "kind") == "user");
     let boards: Vec<&Value> = d.rows.iter().filter(|r| s(r, "kind") != "user").collect();
     let visible: Vec<&Value> = boards.iter().copied().filter(|r| o.show_archived || !has(r, "archived")).collect();
     let working: usize = d.claims.values().sum();
@@ -96,14 +95,12 @@ pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     let first = !has_board(&d.rows);
     let greet = t(if hour < 12 { "home.morning" } else if hour < 18 { "home.afternoon" } else { "home.evening" });
     let greet = crate::share::first_name().map_or(greet.clone(), |f| format!("{greet}, {f}"));
-    let cards_of = |r: Option<&Value>| r.and_then(|r| n(r, "cards")).unwrap_or(0.0) as i64;
-    let summary = if first { t("home.ready") } else { tf("home.summary", &[("waiting", &cards_of(user)), ("agents", &working), ("boards", &busy)]) };
+    let summary = if first { t("home.ready") } else { tf("home.summary", &[("waiting", &crate::today::waiting()), ("agents", &working), ("boards", &busy)]) };
     let names: Vec<String> = keys.iter().filter(|k| **k != rollouts && **k != other).cloned().collect();
-    let fy = json!({"id": "user", "kind": "user", "title": t("home.for_you"), "cards": cards_of(user), "requests_open": user.and_then(|u| n(u, "requests_open")).unwrap_or(0.0)});
     let mut parts: Vec<Kid> = vec![
         el("div.hero").c(el("h2").c(greet)).c(el("p").c(summary)).into(),
         first.then(|| welcome(o.open.clone())).into(),
-        (!first).then(|| el("div.tiles").c(crate::today::tile()).c(tile(&fy, d, &o, None)).c(crate::deadlines::tile())).into(),
+        (!first).then(|| el("div.tiles").c(crate::today::tile())).into(),
     ];
     let last = groups.iter().rposition(|(g, _)| *g != rollouts);
     for (i, (g, rows)) in groups.iter().enumerate() {
@@ -288,13 +285,10 @@ async fn regroup(r: Value, names: Rc<Vec<String>>, changed: Rc<dyn Fn()>) {
 
 /// Renders one board tile; `names` (the groups in use) is given for regular boards, whose tile asks for its home group on a right click.
 fn tile(r: &Value, d: &HomeData, o: &HomeOpts, names: Option<Rc<Vec<String>>>) -> El {
-    let fy = s(r, "kind") == "user";
     let id = s(r, "id");
     let count = |k: &str| n(r, k).unwrap_or(0.0) as i64;
     let claims = d.claims.get(&id).copied().unwrap_or(0);
-    let tag = if fy {
-        (count("cards") > 0).then(|| tf("home.waiting", &[("n", &count("cards"))]))
-    } else if s(r, "kind") == "rollout" {
+    let tag = if s(r, "kind") == "rollout" {
         Some(t("home.read_only"))
     } else if claims > 0 {
         Some(tf("home.agents", &[("n", &claims)]))
@@ -303,25 +297,17 @@ fn tile(r: &Value, d: &HomeData, o: &HomeOpts, names: Option<Rc<Vec<String>>>) -
     } else {
         None
     };
-    let sub = if fy {
-        t("home.fy_sub")
-    } else {
-        let mut v = vec![tf("home.n_cards", &[("n", &count("cards"))])];
-        let doing = n(field(r, "counts"), "doing").unwrap_or(0.0) as i64;
-        if doing > 0 {
-            v.push(tf("home.doing", &[("n", &doing)]));
-        }
-        if has(r, "updated") {
-            v.push(tf("home.updated", &[("when", &ago(&s(r, "updated")))]));
-        }
-        v.join(" · ")
-    };
-    let classes = [if fy { "fy" } else { "" }, if has(r, "archived") { "arch" } else { "" }].join(" ");
-    let (open, row) = (o.open.clone(), r.clone());
-    let mut b = el("button.tile").cls(classes).data("board", &id).on("click", move |_| open(row.clone()));
-    if !fy {
-        b = b.style(format!("background-image:{}", background_css(d.bgs.get(&id).unwrap_or(&Value::Null), &id, Some(600))));
+    let mut sub = vec![tf("home.n_cards", &[("n", &count("cards"))])];
+    let doing = n(field(r, "counts"), "doing").unwrap_or(0.0) as i64;
+    if doing > 0 {
+        sub.push(tf("home.doing", &[("n", &doing)]));
     }
+    if has(r, "updated") {
+        sub.push(tf("home.updated", &[("when", &ago(&s(r, "updated")))]));
+    }
+    let (open, row) = (o.open.clone(), r.clone());
+    let mut b = el("button.tile").cls(if has(r, "archived") { "arch" } else { "" }).data("board", &id).on("click", move |_| open(row.clone()));
+    b = b.style(format!("background-image:{}", background_css(d.bgs.get(&id).unwrap_or(&Value::Null), &id, Some(600))));
     if let Some(names) = names.filter(|_| s(r, "kind") == "board") {
         let (row, changed) = (r.clone(), o.changed.clone());
         b = b.on("contextmenu", move |e| {
@@ -331,7 +317,7 @@ fn tile(r: &Value, d: &HomeData, o: &HomeOpts, names: Option<Rc<Vec<String>>>) -
         });
     }
     let title = if has(r, "title") { s(r, "title") } else { id.clone() };
-    b.c(tag.map(|x| el("span.tag").c(x))).c(el("div.in").c(el("b").c(title)).c(el("small").c(sub)))
+    b.c(tag.map(|x| el("span.tag").c(x))).c(el("div.in").c(el("b").c(title)).c(el("small").c(sub.join(" · "))))
 }
 
 #[cfg(test)]

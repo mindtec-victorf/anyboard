@@ -334,7 +334,7 @@ fn int_query(q: &str, key: &str, default: i64) -> i64 {
 }
 
 /// Serves the page and the JSON API on 127.0.0.1:`port` (0 picks a free port), first dropping from its environment the agent session it may have been started from (`DEVBOARD_SESSION`, `CLAUDE_CODE_HOST_SESSION_ID`, `CLAUDE_CODE_REMOTE_SESSION_ID`), so no write it serves names that session; printing `board: serving http://127.0.0.1:<port>/ (Ctrl+C stops)` and, with `open`, opening the browser; keeps the git backup current (`backup::watch`) and blocks until stopped. With `behind` (the token AnyBoard Cloud sends), every request goes through `guest`: it sees only its boards, its role limits its writes, its user signs them, `/mcp` serves its agents with the same limits, and the agent terminal is refused.
-pub fn serve(home: PathBuf, port: u16, open: bool, behind: Option<String>) -> Result<()> {
+pub fn serve(home: PathBuf, port: u16, open: Option<&str>, behind: Option<String>) -> Result<()> {
     for k in ["DEVBOARD_SESSION", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID"] {
         std::env::remove_var(k);
     }
@@ -344,8 +344,8 @@ pub fn serve(home: PathBuf, port: u16, open: bool, behind: Option<String>) -> Re
         let port = listener.local_addr()?.port();
         let url = format!("http://127.0.0.1:{port}/");
         crate::cli::fmt::out(&format!("board: serving {url} (Ctrl+C stops)\n"));
-        if open {
-            open_browser(&url);
+        if let Some(hash) = open {
+            open_browser(&format!("{url}{hash}"));
         }
         crate::backup::watch(home.clone());
         if behind.is_none() {
@@ -371,6 +371,23 @@ pub fn spawn(home: PathBuf) -> Result<u16> {
         })
     });
     Ok(port)
+}
+
+/// Returns whether the page of data folder `home` is served on 127.0.0.1:`port`: asks it for `/api/config`, waiting at most half a second to connect and for each read, and compares the data folder it answers. Another program on the port, a page of another folder or one behind AnyBoard Cloud is not it.
+pub fn answers(home: &std::path::Path, port: u16) -> bool {
+    use std::io::{Read, Write};
+    let wait = std::time::Duration::from_millis(500);
+    let ask = || -> std::io::Result<String> {
+        let mut s = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), wait)?;
+        s.set_read_timeout(Some(wait))?;
+        write!(s, "GET /api/config HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")?;
+        let mut text = String::new();
+        s.take(65_536).read_to_string(&mut text)?;
+        Ok(text)
+    };
+    let Ok(text) = ask() else { return false };
+    let body = text.split_once("\r\n\r\n").map(|p| p.1).unwrap_or_default();
+    serde_json::from_str::<Value>(body).is_ok_and(|v| v["home"].is_string() && v["home"] == config(home, None)["home"])
 }
 
 /// Opens a URL in the browser without waiting: the command of `BROWSER` (split on whitespace, the URL added last) when set, else the default browser: xdg-open, open, or on Windows `rundll32 url.dll,FileProtocolHandler`, which hands the URL to the shell without a command interpreter, so characters such as `&`, `|` or `^` in it stay part of the address.

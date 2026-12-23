@@ -101,7 +101,7 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | Request | Answer |
 |---|---|
 | `GET /api/boards` | Every board with counts, claims and what waits for the person |
-| `GET /api/today` | Today, across every board that is not archived: `{date, waiting, doing, behind, finished, blocked}`. Each group lists rows, newest update first: `{board, board_title, id, title, more, updated, progress?, next?, who?, ask?, stale?, finished?, parent?: {id, title}}`; cards under the same top card are one row, standing for `more` others. `blocked` counts the blocked cards that wait for someone else. Dividers, links and the cards of a `later` column stay out |
+| `GET /api/today` | Today, across every board that is not archived: `{date, waiting, doing, behind, finished, blocked}`. Each group lists rows, newest update first: `{board, board_title, id, title, more, updated, progress?, next?, who?, agents?, ask?, stale?, finished?, parent?: {id, title}}`; cards under the same top card are one row, standing for `more` others, and `agents` names every agent on them, each once. `blocked` counts the blocked cards that wait for someone else. Dividers, links and the cards of a `later` column stay out |
 | `GET /api/b/<board>` | `{board, kind, readonly, rev, cards: [...]}` |
 | `GET /api/b/<board>/cards/<card>?events=N` | One card in full (0 = every event) |
 | `GET /api/b/<board>/history?limit=N` | The board's timeline, newest first |

@@ -55,11 +55,11 @@ test('the timeline draws a card from (due − estimate) to its due date, and a c
   await page.waitForSelector('#timeline .ln');
 });
 
-test('home shows For you first, a group per repository folder, and the archived board only after Show archived', async ({ open, page }) => {
+test('home shows Today first, a group per repository folder, and the archived board only after Show archived', async ({ open, page }) => {
   await open('#/');
   const tiles = await page.locator('.tile[data-board]').evaluateAll((els) => els.map((e) => e.dataset.board));
-  expect(tiles[0]).toBe('user');
-  expect(new Set(tiles.slice(1))).toEqual(new Set(['checkout', 'docs-site']));
+  await expect(page.locator('.tile').first()).toHaveAttribute('data-route', '#/hoje');
+  expect(new Set(tiles)).toEqual(new Set(['checkout', 'docs-site']));
   const groups = await page.locator('.grp').allInnerTexts();
   expect(groups.some((g) => g.endsWith('acme-checkout')) && groups.some((g) => g.endsWith('acme-docs'))).toBe(true);
   await page.click('.showarch');
@@ -76,6 +76,7 @@ test('clicking a home tile opens that board', async ({ open, page }) => {
 
 test("on For you, reordering a column stores the person's order and leaves the source board's order alone", async ({ open, page, base, home }) => {
   cli(home.env, 'set', '5', '--board', 'checkout', '--for', 'user', '--block', 'legal');
+  await page.addInitScript(() => localStorage.setItem('devboard.view.foryou', 'board'));
   await open('#/for-you');
   const col = '.col[data-col="blocked"]';
   const before = await ids(page, `${col} .c`);
@@ -92,6 +93,7 @@ test("on For you, reordering a column stores the person's order and leaves the s
 
 test('dropping a card an agent holds on For you Done asks first; Cancel keeps it, Deliver moves it to done and ends the claim', async ({ open, page, base, home }) => {
   cli(home.env, 'claim', '4', '--board', 'checkout', '--as', 'codex-tests', '--sem-checklist', 'demo');
+  await page.addInitScript(() => localStorage.setItem('devboard.view.foryou', 'board'));
   await open('#/for-you');
   const drop = async () => {
     for (let i = 0; i < 3; i++) {
@@ -142,7 +144,7 @@ test("with no active board the home says the space is ready and shows the empty 
   await expect(page.locator('.welcome h3')).toHaveText('Your boards will show up here');
   await expect(page.locator('.welcome .wl-mini')).toHaveCount(1);
   await expect(page.locator('.welcome .wl-later')).toHaveCount(0);
-  await expect(page.locator('.tile[data-board="user"]')).toHaveCount(0);
+  await expect(page.locator('.tile.td')).toHaveCount(0);
   await expect(page.locator('.welcome .wl-form')).toBeHidden();
   await page.click('.welcome [data-connect]');
   await page.waitForSelector('#veil.on .dialog.cc');

@@ -25,14 +25,19 @@ fn why(stale: &Value) -> String {
     format!("no news since {}", short_time(stale["since"].as_str().unwrap_or("")))
 }
 
-/// Returns the line of row `r` in group `g`: `- <title> [<board>:<card>]`, then what matters there: the request or the next action when waiting, who, the progress and the next action when in progress, and why when behind; `+N under it` ends it when it stands for N other cards.
+/// Returns the line of row `r` in group `g`: `- <title> [<board>:<card>]`, then what matters there: the request or the next action when waiting, every agent on it (their number first when there are several), the progress and the next action when in progress, and why when behind; `+N under it` ends it when it stands for N other cards.
 fn line(g: &str, r: &Value) -> String {
     let of = |k: &str| r[k].as_str().filter(|s| !s.is_empty());
     let mut parts = vec![format!("- {} [{}:{}]", clip(of("title").unwrap_or(""), 60), plain(&r["board"]), plain(&r["id"]))];
     match g {
         "waiting" => parts.extend(of("ask").or(of("next")).map(|t| clip(t, 90))),
         "doing" => {
-            parts.extend(of("who").map(|w| clip(w, 30)));
+            let agents: Vec<&str> = r["agents"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            match agents.len() {
+                0 => {}
+                1 => parts.push(clip(agents[0], 30)),
+                n => parts.push(clip(&format!("{n} agents: {}", agents.join(", ")), 90)),
+            }
             parts.extend(r["progress"].as_i64().map(|p| format!("{p}%")));
             parts.extend(of("next").map(|t| format!("next: {}", clip(t, 60))));
         }
@@ -81,14 +86,14 @@ mod tests {
         let day = json!({
             "date": "2026-12-23",
             "waiting": [{"board": "a", "id": "1", "title": "Pick a name", "ask": "Which\none?", "next": "wait", "more": 2}],
-            "doing": [{"board": "a", "id": "2", "title": "Import", "who": "claude", "progress": 40, "next": "the page", "more": 0}],
+            "doing": [{"board": "a", "id": "2", "title": "Import", "agents": ["claude"], "progress": 40, "next": "the page", "more": 0}, {"board": "a", "id": "4", "title": "Memory", "agents": ["ana", "bia"], "more": 1}],
             "behind": [{"board": "b", "id": "3", "title": "Sync", "stale": {"why": "commits", "commits": 6}, "more": 0}],
             "finished": [],
             "blocked": 73,
         });
         assert_eq!(
             text(&day),
-            "Waiting for you (1)\n- Pick a name [a:1] · Which one? · +2 under it\nIn progress (1)\n- Import [a:2] · claude · 40% · next: the page\nBehind (1)\n- Sync [b:3] · 6 commit(s) since the last note\n73 blocked by others\n"
+            "Waiting for you (1)\n- Pick a name [a:1] · Which one? · +2 under it\nIn progress (2)\n- Import [a:2] · claude · 40% · next: the page\n- Memory [a:4] · 2 agents: ana, bia · +1 under it\nBehind (1)\n- Sync [b:3] · 6 commit(s) since the last note\n73 blocked by others\n"
         );
     }
 

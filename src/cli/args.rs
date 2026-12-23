@@ -256,6 +256,12 @@ pub enum Cmd {
     Requests { #[command(flatten)] c: Common, #[arg(long, help = "across all boards (the automatic 'user' board)")] all: bool },
     #[command(about = "today across every board: what waits for the user, is in progress, fell behind and was finished today (at most 2,000 characters; --json has every card)")]
     Today { #[command(flatten)] c: Common },
+    #[command(about = "open a place for the person: today, a card or a board, in the AnyBoard app (without it, in the browser)")]
+    Open {
+        #[command(flatten)] c: Common,
+        #[arg(help = "a card (<card> or <board>:<card>) or hoje; without it, the board of --board, else hoje")] what: Option<String>,
+        #[arg(long, default_value_t = 8765, help = "port of the page when the app is not installed")] port: u16,
+    },
     #[command(about = "answer message N of a card (the first answer closes it; later ones continue its thread)")]
     Reply { #[command(flatten)] c: Common, card: String, #[arg(allow_negative_numbers = true)] n: i64, text: String },
     #[command(about = "attach a file to a card (copied; --link keeps it in place)")]
