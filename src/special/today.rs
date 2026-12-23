@@ -1,4 +1,5 @@
 use crate::error::Result;
+use crate::model::card::due_key;
 use crate::model::derive::checklist;
 use crate::model::ids::check_by;
 use crate::model::lanes::{self, Lane};
@@ -31,13 +32,10 @@ fn text<'a>(c: &'a Map<String, Value>, k: &str) -> &'a str {
     c.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
-/// Returns the group (an index of `GROUPS`) a card belongs to, the first that fits: a done card is in finished when it was finished today and in none otherwise; one assigned to `user` or with an open request is in waiting; one with a `stale` mark is in behind; one in a column standing for doing or final, or claimed by an agent, is in doing. Dividers, link cards and cards in a `later` column are in none.
-fn group_of(s: &Source, c: &Map<String, Value>) -> Option<usize> {
-    if truthy(c.get("kind")) || s.lanes.iter().any(|l| l.later && l.key == text(c, "column")) {
+/// Returns the group (an index of `GROUPS`) an open card belongs to on a board with columns `lanes`, the first that fits: one assigned to `user` or with an open request is waiting; a stale one is behind; one in progress or final, or claimed, is in doing. A done card, a divider or link card, one in a `later` column and any other are in none.
+fn open_group(lanes: &[Lane], c: &Map<String, Value>) -> Option<usize> {
+    if truthy(c.get("kind")) || state_of(c) == Some("done") || lanes.iter().any(|l| l.later && l.key == text(c, "column")) {
         return None;
-    }
-    if state_of(c) == Some("done") {
-        return s.finished.contains_key(text(c, "id")).then_some(3);
     }
     if text(c, "assignee") == "user" || truthy(c.get("requests_open")) {
         return Some(0);
@@ -48,9 +46,38 @@ fn group_of(s: &Source, c: &Map<String, Value>) -> Option<usize> {
     (matches!(state_of(c), Some("doing" | "final")) || truthy(c.get("claimed_by"))).then_some(1)
 }
 
-/// Returns whether a card that is in no group (see `group_of`) is blocked and waits for someone other than the person: its column stands for blocked and it is neither a divider or link card nor in a `later` column.
-fn blocked_by_others(s: &Source, c: &Map<String, Value>) -> bool {
-    state_of(c) == Some("blocked") && !truthy(c.get("kind")) && !s.lanes.iter().any(|l| l.later && l.key == text(c, "column"))
+/// Returns the group (an index of `GROUPS`) a card belongs to: that of `open_group`, or finished for a done card that was finished today and is neither a divider or link card nor in a `later` column.
+fn group_of(s: &Source, c: &Map<String, Value>) -> Option<usize> {
+    let shown = !truthy(c.get("kind")) && !s.lanes.iter().any(|l| l.later && l.key == text(c, "column"));
+    let finished = shown && state_of(c) == Some("done") && s.finished.contains_key(text(c, "id"));
+    if finished { Some(3) } else { open_group(&s.lanes, c) }
+}
+
+/// Returns whether a card that is in no group (see `open_group`) is blocked and waits for someone other than the person: its column stands for blocked and it is neither a divider or link card nor in a `later` column.
+fn blocked_by_others(lanes: &[Lane], c: &Map<String, Value>) -> bool {
+    state_of(c) == Some("blocked") && !truthy(c.get("kind")) && !lanes.iter().any(|l| l.later && l.key == text(c, "column"))
+}
+
+/// Returns how many of the cards `cards` of a board with columns `lanes` are waiting for the person, in progress, behind and blocked by others, each card counted once by the rules of Today.
+pub fn tally(lanes: &[Lane], cards: &[Map<String, Value>]) -> [usize; 4] {
+    let mut n = [0; 4];
+    for c in cards {
+        match open_group(lanes, c) {
+            Some(g) => n[g] += 1,
+            None => n[3] += usize::from(blocked_by_others(lanes, c)),
+        }
+    }
+    n
+}
+
+/// Returns (board id, card view) of every card that waits for the person by the rules of Today, on every board that is not archived (see `sources`) or on `board` alone, in board order.
+pub fn waiting(db: &Db, board: Option<&str>) -> Result<Vec<(String, Map<String, Value>)>> {
+    let mut out = Vec::new();
+    for b in sources(db)?.into_iter().filter(|b| board.is_none_or(|id| id == b.id)) {
+        let lanes = b.lanes();
+        out.extend(b.cards_with(&db.conn, false)?.into_iter().filter(|c| open_group(&lanes, c) == Some(0)).map(|c| (b.id.clone(), c)));
+    }
+    Ok(out)
 }
 
 /// Returns the id of the top-most ancestor of card `id` among the cards of `by_id`, `id` itself when it has none; stops at a card already passed.
@@ -126,7 +153,7 @@ pub fn group(boards: &[Source]) -> Value {
         let mut rows: Vec<(usize, &str, Vec<&Map<String, Value>>)> = Vec::new();
         for c in &s.cards {
             let Some(g) = group_of(s, c) else {
-                blocked += usize::from(blocked_by_others(s, c));
+                blocked += usize::from(blocked_by_others(&s.lanes, c));
                 continue;
             };
             let root = root_of(&by_id, text(c, "id"));
@@ -166,7 +193,7 @@ fn finished_since(evs: &[Map<String, Value>], lanes: &[Lane], start: f64) -> Opt
     evs.iter().rev().filter(|e| parse_ts(text(e, "ts")).is_some_and(|t| t >= start)).find(|e| finishes(e)).map(|e| text(e, "ts").to_string())
 }
 
-/// Returns Today as {date, waiting, doing, behind, finished, blocked} (see `group`), read from every board that is not archived (see `sources`, which honours `db.only`), or from `board` alone when given, whose id then comes as `only`; an unknown board fails with `NotFound`. `date` is the local date, whose midnight starts "finished today". A card linked on other boards appears once, from its own board.
+/// Returns Today as {date, waiting, doing, behind, finished, blocked, due, late} (see `group`; due is how many open cards have a due date and late how many of these are past it), read from every board that is not archived (see `sources`, which honours `db.only`), or from `board` alone when given, whose id then comes as `only`; an unknown board fails with `NotFound`. `date` is the local date, whose midnight starts "finished today". A card linked on other boards appears once, from its own board.
 pub fn gather(db: &Db, board: Option<&str>) -> Result<Value> {
     if let Some(id) = board {
         crate::store::home::open_any(db, id)?;
@@ -174,6 +201,7 @@ pub fn gather(db: &Db, board: Option<&str>) -> Result<Value> {
     let date: String = now().chars().take(10).collect();
     let start = parse_ts(&date).unwrap_or(0.0);
     let mut boards = Vec::new();
+    let (at, mut due, mut late) = (now(), 0, 0);
     for b in sources(db)?.into_iter().filter(|b| board.is_none_or(|id| id == b.id)) {
         let mut s = Source { id: b.id.clone(), title: b.meta.get("title").and_then(Value::as_str).unwrap_or(&b.id).to_string(), lanes: b.lanes(), cards: b.cards_with(&db.conn, false)?, ..Default::default() };
         for m in b.inbox(&db.conn, "user")? {
@@ -184,9 +212,15 @@ pub fn gather(db: &Db, board: Option<&str>) -> Result<Value> {
                 s.finished.insert(text(c, "id").to_string(), at);
             }
         }
+        for d in s.cards.iter().filter(|c| state_of(c) != Some("done")).map(|c| text(c, "due")).filter(|d| !d.is_empty()) {
+            due += 1;
+            late += usize::from(due_key(d).as_str() <= at.get(..16).unwrap_or(""));
+        }
         boards.push(s);
     }
     let mut day = group(&boards);
+    day["due"] = json!(due);
+    day["late"] = json!(late);
     day["date"] = json!(date);
     if let Some(id) = board {
         day["only"] = json!(id);

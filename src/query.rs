@@ -271,11 +271,16 @@ pub fn search(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<S
 
 /// Returns a short excerpt of `text` around the first place its folded form contains `word` (a folded word): up to 30 characters before and 60 after, with `…` where it was cut, on one line.
 pub fn excerpt(text: &str, word: &str) -> String {
+    excerpt_of(text, word, 30, 60)
+}
+
+/// Returns what `excerpt` does, with up to `before` characters before the word and `after` after it.
+pub fn excerpt_of(text: &str, word: &str, before: usize, after: usize) -> String {
     let folded = fold(text);
     let chars: Vec<char> = text.chars().collect();
     let at = folded.find(word).map(|b| folded[..b].chars().count()).filter(|_| folded.chars().count() == chars.len()).unwrap_or(0);
-    let from = at.saturating_sub(30);
-    let to = (at + word.chars().count() + 60).min(chars.len());
+    let from = at.saturating_sub(before);
+    let to = (at + word.chars().count() + after).min(chars.len());
     let mid: String = chars[from..to].iter().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
     format!("{}{mid}{}", if from > 0 { "…" } else { "" }, if to < chars.len() { "…" } else { "" })
 }

@@ -6,6 +6,7 @@ use crate::ui::{ago, toast};
 use crate::val::{arr, s};
 use serde_json::{json, Value};
 use std::rc::Rc;
+use wasm_bindgen::JsCast;
 use web_sys::Element;
 
 /// Opens, or closes when it is open, the panel of what board `board` archived, anchored under `anchor` (see `menu::popover`): the archived columns (with how many cards each holds) and the archived cards outside them, each with a Restore button; a restore writes through the page ops, says so, calls `done` and reloads the panel.
@@ -44,7 +45,10 @@ fn fill(panel: &Element, board: &str, v: &Value, done: &Rc<dyn Fn()>) -> Vec<El>
     let in_col = |k: &str| cards.iter().filter(|c| s(c, "column") == k).count();
     let restore = |op: Value, what: String| {
         let (panel, board, done) = (panel.clone(), board.to_string(), done.clone());
-        el("button").on("click", move |_| {
+        el("button").on("click", move |e| {
+            if let Some(row) = e.current_target().and_then(|x| x.dyn_into::<Element>().ok()).and_then(|x| x.parent_element()) {
+                row.remove();
+            }
             let (panel, board, done, op, what) = (panel.clone(), board.clone(), done.clone(), op.clone(), what.clone());
             spawn(async move {
                 match ops(&board, vec![op]).await {
@@ -53,7 +57,10 @@ fn fill(panel: &Element, board: &str, v: &Value, done: &Rc<dyn Fn()>) -> Vec<El>
                         done();
                         load(panel, board, done);
                     }
-                    Err(e) => toast(&tf("toast.fail", &[("err", &e.msg())])),
+                    Err(e) => {
+                        toast(&tf("toast.fail", &[("err", &e.msg())]));
+                        load(panel, board, done);
+                    }
                 }
             });
         }).c(t("arch.restore"))

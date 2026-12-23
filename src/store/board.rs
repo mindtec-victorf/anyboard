@@ -462,10 +462,10 @@ impl Board {
         Ok(crate::store::read::state_of(&self.view(conn, cid)?).map(str::to_string))
     }
 
-    /// Returns the references of card `cid` (in card order) with no passing `verified` event logged after the card's last change, a change being its `create`, `set`, `check` or `items` event.
+    /// Returns the references of card `cid` (see `is_ref`, in card order) with no passing `verified` event logged after the card's last change, a change being its `create`, `set`, `check` or `items` event.
     pub fn unproven(&self, conn: &Connection, cid: &str) -> Result<Vec<String>> {
         let (card, _, _) = self.read_card(conn, cid)?;
-        let refs: Vec<String> = card.get("refs").and_then(Value::as_array).map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let refs: Vec<String> = card.get("refs").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).filter(|r| crate::model::card::is_ref(r)).map(str::to_string).collect()).unwrap_or_default();
         if refs.is_empty() {
             return Ok(refs);
         }
@@ -487,7 +487,7 @@ impl Board {
         Ok(refs.into_iter().filter(|r| !proven.contains(r)).collect())
     }
 
-    /// Checks card `cid`, read in the open transaction after a write, when it has entered Final or Done from state `before`: fails with `card <cid> has a divergence waiting for the person: #<n> (they accept or refuse it on the card)` while one of its divergences is unanswered; then, for open checklist items no divergence names (see `open_items`), fails with `card <cid> has open checklist items before <state>: #<n> <item>; ... (tick each with devboard check <cid> <n>, or declare the gap with devboard diverge <cid> --item <n> "<why>")`, or, when a person writes (`WriteCtx::person`), passes and adds the notice `card <cid> is in <state> with open checklist items: #<n> <item>; ...` to the context's warnings; last, fails with `card <cid> needs proof before <state>: <refs> (run devboard verify <cid>)` while one of its references is unproven (see `unproven`). Any other write, and a card with none of these, passes.
+    /// Checks card `cid`, read in the open transaction after a write, when it has entered Final or Done from state `before`: fails with `card <cid> has a divergence waiting for the person: #<n> (they accept or refuse it on the card)` while one of its divergences is unanswered; then, in Done, with the open questions to the person (a person who moves it gets a warning instead); then, for open checklist items no divergence names (see `open_items`), fails with `card <cid> has open checklist items before <state>: #<n> <item>; ... (tick each with devboard check <cid> <n>, or declare the gap with devboard diverge <cid> --item <n> "<why>")`, or, when a person writes (`WriteCtx::person`), passes and adds the notice `card <cid> is in <state> with open checklist items: #<n> <item>; ...` to the context's warnings; last, fails with `card <cid> needs proof before <state>: <refs> (run devboard verify <cid>)` while one of its references is unproven (see `unproven`). Any other write, and a card with none of these, passes.
     pub(super) fn require_proof(&self, ctx: &mut WriteCtx, cid: &str, before: Option<&str>) -> Result<()> {
         let conn = &ctx.tx;
         let after = self.state(conn, cid)?;
@@ -497,7 +497,18 @@ impl Board {
             let ns: Vec<String> = open.iter().map(|n| format!("#{n}")).collect();
             return Err(BoardError::Usage(format!("card {cid} has a divergence waiting for the person: {} (they accept or refuse it on the card)", ns.join(", "))));
         }
-        let items = self.open_items(conn, cid)?;
+        let asks = if after == "done" { self.open_questions(conn, cid)? } else { Vec::new() };
+        if !asks.is_empty() {
+            let ns = asks.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
+            if !ctx.person {
+                return Err(BoardError::Usage(format!(
+                    "card {cid} still asks the person something: {ns} (wait for the answer; if they gave it in the chat, record it with devboard reply {cid} {} \"<their answer>\")",
+                    asks[0]
+                )));
+            }
+            ctx.warnings.push(format!("card {cid} is in done with a question still open: {ns}"));
+        }
+        let items = self.open_items(&ctx.tx, cid)?;
         if !items.is_empty() {
             let list = items.iter().map(|(n, t)| format!("#{n} {t}")).collect::<Vec<_>>().join("; ");
             if !ctx.person {
@@ -553,6 +564,13 @@ impl Board {
             .prepare("SELECT m.n FROM events e JOIN messages m ON m.board = e.board AND m.card = e.card AND m.n = CAST(json_extract(e.line, '$.n') AS INTEGER) WHERE e.board = ?1 AND e.card = ?2 AND e.kind = 'diverged' AND m.open = 1 ORDER BY m.n")
             .map_err(sql_err)?;
         let ns = st.query_map(params![self.id, cid], |r| r.get::<_, i64>(0)).map_err(sql_err)?.filter_map(|n| n.ok()).collect();
+        Ok(ns)
+    }
+
+    /// Returns the numbers of the open questions of card `cid` to the person, in order.
+    fn open_questions(&self, conn: &Connection, cid: &str) -> Result<Vec<i64>> {
+        let mut st = conn.prepare("SELECT n FROM messages WHERE board = ?1 AND card = ?2 AND to_ = 'user' AND open = 1 ORDER BY n").map_err(sql_err)?;
+        let ns = st.query_map(params![self.id, cid], |r| r.get(0)).map_err(sql_err)?.collect::<rusqlite::Result<_>>().map_err(sql_err)?;
         Ok(ns)
     }
 

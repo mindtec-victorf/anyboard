@@ -72,25 +72,28 @@ pub fn open(anchor: &Element, board: String, list: Vec<Value>, done: Done) {
     draw(&st, &done);
 }
 
-/// Writes `op`, then keeps `next` as the menu's links and redraws it; a refused write says why and leaves the links as they were.
+/// Shows `next` as the menu's links at once and writes `op`; a refused write says why and puts the links back as they were.
 fn write(st: &Rc<RefCell<St>>, done: &Done, op: Value, next: Vec<Value>) {
     let (st, done) = (st.clone(), done.clone());
     let board = st.borrow().board.clone();
+    let mut links = next;
+    links.sort_by_key(|b| b["pinned"] != true);
+    let (was, adding) = {
+        let mut s = st.borrow_mut();
+        (std::mem::replace(&mut s.links, links), std::mem::replace(&mut s.adding, false))
+    };
+    draw(&st, &done);
     spawn(async move {
-        match ops(&board, vec![op]).await {
-            Ok(_) => {
-                let mut l = next;
-                l.sort_by_key(|b| b["pinned"] != true);
-                {
-                    let mut s = st.borrow_mut();
-                    s.links = l;
-                    s.adding = false;
-                }
-                draw(&st, &done);
-                done();
+        if let Err(e) = ops(&board, vec![op]).await {
+            {
+                let mut s = st.borrow_mut();
+                s.links = was;
+                s.adding = adding;
             }
-            Err(e) => toast(&tf("toast.fail", &[("err", &e.msg())])),
+            draw(&st, &done);
+            toast(&tf("toast.fail", &[("err", &e.msg())]));
         }
+        done();
     });
 }
 

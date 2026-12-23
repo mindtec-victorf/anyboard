@@ -179,18 +179,18 @@ test('the empty home creates a board in two clicks: Create a board shows the nam
   await expect(page.locator('.welcome')).toHaveCount(0);
 });
 
-test('a right click on a tile sets its group: Clientes moves it under that heading, Automatic puts it back under its folder', async ({ open, page, base }) => {
+test('a right click on a tile moves it to a folder: a new Clientes, then back to the folder of its project', async ({ open, page, base }) => {
   await open('#/');
   await page.click('.tile[data-board="docs-site"]', { button: 'right' });
+  await page.locator('#ctx-menu .mi', { hasText: 'New folder' }).click();
   await page.waitForSelector('#veil.on .dialog.group');
   await page.fill('#veil .dialog.group input', 'Clientes');
-  await page.locator('#veil .dialog.group .acts button').nth(2).click();
+  await page.locator('#veil .dialog.group .acts button').nth(1).click();
   await page.waitForFunction("() => [...document.querySelectorAll('.grp')].some((g) => g.textContent === 'Clientes')");
   await expect(page.locator('.grp', { hasText: /^Clientes$/ })).toHaveCount(1);
   await expect.poll(async () => (await api(base, '/api/boards'))[1].find((r) => r.id === 'docs-site').group_label).toBe('Clientes');
   await page.click('.tile[data-board="docs-site"]', { button: 'right' });
-  await page.waitForSelector('#veil.on .dialog.group');
-  await page.locator('#veil .dialog.group .acts button').nth(1).click();
+  await page.locator('#ctx-menu .mi', { hasText: 'Back to the project folder' }).click();
   await page.waitForFunction("() => [...document.querySelectorAll('.grp')].every((g) => g.textContent !== 'Clientes')");
   await expect.poll(async () => (await page.locator('.grp').allInnerTexts()).sort()).toEqual(['acme-checkout', 'acme-docs']);
 });

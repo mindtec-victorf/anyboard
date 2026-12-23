@@ -3,6 +3,7 @@ use crate::cli::commands::{agent_name, board_of, brief_chain, checklist_text, sh
 use crate::cli::fmt::{line, out, plain};
 use crate::cli::hook::cli_invocation;
 use crate::cli::notice::{caller, held, how_to_watch};
+use crate::model::derive::checklist;
 use crate::error::{BoardError, Result};
 use crate::model::ids::check_agent;
 use crate::store::board::Board;
@@ -10,11 +11,14 @@ use crate::store::db::Db;
 use crate::store::read::state_of;
 use serde_json::{Map, Value};
 
-/// Returns (board, card, agent) of the one card the caller holds, on the board of `--board` when given (see `notice::caller`); fails with `you hold no card; name one: devboard finish <card>` when it holds none, and with the list of them when it holds several.
+/// Returns (board, card, agent) of the one card the caller holds, on the board of `--board` when given (see `notice::caller`). In a session where DEVBOARD_AGENT names an agent, only the cards that agent claimed count, so a subagent never ends the work of another one; fails with `you hold no card; name one: devboard finish <card>` when it holds none, and with the list of them when it holds several.
 fn only_held(db: &Db, board: Option<&str>, as_: Option<&str>) -> Result<(Board, String, String)> {
     let mut mine = held(db, &caller(as_)?)?;
     mine.retain(|h| h.active);
     mine.retain(|h| board.is_none_or(|b| b == h.board));
+    if let Some(me) = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty() && as_.is_none()) {
+        mine.retain(|h| h.agent == me);
+    }
     match mine.as_slice() {
         [h] => Ok((Board::open(&db.conn, &db.home, &h.board)?, h.card.clone(), h.agent.clone())),
         [] => Err(BoardError::Usage("you hold no card; name one: devboard finish <card>".into())),
@@ -35,6 +39,23 @@ fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&s
         None if ready.unplanned > 0 => format!("no card is ready: {} in To do need a checklist first (devboard set <card> --item \"...\")\n", ready.unplanned),
         None => "no card is ready\n".into(),
     })
+}
+
+/// Returns what `check` did to item `n` (1 for the first) of a card whose text went from `was` to `now` and whose column went from `moved[0]` to `moved[1]`: the item with its text (`already` when it had that state), the column change when there was one, then the next open item with how many more are open, or that none is.
+pub fn ticked(was: &str, now: &str, n: i64, done: bool, moved: &[String; 2]) -> String {
+    let items = checklist(now);
+    let name = |i: usize| items.get(i).map(|x| x.2.as_str()).unwrap_or_default();
+    let already = if was == now { "already " } else { "" };
+    let mut s = format!("  {already}{} {n}: {}", if done { "ticked" } else { "unticked" }, name(usize::try_from(n).unwrap_or(0).saturating_sub(1)));
+    if moved[0] != moved[1] {
+        s.push_str(&format!(" · moved {} → {}", moved[0], moved[1]));
+    }
+    let open: Vec<usize> = (0..items.len()).filter(|i| !items[*i].1).collect();
+    s + &match open.as_slice() {
+        [] => "\n  every item is ticked\n".to_string(),
+        [i] => format!("\n  last open item {}: {}\n", i + 1, name(*i)),
+        [i, rest @ ..] => format!("\n  next open item {}: {} (+{} more)\n", i + 1, name(*i), rest.len()),
+    }
 }
 
 /// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints what was ticked, the next step, the release, the items still open and the next ready card of that board. Fails with `nothing to finish with: ...` when neither items nor a next step are given.

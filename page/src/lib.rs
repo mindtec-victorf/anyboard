@@ -10,6 +10,7 @@ mod deadlines;
 mod dom;
 mod drawer;
 mod filters;
+mod guess;
 mod home;
 mod i18n;
 mod import;
@@ -53,11 +54,14 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlInputElement};
 
+type Seen = (Rc<Value>, HashMap<String, (String, String)>);
+
 #[derive(Default)]
 struct S {
     route: Route,
     data: Option<Rc<Value>>,
     requests: HashMap<String, (String, String)>,
+    seen: HashMap<String, Seen>,
     home: Option<Rc<HomeData>>,
     show_archived: bool,
     filter: String,
@@ -70,6 +74,7 @@ struct S {
     rendered: String,
     filter_timer: i32,
     refresh_timer: i32,
+    entering: f64,
     holding: bool,
     pending: bool,
     undrawn: bool,
@@ -148,12 +153,12 @@ fn render_top() {
     let title = if day {
         t("today.title")
     } else {
-        d.as_ref().map(|d| s(get(d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board)
+        d.as_ref().map(|d| s(get(d, "board"), "title")).filter(|x| !x.is_empty()).or_else(|| rows().iter().find(|r| s(r, "id") == board()).map(|r| s(r, "title"))).unwrap_or_else(board)
     };
     let mac = window().navigator().platform().unwrap_or_default().starts_with("Mac");
     let mut parts: Vec<dom::El> = vec![el("button.logo").a("aria-label", t("top.home")).a("title", t("top.home")).on("click", |_| go("#/")).c(icon("mark"))];
     let dl = route.name == "deadlines";
-    parts.push(if on_board || day {
+    parts.push(if on_board || day || route.board.is_some() {
         let t2 = title.clone();
         el("button.pill#tb-name").a("aria-haspopup", "menu").a("aria-expanded", "false").on("click", move |e| {
             e.stop_propagation();
@@ -261,19 +266,44 @@ fn set_view(key: &'static str, v: &str) {
     draw(true);
 }
 
-/// Loads what the current route needs: the board list; the cards with a due date (see `deadlines::keep`) and Today (see `today::load`) at home and in every place of Today; the home rows at home; and the board with its open requests (and the filter's matches) on a board and on For you. On a board, Today's count is brought up to date in the background (see `today::soon`). Returns false when a board came back as it was already loaded (cards, requests and board list) and no filter is set, true otherwise. The requests that do not depend on each other go out at once. An answer that arrives after the person went to another view is dropped, and counts as unchanged.
+/// Reads the board list again and, when it changed, redraws the home or, on any other view, the top bar alone (so an entrance under way is not cut), unless the person holds a card or nothing is drawn yet.
+async fn load_rows() {
+    let Some(rows) = api::get("/api/boards").await.ok().and_then(|v| v.as_array().cloned()) else { return };
+    let redraw = upd(|s| {
+        let new = s.rows != rows;
+        s.rows = rows;
+        new && !s.holding && !s.rendered.is_empty()
+    });
+    if redraw {
+        if with(|s| s.route.name == "home") { draw(false) } else { render_top() }
+    }
+}
+
+/// Loads what the current route needs, asking at once for everything that does not depend on another answer: at home the board list and Today (see `today::load`), whose numbers its first tile shows; in the places of Today, Today and the cards with a due date (see `deadlines::keep`); on a board (For you included) its payload and the open requests by card, kept for the next visit (see `at_hand`). Outside home the board list is read in the background (see `load_rows`), so no view waits for it. Runs an active filter again. Returns whether anything changed; an answer that arrives after the person moved to another place, or that was read while a write of theirs was going on (see `guess::fresh`), is dropped.
 async fn fetch_route() -> Result<bool, api::ApiErr> {
     let route = with(|s| s.route.clone());
     let left = || with(|s| s.route.name != route.name || s.route.board != route.board);
     let name = route.name.as_str();
-    let places = name == "home" || in_today(name);
-    let ((boards, due), day) = home::both(home::both(api::get("/api/boards"), async { if places { deadlines::fetch().await } else { None } }), async { places && today::load().await }).await;
-    let boards = if name == "home" { Some(boards?) } else { boards.ok() };
-    let rows = boards.and_then(|v| v.as_array().cloned()).unwrap_or_default();
-    let mut changed = with(|s| s.rows != rows) | day;
-    upd(|s| s.rows = rows.clone());
-    if places {
-        changed |= due.is_some_and(deadlines::keep);
+    if name == "home" {
+        let mark = guess::mark();
+        let (boards, _) = home::both(api::get("/api/boards"), today::load()).await;
+        let rows = boards?.as_array().cloned().unwrap_or_default();
+        upd(|s| s.rows = rows.clone());
+        let h = load_home(rows).await;
+        if left() || (!guess::fresh(mark) && with(|s| s.home.is_some())) {
+            return Ok(false);
+        }
+        upd(|s| {
+            s.home = Some(Rc::new(h));
+            s.data = None;
+        });
+        return Ok(true);
+    }
+    spawn(load_rows());
+    let mut changed = false;
+    if in_today(name) {
+        let (due, day) = home::both(deadlines::fetch(), today::load()).await;
+        changed = due.is_some_and(deadlines::keep) | day;
     } else {
         today::soon();
     }
@@ -284,30 +314,29 @@ async fn fetch_route() -> Result<bool, api::ApiErr> {
         upd(|s| s.data = None);
         return Ok(true);
     }
-    if name == "home" {
-        let h = load_home(rows).await;
-        if left() {
-            return Ok(false);
-        }
-        upd(|s| {
-            s.home = Some(Rc::new(h));
-            s.data = None;
-        });
-        return Ok(true);
+    let id = route.board.clone().unwrap_or_default();
+    let b = dom::enc(&id);
+    let (data, asks) = (format!("/api/b/{b}"), format!("/api/b/{b}/requests"));
+    let mark = guess::mark();
+    let (d, reqs) = home::both(api::get(&data), api::get(&asks)).await;
+    let d = Rc::new(d?);
+    if !guess::fresh(mark) {
+        return Ok(false);
     }
-    let b = dom::enc(route.board.as_deref().unwrap_or_default());
-    let d = api::get(&format!("/api/b/{b}")).await?;
-    let reqs = api::get(&format!("/api/b/{b}/requests")).await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    if !drawer_open() {
+        guess::settled();
+    }
+    let mut requests = HashMap::new();
+    for m in reqs.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default() {
+        requests.entry(s(&m, "card")).or_insert((s(&m, "by"), s(&m, "text")));
+    }
+    upd(|s| s.seen.insert(id, (d.clone(), requests.clone())));
     if left() {
         return Ok(false);
     }
-    let mut requests = HashMap::new();
-    for m in reqs {
-        requests.entry(s(&m, "card")).or_insert((s(&m, "by"), s(&m, "text")));
-    }
     upd(|s| {
-        changed |= s.data.as_deref() != Some(&d) || s.requests != requests;
-        s.data = Some(Rc::new(d));
+        changed |= s.data.as_deref() != Some(&*d) || s.requests != requests;
+        s.data = Some(d);
         s.requests = requests;
     });
     if with(|s| !s.filter.is_empty()) {
@@ -315,6 +344,27 @@ async fn fetch_route() -> Result<bool, api::ApiErr> {
         changed = true;
     }
     Ok(changed)
+}
+
+/// How long, in milliseconds, the longest entrance of a view takes (see `cascade`): 24 steps of 35 ms and the 320 ms of the last one.
+const ENTRANCE: f64 = 1160.0;
+
+/// Numbers what enters with view `t` in reading order, in the CSS variable `--i` that delays each entrance: the lines and tiles from top to bottom across their groups, and on a board each card after the one above it and after the column to its left; from a number on they enter together, so the end never waits long.
+fn cascade(t: &Element) {
+    let put = |e: &Element, i: usize| {
+        if let Some(h) = e.dyn_ref::<web_sys::HtmlElement>() {
+            let _ = h.style().set_property("--i", &i.to_string());
+        }
+    };
+    for (i, e) in qsa(t, ".fh, .tile, tr, .pz-g, .pz-r").iter().enumerate() {
+        put(e, i.min(24));
+    }
+    for (c, col) in qsa(t, ".col").iter().enumerate() {
+        put(col, (c * 2).min(12));
+        for (k, card) in qsa(col, ".cards > .c").iter().enumerate() {
+            put(card, (c * 2 + k + 1).min(14));
+        }
+    }
 }
 
 /// Closes the open menu unless the person is working in it (see `menu::close_idle`) and renders the current view into `#view` at once, keeping the focused field and its caret and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still). While the data of the current route has not arrived (the route changed during a load), it draws nothing: the load of that route draws it.
@@ -416,6 +466,8 @@ fn draw(enter: bool) {
         let target = if node.matches(".board,.tablewrap,.home").unwrap_or(false) { Some(node.clone()) } else { node.query_selector(".board,.tablewrap").ok().flatten() };
         if let Some(t) = target {
             let _ = t.class_list().add_1("enter");
+            cascade(&t);
+            upd(|s| s.entering = dom::now() + ENTRANCE);
         }
     }
     let draws = view_el.get_attribute("data-draws").and_then(|d| d.parse::<u64>().ok()).unwrap_or(0) + 1;
@@ -496,7 +548,6 @@ fn move_card(id: String, col: String, rank: Option<f64>) {
             Err(e) if e.status == 409 => toast(&t("toast.move_conflict")),
             Err(e) => toast(&tf("toast.move_fail", &[("err", &e.msg())])),
         }
-        refresh();
     });
 }
 
@@ -574,9 +625,9 @@ fn board_actions() -> Rc<BoardAct> {
     })
 }
 
-/// Sends ops to board `b` and refreshes; shows `ok` on success and the server's message on failure. Returns once the ops were answered, with whether they were written.
+/// Sends ops to board `b`, which shows them at once (see `api::ops`); says `ok` on success and the server's message on failure. Returns once the ops were answered, with whether they were written.
 pub(crate) async fn write_now(b: String, list: Vec<Value>, ok: String) -> bool {
-    let done = match api::ops(&b, list).await {
+    match api::ops(&b, list).await {
         Ok(_) => {
             toast(&ok);
             true
@@ -585,9 +636,69 @@ pub(crate) async fn write_now(b: String, list: Vec<Value>, ok: String) -> bool {
             toast(&tf("toast.fail", &[("err", &e.msg())]));
             false
         }
-    };
-    refresh();
-    done
+    }
+}
+
+/// Draws the view again after a write shown ahead of the server, once the person lets go of the card they hold.
+fn redraw() {
+    if with(|s| s.rendered.is_empty()) {
+        return;
+    }
+    if !with(|s| s.holding) {
+        return draw(false);
+    }
+    upd(|s| {
+        s.undrawn = true;
+        s.pending = true;
+    });
+    set_timeout(40, || {
+        if !with(|s| s.holding) && upd(|s| std::mem::take(&mut s.undrawn)) {
+            draw(false);
+        }
+    });
+}
+
+/// Shows `ops` on the board being viewed before the server answers them (see `guess::board`) and returns what was shown before, for `take_back`; None when they change nothing in view.
+pub(crate) fn foresee(b: &str, ops: &[Value]) -> Option<Rc<Value>> {
+    if ops.iter().any(|op| s(op, "op") == "archive") {
+        foresee_row(b, "archived", json!(true));
+    }
+    let before = data()?;
+    let after = Rc::new(guess::board(&before, b, ops)?);
+    show_data(after);
+    redraw();
+    Some(before)
+}
+
+/// Makes `d` the payload of the board being viewed, now and on the next visit.
+fn show_data(d: Rc<Value>) {
+    upd(|s| {
+        if let Some(x) = s.route.board.clone().and_then(|b| s.seen.get_mut(&b)) {
+            x.0 = d.clone();
+        }
+        s.data = Some(d);
+    });
+}
+
+/// Puts back the board shown before a refused write (see `foresee`), unless the person moved to another one.
+pub(crate) fn take_back(before: Option<Rc<Value>>) {
+    let Some(before) = before else { return };
+    let id = |d: &Value| s(get(d, "board"), "id");
+    if data().is_some_and(|d| id(&d) == id(&before)) {
+        show_data(before);
+        redraw();
+    }
+}
+
+/// Shows field `k` of home row `id` as `v` before the server answers.
+pub(crate) fn foresee_row(id: &str, k: &str, v: Value) {
+    let Some(mut h) = with(|s| s.home.as_deref().cloned()) else { return };
+    let Some(r) = h.rows.iter_mut().find(|r| s(r, "id") == id) else { return };
+    r[k] = v;
+    upd(|s| s.home = Some(Rc::new(h)));
+    if with(|s| s.route.name == "home") {
+        redraw();
+    }
 }
 
 /// Runs `write_now` in the background.
@@ -617,10 +728,41 @@ fn drawer_opts(tab: Option<String>, compose: bool) -> DrawerOpts {
 fn at_hand(r: &Route) -> bool {
     match r.name.as_str() {
         "home" => with(|s| s.home.is_some()),
-        "today" | "deadlines" => today::loaded(),
-        "foryou" => today::loaded() && with(cur_view) == "list",
-        _ => false,
+        "today" => today::loaded(),
+        "deadlines" => today::loaded() && deadlines::loaded(),
+        "foryou" if with(cur_view) == "list" => today::loaded(),
+        _ => with(|s| s.seen.contains_key(r.board.as_deref().unwrap_or_default())),
     }
+}
+
+/// Answers a click at once while a view loads for the first time: the top bar of route `r`, no card open, and gray blocks in the shape of the view (tiles, lines or columns) under a moving bar.
+fn waiting(r: &Route) {
+    upd(|s| {
+        s.data = None;
+        s.rendered.clear();
+    });
+    if drawer_open() {
+        close_drawer();
+    }
+    render_top();
+    let Some(v) = by_id("view") else { return };
+    let (kind, count) = match r.name.as_str() {
+        "home" => ("tiles", 8),
+        name if in_today(name) => ("lines", 7),
+        _ => ("cols", 5),
+    };
+    let blocks: Vec<dom::El> = (0..count).map(|_| el("i")).collect();
+    v.replace_children_with_node_1(&el("div.skel").cls(kind).a("role", "status").a("aria-label", t("load.wait")).c(blocks).e());
+    let _ = v.remove_attribute("data-ready");
+}
+
+/// Shows in place of the view that it could not be loaded, with the server's message.
+fn failed(e: &api::ApiErr) {
+    let Some(v) = by_id("view") else { return };
+    let msg = if s(&e.body, "error").is_empty() { e.status.to_string() } else { s(&e.body, "error") };
+    v.replace_children_with_node_1(&el("div.home").c(el("div.hero").c(el("h2").c(t("load.fail"))).c(el("p").c(msg))).e());
+    let _ = v.set_attribute("data-ready", "1");
+    let _ = v.set_attribute("data-route", &hash_or_root());
 }
 
 /// Renders a route: a view already loaded in this page (see `at_hand`) is drawn at once and brought up to date in the background; any other loads its data, draws the view (animated when the view kind changes) and opens or closes the drawer; a route that fails to load shows the error, and a card that cannot be opened goes back to its board with a notice. A route on the view already drawn (only the open card differs) opens or closes the drawer at once, marks the selected card, and reloads the view in the background (see `refresh`).
@@ -648,25 +790,22 @@ async fn show(r: Route) {
     }
     if at_hand(&r) {
         upd(|s| {
-            s.data = (r.name == "foryou").then(|| Rc::new(json!({"kind": "user"})));
+            let seen = r.board.as_deref().and_then(|b| s.seen.get(b).cloned());
+            s.data = seen.as_ref().map(|x| x.0.clone()).or_else(|| (r.name == "foryou").then(|| Rc::new(json!({"kind": "user"}))));
+            s.requests = seen.map(|x| x.1).unwrap_or_default();
             s.rendered = key;
         });
         draw(true);
         open_route_card(r.card).await;
         return refresh();
     }
+    waiting(&r);
     let loaded = fetch_route().await;
     if with(|s| s.route.name != r.name || s.route.board != r.board) {
         return;
     }
     if let Err(e) = loaded {
-        if let Some(v) = by_id("view") {
-            let msg = if s(&e.body, "error").is_empty() { e.status.to_string() } else { s(&e.body, "error") };
-            v.replace_children_with_node_1(&el("div.home").c(el("div.hero").c(el("h2").c(t("load.fail"))).c(el("p").c(msg))).e());
-            let _ = v.set_attribute("data-ready", "1");
-            let _ = v.set_attribute("data-route", &hash_or_root());
-        }
-        return;
+        return failed(&e);
     }
     upd(|s| s.rendered = key);
     draw(changed);
@@ -705,15 +844,24 @@ fn track_holding() {
     listen(&window(), "dragend", true, release);
 }
 
-/// Reloads the current route's data and redraws in place (no animation) when it changed (see `fetch_route`), at most every 250 ms and never while the person holds a card (it runs once they let go); an open drawer reloads its card.
-fn refresh() {
+/// Reloads the current route's data and redraws in place (no animation) when it changed (see `fetch_route`), at most every 250 ms, after the entrance of the view ends (so it is not cut) and never while the person holds a card (it runs once they let go); an open drawer reloads its card.
+pub(crate) fn refresh() {
     clear_timeout(with(|s| s.refresh_timer));
-    let id = set_timeout(250, || {
+    let wait = with(|s| s.entering - dom::now()).clamp(250.0, ENTRANCE);
+    let id = set_timeout(wait as i32, || {
         spawn(async {
             if with(|s| s.holding) {
                 return upd(|s| s.pending = true);
             }
-            let Ok(changed) = fetch_route().await else { return };
+            let changed = match fetch_route().await {
+                Ok(changed) => changed,
+                Err(e) if e.status == 404 => {
+                    let gone = board();
+                    upd(|s| s.seen.remove(&gone));
+                    return failed(&e);
+                }
+                Err(_) => return,
+            };
             if with(|s| s.holding) {
                 return upd(|s| {
                     s.pending = true;
@@ -839,8 +987,9 @@ fn palette() {
         let title = Some(s(get(d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board);
         actions.push(act("inbox", "#8a8f98".into(), tf("pal.archive", &[("title", &title)]), "", Rc::new(|| {
             spawn(async {
-                write_now(board(), vec![json!({"op": "archive"})], t("toast.archived")).await;
+                let b = board();
                 go("#/");
+                write_now(b, vec![json!({"op": "archive"})], t("toast.archived")).await;
             })
         })));
     }
@@ -984,6 +1133,7 @@ pub fn start() {
             help: Rc::new(|| spawn(keys::show_help())),
         });
         cloud::install();
+        card::install_tips();
         live::subscribe(Rc::new(refresh), Rc::new(|| with(|s| s.route.board.clone())));
         on_route(|r| spawn(show(r)));
     });

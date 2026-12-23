@@ -63,7 +63,7 @@ holds you to it.
    so do `set --start` and `add --start` (give `add` a `--md-file` with `- [ ]` items). A card that really needs none (a rename, a one-line fix) passes with
    `--sem-checklist "<why>"`, and the reason goes in its history.
 4. **Work, and tick each item when it is done:** `devboard check <card> <n>`.
-5. **Prove it:** `devboard verify <card>` runs the card's references (see Writing cards people can trust).
+5. **Prove it:** compare the real pages with the approved screens and record it with `devboard verify <card>` (see Writing cards people can trust).
 
 Final and Done refuse a card with an open item. An item you will not deliver is a divergence:
 `devboard diverge <card> --item <n> "<why>"` asks the person, and the card waits for their answer. A person who
@@ -110,9 +110,12 @@ moves the card on the page gets a warning instead of a refusal.
 
 - `devboard where`: your board and card, its parent, siblings and next step, with the commands to go on. Without a
   card, the board and what is free to take.
+- `devboard list`: the whole board at a glance, column by column, as a person sees it. Archived cards stay out; ask for
+  them with `search is:archived`.
 - `devboard list <column or card>`: the cards of a column, or the subcards of a card, 20 a page.
 - `devboard search "<words>"`: every board, the most likely first, each saying where it was found; when nothing matches
-  it shows similar cards. Accents do not matter.
+  it shows similar cards. Accents do not matter, and one search covers the variants of a word and its synonyms
+  (tradução also finds traduzido and i18n), listed after the exact ones as `related`.
 - `devboard show <card>`: also finds a card of another board and says which. A write never changes boards: it is refused
   with the command to run.
 
@@ -120,7 +123,7 @@ An answer that was cut ends with how many were left out and the command that sho
 
 ### The person asks how things are going
 
-Run `devboard today` and answer in at most 5 lines, starting with what they have to do. Name each card by its title, as
+Run `devboard today --board <board>` (without `--board`, every board) and answer in at most 5 lines, starting with what they have to do. Name each card by its title, as
 a link, never by the bare id or a bare address: `[Abrir no app](anyboard://b/<board>/c/<card>)`. `devboard open <card>`
 or `devboard open hoje` opens the app there.
 
@@ -201,10 +204,10 @@ command the line gives); `devboard requests` lists what still waits for the pers
   When something changes, edit only that part: `brief <card> --replace "<old>" --with "<new>"`. `claim` and `brief <card>`
   show the briefs of the board, the parents and the card: read them before you work. On an older board, write briefs
   only when the person asks, from the card's text, notes and history.
-- **Delivery is proved, not reported.** Give a card what it must match: `set <card> --ref anyfeedback:<canvas>/<artboard>@<url>`
-  (the approved screen and the real page) or `--ref check:"<command>"` (a run that proves back-end work). To deliver,
-  run `verify <card>`: it runs every reference, attaches the result (side-by-side image, report or output) and logs it.
-  Final and Done refuse a card whose references have no passing run since its last change. The person reviews the proof.
+- **A screen is proved, not reported.** Give a card with a screen what it must match: `set <card> --ref anyfeedback:<canvas>/<artboard>@<url>`
+  (the approved screen and the real page). To deliver, compare the two in the tool you choose, then record it:
+  `verify <card> --proof <image or report> [--with <tool>]`, or `--failed` when they differ. AnyBoard runs nothing: the
+  comparison is yours, on your machine. Final and Done refuse a card without a passing record since its last change. The person reviews the proof.
 - **Check the delivery against the briefs too.** Where it differs, fix it, or declare each point:
   `diverge <card> "<item>: <why>"` (`--item <n>` when it leaves checklist item n open). That asks the person, and the
   card stays out of Final and Done until they answer.

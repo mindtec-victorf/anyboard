@@ -232,7 +232,7 @@ pub fn name_menu(board: String, title: String, writable: bool) -> Vec<Item> {
         crate::menu::kbd_act("board", t("top.switch"), t("top.home"), || go("#/")),
         crate::menu::icon_act("plus", t("btpl.new_board"), || {
             go("#/");
-            new_board();
+            new_board(None);
         }),
     ];
     if writable {
@@ -329,21 +329,23 @@ fn save_panel(board: String, title: String) {
 }
 
 /// Opens side panel `#nbd` that creates a board: its name, then where it starts: "Blank" (the default columns) or one of the board templates of this machine, each with its glyph, name, column and card counts, its columns as chips in their colors and what it keeps (cards with titles or content, background); while the Cloud is not connected, the locked "Team templates" box that points to AnyBoard Cloud; then how to make a template. "Create board" creates it under an id made from the name (`-2`, `-3`… when taken) and opens it.
-pub fn new_board() {
+///
+/// With `folder` (its stored name and the shown one), the title names that folder of the home and the board is created in it.
+pub fn new_board(folder: Option<(String, String)>) {
     let p = panel::open(NEW, &t("btpl.new_board"));
     spawn(async move {
         let list = get("/api/board-templates").await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
         let cloud = get("/api/cloud").await.unwrap_or(Value::Null);
         if p.class_list().contains("on") {
-            draw_new(&p, &list, &cloud);
+            draw_new(&p, &list, &cloud, folder);
         }
     });
 }
 
 /// Fills the new board panel `p` with the templates `list` and the Cloud status `cloud` (see `new_board`).
-fn draw_new(p: &Element, list: &[Value], cloud: &Value) {
+fn draw_new(p: &Element, list: &[Value], cloud: &Value, folder: Option<(String, String)>) {
     let close: Rc<dyn Fn()> = Rc::new(|| panel::close(NEW));
-    let head = panel::bar(Head { icon: None, title: t("btpl.new_board"), back: None, actions: vec![], on_close: close.clone() });
+    let head = panel::bar(Head { icon: None, title: folder.as_ref().map_or_else(|| t("btpl.new_board"), |(_, shown)| format!("{} · {shown}", t("btpl.new_board"))), back: None, actions: vec![], on_close: close.clone() });
     let name = el("input#nbd-name").a("type", "text").a("placeholder", t("btpl.board_name")).a("maxlength", "80").e();
     let pick: Rc<RefCell<String>> = Rc::default();
     let item = |key: String, color: &str, glyph: &str, title: String, count: String, chips: Vec<El>, kp: Option<El>, on: bool| {
@@ -413,9 +415,15 @@ fn draw_new(p: &Element, list: &[Value], cloud: &Value) {
         let taken: Vec<String> = crate::rows().iter().map(|r| s(r, "id")).collect();
         let id = (1..).map(|i| if i == 1 { stem.clone() } else { format!("{stem}-{i}") }).find(|k| !taken.contains(k)).unwrap_or(stem);
         let tpl = pick.borrow().clone();
+        let folder = folder.clone();
         spawn(async move {
             match create_board(&id, &title, Some(tpl.as_str()).filter(|x| !x.is_empty())).await {
                 Ok(_) => {
+                    if let Some((key, _)) = &folder {
+                        if let Err(e) = crate::api::set_group(&id, Some(key)).await {
+                            toast(&tf("toast.fail", &[("err", &e.msg())]));
+                        }
+                    }
                     panel::close(NEW);
                     go(&format!("#/b/{}", crate::dom::enc(&id)));
                 }

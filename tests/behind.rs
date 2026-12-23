@@ -414,15 +414,14 @@ fn a_remote_caller_is_checked_on_every_step() {
 }
 
 #[test]
-fn mcp_runs_no_command_for_a_remote_caller() {
+fn mcp_opens_no_page_for_a_remote_caller() {
     let s = start();
-    let marker = s._t.path().join("ran");
-    let ops = json!([{"op": "add", "card": "2", "title": "B", "fields": {"refs": [format!("check:mkdir {}", marker.display())]}}]);
-    let (bad, out) = write(&s, "ana.claude", "editor", "p", "update", json!({"board": "p", "ops": ops}));
+    let refs = |r: &str| json!({"board": "p", "ops": [{"op": "add", "card": "2", "title": "B", "fields": {"refs": [r]}}]});
+    assert!(write(&s, "ana.claude", "editor", "p", "update", refs("check:exit 0")).0, "a command is no reference");
+    let (bad, out) = write(&s, "ana.claude", "editor", "p", "update", refs("anyfeedback:c/a@http://127.0.0.1:1/x"));
     assert!(!bad, "{out}");
     let (bad, out) = write(&s, "ana.claude", "editor", "p", "verify", json!({"board": "p", "card": 2}));
     assert!(bad && out.contains("your own machine"), "{out}");
-    assert!(!marker.exists());
 }
 
 #[test]

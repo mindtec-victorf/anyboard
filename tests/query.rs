@@ -138,7 +138,7 @@ fn search_ranks_pages_and_counts_what_it_leaves_out() {
     let (out, _, _) = dev(&home, &["search", "limite", "--board", "p"]);
     assert!(out.starts_with(" 1 limite · Uso\n    p · todo\n    in id\n 2 1 · Card 1\n    p · todo\n    in next: medir o limite\n"), "{out}");
     assert!(out.contains("10 of 12 · more: search limite --board p --page 2\n"), "{out}");
-    assert!(out.ends_with("1 done card(s) left out: search \"limite is:done\" --board p\n"), "{out}");
+    assert!(out.ends_with("done: fim · Limite antigo\n1 done card(s) left out: search \"limite is:done\" --board p\n"), "{out}");
     let (out, _, _) = dev(&home, &["search", "limite", "--board", "p", "--page", "2"]);
     assert!(out.starts_with("11 10 · Card 10\n") && out.contains("11-12 of 12\n"), "{out}");
     assert!(dev(&home, &["search", "1", "--board", "p"]).0.starts_with(" 1 1 · Card 1\n    p · todo\n    in id\n"));

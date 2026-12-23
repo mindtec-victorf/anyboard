@@ -41,7 +41,7 @@ Steps of `run`:
 | `ask` · `reply` · `diverge` | Ask the person on a card · answer message *n* · declare a gap with the brief |
 | `brief` (`set` or `replace`) · `bookmarks` (`add`, with `name`, `icon`, `pin`) | Write a brief · add a link |
 | `column` · `advance` · `tag` | Create or change a column · move a card to the next column · set the color of a tag |
-| `archive` · `restore` · `import` · `column_template` · `verify` | Archive or bring back a card or column · import from another tool · add a column from a template · run the card's references |
+| `archive` · `restore` · `import` · `column_template` · `verify` | Archive or bring back a card or column · import from another tool · add a column from a template · record a comparison of the card's pages with their approved screens |
 | any read above | `summary`, `show`, `where`, `list`, `search`, `inbox`, `requests`, `today`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`, whole lists and never a page (`search` gives `[{board, card}]`, with `found` when `deep`); `brief` answers with its text |
 
 A step argument `{"$ref": n, "path": "/json/pointer"}` takes the value step *n* (from 0) returned, so a
@@ -104,7 +104,7 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | Request | Answer |
 |---|---|
 | `GET /api/boards` | Every board with counts, claims and what waits for the person |
-| `GET /api/today` | Today, across every board that is not archived: `{date, waiting, doing, behind, finished, blocked}`. Each group lists rows, newest update first: `{board, board_title, id, title, more, updated, progress?, next?, who?, agents?, ask?, stale?, finished?, parent?: {id, title}}`; cards under the same top card are one row, standing for `more` others, and `agents` names every agent on them, each once. `blocked` counts the blocked cards that wait for someone else. Dividers, links and the cards of a `later` column stay out |
+| `GET /api/today` | Today, across every board that is not archived: `{date, waiting, doing, behind, finished, blocked, due, late}` (`due`: open cards with a due date; `late`: those past it). Each group lists rows, newest update first: `{board, board_title, id, title, more, updated, progress?, next?, who?, agents?, ask?, stale?, finished?, parent?: {id, title}}`; cards under the same top card are one row, standing for `more` others, and `agents` names every agent on them, each once. `blocked` counts the blocked cards that wait for someone else. Dividers, links and the cards of a `later` column stay out |
 | `GET /api/b/<board>` | `{board, kind, readonly, rev, cards: [...]}` |
 | `GET /api/b/<board>/cards/<card>?events=N` | One card in full (0 = every event) |
 | `GET /api/b/<board>/history?limit=N` | The board's timeline, newest first |
@@ -264,7 +264,7 @@ no link to a board the guest cannot open. In `related_cards`, a card of a board 
 `/mcp` serves the gateway's agents under the same headers: tools write as `X-AnyBoard-User` whatever `by` says,
 `boards` lists only the allowed boards, `user` opens only for whoever may open every board, `search`, `requests`, `where` and `run` need a `board` (the board of every step of the run), a search query may not name boards, and
 `create_board` works when the gateway grants it, by sending the editor role and listing the new id in
-`X-AnyBoard-Boards` (without `repo`), and `verify`, which runs the card's commands, is refused: run it on your own
+`X-AnyBoard-Boards` (without `repo`), and `verify`, which attaches files of your machine, is refused: run it on your own
 machine and let the sync carry the result. The role decides the rest, checked on every step of `run`: a viewer only reads, a
 commenter also uses the steps `ask` and `reply`, an editor also uses `update`, `claim`, `release`, `column` and `advance`. A
 refused call is a tool result with `isError` set. On AnyBoard Cloud an agent reaches it with its key:

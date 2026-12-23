@@ -2,7 +2,7 @@ use crate::cli::fmt::json_out;
 use crate::cli::navigate::{arg, page_line, page_of};
 use crate::error::Result;
 use crate::model::text::{plain, truthy};
-use crate::query::{excerpt, fold, id_hit, parse, search, search_deep, Query};
+use crate::query::{excerpt_of, fold, id_hit, parse, search, search_deep, Query};
 use crate::store::board::Board;
 use crate::store::db::Db;
 use crate::store::read::state_of;
@@ -12,6 +12,9 @@ use std::collections::HashSet;
 const PAGE: usize = 10;
 
 const SIMILAR: usize = 5;
+
+/// The most done cards a search names when it leaves them out.
+const DONE_NAMED: usize = 5;
 
 type Card = Map<String, Value>;
 
@@ -53,7 +56,7 @@ fn place(c: &Card, md: &str, words: &[String]) -> String {
             best = Some((had.len(), at, l, had[0]));
         }
     }
-    best.map(|(_, at, l, w)| format!("in {at}: {}", excerpt(l, w))).unwrap_or_default()
+    best.map(|(_, at, l, w)| format!("in {at}: {}", excerpt_of(l, w, 60, 240))).unwrap_or_default()
 }
 
 /// Returns where a deep search found a card, from its `found` list (see `search_deep`): the first two places other than the title with their excerpt, then ` · also in ...` for the others; empty when only the title has the words.
@@ -103,6 +106,73 @@ fn near(a: &str, b: &str) -> bool {
         }
     }
     row[b.len()] <= max
+}
+
+/// The endings `stem` takes off a word, tried in order.
+const ENDINGS: [&str; 44] = [
+    "amento", "imento", "amentos", "imentos", "acoes", "icoes", "ations", "ation", "coes", "acao", "icao", "zido", "zida", "ados", "adas", "idos", "idas", "ando", "endo", "indo",
+    "cao", "zir", "ado", "ada", "ido", "ida", "oes", "ing", "ion", "ens", "ais", "ar", "er", "ir", "ao", "em", "al", "ed", "es", "os", "as", "s", "e", "o",
+];
+
+/// Groups of word beginnings that mean the same, folded; one of fewer than 4 letters stands for the whole word.
+const SAME: [&[&str]; 16] = [
+    &["i18n", "traduc", "traduz", "translat", "idioma", "locale", "language"],
+    &["login", "logon", "autentic", "authent", "auth", "sso"],
+    &["busca", "pesquis", "search"],
+    &["erro", "error", "falha", "bug", "bugs"],
+    &["config", "setting", "ajuste", "preferenc"],
+    &["test", "suite", "e2e"],
+    &["deploy", "publica", "release", "lancamento"],
+    &["tela", "screen", "pagina", "page"],
+    &["aviso", "avisa", "notific", "alert"],
+    &["lent", "desempenho", "performance", "slow", "rapid"],
+    &["apaga", "exclu", "delet", "remov"],
+    &["banco", "database", "db"],
+    &["usuari", "user", "users"],
+    &["quadro", "board"],
+    &["agente", "agent"],
+    &["memoria", "memory"],
+];
+
+/// Returns the folded word `w` without the first of `ENDINGS` that leaves 4 letters or more, the whole word when none does.
+fn stem(w: &str) -> &str {
+    ENDINGS.iter().filter_map(|e| w.strip_suffix(e)).find(|s| s.chars().count() >= 4).unwrap_or(w)
+}
+
+/// Returns whether word `t` begins with `with`, or is that word when it has fewer than 4 letters.
+fn begins(t: &str, with: &str) -> bool {
+    if with.chars().count() < 4 { t == with } else { t.starts_with(with) }
+}
+
+/// Returns the beginnings of the words related to the folded word `w`: its stem and those of every group of `SAME` it belongs to.
+fn family(w: &str) -> Vec<&str> {
+    std::iter::once(stem(w)).chain(SAME.iter().filter(|g| g.iter().any(|x| begins(w, x))).flat_map(|g| g.iter().copied())).collect()
+}
+
+/// Returns the line that says which related words a search for the folded `words` already covered, as `also searched: <beginning>*, ...`, so that no one repeats it with a synonym; nothing when no word has related ones.
+fn searched_too(words: &[String]) -> String {
+    let mut seen = HashSet::new();
+    let also: Vec<String> = words
+        .iter()
+        .flat_map(|w| family(w).into_iter().skip(1).filter(move |r| !begins(w, r)))
+        .filter(|r| seen.insert(r.to_string()))
+        .map(|r| format!("{r}*"))
+        .collect();
+    if also.is_empty() { String::new() } else { format!("also searched: {}\n", also.join(", ")) }
+}
+
+/// Returns the words by which a card with text `md` answers `families` (each word of the query with its `family`): the word itself where the card has it, else the first word of the card that begins as one of its family; None when one of them has neither.
+fn answers(c: &Card, md: &str, families: &[(&String, Vec<&str>)]) -> Option<Vec<String>> {
+    let all = fold(&format!("{}\n{}\n{}\n{}\n{md}", text(c, "id"), text(c, "title"), text(c, "next"), text(c, "situation")));
+    families
+        .iter()
+        .map(|(w, related)| {
+            if id_hit(text(c, "id"), w) || (all.contains(w.as_str()) && !w.bytes().all(|b| b.is_ascii_digit())) {
+                return Some(w.to_string());
+            }
+            all.split(|c: char| !c.is_alphanumeric()).find(|t| related.iter().any(|r| begins(t, r))).map(str::to_string)
+        })
+        .collect()
 }
 
 /// Returns the distinct words of 3 letters or more of `s`, folded.
@@ -156,6 +226,27 @@ fn similar(db: &Db, q: &Query) -> Result<Vec<(String, Card)>> {
     Ok(out.into_iter().take(SIMILAR).map(|(_, b, c)| (b, c)).collect())
 }
 
+/// Returns the cards that fit the filters of `q` and answer its free-text words with related ones (see `answers`), with the words they answer by, each once, leaving out those of `but` (found by the words themselves) and, unless the query takes them, the done ones; boards in id order and cards in board order, none when the query has no such words.
+fn related(db: &Db, q: &Query, but: &HashSet<(String, String)>) -> Result<Vec<(String, Card, Vec<String>)>> {
+    let words = q.text_words();
+    if words.is_empty() {
+        return Ok(Vec::new());
+    }
+    let families: Vec<(&String, Vec<&str>)> = words.iter().map(|w| (w, family(w))).collect();
+    let mut texts = Texts { db, open: None };
+    let mut out = Vec::new();
+    for (bid, c) in search(db, &q.filters())? {
+        let cid = text(&c, "id").to_string();
+        let md = texts.md(&bid, &cid);
+        if let Some(mut by) = answers(&c, &md, &families).filter(|_| !but.contains(&(bid.clone(), cid))) {
+            let mut told = HashSet::new();
+            by.retain(|w| told.insert(w.clone()));
+            out.push((bid, c, by));
+        }
+    }
+    Ok(out)
+}
+
 /// What `devboard search` was asked for: the query, the only board to look on, whether to look in messages, events and files too, the page (from 1) and whether to answer in JSON.
 pub struct Ask<'a> {
     pub query: &'a str,
@@ -165,7 +256,7 @@ pub struct Ask<'a> {
     pub json: bool,
 }
 
-/// Returns the answer of `devboard search`. In JSON: every card found, boards in id order and cards in board order, as [{board, card}], with `found` when deep (see `search_deep`). In text: `PAGE` cards a page, the most likely first (see `rank`), each with where it was found or, for a query without words, what holds it (see `standing`); then the page line, and how many done cards also match, which the search leaves out, with the command that shows them. When nothing is found, the closest cards (see `similar`), or `nothing found` with what else to try.
+/// Returns the answer of `devboard search`. In JSON: every card found, boards in id order and cards in board order, as [{board, card}], with `found` when deep (see `search_deep`), then the ones found by related words (see `related`), with those words in `related`. In text: `PAGE` cards a page, those with the words themselves first and then those with related ones (see `related`), each part the most likely first (see `rank`), each with where it was found or, for a query without words, what holds it (see `standing`); then the page line, and how many done cards also match, which the search leaves out, with the id and title of the first `DONE_NAMED` and the command that shows them all, and the related words it covered (see `searched_too`). When nothing is found, the closest cards (see `similar`), or `nothing found` with what else to try.
 pub fn run(mut db: Db, a: &Ask) -> Result<String> {
     let q = parse(a.query)?;
     if let Some(b) = a.board {
@@ -175,26 +266,39 @@ pub fn run(mut db: Db, a: &Ask) -> Result<String> {
     let find = |q: &Query| -> Result<Vec<(String, Card, Vec<Value>)>> {
         if a.deep { search_deep(&db, q) } else { Ok(search(&db, q)?.into_iter().map(|(b, c)| (b, c, Vec::new())).collect()) }
     };
+    let keys = |hits: &[(String, Card, Vec<Value>)]| hits.iter().map(|(b, c, _)| (b.clone(), text(c, "id").to_string())).collect::<HashSet<_>>();
     if a.json {
         let row = |(b, c, f): (String, Card, Vec<Value>)| if a.deep { json!({"board": b, "card": c, "found": f}) } else { json!({"board": b, "card": c}) };
-        return Ok(json_out(&Value::Array(find(&q)?.into_iter().map(row).collect())));
+        let hits = find(&q)?;
+        let more = related(&db, &q, &keys(&hits))?;
+        let more = more.into_iter().map(|(b, c, by)| json!({"board": b, "card": c, "related": by}));
+        return Ok(json_out(&Value::Array(hits.into_iter().map(row).chain(more).collect())));
     }
     let words = q.text_words();
-    let (mut hits, mut done) = (find(&q.clone().with_done())?, 0);
+    let wide = q.clone().with_done();
+    let exact = find(&wide)?;
+    let more = related(&db, &wide, &keys(&exact))?;
+    let own = exact.into_iter().map(|(b, c, f)| (b, c, f, words.clone(), false));
+    let mut hits: Vec<(String, Card, Vec<Value>, Vec<String>, bool)> = own.chain(more.into_iter().map(|(b, c, by)| (b, c, Vec::new(), by, true))).collect();
+    let all = hits.len();
+    hits.sort_by_key(|(_, c, _, by, far)| (*far, rank(c, by)));
+    let mut ended: Vec<String> = Vec::new();
     if !q.wants_done() {
-        let all = hits.len();
-        hits.retain(|(_, c, _)| state_of(c) != Some("done"));
-        done = all - hits.len();
+        let names = hits.iter().filter(|(_, c, ..)| state_of(c) == Some("done")).take(DONE_NAMED);
+        ended.extend(names.map(|(_, c, ..)| format!("{} · {}", text(c, "id"), crate::cli::today::clip(text(c, "title"), 60))));
+        hits.retain(|(_, c, ..)| state_of(c) != Some("done"));
     }
-    hits.sort_by_key(|(_, c, _)| rank(c, &words));
+    let done = all - hits.len();
     let at = a.board.map(|b| format!(" --board {}", arg(b))).unwrap_or_default();
     let deep = if a.deep { " --deep" } else { "" };
     let shown = page_of(hits.len(), a.page, PAGE)?;
     let mut texts = Texts { db: &db, open: None };
     let mut s = String::new();
-    for (i, (b, c, found)) in hits[shown.clone()].iter().enumerate() {
+    for (i, (b, c, found, by, far)) in hits[shown.clone()].iter().enumerate() {
         let why = if words.is_empty() {
             standing(c)
+        } else if *far {
+            format!("related, by {}: {}", by.join(", "), place(c, &texts.md(b, text(c, "id")), by))
         } else if a.deep && rank(c, &words) > 2 {
             deep_place(found)
         } else {
@@ -204,11 +308,12 @@ pub fn run(mut db: Db, a: &Ask) -> Result<String> {
     }
     s.push_str(&page_line(&shown, hits.len(), a.page, &format!("search {}{deep}{at}", arg(a.query))));
     if done > 0 {
+        s.push_str(&format!("done: {}{}\n", ended.join("; "), if done > ended.len() { "; ..." } else { "" }));
         let lead = if hits.is_empty() { "nothing open found; " } else { "" };
         s.push_str(&format!("{lead}{done} done card(s) left out: search {}{deep}{at}\n", arg(&format!("{} is:done", a.query))));
     }
     if !s.is_empty() {
-        return Ok(s);
+        return Ok(s + &searched_too(&words));
     }
     let close = similar(&db, &q)?;
     if !close.is_empty() {
@@ -227,6 +332,25 @@ pub fn run(mut db: Db, a: &Ask) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn related_words_share_a_stem_or_a_meaning() {
+        let hit = |w: &str, t: &str| family(&fold(w)).iter().any(|r| begins(&fold(t), r));
+        for (w, t) in [("tradução", "traduzido"), ("tradução", "i18n"), ("i18n", "traduções"), ("publicar", "publicação"), ("cards", "card"), ("banco", "db")] {
+            assert!(hit(w, t), "{w} {t}");
+        }
+        for (w, t) in [("card", "cartaz"), ("db", "dbg"), ("mapa", "mapeado")] {
+            assert!(!hit(w, t), "{w} {t}");
+        }
+    }
+
+
+    #[test]
+    fn a_search_says_the_related_words_it_covered() {
+        let s = searched_too(&[fold("tradução")]);
+        assert!(s.starts_with("also searched: ") && s.contains("i18n*") && !s.contains("traduc*"), "{s}");
+        assert_eq!(searched_too(&["zebra".into()]), "");
+    }
 
     /// Returns a card view built from JSON.
     fn card(v: Value) -> Card {

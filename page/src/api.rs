@@ -1,3 +1,4 @@
+use crate::guess;
 use crate::dom::{enc, now, window};
 use crate::val;
 use serde_json::{json, Value};
@@ -57,8 +58,24 @@ async fn post(path: &str, body: &Value) -> Result<Value, ApiErr> {
 }
 
 /// Sends one batch of page ops to `POST /api/ops` for `board` (`user` for For you); the server applies all of them or none. Errors: 400 invalid op, 405 read-only board, 409 conflict with `body.card`.
-pub async fn ops(board: &str, list: Vec<Value>) -> Result<Value, ApiErr> {
-    post("/api/ops", &json!({"board": board, "ops": list})).await
+///
+/// The page shows the ops at once (see `crate::foresee`) and takes them back when they are refused; writes go one at a time, in the order they were made.
+pub async fn ops(board: &str, mut list: Vec<Value>) -> Result<Value, ApiErr> {
+    let before = crate::foresee(board, &list);
+    let going = guess::begin();
+    let turn = guess::turn().await;
+    guess::loosen(board, &mut list);
+    let answer = post("/api/ops", &json!({"board": board, "ops": list})).await;
+    if answer.is_ok() {
+        guess::touched(board, &list);
+    }
+    drop(turn);
+    drop(going);
+    if answer.is_err() && guess::idle() {
+        crate::take_back(before);
+    }
+    crate::refresh();
+    answer
 }
 
 /// Opens a terminal with the agent on a card through `POST /api/b/<board>/cards/<card>/agent`, in the board's repository folder; returns `{dir, prompt}`. Errors: 409 when the board has no repository folder here, 500 when no terminal starts.
@@ -78,6 +95,7 @@ pub async fn archive_board(id: &str, on: bool) -> Result<Value, ApiErr> {
 
 /// Puts a board in a home-screen group through `POST /api/boards/<id>/group`; None goes back to the automatic group (its repository folder). Returns the board metadata.
 pub async fn set_group(id: &str, group: Option<&str>) -> Result<Value, ApiErr> {
+    let _going = guess::begin();
     post(&format!("/api/boards/{}/group", enc(id)), &json!({"group": group})).await
 }
 

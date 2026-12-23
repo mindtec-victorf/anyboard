@@ -80,7 +80,7 @@ fn locate(db: &Db, board: &AnyBoard, cid: &str) -> Result<(Board, String)> {
     Ok((tb, tc))
 }
 
-/// Checks the page-only rules of an op on an existing card: a given `etag` must equal the card's current etag, and a `move` to done of a card an agent holds needs `force`; both fail with a conflict carrying the card view.
+/// Checks the rules of an op on an existing card that need the stored card: a given `etag` must equal the card's current etag, and a `move` to done of a card an agent holds needs `force`; both fail with a conflict carrying the card view.
 fn guard_page(db: &Db, tb: &Board, tc: &str, o: &Map<String, Value>) -> Result<()> {
     if let Some(e) = o.get("etag").and_then(Value::as_str) {
         let (_, _, current) = tb.read_card(&db.conn, tc)?;
@@ -311,6 +311,9 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             Err(_) => {}
         }
     }
+    if set != OpSet::Page && o.contains_key("etag") && board.read_card(&db.conn, &cid).is_ok() {
+        guard_page(db, board, &cid, o)?;
+    }
     if kind.as_str() == Some("move_board") && set == OpSet::Page {
         if !known.contains_key(&cid) {
             return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
@@ -418,10 +421,11 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
     }
 }
 
-/// Validates every op of a batch against the board and the earlier ops, writing nothing. With `OpSet::Apply07` every error is a usage error prefixed `op <n>: ` (1-based) and read-only boards fail with `rollout boards are read-only`. With `OpSet::Page` usage errors are prefixed the same way, conflicts and read-only errors pass through unchanged, the `user` board takes `move` and `user_order`, and rollouts fail with their read-only message.
+/// Validates every op of a batch against the board and the earlier ops, writing nothing. With `OpSet::Apply07` every error is prefixed `op <n>: ` (1-based): a conflict for an `etag` that is not the current one, else a usage error, and read-only boards fail with `rollout boards are read-only`. With `OpSet::Page` usage errors are prefixed the same way, conflicts and read-only errors pass through unchanged, the `user` board takes `move` and `user_order`, and rollouts fail with their read-only message.
 pub fn plan(db: &Db, board: &AnyBoard, ops: &[Value], set: OpSet) -> Result<Vec<Op>> {
     let wrap = |i: usize, e: BoardError| match e {
         BoardError::Conflict(..) | BoardError::ReadOnly(_) if set == OpSet::Page => e,
+        BoardError::Conflict(m, v) => BoardError::Conflict(format!("op {}: {m}", i + 1), v),
         other => BoardError::Usage(format!("op {}: {}", i + 1, other.message())),
     };
     let b = match board {

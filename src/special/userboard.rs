@@ -46,7 +46,7 @@ pub fn wrap(b: &Board, mut c: Map<String, Value>) -> Map<String, Value> {
 }
 
 /// Returns whether board `bid` may feed the automatic board: always, unless `db.only` leaves it out.
-fn sees(db: &Db, bid: &str) -> bool {
+pub fn sees(db: &Db, bid: &str) -> bool {
     db.only.as_ref().is_none_or(|o| o.iter().any(|b| b == bid))
 }
 
@@ -61,13 +61,17 @@ pub fn split(db: &Db, cid: &str) -> Result<(Board, String)> {
     Ok((Board::open(&db.conn, &db.home, bid)?, card.to_string()))
 }
 
+/// Returns whether a card view is for the person: not done, and assigned to `user` or carrying an open request.
+pub fn for_person(c: &Map<String, Value>) -> bool {
+    crate::store::read::state_of(c) != Some("done") && (c.get("assignee").and_then(Value::as_str) == Some("user") || truthy(c.get("requests_open")))
+}
+
 /// Returns every open card that is for the person: not done, and assigned to `user` or carrying an open request; sorted by priority (missing = 99), then source board, then source card id as text.
 pub fn cards(db: &Db) -> Result<Vec<Map<String, Value>>> {
     let mut out = Vec::new();
     for b in sources(db)? {
         for c in b.cards(&db.conn)? {
-            let done = crate::store::read::state_of(&c) == Some("done");
-            if !done && (c.get("assignee").and_then(Value::as_str) == Some("user") || truthy(c.get("requests_open"))) {
+            if for_person(&c) {
                 out.push(wrap(&b, c));
             }
         }
@@ -144,10 +148,9 @@ pub fn rev(db: &Db) -> Result<String> {
 }
 
 /// Returns the home-screen row of the automatic `user` board (first on the home screen), or None while nothing is for the person.
-pub fn overview_row(db: &Db) -> Result<Option<Map<String, Value>>> {
-    let mine = cards(db)?;
+pub fn overview_row(mine: &[Map<String, Value>]) -> Option<Map<String, Value>> {
     if mine.is_empty() {
-        return Ok(None);
+        return None;
     }
     let known: Vec<i64> = mine.iter().filter_map(|c| c.get("progress").and_then(Value::as_i64)).collect();
     let newest = mine
@@ -168,5 +171,5 @@ pub fn overview_row(db: &Db) -> Result<Option<Map<String, Value>>> {
         "requests_open": mine.iter().filter_map(|c| c.get("requests_open").and_then(Value::as_i64)).sum::<i64>(),
         "updated": newest,
     });
-    Ok(row.as_object().cloned())
+    row.as_object().cloned()
 }

@@ -9,7 +9,7 @@ pub const LIMIT: usize = 2000;
 const HEADINGS: [&str; 4] = ["Waiting for you", "In progress", "Behind", "Finished today"];
 
 /// Returns `s` on one line (runs of spaces and line breaks become one space), cut to `max` characters with `…` as the last one when longer.
-fn clip(s: &str, max: usize) -> String {
+pub fn clip(s: &str, max: usize) -> String {
     let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if one.chars().count() <= max {
         return one;
@@ -50,7 +50,7 @@ fn line(g: &str, r: &Value) -> String {
     parts.join(" · ") + "\n"
 }
 
-/// Returns Today with at most `per` rows in each group: per group that has rows, its heading with how many there are, the rows, and `  +N more` for those left out; then `every card: today --json` when some were, `<n> blocked by others` when there are any.
+/// Returns Today with at most `per` rows in each group: per group that has rows, its heading with how many cards there are (and in how many fronts, when a row stands for more than one card), the rows, and `  +N more` for those left out; then `every card: today --json` when some were, `<n> blocked by others` when there are any.
 fn build(day: &Value, per: usize) -> String {
     let (mut s, mut cut) = (String::new(), false);
     for (g, heading) in crate::special::today::GROUPS.into_iter().zip(HEADINGS) {
@@ -58,15 +58,18 @@ fn build(day: &Value, per: usize) -> String {
         if rows.is_empty() {
             continue;
         }
-        s.push_str(&format!("{heading} ({})\n", rows.len()));
+        let cards = |rows: &[Value]| rows.iter().map(|r| 1 + r["more"].as_u64().unwrap_or(0)).sum::<u64>();
+        let all = cards(rows);
+        let fronts = if all > rows.len() as u64 { format!(" cards in {} front{}", rows.len(), if rows.len() == 1 { "" } else { "s" }) } else { String::new() };
+        s.push_str(&format!("{heading} ({all}{fronts})\n"));
         s.extend(rows.iter().take(per).map(|r| line(g, r)));
         if rows.len() > per {
-            s.push_str(&format!("  +{} more\n", rows.len() - per));
+            s.push_str(&format!("  +{} more\n", cards(&rows[per..])));
             cut = true;
         }
     }
     if cut {
-        s.push_str("every card: today --json\n");
+        s.push_str("what waits for you, with the last news: requests · every card: today --json\n");
     }
     if let Some(n) = day["blocked"].as_u64().filter(|n| *n > 0) {
         s.push_str(&format!("{n} blocked by others\n"));
@@ -101,7 +104,7 @@ mod tests {
         });
         assert_eq!(
             text(&day),
-            "Every board · nothing finished today yet\nWaiting for you (1)\n- Pick a name [a:1] · Which one? · +2 under it\nIn progress (2)\n- Import [a:2] · claude · 40% · next: the page\n- Memory [a:4] · 2 agents: ana, bia · +1 under it\nBehind (1)\n- Sync [b:3] · 6 commit(s) since the last note\n73 blocked by others\n"
+            "Every board · nothing finished today yet\nWaiting for you (3 cards in 1 front)\n- Pick a name [a:1] · Which one? · +2 under it\nIn progress (3 cards in 2 fronts)\n- Import [a:2] · claude · 40% · next: the page\n- Memory [a:4] · 2 agents: ana, bia · +1 under it\nBehind (1)\n- Sync [b:3] · 6 commit(s) since the last note\n73 blocked by others\n"
         );
     }
 

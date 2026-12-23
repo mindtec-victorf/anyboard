@@ -1,4 +1,5 @@
 use crate::api::{create_board, get, set_group};
+use crate::menu::{icon_act, Item};
 use crate::dom::{el, enc, icon, key, modal, set_timeout, spawn, window, El, Kid};
 use crate::i18n::{t, tf};
 use crate::picker::background_css;
@@ -10,17 +11,24 @@ use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlInputElement, MouseEvent};
 
+#[derive(Clone)]
 pub struct HomeData {
     pub rows: Vec<Value>,
     pub claims: HashMap<String, usize>,
     pub bgs: HashMap<String, Value>,
 }
 
-/// Returns the home of the board rows `rows` (the answer of `/api/boards`) with, for each regular board, its active claims (to count the agents working) and its background.
+/// Returns the home of the board rows `rows` (the answer of `/api/boards`) with, for each regular board, how many agents work on it and its background: from the row when it has them (`agents`, `background`), else asked board by board (AnyBoard Cloud).
 pub async fn load_home(rows: Vec<Value>) -> HomeData {
     let mut claims = HashMap::new();
     let mut bgs = HashMap::new();
-    let boards: Vec<String> = rows.iter().filter(|r| s(r, "kind") == "board" && !has(r, "archived") && !has(r, "error")).map(|r| s(r, "id")).collect();
+    let live = rows.iter().filter(|r| s(r, "kind") == "board" && !has(r, "archived") && !has(r, "error"));
+    let (known, asked): (Vec<&Value>, Vec<&Value>) = live.partition(|r| r.get("agents").is_some());
+    for r in known {
+        claims.insert(s(r, "id"), n(r, "agents").unwrap_or(0.0) as usize);
+        bgs.insert(s(r, "id"), field(r, "background").clone());
+    }
+    let boards: Vec<String> = asked.into_iter().map(|r| s(r, "id")).collect();
     let jobs = boards.iter().map(|id| async move {
         let cl = get(&format!("/api/b/{}/claims", enc(id))).await;
         let b = get(&format!("/api/b/{}", enc(id))).await;
@@ -122,7 +130,7 @@ pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     let greet = t(if hour < 12 { "home.morning" } else if hour < 18 { "home.afternoon" } else { "home.evening" });
     let greet = crate::share::first_name().map_or(greet.clone(), |f| format!("{greet}, {f}"));
     let summary = if first { t("home.ready") } else { tf("home.summary", &[("waiting", &crate::today::waiting()), ("agents", &working), ("boards", &busy)]) };
-    let names: Vec<String> = keys.iter().filter(|k| **k != rollouts && **k != other).cloned().collect();
+    let names: Rc<Vec<(String, String)>> = Rc::new(keys.iter().filter(|k| **k != rollouts && **k != other).map(|k| (k.clone(), name(k))).collect());
     let mut parts: Vec<Kid> = vec![
         el("div.hero").c(el("h2").c(greet)).c(el("p").c(summary)).into(),
         first.then(|| welcome(o.open.clone())).into(),
@@ -130,10 +138,15 @@ pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     ];
     let last = groups.iter().rposition(|(g, _)| *g != rollouts);
     for (i, (g, rows)) in groups.iter().enumerate() {
-        parts.push(el("div.grp").a("title", g).c(name(g)).into());
-        let names = Rc::new(names.clone());
-        let nb = (Some(i) == last).then(|| el("button.tile.nb").a("aria-haspopup", "dialog").on("click", |_| crate::templates::new_board()).c(el("span").c(icon("plus")).c(t("btpl.new_board"))));
-        parts.push(el("div.tiles").c(rows.iter().map(|r| tile(r, d, &o, Some(names.clone()))).collect::<Vec<_>>()).c(nb).into());
+        let folder = names.iter().find(|(k, _)| k == g).cloned();
+        let add = |tag: &str| {
+            let folder = folder.clone();
+            el(tag).a("aria-haspopup", "dialog").on("click", move |_| crate::templates::new_board(folder.clone())).c(el("span").c(icon("plus")).c(t("btpl.new_board")))
+        };
+        let small = (*g != rollouts && Some(i) != last).then(|| add("button.fnew"));
+        let nb = (Some(i) == last).then(|| add("button.tile.nb"));
+        let tiles = el("div.tiles").c(rows.iter().map(|r| tile(r, d, &o, Some(names.clone()))).collect::<Vec<_>>()).c(nb);
+        parts.push(el("div.fold").c(el("div.fh").c(el("div.grp").a("title", g).c(name(g))).c(small)).c(tiles).into());
     }
     if archived > 0 {
         let f = o.toggle_archived.clone();
@@ -279,38 +292,64 @@ fn watch(dlg: web_sys::Element, done: web_sys::Element) {
     });
 }
 
-/// Asks for the home group of a board in a dialog (a name field suggesting the groups in use, Save, Automatic to group it by its repository folder again, Cancel) and saves the answer; `changed` runs after a save.
-async fn regroup(r: Value, names: Rc<Vec<String>>, changed: Rc<dyn Fn()>) {
-    let label = if has(&r, "title") { s(&r, "title") } else { s(&r, "id") };
+/// Returns the menu that moves board `r` to another folder of the home: the folders in use `names` with the current one ticked, a new folder (see `new_folder`), or back to the folder of its project; `changed` runs after a save.
+fn folder_menu(r: &Value, names: &[(String, String)], changed: &Rc<dyn Fn()>) -> Vec<Item> {
+    let (id, now) = (s(r, "id"), s(r, "group_label"));
+    let mut items = vec![Item::Head(t("group.title"))];
+    for (key, shown) in names {
+        let (id, key, changed, here) = (id.clone(), key.clone(), changed.clone(), *key == now);
+        items.push(icon_act(if here { "check" } else { "archive" }, shown.clone(), move || {
+            if !here {
+                spawn(regroup(id.clone(), Some(key.clone()), changed.clone()));
+            }
+        }));
+    }
+    items.push(Item::Sep);
+    let (id2, changed2) = (id.clone(), changed.clone());
+    items.push(icon_act("plus", t("group.new"), move || spawn(new_folder(id2.clone(), changed2.clone()))));
+    let changed = changed.clone();
+    items.push(icon_act("back", t("group.auto"), move || spawn(regroup(id.clone(), None, changed.clone()))));
+    items
+}
+
+/// Puts board `id` in the home folder `group` (shown there at once), or back in the folder of its project with None, then runs `changed`, which reads the home again; a failure shows the server's message.
+async fn regroup(id: String, group: Option<String>, changed: Rc<dyn Fn()>) {
+    if let Some(g) = &group {
+        crate::foresee_row(&id, "group_label", json!(g));
+    }
+    match set_group(&id, group.as_deref()).await {
+        Ok(_) => {}
+        Err(e) => toast(&if s(&e.body, "error").is_empty() { e.status.to_string() } else { s(&e.body, "error") }),
+    }
+    changed();
+}
+
+/// Asks for the name of a new home folder in a dialog and puts board `id` in it (see `regroup`); an empty name or Cancel changes nothing.
+async fn new_folder(id: String, changed: Rc<dyn Fn()>) {
     let v = modal(|close| {
-        let input: HtmlInputElement = el("input").a("value", s(&r, "group_label")).a("list", "grp-names").a("aria-label", t("group.name")).a("autocomplete", "off").e().unchecked_into();
+        let input: HtmlInputElement = el("input").a("placeholder", t("group.name")).a("aria-label", t("group.name")).a("maxlength", "60").a("autocomplete", "off").e().unchecked_into();
         let (c0, i0) = (close.clone(), input.clone());
         crate::dom::listen(&input, "keydown", false, move |e| {
             if key(&e) == "Enter" {
                 c0(Value::String(i0.value().trim().to_string()));
             }
         });
-        let (c1, c2, c3, i3) = (close.clone(), close.clone(), close, input.clone());
-        let title = tf("group.title", &[("board", &label)]);
-        el("div.dialog.group").a("role", "dialog").a("aria-modal", "true").a("aria-label", &title)
-            .c(el("h3").c(&title)).c(el("p.muted").c(t("group.body"))).c(web_sys::Element::from(input))
-            .c(el("datalist#grp-names").c(names.iter().map(|n| el("option").a("value", n)).collect::<Vec<_>>()))
+        let (c1, c2, i2) = (close.clone(), close, input.clone());
+        el("div.dialog.group").a("role", "dialog").a("aria-modal", "true").a("aria-label", t("group.new"))
+            .c(el("h3").c(t("group.new"))).c(web_sys::Element::from(input))
             .c(el("div.acts")
                 .c(el("button.btn.g").a("type", "button").on("click", move |_| c1(Value::Null)).c(t("ui.cancel")))
-                .c(el("button.btn.g").a("type", "button").on("click", move |_| c2(Value::String(String::new()))).c(t("group.auto")))
-                .c(el("button.btn").a("type", "button").on("click", move |_| c3(Value::String(i3.value().trim().to_string()))).c(t("ui.save"))))
+                .c(el("button.btn").a("type", "button").on("click", move |_| c2(Value::String(i2.value().trim().to_string()))).c(t("group.move"))))
             .e()
     })
     .await;
-    let Value::String(g) = v else { return };
-    match set_group(&s(&r, "id"), Some(g.as_str()).filter(|x| !x.is_empty())).await {
-        Ok(_) => changed(),
-        Err(e) => toast(&if s(&e.body, "error").is_empty() { e.status.to_string() } else { s(&e.body, "error") }),
+    if let Some(name) = v.as_str().filter(|x| !x.is_empty()) {
+        regroup(id, Some(name.to_string()), changed).await;
     }
 }
 
-/// Renders one board tile; `names` (the groups in use) is given for regular boards, whose tile asks for its home group on a right click.
-fn tile(r: &Value, d: &HomeData, o: &HomeOpts, names: Option<Rc<Vec<String>>>) -> El {
+/// Renders one board tile; `names` (the folders in use, as (stored name, shown name)) is given for regular boards, whose right click opens `folder_menu`.
+fn tile(r: &Value, d: &HomeData, o: &HomeOpts, names: Option<Rc<Vec<(String, String)>>>) -> El {
     let id = s(r, "id");
     let count = |k: &str| n(r, k).unwrap_or(0.0) as i64;
     let claims = d.claims.get(&id).copied().unwrap_or(0);
@@ -338,8 +377,8 @@ fn tile(r: &Value, d: &HomeData, o: &HomeOpts, names: Option<Rc<Vec<String>>>) -
         let (row, changed) = (r.clone(), o.changed.clone());
         b = b.on("contextmenu", move |e| {
             e.prevent_default();
-            let _ = e.dyn_ref::<MouseEvent>();
-            spawn(regroup(row.clone(), names.clone(), changed.clone()));
+            let (x, y) = e.dyn_ref::<MouseEvent>().map(|m| (m.client_x(), m.client_y())).unwrap_or_default();
+            crate::menu::open_at(x, y, folder_menu(&row, &names, &changed));
         });
     }
     let title = if has(r, "title") { s(r, "title") } else { id.clone() };

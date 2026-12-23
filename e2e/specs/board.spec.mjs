@@ -86,7 +86,7 @@ test('a claimed card has no pill and a live green dot; a card with a request is 
   await expect(page.locator('.c[data-id="3"] .dots i:nth-child(3).g.live')).toHaveCount(1);
   await expect(page.locator('.c.you[data-id="4"]')).toHaveCount(1);
   await expect(page.locator('.c[data-id="4"] .st')).toHaveCount(0);
-  expect(await page.getAttribute('.c[data-id="4"] .dots i:nth-child(3)', 'title')).toBe('State: Waiting for you');
+  expect(await page.getAttribute('.c[data-id="4"] .dots i:nth-child(3)', 'aria-label')).toBe('State: Waiting for you');
   expect(await pill('2')).toBe('95%');
   expect(await pill('1')).toBe('Done');
   expect(await pill('6')).toBe('To do');
@@ -369,7 +369,9 @@ test('My deadlines rows come in with the cascade', async ({ home, open, page }) 
     const st = getComputedStyle(e);
     return [st.animationName, st.animationDuration, st.animationDelay];
   }));
-  expect(rows.slice(0, 3)).toEqual([['up', '0.22s', '0s'], ['up', '0.22s', '0.025s'], ['up', '0.22s', '0.05s']]);
+  expect(rows.slice(0, 3).map((r) => r.slice(0, 2))).toEqual(Array(3).fill(['up', '0.32s']));
+  const at = rows.slice(0, 3).map((r) => parseFloat(r[2]));
+  expect([at[1] - at[0], at[2] - at[1]].map((x) => Math.round(x * 1000))).toEqual([35, 35]);
 });
 
 test('the avatar of an agent that claimed a card from a session leads back to it: a click opens the session menu instead of the card', async ({ open, page, home }) => {

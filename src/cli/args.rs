@@ -1,4 +1,4 @@
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 
 pub const ABOUT: &str = "devboard — local project board (cards + checklist + history) for agents and humans.
 
@@ -7,8 +7,41 @@ The board is found from --board, or from the current folder (board.json \"repos\
 Exit codes: 0 ok · 1 findings (validate/audit) · 2 usage error · 3 conflict.
 Run `devboard <command> --help` for the flags of each command.";
 
+const HELP: &str = "devboard — local project board (cards + checklist + history) for agents and humans.
+
+Start here
+  today --board <board>     how things stand, and what waits for the user
+  where                     your card and its next step; without one, what is free
+  next --claim              take the next card that is ready
+Find and read
+  search <words>            cards on every board
+  list                      the whole board at a glance, column by column
+  list <column or card>     the cards of a column, or the subcards of a card
+  show <card>               a card in full
+  inbox                     what people wrote to the agents
+Work
+  claim <card>              tell others you are on it (needs a checklist: set <card> --item \"...\")
+  check <card> <n>          tick checklist item n
+  note <card> \"...\"         log a milestone
+  set <card> --next \"...\"   change fields
+  ask <card> \"...\"          ask the user for something
+  finish <card>             tick, save the next step and release, in one step
+
+The board is found from --board, or from the current folder. Most commands take --json.
+Exit codes: 0 ok · 1 findings · 2 usage error · 3 conflict.
+Flags of a command: devboard <command> --help · every command: devboard commands
+";
+
+/// Returns every command with what it does, one line each as `  <name>  <about>`, after what devboard is and where its data lives.
+pub fn every_command() -> String {
+    let cli = Cli::command();
+    let wide = cli.get_subcommands().map(|c| c.get_name().len()).max().unwrap_or(0);
+    let list: String = cli.get_subcommands().filter(|c| !c.is_hide_set()).map(|c| format!("  {:<wide$}  {}\n", c.get_name(), c.get_about().map(ToString::to_string).unwrap_or_default())).collect();
+    format!("{ABOUT}\n\n{list}")
+}
+
 #[derive(Parser, Debug, Clone)]
-#[command(name = "devboard", about = ABOUT, disable_version_flag = true)]
+#[command(name = "devboard", about = ABOUT, override_help = HELP, disable_version_flag = true)]
 pub struct Cli {
     #[command(subcommand)]
     pub cmd: Cmd,
@@ -53,7 +86,7 @@ pub struct Fields {
     pub untag: Vec<String>,
     #[arg(long, help = "the card's brief: what delivery means and the points that matter (agents read it when they take the card; about 800 characters)")]
     pub brief: Option<String>,
-    #[arg(long = "ref", value_name = "REF", help = "add a delivery reference the card must prove before Final or Done: check:<command> or anyfeedback:<canvas>/<artboard>@<url> (repeatable)")]
+    #[arg(long = "ref", value_name = "REF", help = "add an approved screen the real page must match before Final or Done: anyfeedback:<canvas>/<artboard>@<url> (repeatable)")]
     pub add_ref: Vec<String>,
     #[arg(long = "unref", value_name = "REF", help = "remove a delivery reference (repeatable)")]
     pub unref: Vec<String>,
@@ -138,7 +171,7 @@ pub enum Cmd {
     },
     #[command(about = "one line per card; past 10 done cards, those are counted and left out (list done)")]
     Summary { #[command(flatten)] c: Common, #[arg(long)] column: Option<String>, #[arg(long)] watch: bool },
-    #[command(about = "card + .md (its first 6,000 characters and the open items after them) + last events")]
+    #[command(about = "card + .md (its first 2,500 characters and the open items after them) + last events")]
     Show {
         #[command(flatten)] c: Common,
         card: String,
@@ -159,8 +192,14 @@ pub enum Cmd {
     },
     #[command(about = "declare where the delivery differs from the brief or a reference (\"<item>: <why>\"); it asks the person, and the card cannot enter Final or Done until they answer")]
     Diverge { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, help = "the checklist item (1-based) the delivery leaves open; Final and Done then accept it open")] item: Option<i64> },
-    #[command(about = "run the card's delivery references, attach each result and log it; exit 1 when one fails")]
-    Verify { #[command(flatten)] c: Common, card: String },
+    #[command(about = "record that you compared the card's pages with their approved screens, in the tool you chose, with the result as proof; it runs nothing")]
+    Verify {
+        #[command(flatten)] c: Common,
+        card: String,
+        #[arg(long, value_name = "FILE", help = "the image or report of your comparison, attached to the card (repeatable)")] proof: Vec<String>,
+        #[arg(long, value_name = "TOOL", help = "the tool you compared them with")] with: Option<String>,
+        #[arg(long, help = "a page differs from its screen: the card stays out of Final and Done (exit 1)")] failed: bool,
+    },
     #[command(about = "blocked and waiting cards")]
     Pending { #[command(flatten)] c: Common },
     #[command(about = "check files and schema (exit 1 on problems)")]
@@ -280,10 +319,10 @@ pub enum Cmd {
     },
     #[command(about = "where you are: your board and card, its parent and siblings, the next step and the commands to go on; without a card, what is free to take")]
     Where { #[command(flatten)] c: Common },
-    #[command(about = "the cards of a column, or the subcards of a card, 20 a page")]
+    #[command(about = "the whole board at a glance, column by column; with a name, the cards of a column or the subcards of a card, 20 a page")]
     List {
         #[command(flatten)] c: Common,
-        #[arg(value_name = "COLUMN|CARD", help = "column key, column title or card id")] what: String,
+        #[arg(value_name = "COLUMN|CARD", help = "column key, column title or card id (without it, every column)")] what: Option<String>,
         #[arg(long, conflicts_with = "card", help = "the name is a column (when a card has it too)")] column: bool,
         #[arg(long, help = "the name is a card (when a column has it too)")] card: bool,
         #[arg(long, default_value_t = 1, help = "page of the list (--json has every card)")] page: usize,
@@ -340,6 +379,8 @@ pub enum Cmd {
     },
     #[command(about = "recompute messages, claims and attachments from the history")]
     Rebuild { #[command(flatten)] c: Common },
+    #[command(about = "every command with what it does (--help shows the everyday ones)")]
+    Commands { #[command(flatten)] c: Common },
     #[command(about = "print the devboard version")]
     Version { #[command(flatten)] c: Common },
     #[command(about = "serve the page on 127.0.0.1")]

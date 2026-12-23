@@ -21,12 +21,12 @@ const PAGE: usize = 20;
 
 const FEW: usize = 5;
 
-/// Returns `s` as one argument of a command line: as is when it has only letters, digits and `-_.:/@`, else in double quotes, or in single quotes when it has a double quote itself.
+/// Returns `s` as one argument of a command line: as is when it has only letters, digits and `-_.:/@`, else in double quotes, or, when it has a character the shell reads inside those (a double quote, `$`, a backquote, a backslash or `!`), in single quotes, with its own single quotes as `'\''`.
 pub fn arg(s: &str) -> String {
     if !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "-_.:/@".contains(c)) {
         s.to_string()
-    } else if s.contains('"') {
-        format!("'{s}'")
+    } else if s.contains(['"', '$', '`', '\\', '!']) {
+        format!("'{}'", s.replace('\'', r"'\''"))
     } else {
         format!("\"{s}\"")
     }
@@ -158,6 +158,95 @@ pub fn list(db: &Db, b: &AnyBoard, l: &Listing) -> Result<String> {
     }
 }
 
+/// Returns the line of card `c` in the overview of a board: `  <id> · <title>` (70 characters at most), then what it has of: progress above 0, `P1` or `P2`, `for the user`, `with <agent>`, `blocked`, `waiting`, `behind` and `+<kids> under it`.
+fn glance(c: &Value, kids: usize) -> String {
+    let title = get(c, "title");
+    let cut: String = title.chars().take(70).collect();
+    let mut s = format!("  {} · {}{}", get(c, "id"), cut.trim_end(), if title.chars().count() > 70 { "…" } else { "" });
+    let mut add = |x: String| s.push_str(&format!(" · {x}"));
+    if let Some(p) = c.get("progress").and_then(Value::as_i64).filter(|p| *p > 0) {
+        add(format!("{p}%"));
+    }
+    if let Some(p) = c.get("priority").and_then(Value::as_i64).filter(|p| (1..=2).contains(p)) {
+        add(format!("P{p}"));
+    }
+    if get(c, "assignee") == "user" || truthy(c.get("requests_open")) {
+        add("for the user".into());
+    }
+    if let Some(a) = c.get("claimed_by").and_then(|v| v.get("agent")) {
+        add(format!("with {}", plain(a)));
+    }
+    for (k, name) in [("blocked", "blocked"), ("waiting", "waiting"), ("stale", "behind")] {
+        if truthy(c.get(k)) {
+            add(name.into());
+        }
+    }
+    if kids > 0 {
+        add(format!("+{kids} under it"));
+    }
+    s + "\n"
+}
+
+/// The most characters the overview of a board takes, unless one card a column already takes more.
+const GLANCE: usize = 4000;
+
+/// Returns board `b` as a person sees it, what `devboard list` prints without a name: a line with its title and id, then each column in order as `<title> [<key>] · <cards>` with its cards (see `glance`) in board order. A card whose parent is in the same column is only counted on the top-most card above it there; dividers and archived cards are left out; a done column has only its count. Every column shows the same number of cards at most, as many as fit in `GLANCE` characters, and says how many it left out and the command that lists them. With `json`, {board, title, columns: [{key, title, status, later, cards}]} with every card in full. `at` is the board as the command named it.
+pub fn overview(db: &Db, b: &AnyBoard, json: bool, at: Option<&str>) -> Result<String> {
+    let meta = b.meta(db);
+    let keys = lanes::keys(&meta);
+    let columns: Vec<lanes::Lane> = lanes::lanes(&meta).into_iter().filter(|l| keys.contains(&l.key)).collect();
+    let cards: Vec<Value> = b.cards_with(db, json)?.into_iter().map(Value::Object).collect();
+    let title = |l: &lanes::Lane| l.title.clone().unwrap_or_else(|| l.key.clone());
+    let of = |l: &lanes::Lane| cards.iter().filter(|c| get(c, "column") == l.key).collect::<Vec<_>>();
+    if json {
+        let cols: Vec<Value> = columns.iter().map(|l| json!({"key": l.key, "title": title(l), "status": l.status, "later": l.later, "cards": of(l)})).collect();
+        return Ok(json_out(&json!({"board": b.id(), "title": meta.get("title"), "columns": cols})));
+    }
+    let at = at.map(|x| format!(" --board {}", arg(x))).unwrap_or_default();
+    let parts: Vec<(String, String, Vec<String>, Vec<usize>)> = columns
+        .iter()
+        .map(|l| {
+            let mine: Vec<&Value> = of(l).into_iter().filter(|c| get(c, "kind") != "divider").collect();
+            let head = format!("{} [{}] · {}{}", title(l), l.key, mine.len(), if l.later { " · ideas for later" } else { "" });
+            if l.status.as_deref() == Some("done") {
+                return (head, l.key.clone(), Vec::new(), Vec::new());
+            }
+            let up: std::collections::HashMap<String, String> = mine.iter().map(|c| (get(c, "id"), get(c, "parent"))).collect();
+            let root = |id: String| {
+                let mut top = id;
+                for _ in 0..up.len() {
+                    match up.get(&top).filter(|p| up.contains_key(*p)) {
+                        Some(p) => top = p.clone(),
+                        None => break,
+                    }
+                }
+                top
+            };
+            let tops: Vec<String> = mine.iter().map(|c| root(get(c, "id"))).collect();
+            let (mut lines, mut sizes) = (Vec::new(), Vec::new());
+            for c in &mine {
+                let size = tops.iter().filter(|t| **t == get(c, "id")).count();
+                if size > 0 {
+                    lines.push(glance(c, size - 1));
+                    sizes.push(size);
+                }
+            }
+            (head, l.key.clone(), lines, sizes)
+        })
+        .collect();
+    let build = |per: usize| {
+        let mut s = format!("{} [{}]\n", get(&Value::Object(meta.clone()), "title"), b.id());
+        for (head, key, lines, sizes) in &parts {
+            s.push_str(&format!("{head}\n{}", lines.iter().take(per).cloned().collect::<String>()));
+            if lines.len() > per {
+                s.push_str(&format!("  +{} more: list {}{at}\n", sizes[per..].iter().sum::<usize>(), arg(key)));
+            }
+        }
+        s
+    };
+    Ok((2..=30).rev().map(build).find(|s| s.chars().count() <= GLANCE).unwrap_or_else(|| build(1)))
+}
+
 /// Returns a card of the session as `where` answers it: {board, id, title, column, progress, next, parent: {id, title} or null, siblings: the cards beside it, under the same parent}.
 fn around(db: &Db, card: &OwnCard) -> Result<Value> {
     let v = Value::Object(card.view.clone());
@@ -254,7 +343,7 @@ pub fn where_text(w: &Value, here: Option<&str>, cli: &str) -> String {
             s.push_str(&format!("  +{} more: list todo{at}\n", free.len() - FEW));
         }
     }
-    s + &format!("Go to ({cli} ...)\n  a card      show <card>{at}\n  the column  list doing{at}\n  the board   summary{at}\n")
+    s + &format!("Go to ({cli} ...)\n  how it is   today --board {}\n  a card      show <card>{at}\n  the column  list doing{at}\n  the board   list{at}\n", arg(&bid))
 }
 
 /// Runs `devboard where` (see `gather`) and returns what it prints: the text, or every card with `json`.
@@ -285,7 +374,7 @@ pub fn asked(cmd: &Cmd) -> Option<Asked> {
     match cmd {
         Cmd::Show { c, card, .. } => make("show", c, card, true),
         Cmd::Files { c, card } => make("files", c, card, true),
-        Cmd::List { c, what, column: false, .. } => make("list", c, what, true),
+        Cmd::List { c, what: Some(what), column: false, .. } => make("list", c, what, true),
         Cmd::Brief { c, card: Some(card), set, replace, .. } => make("brief", c, card, set.is_none() && replace.is_none()),
         Cmd::Set { c, card, .. } => make("set", c, card, false),
         Cmd::Note { c, card, .. } => make("note", c, card, false),
@@ -293,7 +382,7 @@ pub fn asked(cmd: &Cmd) -> Option<Asked> {
         Cmd::Move { c, card, .. } => make("move", c, card, false),
         Cmd::Advance { c, card } => make("advance", c, card, false),
         Cmd::Diverge { c, card, .. } => make("diverge", c, card, false),
-        Cmd::Verify { c, card } => make("verify", c, card, false),
+        Cmd::Verify { c, card, .. } => make("verify", c, card, false),
         Cmd::Claim { c, card, .. } => make("claim", c, card, false),
         Cmd::Release { c, card, .. } => make("release", c, card, false),
         Cmd::Ask { c, card, .. } => make("ask", c, card, false),
@@ -368,7 +457,7 @@ pub fn on_board(cmd: &mut Cmd, board: &str) {
 }
 
 /// The most characters of a card text that `show` prints without `--full`.
-const TEXT_SHOWN: usize = 6000;
+const TEXT_SHOWN: usize = 2500;
 
 /// Returns the card text `md` as it is up to `TEXT_SHOWN` characters; a longer one is cut at the end of the last whole line that fits, then lists the open checklist items of the part left out (at most 20) and ends with how many characters are missing and `cmd`, which prints them.
 pub fn shortened(md: &str, cmd: &str) -> String {
@@ -402,7 +491,7 @@ mod tests {
         let md = format!("{}- [x] feito\n- [ ] falta\n", "ação\n".repeat(2000));
         let s = shortened(&md, "show 1 --full");
         assert!(s.starts_with("ação\n") && s.contains("ação\n- [ ] falta\n") && !s.contains("feito"), "{s}");
-        assert!(s.ends_with("more characters of text: show 1 --full\n") && s.chars().count() < 6200, "{s}");
+        assert!(s.ends_with("more characters of text: show 1 --full\n") && s.chars().count() < 2700, "{s}");
     }
 
     /// Returns `n` cards of column doing with ids `c1`, `c2`, ...

@@ -496,7 +496,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             .await
         }
         ["api", "boards"] => blocking(move || {
-            let rows = crate::store::admin::overview(Some(&ro_as(&home, &who)?))?;
+            let rows = crate::store::admin::page_overview(Some(&ro_as(&home, &who)?))?;
             let seen: Vec<_> = rows.into_iter().filter(|r| who.as_ref().is_none_or(|g| r.get("id").and_then(Value::as_str).is_some_and(|id| g.sees(id)))).collect();
             Ok((200, json!(seen)))
         }, false)

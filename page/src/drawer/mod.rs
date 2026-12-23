@@ -2,6 +2,7 @@ use crate::actions::move_card;
 use crate::api::{get, ops, send_to_agent, upload, ApiErr};
 use crate::board::{col_name, current_lanes};
 use crate::card::avatar;
+use crate::guess;
 use crate::dom::{by_id, el, enc, focus, key, listen, next_frame, parse_date, prop, q, session_get, session_set, set_timeout, spawn, target_value, El, Kid};
 use crate::i18n::{t, tf};
 use crate::md::{checklist, render_md};
@@ -55,6 +56,7 @@ struct St {
 
 thread_local! {
     static STATE: RefCell<Option<St>> = const { RefCell::new(None) };
+    static WANTED: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// Returns a copy of the open card's drawer state; panics when no card is open.
@@ -76,10 +78,34 @@ fn target(board: &str, d: &Value) -> (String, String) {
     if has(d, "source_board") { (s(d, "source_board"), s(d, "source_id")) } else { (board.to_string(), s(d, "id")) }
 }
 
-/// Opens (or refreshes) the drawer for a card of a board (`user` for For you), closing any open side panel (see `panel::close_all`), on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the description editor, the card search of Links, the quote, the open threads, the reply box and the count of items already seen.
+/// Opens (or refreshes) the drawer for a card of a board (`user` for For you); it slides in at once with gray blocks while the card loads (or the card shown before, dimmed), and the answer is dropped when another card was asked for or the drawer was closed meanwhile, closing any open side panel (see `panel::close_all`), on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the description editor, the card search of Links, the quote, the open threads, the reply box and the count of items already seen.
 pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), ApiErr> {
     let prev = STATE.with(|s| s.borrow().clone()).filter(|p| p.board == board && p.card == card);
-    let d = get(&format!("/api/b/{}/cards/{}?events=0", enc(board), enc(card))).await?;
+    let want = format!("{board}/{card}");
+    WANTED.with(|w| w.borrow_mut().clone_from(&want));
+    if let Some(drawer) = by_id("drawer").filter(|_| prev.is_none()) {
+        if !drawer_open() {
+            drawer.replace_children_with_node_1(&el("div.skel.dw").a("role", "status").a("aria-label", t("load.wait")).c((0..5).map(|_| el("i")).collect::<Vec<_>>()).e());
+        }
+        let _ = drawer.class_list().add_2("on", "wait");
+    }
+    let mark = guess::mark();
+    let got = get(&format!("/api/b/{}/cards/{}?events=0", enc(board), enc(card))).await;
+    if WANTED.with(|w| *w.borrow() != want) {
+        return Ok(());
+    }
+    if guess::fresh(mark) {
+        guess::settled();
+    } else if prev.is_some() {
+        return Ok(());
+    }
+    if let Some(drawer) = by_id("drawer") {
+        let _ = drawer.class_list().remove_1("wait");
+    }
+    if got.is_err() && prev.is_none() {
+        close_drawer();
+    }
+    let d = got?;
     let compose = o.compose;
     let tab = o.tab.clone().or_else(|| prev.as_ref().map(|p| p.tab.clone())).unwrap_or_else(|| "conversation".into());
     let next = St {
@@ -119,8 +145,9 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
 /// Closes the drawer without changing the route.
 pub fn close_drawer() {
     STATE.with(|s| *s.borrow_mut() = None);
+    WANTED.with(|w| w.borrow_mut().clear());
     if let Some(d) = by_id("drawer") {
-        let _ = d.class_list().remove_2("on", "wide");
+        let _ = d.class_list().remove_3("on", "wide", "wait");
     }
 }
 
@@ -136,7 +163,31 @@ pub fn drawer_open() -> bool {
     STATE.with(|s| s.borrow().is_some())
 }
 
-/// Sends ops about the open card to its write target (each op without a `card` gets the open card's); a conflict reloads the card with a notice, other failures show the server's message. Returns whether the write went through.
+/// Shows `list` on the open card before the server answers (see `guess::card`), keeping the scroll position.
+fn foresee(list: &[Value]) {
+    let now = String::from(js_sys::Date::new_0().to_iso_string());
+    show(Rc::new(guess::card(&st().d, list, &now)));
+}
+
+/// Shows `d` as the open card's detail, keeping the scroll position.
+fn show(d: Rc<Value>) {
+    upd(|s| s.d = d);
+    let top = by_id("drawer").and_then(|x| q(&x, ".db")).map_or(0, |x| x.scroll_top());
+    render();
+    if let Some(x) = by_id("drawer").and_then(|x| q(&x, ".db")) {
+        x.set_scroll_top(top);
+    }
+}
+
+/// Shows the card as it was in state `was`, before a refused write, unless another card is open or another write is going on (the refresh after it brings the truth).
+fn take_back(was: &St) {
+    let same = STATE.with(|s| s.borrow().as_ref().is_some_and(|x| x.board == was.board && x.card == was.card));
+    if same && guess::idle() {
+        show(was.d.clone());
+    }
+}
+
+/// Sends ops about the open card, shown at once (see `foresee`), to its write target (each op without a `card` gets the open card's); a conflict reloads the card with a notice, other failures show the server's message. Returns whether the write went through.
 async fn write(list: Vec<Value>) -> bool {
     let x = st();
     let (b, c) = target(&x.board, &x.d);
@@ -146,17 +197,21 @@ async fn write(list: Vec<Value>) -> bool {
         }
         op
     });
-    match ops(&b, list.collect()).await {
+    let list: Vec<Value> = list.collect();
+    foresee(&list);
+    match ops(&b, list).await {
         Ok(_) => {
             (x.o.on_changed)();
             true
         }
         Err(e) if e.status == 409 => {
+            take_back(&x);
             toast(&t("drawer.stale"));
             (x.o.on_changed)();
             false
         }
         Err(e) => {
+            take_back(&x);
             toast(&tf("toast.fail", &[("err", &e.msg())]));
             false
         }
@@ -174,6 +229,7 @@ fn write_later(list: Vec<Value>) {
 async fn move_to(status: String) {
     let x = st();
     let (b, c) = target(&x.board, &x.d);
+    foresee(&[json!({"op": "move", "status": status})]);
     if let Err(e) = move_card(&b, &c, &status, None).await {
         toast(&if e.status == 409 { t("drawer.stale") } else { tf("toast.fail", &[("err", &e.msg())]) });
     }

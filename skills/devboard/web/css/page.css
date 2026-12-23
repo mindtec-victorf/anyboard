@@ -613,7 +613,11 @@ body:has(.pz-wrap) .credit{padding:2px 9px;border-radius:999px;background:rgba(1
 .empty{color:var(--muted);font-size:13px;padding:6px 8px}
 @property --i{syntax:"<integer>";inherits:false;initial-value:0}
 :nth-child(2){--i:1}:nth-child(3){--i:2}:nth-child(4){--i:3}:nth-child(5){--i:4}:nth-child(6){--i:5}:nth-child(7){--i:6}:nth-child(8){--i:7}:nth-child(9){--i:8}:nth-child(10){--i:9}:nth-child(11){--i:10}:nth-child(12){--i:11}:nth-child(n+13){--i:12}
-.enter :is(.col,.cards>.c,.tile,tr,.pz-g,.pz-r),.menu>*{animation:up var(--dur) var(--ease) backwards;animation-delay:calc(var(--i)*var(--step))}
+.menu>*{animation:up var(--dur) var(--ease) backwards;animation-delay:calc(var(--i)*var(--step))}
+.enter{--rise:14px}
+.enter :is(.col,.cards>.c,.fh,.tile,tr,.pz-g,.pz-r){animation:up 320ms var(--ease) backwards;animation-delay:calc(var(--i)*35ms)}
+.board.enter{--rise:22px}
+.board.enter :is(.col,.cards>.c){animation:up 420ms cubic-bezier(.33,.4,.3,1) backwards;animation-delay:calc(var(--i)*40ms)}
 @keyframes up{from{opacity:0;transform:translateY(var(--rise))}}
 .menu{animation:pop var(--open) var(--ease) backwards}
 @keyframes pop{from{opacity:0;clip-path:inset(0 8% 8% 0 round 10px)}}
@@ -1014,7 +1018,9 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 .pz-r .colbadge{border-radius:6px;padding:2px 9px;font-size:12.5px}
 .wh{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
 .wh .av{width:22px;height:22px}
-.wh .av svg{width:12px;height:12px}
+.wh .av svg{width:13px;height:13px}
+.wh .av.plus{background:var(--chip);color:var(--text);font-size:10px;font-weight:700}
+.wh .avs>*+*{margin-left:-6px}
 .wh svg.ai{width:22px;height:22px}
 .wh b{font-weight:500;color:var(--text)}
 .pz-e{margin:8px 10px;color:var(--muted)}
@@ -1106,3 +1112,31 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 #ctx-menu.share-m .mi-l{white-space:normal}
 #ctx-menu.share-m button.mi[disabled]{opacity:.45;cursor:default;background:none}
 #ctx-menu.share-m button.mi.bad .mi-l{color:#e03e3e}
+.tip{position:fixed;z-index:60;pointer-events:none;background:var(--drawer);color:var(--text);border-radius:9px;padding:8px 11px;font-size:12.5px;line-height:1.7;box-shadow:0 8px 28px rgba(0,0,0,.35),inset 0 0 0 1px var(--chip-b);max-width:300px}
+.tip[hidden]{display:none}
+.tip>div>div{display:flex;align-items:center;gap:8px}
+.c span.dots{padding:6px;margin:-6px}
+.fh{display:flex;align-items:center;gap:12px;margin:22px 0 10px}
+.fh .grp{margin:0}
+.fnew{color:#fff;font-size:12.5px;font-weight:600;padding:3px 10px;border-radius:999px;background:rgba(20,28,36,.55);opacity:0;transition:opacity .12s var(--ease),background .12s var(--ease)}
+.fnew span{display:flex;align-items:center;gap:5px}
+.fnew svg{width:13px;height:13px}
+.fold:hover .fnew,.fnew:focus-visible{opacity:1}
+.fnew:hover{background:rgba(20,28,36,.85)}
+@media (hover:none){.fnew{opacity:1}}
+.skel{height:100%;display:flex;gap:14px;padding:16px 20px;overflow:hidden}
+.skel i{display:block;flex:none;border-radius:12px;background:color-mix(in srgb,var(--card) 62%,transparent);animation:skel .9s ease-in-out infinite alternate}
+.skel::before{content:"";position:fixed;top:56px;left:0;width:34%;height:3px;border-radius:3px;background:#38bdf8;animation:skelbar 1s ease-in-out infinite;z-index:9}
+.skel.cols i{width:300px;height:70%}
+.skel.cols i:nth-child(even){height:46%}
+.skel.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));grid-auto-rows:118px;align-content:start;max-width:1172px;padding:120px 36px 0}
+.skel.lines{flex-direction:column;padding:120px 36px 0}
+.skel.lines i{height:64px}
+.skel.dw{flex-direction:column;padding:24px}
+.skel.dw::before{position:absolute;top:0}
+.skel.dw i{height:64px;background:var(--chip)}
+.skel.dw i:first-child{height:32px;width:60%}
+.drawer.wait .db{opacity:.45}
+.tile:active,.c:active{transform:scale(.985)}
+@keyframes skel{from{opacity:.55}to{opacity:1}}
+@keyframes skelbar{from{transform:translateX(-100%)}to{transform:translateX(300%)}}

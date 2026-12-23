@@ -1,7 +1,6 @@
 use crate::dom::{due_end, due_key, due_time, el, enc, icon, now, parse_date, El, Kid};
 use crate::i18n::{t, tf};
 use crate::router::go;
-use crate::ui::agent_icon;
 use crate::val::{get, s};
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -10,7 +9,7 @@ const DAY: f64 = 86_400_000.0;
 const GROUPS: [&str; 4] = ["late", "today", "week", "later"];
 
 thread_local! {
-    static CARDS: RefCell<Vec<Value>> = RefCell::default();
+    static CARDS: RefCell<Option<Vec<Value>>> = const { RefCell::new(None) };
 }
 
 /// Returns the group of a due date `days` away from today when today is weekday `dow` (0 = Sunday): 0 late, 1 today, 2 this week (up to Sunday), 3 later.
@@ -102,34 +101,44 @@ pub fn keep(found: Vec<Value>) -> bool {
         })
         .collect();
     cards.sort_by_key(|c| due_key(&s(c, "due")));
-    CARDS.with(|x| x.replace(cards.clone()) != cards)
+    CARDS.with(|x| x.replace(Some(cards.clone())) != Some(cards))
 }
 
 /// Returns the loaded cards as a table payload: kind `deadlines` and the cards (see `keep`).
 pub fn payload() -> Value {
-    json!({"kind": "deadlines", "cards": CARDS.with(|x| x.borrow().clone())})
+    json!({"kind": "deadlines", "cards": cards()})
+}
+
+/// Returns the cards kept by `keep`, none before it ran.
+fn cards() -> Vec<Value> {
+    CARDS.with(|x| x.borrow().clone()).unwrap_or_default()
+}
+
+/// Returns whether the cards with a due date were loaded since the page opened.
+pub fn loaded() -> bool {
+    CARDS.with(|x| x.borrow().is_some())
 }
 
 /// Returns how many loaded cards fall in each group: late, today, this week, later.
 fn counts() -> [usize; 4] {
     let mut n = [0; 4];
-    CARDS.with(|x| x.borrow().iter().for_each(|c| n[group_of(c)] += 1));
+    cards().iter().for_each(|c| n[group_of(c)] += 1);
     n
 }
 
-/// Returns how many loaded cards are late.
+/// Returns how many cards are late: of the loaded ones, else as Today counted them.
 pub fn late() -> usize {
-    counts()[0]
+    if loaded() { counts()[0] } else { crate::today::number("late") }
 }
 
-/// Returns how many cards with a due date are loaded.
+/// Returns how many cards have a due date: the loaded ones, else as Today counted them.
 pub fn total() -> usize {
-    CARDS.with(|x| x.borrow().len())
+    if loaded() { cards().len() } else { crate::today::number("due") }
 }
 
 /// Returns the text of `n` late cards ("2 late"), or None when there are none.
 pub fn late_text() -> Option<String> {
-    let n = counts()[0];
+    let n = late();
     (n > 0).then(|| if n == 1 { t("deadlines.n_late_one") } else { tf("deadlines.n_late", &[("n", &n)]) })
 }
 
@@ -153,7 +162,7 @@ pub fn who(c: &Value) -> String {
     a.strip_prefix("agent:").unwrap_or(&a).split('@').next().unwrap_or_default().to_string()
 }
 
-/// Returns who a card is with (see `who`): "With you" for the person, else the agent's name, capitalized, with its icon; nothing when it is with no one. The list and the table both show it.
+/// Returns who a card is with (see `who`): "With you" for the person, else the agent's name, capitalized, with its bot avatar (see `card::robot`); nothing when it is with no one. The list and the table both show it.
 pub fn with(c: &Value) -> Kid {
     let name = who(c);
     if name == "user" {
@@ -163,7 +172,7 @@ pub fn with(c: &Value) -> Kid {
         return Kid::Skip;
     }
     let shown: String = name.chars().take(1).flat_map(char::to_uppercase).chain(name.chars().skip(1)).collect();
-    el("span.wh").c(agent_icon(&name)).c(el("span").c(t("deadlines.with")).c(" ").c(el("b").c(shown))).into()
+    el("span.wh").c(crate::card::robot(&name)).c(el("span").c(t("deadlines.with")).c(" ").c(el("b").c(shown))).into()
 }
 
 /// Returns one row of the list (see `today::line`): the title, with the column and, for a card late or due today, its date in small text; the source board with its color dot; who the card is with; and in the color of its group `g` how long is left (late and today) or the date.
@@ -183,7 +192,7 @@ fn row(c: &Value, g: &str) -> El {
 
 /// Renders Today filtered on the cards with a due date: the title, how many are late and are due today (or how many there are); the filters; then `table` when given, else the cards of every board with a due date in four groups (late, today, this week up to Sunday, later), soonest first, each with its count (empty groups are left out); and a last line saying that the AnyBoard Cloud also brings the deadlines the team gave in other boards, with a link to the Cloud settings.
 pub fn render(table: Option<web_sys::Element>) -> web_sys::Element {
-    let cards = CARDS.with(|x| x.borrow().clone());
+    let cards = cards();
     let n = counts();
     let total = cards.len();
     let today = (n[1] > 0).then(|| if n[1] == 1 { t("today.n_due_one") } else { tf("today.n_due", &[("n", &n[1])]) });

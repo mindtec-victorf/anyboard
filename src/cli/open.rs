@@ -55,7 +55,7 @@ fn in_app(route: &str) -> bool {
     c.spawn().is_ok()
 }
 
-/// Opens `route` for the person: in the desktop app when it is installed; else in the browser, on the page already served from data folder `home` on `port`, or, when there is none, on a page this command serves until it is stopped (on a free port when another program uses `port`).
+/// Opens `route` for the person: in the desktop app when it is installed; else in the browser, on the page already served from data folder `home` on `port`, or, when there is none, on a page this command serves until it is stopped, which only happens in a terminal, so an agent never waits on it: elsewhere it fails and says to serve the page first (on a free port when another program uses `port`).
 pub fn run(home: &Path, port: u16, route: &str) -> Result<()> {
     if in_app(route) {
         out(&format!("opened {SCHEME}{route} in the AnyBoard app\n"));
@@ -67,6 +67,9 @@ pub fn run(home: &Path, port: u16, route: &str) -> Result<()> {
         crate::server::open_browser(&url);
         out(&format!("opened {url}\n"));
         return Ok(());
+    }
+    if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        return Err(BoardError::Usage("no AnyBoard app and no page being served here: start the page with devboard serve in the background, then open again".into()));
     }
     let free = std::net::TcpListener::bind(("127.0.0.1", port)).is_ok();
     crate::server::serve(home.to_path_buf(), if free { port } else { 0 }, Some(&hash), None)

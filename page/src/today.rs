@@ -3,7 +3,7 @@ use crate::dom::{by_id, el, icon, key, now, parse_date, set_timeout, spawn, El, 
 use crate::i18n::{t, tf};
 use crate::md::{inline_tokens, Tok};
 use crate::router::go;
-use crate::ui::agent_icon;
+use crate::card::robot;
 use crate::val::{arr, get, has, n, num_text, s};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
@@ -67,6 +67,11 @@ pub fn stale_text(c: &Value, key: &str) -> Option<String> {
 /// Returns the amber mark of a card that is behind, a clock and the text of `stale_text`; None when the card is current.
 pub fn stale_mark(c: &Value, key: &str) -> Option<El> {
     stale_text(c, key).map(|x| el("span.stale").c(icon("lock")).c(x))
+}
+
+/// Returns the number under `key` of the last loaded Today, 0 when it has none.
+pub fn number(key: &str) -> usize {
+    DAY_DATA.with(|x| n(&x.borrow(), key)).unwrap_or(0.0) as usize
 }
 
 /// Returns how many rows wait for the person.
@@ -188,7 +193,7 @@ pub fn line(to: &str, main: &[String], mark: Option<El>, small: &[String]) -> El
     row.c(el("span.pz-t").c(title).c(links).c(mark).c(el("small").c(small.join(" · "))))
 }
 
-/// Returns who works on row `r`: "With you" when it waits for the person (`mine`); every agent of its `agents` else, by name when it is one, or, when there are several, up to five of their icons and how many they are, with all the names on hover and for screen readers; "Nobody now" without any.
+/// Returns who works on row `r`: "With you" when it waits for the person (`mine`); every agent of its `agents` else, by name when it is one, or, when there are several, the bot avatars of the first two, a third one with `+<how many more>` when there are others, and how many they are, with all the names on hover and for screen readers; "Nobody now" without any.
 fn people(r: &Value, mine: bool) -> Kid {
     if mine {
         return with(&json!({"assignee": "user"}));
@@ -199,7 +204,10 @@ fn people(r: &Value, mine: bool) -> Kid {
         1 => with(&json!({"assignee": names[0]})),
         count => {
             let (label, all) = (tf("today.agents", &[("n", &count)]), names.join(", "));
-            let icons: Vec<El> = names.iter().take(5).map(|a| el("span").c(agent_icon(a))).collect();
+            let mut icons: Vec<El> = names.iter().take(2).map(|a| robot(a)).collect();
+            if count > 2 {
+                icons.push(el("span.av.plus").a("title", names[2..].join(", ")).c(format!("+{}", count - 2)));
+            }
             el("span.wh").a("role", "img").a("aria-label", format!("{label}: {all}")).a("title", all).c(el("span.avs").c(icons)).c(el("b").c(label)).into()
         }
     }

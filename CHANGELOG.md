@@ -17,9 +17,33 @@ The board as the agents' memory.
   finished today; For you and Deadlines are now filters in it. `devboard today` answers the same in the chat, for every
   board or one (`--board`), and a column marked Ideas and future stays out.
 - **Less text to read.** A session starts pointed at `where`, `today` and `search`; `summary` only counts the done cards
-  past 10; `search` takes several words without quotes; `show` cuts a card text past 6,000 characters, keeps its open
-  items and prints it whole with `--full`.
-- **The page answers at once.** Home, Today and its filters appear from what was already loaded and refresh behind.
+  past 10; `search` takes several words without quotes; `show` cuts a card text past 2,500 characters, keeps its open
+  items and prints it whole with `--full`. It tells the next step of each open subtask and skips bare claims in the news,
+  and `requests` says since when each card waits, what is open and its last news.
+- **The page answers at once.** Every place already seen, boards included, appears from what was loaded and refreshes
+  behind; a first visit shows its shape right away. Opening a board no longer waits for the list of all of them.
+- **Actions show at once.** Moving, ticking, writing, tagging or linking changes the page on the click and the server
+  confirms behind; when it refuses, the page goes back to what it was and says why.
+- **Folders at home.** Each folder has its own New board on hover, and a right click on a board moves it to another
+  folder, a new one or back to the folder of its project.
+- **The dots explain themselves.** Hovering the three dots of a card says what each means; the third also says that the
+  card fell behind.
+- **One count of what waits for you.** The session line, `requests` and `today` follow the same rule: open cards that are
+  yours or hold an unanswered request. `requests` also lists the cards with no question and sets finished ones apart.
+- **Safer for agents.** What the hook tells from a card comes in quotes, cut at 300 characters, and cannot close the
+  hook's block. An answer is told as the user's only when the user signed it. `finish` without a card ends only the
+  caller's own card, Done refuses a card with an open question to the person, and `apply` honours `etag`.
+- **`verify` runs nothing.** The agent compares the page with its approved screen in the tool it chooses and records the
+  result: `verify <card> --proof <file> [--with <tool>] [--failed]`. `check:<command>` references are gone: new ones are
+  refused, and those already on cards are never run and no longer hold a card back.
+- **The board at a glance.** `list` alone shows the whole board column by column, as a person sees it, in about 4,000
+  characters: subcards counted under their parent, done cards only counted and archived ones left out.
+- **Search by meaning.** After the exact matches, `search` lists cards with variants and synonyms of the words: tradução
+  also finds traduzido and i18n.
+- **Short help.** `--help` shows the everyday commands and `commands` lists every one; the session line starts with
+  `today`, and `check` says which item it ticked, where the card moved and the next open item.
+- **Entrance in order.** Tiles, lines and cards come in one after the other on every place, and the home asks the server
+  for two things instead of one per board.
 - **Open in the app.** `devboard open` and `anyboard://` links open the desktop app on a card or on Today.
 
 ## 1.12.0-rc.2

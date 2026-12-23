@@ -1,5 +1,5 @@
 {
-  "stdout": "src:a1#1 <TSM> codex: q?  (Alpha)\n1 request(s) waiting for the user\n",
+  "stdout": "src:a1#1 <TSM> codex: q?  (Alpha)\n0 card(s) waiting for the user, plus 1 linked from other boards\n",
   "stderr": "",
   "code": 0
 }

@@ -46,7 +46,7 @@ fn finish_ticks_saves_the_next_step_and_releases() {
 fn finish_writes_all_or_nothing() {
     let (_t, mut db, b) = root();
     card(&mut db, &b, "1", json!({"next": "old"}), 2);
-    card(&mut db, &b, "2", json!({"refs": ["check:true"]}), 1);
+    card(&mut db, &b, "2", json!({"refs": ["anyfeedback:c/a@http://127.0.0.1:1/x"]}), 1);
     assert!(b.finish(&mut db, "1", "a1", &[1], None, None, None).unwrap_err().render().contains("is not claimed"));
     for id in ["1", "2"] {
         b.claim(&mut db, id, "a1", "2h", None, false, None).unwrap();
