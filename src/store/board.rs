@@ -373,7 +373,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses, a status that is not a column of the board and a cover `check_cover` refuses, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (numbers by value; null and [] count as equal), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, or nothing at all; with `etag`, a stale etag fails with `Conflict`.
+    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses, a status that is not a column of the board and a cover `check_cover` refuses, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (numbers by value; null and [] count as equal), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, or nothing at all; a card that enters Done loses its `next` (see `drop_next`); with `etag`, a stale etag fails with `Conflict`.
     #[allow(clippy::too_many_arguments)]
     pub fn set(
         &self,
@@ -431,6 +431,7 @@ impl Board {
             }
             let kind = if diff.is_empty() { "note" } else { "set" };
             self.append_event(ctx, cid, &by, kind, Some(diff.clone()), note.as_deref(), vec![], src)?;
+            self.drop_next(ctx, cid, before.as_deref(), &by, src)?;
             Ok(diff)
         })?;
         self.reopen_column_of(db, cid, was.as_deref(), &by)?;
@@ -440,6 +441,20 @@ impl Board {
             crate::notify::tell_user(&self.notice_title(), &self.id, cid, &t, note.as_deref(), &by);
         }
         Ok((view, diff))
+    }
+
+    /// Clears the `next` of card `cid`, read in the open transaction after a write, when that write took it into Done from state `before`, and logs the cleared field in a `set` event by `by` of its own; does nothing for any other write or a card with no `next`.
+    fn drop_next(&self, ctx: &WriteCtx, cid: &str, before: Option<&str>, by: &str, src: Option<&str>) -> Result<()> {
+        let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
+        let Some(old) = card.remove("next") else { return Ok(()) };
+        if before == Some("done") || self.state(&ctx.tx, cid)?.as_deref() != Some("done") {
+            return Ok(());
+        }
+        self.store_card(ctx, &card)?;
+        let mut ch = Map::new();
+        ch.insert("next".into(), json!([old, null]));
+        self.append_event(ctx, cid, by, "set", Some(ch), None, vec![], src)?;
+        Ok(())
     }
 
     /// Returns the derived state of card `cid` (todo, blocked, doing, final or done) as read on `conn`.
@@ -556,7 +571,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back; writes nothing when the text is the same, and fails like `note` for a missing card.
+    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back; a text that completes the card clears its `next` (see `drop_next`); writes nothing when the text is the same, and fails like `note` for a missing card.
     pub fn rewrite(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         db.write(|ctx| {
@@ -564,10 +579,12 @@ impl Board {
             if md == text {
                 return Ok(());
             }
+            let was = self.state(&ctx.tx, cid)?;
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
             self.write_card_md(ctx, cid, text)?;
             self.append_event(ctx, cid, &by, "text", None, None, vec![("md", json!(text)), ("was", json!(md))], src)?;
+            self.drop_next(ctx, cid, was.as_deref(), &by, src)?;
             Ok(())
         })?;
         self.view(&db.conn, cid)
@@ -609,7 +626,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Ticks (or unticks) checklist item `n` (1-based) in the card text; writes nothing when the item already has that state; otherwise updates the text and `updated` and logs a `check` event with note `[x] <item>` or `[ ] <item>`, item, done and progress [before, after].
+    /// Ticks (or unticks) checklist item `n` (1-based) in the card text; writes nothing when the item already has that state; otherwise updates the text and `updated` and logs a `check` event with note `[x] <item>` or `[ ] <item>`, item, done and progress [before, after]; a tick that completes the card clears its `next` (see `drop_next`).
     pub fn check(&self, db: &mut Db, cid: &str, n: i64, done: bool, by: &str, etag: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         db.write(|ctx| {
@@ -637,6 +654,7 @@ impl Board {
                 vec![("item", json!(n)), ("done", json!(done)), ("progress", json!([before, after]))],
                 src,
             )?;
+            self.drop_next(ctx, cid, was.as_deref(), &by, src)?;
             Ok(())
         })?;
         self.view(&db.conn, cid)
