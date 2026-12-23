@@ -1,3 +1,4 @@
+use crate::cli::context::{self, Focus};
 use crate::model::ids::assignee_for;
 use crate::model::text::json_text;
 use crate::store::board::Board;
@@ -214,11 +215,92 @@ pub fn hint(home: &Path, cwd: &Path) -> crate::error::Result<Option<String>> {
     Ok(Some(hint_line(&bid, &b.cards_with(&db.conn, false)?, cwd)))
 }
 
-/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the session's claims and SessionEnd drops them and prints nothing (see `tend`). SessionStart (and any event other than UserPromptSubmit) answers with the hint line and resets the session's seen-file to everything true now; UserPromptSubmit answers only with news not yet seen (`New on board <id> since your last turn:` and one `- <line>` each, the open questions this session asked the person on any board included, see `asked`) and records them; no board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.
+/// Returns the boards a hook call speaks about and the cards of the session: where the session works (see `context::focus`), else, for a session that wrote nowhere or whose work cannot be read, the board named by `folder`; both empty when there is neither.
+fn place(db: &Db, session: &str, folder: Option<&str>) -> Focus {
+    let mut f = context::focus(db, session).unwrap_or_default();
+    if f.boards.is_empty() {
+        f.boards.extend(folder.and_then(|bid| Board::open(&db.conn, &db.home, bid).ok()));
+    }
+    f
+}
+
+/// Returns the text of a prompt, or None when there is nothing new, and adds to `seen` everything true now. Each board of `f` gives one block: `New on board <id> since your last turn:` and one `- <line>` per news not in `seen` (see `news`). A board the session has just started to work on, one `seen` does not know while it knows another, gives its hint line and only the news of the session's cards instead, the rest counting as seen. The first block also carries the open questions the session asked the person (see `asked`) and one line for each stale card it holds (see `context::stale_line`), each told once. `seen` keeps `b:<board>` for each board told and `<board>/<key>` for its news; on the board of the folder it also honors the bare keys of older versions. `started` says the session already had a seen-file.
+fn prompt_text(db: &Db, f: &Focus, session: &str, cwd: &Path, folder: Option<&str>, seen: &mut Vec<String>, started: bool) -> crate::error::Result<Option<String>> {
+    let marked = seen.iter().any(|k| k.starts_with("b:"));
+    let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
+    for b in &f.boards {
+        let cs = b.cards_with(&db.conn, false)?;
+        let home_board = folder == Some(b.id.as_str());
+        let arrived = started && !seen.contains(&format!("b:{}", b.id)) && (marked || !home_board);
+        let mut facts = Vec::new();
+        for (k, line) in news(db, b, &cs, cwd)? {
+            let own = f.cards.iter().any(|c| c.board == b.id && k.split(':').nth(1) == Some(c.id()));
+            let known = (home_board && seen.contains(&k)) || (arrived && !own);
+            let key = format!("{}/{k}", b.id);
+            if known && !seen.contains(&key) {
+                seen.push(key.clone());
+            }
+            facts.push((key, line));
+        }
+        let head = if arrived { hint_line(&b.id, &cs, cwd) } else { format!("New on board {} since your last turn:", b.id) };
+        let lines = context::untold(seen, facts);
+        seen.push(format!("b:{}", b.id));
+        blocks.push((if arrived || !lines.is_empty() { head } else { String::new() }, lines));
+    }
+    let mut own = if session.is_empty() { Vec::new() } else { asked(db, session)? };
+    if f.held {
+        own.extend(f.cards.iter().filter_map(|c| context::stale_line(&c.board, &c.view)));
+    }
+    let own = context::untold(seen, own);
+    if let (Some(first), Some(b), false) = (blocks.first_mut(), f.boards.first(), own.is_empty()) {
+        if first.0.is_empty() {
+            first.0 = format!("New on board {} since your last turn:", b.id);
+        }
+        first.1.extend(own);
+    }
+    let told: Vec<String> = blocks
+        .into_iter()
+        .filter(|(head, _)| !head.is_empty())
+        .map(|(head, lines)| std::iter::once(head).chain(lines.into_iter().map(|l| format!("- {l}"))).collect::<Vec<_>>().join("\n"))
+        .collect();
+    Ok((!told.is_empty()).then(|| told.join("\n")))
+}
+
+/// Returns the text that opens a session, or None when `f` has no board: the hint line of the first board, followed by the capsule of the session's cards when it has any (see `context::capsule`), the whole context then holding at most `context::LIMIT` characters. `seen` becomes everything true now on the boards of `f`, with the stale cards the text tells and those told before.
+fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<String>) -> crate::error::Result<Option<String>> {
+    let mut head = None;
+    seen.retain(|k| k.starts_with("s:"));
+    for b in &f.boards {
+        seen.push(format!("b:{}", b.id));
+        let cs = b.cards_with(&db.conn, false)?;
+        head.get_or_insert_with(|| hint_line(&b.id, &cs, cwd));
+        seen.extend(news(db, b, &cs, cwd)?.into_iter().map(|(k, _)| format!("{}/{k}", b.id)));
+    }
+    if !session.is_empty() {
+        seen.extend(asked(db, session)?.into_iter().map(|(k, _)| k));
+    }
+    let Some(head) = head else { return Ok(None) };
+    let text = if f.cards.is_empty() { head } else { context::capsule(&head, &f.cards, f.held, context::LIMIT - wrapped("").chars().count()) };
+    seen.extend(f.cards.iter().filter_map(|c| context::stale_line(&c.board, &c.view)).filter(|(_, l)| text.contains(l.as_str())).map(|(k, _)| k));
+    Ok(Some(text))
+}
+
+/// Returns `text` between the `<devboard>` marks the agent reads it in.
+fn wrapped(text: &str) -> String {
+    format!("<devboard>\n{text}\n</devboard>")
+}
+
+/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the session's claims and SessionEnd drops them and prints nothing (see `tend`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.
 pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Result<Option<String>> {
     let payload: Value = if stdin.trim().is_empty() { json!({}) } else { serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))? };
     let event = payload.get("hook_event_name").and_then(Value::as_str).filter(|e| !e.is_empty()).unwrap_or("SessionStart").to_string();
     let session = clean_session(payload.get("session_id").and_then(Value::as_str).unwrap_or(""));
+    if matches!(event.as_str(), "PostToolUse" | "SubagentStop") {
+        if !session.is_empty() {
+            let _ = crate::cli::track::on_event(home, &event, &payload, &session);
+        }
+        return Ok(None);
+    }
     if !session.is_empty() {
         match event.as_str() {
             "SessionStart" => name_session(&session),
@@ -236,35 +318,28 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
     }
     let cwd = payload.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map(PathBuf::from).unwrap_or_else(|| process_cwd.to_path_buf());
     let Some(db) = open_quiet(home)? else { return Ok(None) };
-    let Some(bid) = resolve(Some(&db), &cwd)? else { return Ok(None) };
-    let b = Board::open(&db.conn, &db.home, &bid)?;
-    let cs = b.cards_with(&db.conn, false)?;
-    let seen_path = seen_file(home, payload.get("session_id").and_then(Value::as_str).unwrap_or(""));
-    let mut news = news(&db, &b, &cs, &cwd)?;
-    if !session.is_empty() {
-        news.extend(asked(&db, &session)?);
+    let folder = resolve(Some(&db), &cwd)?;
+    let f = place(&db, &session, folder.as_deref());
+    if f.boards.is_empty() {
+        return Ok(None);
     }
+    let seen_path = seen_file(home, &session);
+    let started = seen_path.as_ref().is_some_and(|p| p.exists());
+    let mut seen = seen_path.as_deref().map(load_seen).unwrap_or_default();
     let text = if event == "UserPromptSubmit" {
-        let Some(path) = seen_path else { return Ok(None) };
-        let mut seen = load_seen(&path);
-        let fresh: Vec<String> = news.iter().filter(|(k, _)| !seen.contains(k)).map(|(_, l)| l.clone()).collect();
-        seen.extend(news.iter().map(|(k, _)| k.clone()));
+        if seen_path.is_none() {
+            return Ok(None);
+        }
+        prompt_text(&db, &f, &session, &cwd, folder.as_deref(), &mut seen, started)?
+    } else {
+        start_text(&db, &f, &session, &cwd, &mut seen)?
+    };
+    if let Some(path) = seen_path {
         seen.sort();
         seen.dedup();
         crate::store::db::atomic_write(&path, json_text(&json!(seen)).as_bytes())?;
-        if fresh.is_empty() {
-            return Ok(None);
-        }
-        format!("New on board {bid} since your last turn:\n- {}", fresh.join("\n- "))
-    } else {
-        if let Some(path) = seen_path {
-            let mut keys: Vec<String> = news.iter().map(|(k, _)| k.clone()).collect();
-            keys.sort();
-            keys.dedup();
-            crate::store::db::atomic_write(&path, json_text(&json!(keys)).as_bytes())?;
-        }
-        hint_line(&bid, &cs, &cwd)
-    };
-    let out = json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": format!("<devboard>\n{text}\n</devboard>")}});
+    }
+    let Some(text) = text else { return Ok(None) };
+    let out = json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": wrapped(&text)}});
     Ok(Some(crate::model::text::ascii_json(&out)))
 }
