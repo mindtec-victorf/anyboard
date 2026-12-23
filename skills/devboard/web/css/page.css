@@ -497,8 +497,6 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .tile .in b{font-size:16px;font-weight:600;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tile .in small{opacity:.92}
 .tile .tag{position:absolute;top:10px;right:10px;z-index:1;background:rgba(255,255,255,.94);color:#1d2125;border-radius:999px;font-size:12px;padding:2px 9px;font-weight:500}
-.tile.fy{background:linear-gradient(135deg,#7c3aed,#c026d3)}
-.tile.fy::after{background:none}
 .tile.arch{filter:grayscale(.7)}
 .showarch{margin-top:22px;color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.6);font-weight:500}
 #profile{width:34px;height:34px;border-radius:50%;background:#6940a5;color:#fff;display:grid;place-items:center;box-shadow:var(--sh)}
@@ -986,8 +984,6 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 .btm .lock a{display:inline-block;margin:10px 0 0 24px;color:#2563eb;font-weight:600;text-decoration:none;font-size:12.5px}
 #nbd .note{margin-left:0;margin-top:10px}
 .btm-acts{display:flex;gap:8px;margin-left:auto}
-.tile.dl{background:linear-gradient(135deg,#d9534f,#e0a526)}
-.tile.dl::after{background:none}
 .tile .tag.r{background:#fff;color:#b42318}
 .menu .mi-i[data-i=cal]{color:#d9534f}
 .pg-h{display:flex;align-items:flex-end;gap:12px;margin-bottom:16px}
@@ -1039,6 +1035,19 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 .tile.td::after{background:none}
 .menu .mi-i[data-i=bolt]{color:#e0a526}
 @media (max-width:860px){.pz-r.td-r{grid-template-columns:minmax(0,1fr) auto}.pg-h{flex-wrap:wrap}.pg-h .sum{flex-wrap:wrap;margin-left:0}}
+.flt{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px}
+.flt button{padding:8px 14px;border-radius:999px;background:rgba(255,255,255,.16);color:#fff;font-weight:600;font-size:13px}
+.flt button:hover{background:rgba(255,255,255,.26)}
+.flt button.on{background:#fff;color:#1b2430}
+.flt b{margin-left:6px;opacity:.75;font-weight:600}
+.td-v{display:flex;flex-direction:column;height:100%}
+.td-v>.flt{flex:none;margin:8px 12px 4px}
+.td-in{flex:1;min-height:0}
+.gobs{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.gob{padding:2px 10px;border-radius:999px;background:#e6eeff;color:#1d4ed8;font-weight:600;font-size:12px;text-decoration:none}
+.gob:hover{text-decoration:underline}
+[data-theme=dark] .gob{background:#1e2f55;color:#a9c5ff}
+.foryou-pill b:empty{display:none}
 .pz-foot{display:flex;align-items:center;gap:8px;padding:10px 10px 6px;font-size:12.5px;color:var(--muted)}
 .pz-foot svg{width:14px;height:14px}
 .pz-foot a{color:#2563eb;font-weight:600;text-decoration:none}
