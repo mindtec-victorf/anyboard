@@ -1,0 +1,277 @@
+use crate::error::Result;
+use crate::model::derive::checklist;
+use crate::model::ids::check_by;
+use crate::model::lanes::{self, Lane};
+use crate::model::text::{pretty, truthy};
+use crate::model::time::{now, parse_ts};
+use crate::special::userboard::sources;
+use crate::store::board::{append_board_event, Board};
+use crate::store::db::{sql_err, Db};
+use crate::store::read::state_of;
+use rusqlite::params;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+
+/// The groups of Today, in the order people read them.
+pub const GROUPS: [&str; 4] = ["waiting", "doing", "behind", "finished"];
+
+/// One board as Today reads it: its columns, the views of its own cards that are not archived, the ids of the cards finished today and the newest open request to the person by card id.
+#[derive(Default)]
+pub struct Source {
+    pub id: String,
+    pub title: String,
+    pub lanes: Vec<Lane>,
+    pub cards: Vec<Map<String, Value>>,
+    pub finished: HashSet<String>,
+    pub asks: HashMap<String, String>,
+}
+
+/// Returns the text of field `k` of a card or event, empty when it has none.
+fn text<'a>(c: &'a Map<String, Value>, k: &str) -> &'a str {
+    c.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Returns the group (an index of `GROUPS`) a card belongs to, the first that fits: a done card is in finished when it was finished today and in none otherwise; one assigned to `user` or with an open request is in waiting; one with a `stale` mark is in behind; one in a column standing for doing or final, or claimed by an agent, is in doing. Dividers, link cards and cards in a `later` column are in none.
+fn group_of(s: &Source, c: &Map<String, Value>) -> Option<usize> {
+    if truthy(c.get("kind")) || s.lanes.iter().any(|l| l.later && l.key == text(c, "column")) {
+        return None;
+    }
+    if state_of(c) == Some("done") {
+        return s.finished.contains(text(c, "id")).then_some(3);
+    }
+    if text(c, "assignee") == "user" || truthy(c.get("requests_open")) {
+        return Some(0);
+    }
+    if truthy(c.get("stale")) {
+        return Some(2);
+    }
+    (matches!(state_of(c), Some("doing" | "final")) || truthy(c.get("claimed_by"))).then_some(1)
+}
+
+/// Returns the id of the top-most ancestor of card `id` among the cards of `by_id`, `id` itself when it has none; stops at a card already passed.
+fn root_of<'a>(by_id: &HashMap<&'a str, &'a Map<String, Value>>, id: &'a str) -> &'a str {
+    let mut seen = HashSet::from([id]);
+    let mut at = id;
+    while let Some((&up, _)) = by_id.get(at).and_then(|c| by_id.get_key_value(text(c, "parent"))) {
+        if !seen.insert(up) {
+            break;
+        }
+        at = up;
+    }
+    at
+}
+
+/// Returns the row of card `c`, standing for itself and `more` other cards of the same top card: board, board_title, id, title, more and updated (the newest among them), plus the parts it has: progress, next, who (the agent holding the card, else its assignee), ask (the open request), stale, and parent {id, title} when the top card is another one.
+fn row(s: &Source, c: &Map<String, Value>, top: Option<&Map<String, Value>>, more: usize, updated: &str) -> Value {
+    let mut r = Map::new();
+    r.insert("board".into(), json!(s.id));
+    r.insert("board_title".into(), json!(s.title));
+    r.insert("id".into(), json!(text(c, "id")));
+    r.insert("title".into(), json!(text(c, "title")));
+    r.insert("more".into(), json!(more));
+    r.insert("updated".into(), json!(updated));
+    let who = c.get("claimed_by").and_then(|v| v.get("agent")).or_else(|| c.get("assignee"));
+    for (k, v) in [("progress", c.get("progress")), ("next", c.get("next")), ("who", who), ("stale", c.get("stale"))] {
+        if let Some(v) = v.filter(|v| !v.is_null()) {
+            r.insert(k.into(), v.clone());
+        }
+    }
+    if let Some(a) = s.asks.get(text(c, "id")) {
+        r.insert("ask".into(), json!(a));
+    }
+    if let Some(t) = top {
+        r.insert("parent".into(), json!({"id": text(t, "id"), "title": text(t, "title")}));
+    }
+    Value::Object(r)
+}
+
+/// Returns Today built from `boards`: {waiting, doing, behind, finished}, each a list of rows (see `row`), newest update first. Each card is in one group at most (see `group_of`). Within a group, the cards under the same top card are one row, shown as the top card when it is in the group itself, else as the most recently updated of them.
+pub fn group(boards: &[Source]) -> Value {
+    let when = |c: &Map<String, Value>| parse_ts(text(c, "updated")).unwrap_or(0.0);
+    let mut out: [Vec<(f64, Value)>; 4] = Default::default();
+    for s in boards {
+        let by_id: HashMap<&str, &Map<String, Value>> = s.cards.iter().map(|c| (text(c, "id"), c)).collect();
+        let mut rows: Vec<(usize, &str, Vec<&Map<String, Value>>)> = Vec::new();
+        for c in &s.cards {
+            let Some(g) = group_of(s, c) else { continue };
+            let root = root_of(&by_id, text(c, "id"));
+            match rows.iter_mut().find(|r| r.0 == g && r.1 == root) {
+                Some(r) => r.2.push(c),
+                None => rows.push((g, root, vec![c])),
+            }
+        }
+        for (g, root, mut members) in rows {
+            members.sort_by(|a, b| when(b).total_cmp(&when(a)));
+            let newest = members[0];
+            let lead = members.iter().copied().find(|c| text(c, "id") == root).unwrap_or(newest);
+            let top = by_id.get(root).copied().filter(|_| text(lead, "id") != root);
+            out[g].push((when(newest), row(s, lead, top, members.len() - 1, text(newest, "updated"))));
+        }
+    }
+    let mut day = Map::new();
+    for (name, mut rows) in GROUPS.into_iter().zip(out) {
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        day.insert(name.into(), rows.into_iter().map(|r| r.1).collect());
+    }
+    Value::Object(day)
+}
+
+/// Returns whether one of the events `evs`, from epoch `start` on, finished the card: it moved from a column that does not stand for done to one that does, its progress reached 100, or a new text has every checklist item ticked when the text before had not.
+fn finished_since(evs: &[Map<String, Value>], lanes: &[Lane], start: f64) -> bool {
+    let done = |v: &Value| v.as_str().is_some_and(|k| lanes.iter().any(|l| l.key == k && l.status.as_deref() == Some("done")));
+    let full = |v: &Value| v.as_i64() == Some(100);
+    let ticked = |v: &Value| v.as_str().map(checklist).is_some_and(|items| !items.is_empty() && items.iter().all(|i| i.1));
+    evs.iter().filter(|e| parse_ts(text(e, "ts")).is_some_and(|t| t >= start)).any(|e| {
+        let changed = |k: &str| e.get("changes").and_then(|c| c.get(k));
+        changed("status").is_some_and(|p| done(&p[1]) && !done(&p[0]))
+            || changed("progress").or_else(|| e.get("progress")).is_some_and(|p| full(&p[1]) && !full(&p[0]))
+            || e.get("md").is_some_and(|md| ticked(md) && !e.get("was").is_some_and(ticked))
+    })
+}
+
+/// Returns Today as {date, waiting, doing, behind, finished} (see `group`), read from every board that is not archived (see `sources`, which honours `db.only`). `date` is the local date, whose midnight starts "finished today". A card linked on other boards appears once, from its own board.
+pub fn gather(db: &Db) -> Result<Value> {
+    let date: String = now().chars().take(10).collect();
+    let start = parse_ts(&date).unwrap_or(0.0);
+    let mut boards = Vec::new();
+    for b in sources(db)? {
+        let mut s = Source { id: b.id.clone(), title: b.meta.get("title").and_then(Value::as_str).unwrap_or(&b.id).to_string(), lanes: b.lanes(), cards: b.cards_with(&db.conn, false)?, ..Default::default() };
+        for m in b.inbox(&db.conn, "user")? {
+            s.asks.insert(text(&m, "card").to_string(), text(&m, "text").to_string());
+        }
+        for c in s.cards.iter().filter(|c| state_of(c) == Some("done") && parse_ts(text(c, "updated")).is_some_and(|t| t >= start)) {
+            if finished_since(&b.events(&db.conn, text(c, "id"))?, &s.lanes, start) {
+                s.finished.insert(text(c, "id").to_string());
+            }
+        }
+        boards.push(s);
+    }
+    let mut day = group(&boards);
+    day["date"] = json!(date);
+    Ok(day)
+}
+
+/// Marks column `key` of board `b` as "ideas and future" (`on`: its cards stay out of Today) or clears the mark, stores the columns in the board metadata and logs a `columns` board event with the key and the columns, in one transaction; writes nothing when the column already is that way. Returns the columns. Fails with `unknown column <repr>; columns: <keys>`.
+pub fn set_later(db: &mut Db, b: &mut Board, key: &str, on: bool, by: &str) -> Result<Vec<Lane>> {
+    let by = check_by(by)?;
+    let mut ls = b.lanes();
+    if lanes::find(&ls, key)?.later == on {
+        return Ok(ls);
+    }
+    for l in ls.iter_mut().filter(|l| l.key == key) {
+        l.later = on;
+    }
+    let mut meta = b.meta.clone();
+    meta.insert("lanes".into(), lanes::to_meta(&ls));
+    let stored = pretty(&Value::Object(meta.clone())) + "\n";
+    db.write(|ctx| {
+        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", params![stored, b.id]).map_err(sql_err)?;
+        let mut payload = Map::new();
+        payload.insert("key".into(), json!(key));
+        payload.insert("lanes".into(), lanes::to_meta(&ls));
+        append_board_event(ctx, &b.id, "columns", payload, &by)?;
+        Ok(())
+    })?;
+    b.meta = meta;
+    Ok(ls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns the object of a JSON literal.
+    fn obj(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap()
+    }
+
+    /// Returns a board named `id` with the base columns plus `ideas`, a `later` column, and the given cards.
+    fn source(id: &str, cards: Vec<Value>) -> Source {
+        let meta = obj(json!({"lanes": [{"key": "todo"}, {"key": "blocked"}, {"key": "doing"}, {"key": "final"}, {"key": "done"}, {"key": "ideas", "later": true}]}));
+        Source { id: id.into(), title: id.to_uppercase(), lanes: lanes::lanes(&meta), cards: cards.into_iter().map(obj).collect(), ..Default::default() }
+    }
+
+    /// Returns the `<board>:<id>` of the rows of a group, in order.
+    fn ids(day: &Value, g: &str) -> Vec<String> {
+        day[g].as_array().unwrap().iter().map(|r| format!("{}:{}", r["board"].as_str().unwrap(), r["id"].as_str().unwrap())).collect()
+    }
+
+    #[test]
+    fn each_card_is_in_one_group_and_newest_comes_first() {
+        let mut a = source("a", vec![
+            json!({"id": "1", "title": "Ask", "column": "doing", "requests_open": 1, "stale": {"why": "silent"}, "updated": "2026-12-23T09:00:00-03:00"}),
+            json!({"id": "2", "title": "Mine", "column": "todo", "assignee": "user", "updated": "2026-12-23T10:00:00-03:00"}),
+            json!({"id": "3", "title": "Old", "column": "doing", "stale": {"why": "commits", "commits": 6}}),
+            json!({"id": "4", "title": "Now", "column": "todo", "claimed_by": {"agent": "claude"}, "assignee": "agent"}),
+            json!({"id": "5", "title": "Later", "column": "todo"}),
+            json!({"id": "6", "title": "Done today", "column": "done", "assignee": "user"}),
+            json!({"id": "7", "title": "Done before", "column": "done", "assignee": "user"}),
+        ]);
+        a.finished.insert("6".into());
+        a.asks.insert("1".into(), "Which one?".into());
+        let b = source("b", vec![json!({"id": "1", "title": "B", "column": "x", "state": "final"})]);
+        let day = group(&[a, b]);
+        assert_eq!(ids(&day, "waiting"), ["a:2", "a:1"]);
+        assert_eq!(ids(&day, "doing"), ["a:4", "b:1"]);
+        assert_eq!(ids(&day, "behind"), ["a:3"]);
+        assert_eq!(ids(&day, "finished"), ["a:6"]);
+        assert_eq!((day["waiting"][1]["ask"].as_str(), day["doing"][0]["who"].as_str()), (Some("Which one?"), Some("claude")));
+    }
+
+    #[test]
+    fn dividers_links_and_later_columns_stay_out() {
+        let day = group(&[source("a", vec![
+            json!({"id": "1", "title": "D", "column": "doing", "kind": "divider"}),
+            json!({"id": "2", "title": "L", "column": "doing", "kind": "link"}),
+            json!({"id": "3", "title": "I", "column": "ideas", "state": null, "assignee": "user"}),
+        ])]);
+        assert!(GROUPS.iter().all(|g| day[g] == json!([])), "{day}");
+    }
+
+    #[test]
+    fn subcards_fold_into_their_top_card() {
+        let day = group(&[source("a", vec![
+            json!({"id": "1", "title": "Top", "column": "doing", "updated": "2026-12-20T09:00:00-03:00"}),
+            json!({"id": "2", "title": "Mid", "column": "doing", "parent": "1", "updated": "2026-12-22T09:00:00-03:00"}),
+            json!({"id": "3", "title": "Leaf", "column": "doing", "parent": "2"}),
+            json!({"id": "4", "title": "For me", "column": "todo", "parent": "2", "assignee": "user"}),
+            json!({"id": "5", "title": "Loop", "column": "doing", "parent": "5"}),
+        ])]);
+        assert_eq!(ids(&day, "doing"), ["a:1", "a:5"]);
+        assert_eq!((&day["doing"][0]["more"], &day["doing"][0]["updated"]), (&json!(2), &json!("2026-12-22T09:00:00-03:00")));
+        assert!(day["doing"][0].get("parent").is_none());
+        assert_eq!((ids(&day, "waiting"), &day["waiting"][0]["parent"]["title"]), (vec!["a:4".to_string()], &json!("Top")));
+    }
+
+    #[test]
+    fn finished_needs_an_event_of_today_that_finished_the_card() {
+        let ls = source("a", vec![]).lanes;
+        let start = parse_ts("2026-12-23T00:00:00-03:00").unwrap();
+        let on = |e: Value| finished_since(&[obj(e)], &ls, start);
+        assert!(on(json!({"ts": "2026-12-23T08:00:00-03:00", "kind": "set", "changes": {"status": ["doing", "done"]}})));
+        assert!(on(json!({"ts": "2026-12-23T08:00:00-03:00", "kind": "check", "progress": [80, 100]})));
+        assert!(on(json!({"ts": "2026-12-23T08:00:00-03:00", "kind": "text", "was": "- [ ] a", "md": "- [x] a"})));
+        assert!(!on(json!({"ts": "2026-12-22T23:59:00-03:00", "kind": "set", "changes": {"status": ["doing", "done"]}})));
+        assert!(!on(json!({"ts": "2026-12-23T08:00:00-03:00", "kind": "set", "changes": {"title": ["a", "b"]}})));
+    }
+
+    #[test]
+    fn gather_shows_a_linked_card_once_and_set_later_hides_its_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open_rw(dir.path()).unwrap();
+        let mut a = Board::init(&mut db, "a", "A", &[], None, dir.path()).unwrap();
+        let b = Board::init(&mut db, "b", "B", &[], None, dir.path()).unwrap();
+        a.add(&mut db, "1", "Work", obj(json!({"status": "doing"})), None, "claude", None).unwrap();
+        a.add(&mut db, "2", "Shipped", obj(json!({"status": "done"})), None, "claude", None).unwrap();
+        let mut meta = b.meta.clone();
+        meta.insert("links".into(), json!(["a:1"]));
+        db.conn.execute("UPDATE boards SET meta_json = ?1 WHERE id = 'b'", [pretty(&Value::Object(meta))]).unwrap();
+        let day = gather(&db).unwrap();
+        assert_eq!((ids(&day, "doing"), ids(&day, "finished")), (vec!["a:1".to_string()], vec!["a:2".to_string()]));
+        set_later(&mut db, &mut a, "doing", true, "claude").unwrap();
+        assert!(ids(&gather(&db).unwrap(), "doing").is_empty());
+        set_later(&mut db, &mut a, "doing", false, "claude").unwrap();
+        assert_eq!(ids(&gather(&db).unwrap(), "doing"), ["a:1"]);
+        assert!(set_later(&mut db, &mut a, "nope", true, "claude").is_err());
+    }
+}
