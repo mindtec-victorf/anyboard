@@ -99,6 +99,23 @@ moves the card on the page gets a warning instead of a refusal.
 7. **Hand off when you stop.** `devboard release <card> --note "done: X; next: Y; watch out for Z"`.
    The next agent reads that note in `who`/`show` and starts where you stopped.
 
+### Lost? where, list, search, show
+
+- `devboard where`: your board and card, its parent, siblings and next step, with the commands to go on. Without a
+  card, the board and what is free to take.
+- `devboard list <column or card>`: the cards of a column, or the subcards of a card, 20 a page.
+- `devboard search "<words>"`: every board, the most likely first, each saying where it was found; when nothing matches
+  it shows similar cards. Accents do not matter.
+- `devboard show <card>`: also finds a card of another board and says which. A write never changes boards: it is refused
+  with the command to run.
+
+An answer that was cut ends with how many were left out and the command that shows them; `where`, `list` and `search` with `--json` are always whole.
+
+### The person asks how things are going
+
+Run `devboard today` and answer in at most 5 lines, starting with what they have to do. Name each card by its title, as
+a link when you have its address, never by the bare id.
+
 ## What a card is
 
 A card is one complete package: a feature, a fix, or a bounded block of work that stands on its own.
@@ -221,8 +238,8 @@ e-mail code, a token or a key in the chat.
 
 ## Over MCP
 
-The MCP tools that read take one call each and never write: `boards`, `summary`, `show`, `search`, `inbox`,
-`requests`, `today`, `brief`, `columns`, `tags`, `bookmarks`, `column_templates`. Every write goes through `run`,
+The MCP tools that read take one call each and never write: `boards`, `summary`, `where`, `list`, `show`,
+`search`, `inbox`, `requests`, `today`, `brief`, `columns`, `tags`, `bookmarks`, `column_templates`. Every write goes through `run`,
 one call with steps in order, each `{tool, arguments}`: `update` (the ops of `apply`), `claim`, `release`, `ask`, `reply`,
 `diverge`, `brief` with `set`, `bookmarks` with `add`, `column`, `advance`, `tag`, `archive`, `restore`, `import`,
 `column_template`, `verify`, or a read. `create_board` stays a tool of its own. A round is two calls:
@@ -236,8 +253,8 @@ one call with steps in order, each `{tool, arguments}`: `update` (the ops of `ap
 ```
 
 `board` of the run is the board of every step. A step argument `{"$ref": n, "path": "/json/pointer"}` takes what
-step n (from 0) returned: reads answer in JSON inside `run` (`summary` `{board, cards}`, `show` the card, `search`
-with `deep` `[{board, card, found}]`), so `{"$ref": 0, "path": "/cards/0/id"}` is the first card of a `summary` in
+step n (from 0) returned: reads answer in JSON inside `run` (`summary` `{board, cards}`, `list` the same
+with its column or card, `show` the card, `search` `[{board, card}]`, with `found` when `deep`), so `{"$ref": 0, "path": "/cards/0/id"}` is the first card of a `summary` in
 step 0. `run` stops at the first step that fails and says which; the steps before it stay done.
 
 ## Reference
@@ -252,7 +269,9 @@ step 0. `run` stops at the first step that fails and says which; the steps befor
 | `note` · `check <card> <n> [--undo]` · `move <card> <column> [--rank N]` | milestone · tick item n · pin the column (and place) |
 | `add`/`set <card> --parent <card>` · `--no-parent` · `search parent:<card>` | subtask (any depth): the parent shows its subtask tree and its progress is the mean of its checklist items and subtasks (a done subtask counts 100; a subtask's own progress climbs from its subtasks) |
 | `timeline` | cards with a due date as bars from when each started (or was created) to the due date; the page reads `GET /api/b/<board>/timeline` |
-| `search --deep <words>` | also looks in messages and replies, events and attachment names; each card says where it was found (title, content, message, event, file) |
+| `where` | your board and card, what is around it and the commands to go on; without a card, what is free |
+| `list <column or card> [--page N --column/--card]` | the cards of a column or the subcards of a card (`--column`/`--card` when the name is both) |
+| `search --deep <words> [--page N]` | also looks in messages and replies, events and attachment names; each card says where it was found (title, content, message, event, file) |
 | `archive --card <card>` · `archive --column <key>` · `restore --card <card>` / `--column <key>` · `search is:archived` | archive a card, or a column with its cards: they leave the board, summary and searches and keep their history · bring them back · find them |
 | `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --color #RRGGBB --later/--no-later --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
 | `tags` · `tag <tag> --color #RRGGBB` | the board's tags with their colors · set a tag's color (empty: the automatic one, from its name); give cards tags with `set --tag/--untag` |

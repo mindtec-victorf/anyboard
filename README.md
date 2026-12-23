@@ -228,7 +228,8 @@ Scripts and services use the HTTP API: `GET /api/boards`, `GET /api/b/<board>`, 
 | `ask <card> "text"` · `requests` | Ask the person for something · list what waits for them (`--all`: every board) |
 | `attach <card> <file>` · `files <card>` · `detach <card> <name>` | Attachments (`--link` keeps the file where it is) |
 | `summary` · `show <card>` · `history` · `pending` | Read the board (`--json` for scripts; `summary --watch` reprints on every change) |
-| `search "<query>"` | Find cards across boards: `for:me is:blocked tag:x p:high col:doing claimed:<agent> board:<id> has:files re:<regex>` and free text |
+| `where` · `list <column or card>` | Your board and card with what is around it, or what is free to take · the cards of a column or the subcards of a card, a page at a time |
+| `search "<query>"` | Find cards across boards, the most likely first, with similar cards when nothing matches: `for:me is:blocked tag:x p:high col:doing claimed:<agent> board:<id> has:files re:<regex>` and free text |
 | `boards` · `archive <id>` · `unarchive <id>` | Manage boards |
 | `apply <file.json>` | Run many changes at once; nothing is written if one is invalid |
 | `validate` · `audit` | Check the files · check the history matches them |
