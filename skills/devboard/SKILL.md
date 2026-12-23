@@ -39,7 +39,10 @@ Without it, claims refuse to run and your writes are signed `agent`, which tells
 word also picks the icon people see next to your claims (`claude`, `gemini`, `copilot`, `cursor`, `codex`).
 
 In Claude Code the plugin's hook does this for you: each session gets `DEVBOARD_AGENT=claude-<session>` (unless
-you exported a name) and `DEVBOARD_SESSION`. Then work on a card (`note`, `check`, `attach`, or `set` with a note,
+you exported a name) and `DEVBOARD_SESSION`. It speaks about the board you work on: the cards you hold, else the board
+you last wrote to, else the board of the folder. When a session opens, resumes or is compacted with a card, it gets
+the card back: brief, next, situation, what blocks it and the open checklist items. Then work on a card (`note`,
+`check`, `attach`, or `set` with a note,
 `--start`, `--progress`, `--block` or `--wait`) claims it for you when nobody holds it; planning (`set --next`,
 `--title`, `--priority`, `move`) leaves it free. Each prompt renews your claims, moving a card to Done releases it, and closing
 the session releases the rest. Claim explicitly anyway when you start a card without writing to it yet. Every event
@@ -68,7 +71,7 @@ moves the card on the page gets a warning instead of a refusal.
 
 ## The round — do this every time you pick up work
 
-1. **Orient.** The SessionStart line (or `devboard hint`) tells you if this folder has a board, how many
+1. **Orient.** The SessionStart text (or `devboard hint`, for the folder) tells you which board is yours, how many
    messages wait for you and how many cards other agents hold. No board → stop here, or create one
    if the person asked (`devboard init`).
 2. **Inbox first.** `devboard inbox`. Handle every message before your own plan: do what it asks, or
@@ -123,7 +126,8 @@ Its subcards are the subblocks of that package, not loose errands.
 
 A card for another agent is not yours: leave it, or `note` on it. A card for `agent` or for you is free to
 claim. In Claude Code the hook tells you, on your next prompt, about cards newly assigned to agents here,
-new messages and the person's answers; `devboard requests` lists what still waits for the person.
+new messages, the person's answers and, once each time, a card you hold that fell behind the work (update it with the
+command the line gives); `devboard requests` lists what still waits for the person.
 
 ## Working with other agents
 
