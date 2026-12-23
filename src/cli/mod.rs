@@ -3,6 +3,7 @@ pub mod args;
 pub mod board_templates;
 pub mod column_templates;
 pub mod commands;
+pub mod context;
 pub mod fmt;
 pub mod hook;
 pub mod import;

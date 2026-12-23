@@ -1,9 +1,11 @@
 use crate::error::{BoardError, Result};
 use crate::model::paths::{expand_user, is_within, resolve_path};
 use crate::model::text::quoted;
+use crate::model::time::now_ts;
 use crate::special::AnyBoard;
 use crate::store::board::Board;
 use crate::store::db::{sql_err, Db};
+use rusqlite::params;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -64,6 +66,51 @@ pub fn resolve(db: Option<&Db>, cwd: &Path) -> Result<Option<String>> {
         }
     }
     Ok(best)
+}
+
+/// How many of the newest events `touched_by` looks at.
+const SESSION_WINDOW: i64 = 20_000;
+
+/// Returns the text every event written from agent session `session` carries in its compact JSON line, and no other event does (a quote inside a note is escaped).
+fn session_mark(session: &str) -> String {
+    format!("\"session\":{}", crate::model::text::json_text(&Value::String(session.to_string())))
+}
+
+/// Returns the (board, card) pairs agent session `session` holds with an active claim, on any board, the most recently written first: each card counts from the session's last event on it other than a claim, or from when the claim began when that is later, so renewing a claim does not move a card up. Only the events of the held cards are read.
+pub fn held_by(db: &Db, session: &str) -> Result<Vec<(String, String)>> {
+    let mut st = db
+        .conn
+        .prepare_cached(
+            "SELECT c.board, c.card, \
+             max(COALESCE(julianday(c.since), 0), COALESCE((SELECT julianday(e.ts) FROM events e WHERE e.board = c.board AND e.card = c.card AND e.kind <> 'claim' AND instr(e.line, ?2) > 0 ORDER BY e.seq DESC LIMIT 1), 0)) AS written, \
+             (SELECT max(e.seq) FROM events e WHERE e.board = c.board AND e.card = c.card AND instr(e.line, ?2) > 0) AS newest \
+             FROM claims c WHERE c.session = ?1 AND c.until_ts > ?3 ORDER BY written DESC, newest DESC",
+        )
+        .map_err(sql_err)?;
+    let rows: Vec<(String, String)> =
+        st.query_map(params![session, session_mark(session), now_ts()], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.flatten().collect();
+    Ok(rows)
+}
+
+/// Returns the (board, card, claimed) triples agent session `session` wrote to among the newest `SESSION_WINDOW` events of all boards, each card once, the latest written first: `claimed` says whether the session claimed the card in that window, and the card is empty for an event of the board itself. A session whose events are all older counts as one that never wrote.
+pub fn touched_by(db: &Db, session: &str) -> Result<Vec<(String, String, bool)>> {
+    let mut st = db
+        .conn
+        .prepare_cached(
+            "SELECT board, card, COALESCE(kind, '') = 'claim' FROM events \
+             WHERE seq > (SELECT COALESCE(max(seq), 0) FROM events) - ?1 AND instr(line, ?2) > 0 ORDER BY seq DESC",
+        )
+        .map_err(sql_err)?;
+    let rows: Vec<(String, String, bool)> =
+        st.query_map(params![SESSION_WINDOW, session_mark(session)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql_err)?.flatten().collect();
+    let mut out: Vec<(String, String, bool)> = Vec::new();
+    for (bid, cid, claimed) in rows {
+        match out.iter_mut().find(|t| t.0 == bid && t.1 == cid) {
+            Some(t) => t.2 |= claimed,
+            None => out.push((bid, cid, claimed)),
+        }
+    }
+    Ok(out)
 }
 
 /// Opens the board named by `board`, else the board resolved from `cwd`; fails with `no board for <cwd>; pass --board (boards: <ids>)` (or `none yet (devboard init)`) when nothing resolves, and like `special::open` for unknown ids.
