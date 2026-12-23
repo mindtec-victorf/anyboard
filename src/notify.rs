@@ -38,8 +38,8 @@ fn command() -> Option<Command> {
     None
 }
 
-/// Returns the AnyBoard desktop app that shows the notices on Windows: `DEVBOARD_APP` when set and not blank, else `%LOCALAPPDATA%\AnyBoard\devboard-app.exe` when that file exists; None on other systems.
-fn app() -> Option<PathBuf> {
+/// Returns the AnyBoard desktop app that shows the notices and opens places (see `cli::open`) on Windows: `DEVBOARD_APP` when set and not blank, else `%LOCALAPPDATA%\AnyBoard\devboard-app.exe` when that file exists; None on other systems.
+pub fn app() -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
     }
@@ -95,7 +95,7 @@ fn notice(title: &str, body: &str, route: Option<&str>) -> bool {
 
 /// Makes this process's standard input, output and error handles non-inheritable, so a long-lived program it starts holds none of them and whoever reads this process's output sees it end when this process ends.
 #[cfg(windows)]
-fn own_std_handles() {
+pub fn own_std_handles() {
     use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
     for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {

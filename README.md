@@ -177,8 +177,8 @@ Claims coordinate; they don't lock anything. You can still change any card from 
 - **Drop files** on a card to attach them, or paste a screenshot into an answer.
 - **Leave a message** for the agent; you'll see its reply on the card.
 - **See who** is working on a card, until when, and why, and **who it is for**; change it from the card.
-- **Answer the agents' requests** right on the card. The **For you** board, first on the home screen,
-  gathers every card that is for you or waits for your answer, from all your boards.
+- **Answer the agents' requests** right on the card. **Today**, first on the home screen, gathers what waits for you,
+  from all your boards; its **For you** filter shows those cards as a list, a board, a table or a timeline.
 
 The home screen lists every board you have, grouped by repository:
 
@@ -232,6 +232,7 @@ Scripts and services use the HTTP API: `GET /api/boards`, `GET /api/b/<board>`, 
 | `boards` · `archive <id>` · `unarchive <id>` | Manage boards |
 | `apply <file.json>` | Run many changes at once; nothing is written if one is invalid |
 | `validate` · `audit` | Check the files · check the history matches them |
+| `open [<card>\|hoje]` | Open today, a card or a board (`--board`) in the desktop app, or in the browser without it. Links like `anyboard://b/<board>/c/<card>` and `anyboard://hoje` open the app there |
 | `serve` | Start the page (`--port`, default 8765) |
 | `hint` · `setup-agent <agent>` | One-line status for this folder · instructions for an agent |
 

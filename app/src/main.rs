@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use devboard::cli::open::{asked, hash_of};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,7 +12,7 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 /// Requests from agents waiting for the person, as last counted by `watch`.
 static WAITING: AtomicUsize = AtomicUsize::new(0);
 
-/// Starts AnyBoard (devboard) as a desktop app: serves the board of the data root the CLI uses (`DEVBOARD_HOME`, else `~/.devboard`) on a free localhost port, opens it in a window (hidden when started with `--hidden`, as the system does at login), and adds a tray icon that counts the requests waiting for the person (see `watch`). Closing the window hides it to the tray; starting the app again brings the open window forward, or, with `--notice <route> <title> <body>`, shows that notice instead (see `toast`); links to other sites, and every page the board asks to open in a new window or tab (My account and the other Cloud entries of the avatar menu, card links, files), open in the default browser instead, while the window stays on the board; a new window asked for any address that is not http or https (such as about:blank) opens nothing. Exits with a message when the server cannot start.
+/// Starts AnyBoard (devboard) as a desktop app: serves the board of the data root the CLI uses (`DEVBOARD_HOME`, else `~/.devboard`) on a free localhost port, opens it in a window (hidden when started with `--hidden`, as the system does at login), and adds a tray icon that counts the requests waiting for the person (see `watch`). Closing the window hides it to the tray; starting the app again brings the open window forward, on the place it asks for with `--open <route>` or an `anyboard://<route>` link (see `cli::open::asked`; a first start opens there too), or, with `--notice <route> <title> <body>`, shows that notice instead (see `toast`); links to other sites, and every page the board asks to open in a new window or tab (My account and the other Cloud entries of the avatar menu, card links, files), open in the default browser instead, while the window stays on the board; a new window asked for any address that is not http or https (such as about:blank) opens nothing. Exits with a message when the server cannot start.
 fn main() {
     if std::env::var("DEVBOARD_LANG").map_or(true, |l| l.trim().is_empty()) {
         if let Some(l) = system_lang() {
@@ -28,18 +29,21 @@ fn main() {
         }
     };
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| match notice(&args) {
-            Some((route, title, body)) => toast(app, route, title, body),
-            None => show(app),
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| match (asked(&args), notice(&args)) {
+            (Some(route), _) => open(app, route),
+            (None, Some((route, title, body))) => toast(app, route, title, body),
+            (None, None) => show(app),
         }))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .setup(move |app| {
-            let url = format!("http://127.0.0.1:{port}/").parse()?;
+            let args: Vec<String> = std::env::args().collect();
+            let place = asked(&args);
+            let url = format!("http://127.0.0.1:{port}/{}", place.and_then(hash_of).unwrap_or_default()).parse()?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("AnyBoard")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(800.0, 560.0)
-                .visible(!std::env::args().any(|a| a == "--hidden"))
+                .visible(place.is_some() || !args.iter().any(|a| a == "--hidden"))
                 .on_navigation(move |u| {
                     let local = u.host_str() == Some("127.0.0.1") && u.port() == Some(port);
                     if !local {
@@ -55,8 +59,7 @@ fn main() {
                 })
                 .build()?;
             tray(app.handle())?;
-            let args: Vec<String> = std::env::args().collect();
-            if let Some((route, title, body)) = notice(&args) {
+            if let Some((route, title, body)) = notice(&args).filter(|_| place.is_none()) {
                 toast(app.handle(), route, title, body);
             }
             let handle = app.handle().clone();
@@ -69,11 +72,21 @@ fn main() {
                 let _ = w.hide();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("devboard app");
+        .build(tauri::generate_context!())
+        .expect("devboard app")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = _event {
+                for u in &urls {
+                    if let Some(route) = asked(&[String::new(), u.to_string()]) {
+                        open(_app, route);
+                    }
+                }
+            }
+        });
 }
 
-/// Shows the board window: restores it when minimized, makes it visible and gives it the focus; while requests wait for the person it opens the For you board.
+/// Shows the board window: restores it when minimized, makes it visible and gives it the focus; while requests wait for the person it opens Today on what is for them.
 fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         if WAITING.load(Ordering::Relaxed) > 0 {
@@ -92,11 +105,6 @@ fn notice(args: &[String]) -> Option<(String, String, String)> {
         [r, t, b, ..] => Some((r.clone(), t.clone(), b.clone())),
         _ => None,
     }
-}
-
-/// Returns the window hash for a notice `route` (`b/<board>/c/<card>`), `#/<route>`, or None when the route holds anything besides ASCII letters, digits, `/`, `-`, `_` and `.`.
-fn hash_of(route: &str) -> Option<String> {
-    route.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.')).then(|| format!("#/{route}"))
 }
 
 /// Shows the board window on `route` (see `hash_of`); an invalid route shows the window where it was.

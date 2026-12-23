@@ -8,6 +8,7 @@ pub mod fmt;
 pub mod hook;
 pub mod import;
 pub mod move_card;
+pub mod open;
 pub mod setup_agent;
 pub mod today;
 pub mod track;
