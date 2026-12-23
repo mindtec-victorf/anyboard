@@ -22,6 +22,7 @@ command line.
 | `show` | A card in full: fields, text, messages, latest events |
 | `search` | Find cards across boards (`for:user is:blocked is:late tag:x p:1 col:doing claimed:<agent> board:<id> due:<YYYY-MM-DD[THH:MM]>`, free text) |
 | `inbox` | Messages people left for the agents on a board |
+| `watch` | Waits up to `timeout` seconds (0 to 300, default 50) for the next comment someone else leaves on the cards `by` holds; each comment is told once. Not over a remote connection |
 | `requests` | Questions agents left for the person (one board, or all) |
 | `today` | How things are going on every board, in at most 2,000 characters: waiting for the person, in progress, behind, finished today, and how many cards others block |
 | `brief` | The briefs to work from: the board's, the parents' and the card's |

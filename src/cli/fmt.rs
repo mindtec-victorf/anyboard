@@ -32,12 +32,17 @@ pub fn warn(line: &str) {
 
 /// Writes text to stdout as is, ignoring a closed pipe, or into the buffer of a running `capture`.
 pub fn out(text: &str) {
+    let _ = say(text);
+}
+
+/// Writes text like `out` and returns the error of a stdout nobody reads any more.
+pub fn say(text: &str) -> std::io::Result<()> {
     if captured(text) {
-        return;
+        return Ok(());
     }
     let mut o = std::io::stdout().lock();
-    let _ = o.write_all(text.as_bytes());
-    let _ = o.flush();
+    o.write_all(text.as_bytes())?;
+    o.flush()
 }
 
 pub use crate::model::text::plain;

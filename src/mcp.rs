@@ -21,7 +21,7 @@ pub struct Remote {
     pub talk: bool,
 }
 
-/// Checks that a remote caller may run tool `name` with arguments `a`: `create_board` only for an editor whose board list already names the new id and without `repo` (a folder of the caller's machine), no `verify` (it runs the card's commands on the machine that serves the board), a board it may open (named in the `board` argument; `search`, `requests` and `run` need one and a search query may not name boards; For you, `user`, only when it may open every board For you reads, see `whole`), and the role the tool needs. Returns the refusal message otherwise.
+/// Checks that a remote caller may run tool `name` with arguments `a`: no `watch` (it follows the agents of the machine that serves the board), `create_board` only for an editor whose board list already names the new id and without `repo` (a folder of the caller's machine), no `verify` (it runs the card's commands on the machine that serves the board), a board it may open (named in the `board` argument; `search`, `requests` and `run` need one and a search query may not name boards; For you, `user`, only when it may open every board For you reads, see `whole`), and the role the tool needs. Returns the refusal message otherwise.
 fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String> {
     if name == "create_board" {
         if !(r.edit && text(a, "board").is_some_and(|b| r.boards.contains(&b))) {
@@ -33,6 +33,9 @@ fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String>
     }
     if name == "verify" {
         return Err("verify runs the card's commands, so it only works on your own machine".into());
+    }
+    if name == "watch" {
+        return Err("watch waits for the cards of an agent of this machine; read inbox instead".into());
     }
     if name == "search" && text(a, "query").is_some_and(|q| q.contains("board:")) {
         return Err("name the board with the board argument".into());
@@ -128,6 +131,7 @@ fn tools() -> Value {
         tool("show", "A card in full: fields, its markdown text (goal, checklist, decisions), messages and its latest events; what an agent session wrote ends with (back: <link or command>), the way back to that session.", json!({"board": board, "card": card, "events": {"type": "integer", "description": "how many events (0 = all, default 5)"}}), &["board", "card"]),
         tool("search", "Find cards across boards. Query words: for:user is:blocked is:archived is:late due:<YYYY-MM-DD[THH:MM] tag:x p:1 col:doing claimed:<agent> board:<id> has:files has:due re:<regex> (case-insensitive, at most 200 characters), plus free text. With deep, free text is also looked up in messages and replies, events and attachment names, and each card says where it was found (title, content, message, event or file).", json!({"query": {"type": "string"}, "board": board, "deep": {"type": "boolean", "description": "also search messages, events and attachment names"}}), &["query"]),
         tool("inbox", "Messages people left for the agents on a board, unanswered first. Read it at the start of a round.", json!({"board": board}), &["board"]),
+        tool("watch", "Wait for the next comment another person or agent leaves on the cards you hold, and return it with the command that answers it (or answer with the reply step of run); each comment is told once. Returns 'no new comment on your cards' when the time runs out: call it again to keep waiting. Other calls wait while it runs.", json!({"timeout": {"type": "integer", "description": "seconds to wait, 0 to 300 (default 50)"}, "by": by}), &[]),
         tool("requests", "Questions agents left for the person, on one board or on every board.", json!({"board": board}), &[]),
         tool("today", "Today across every board, in at most 2,000 characters: what waits for the person, what is in progress, what fell behind and what was finished today. Read it to answer how things are going.", json!({}), &[]),
         tool("columns", "The board's columns in order: the status each stands for (or free), which one is the default of its status, where advance takes a card and the condition to advance.", json!({"board": board}), &["board"]),
@@ -236,6 +240,10 @@ fn command(name: &str, a: &Map<String, Value>, by: &str, json: bool) -> Result<(
             s(&["import", &path.to_string_lossy(), "--board", &board])
         }
         "today" => s(&["today"]),
+        "watch" => {
+            let secs = a.get("timeout").and_then(Value::as_u64).unwrap_or(50).min(300).to_string();
+            s(&["watch", "--once", "--timeout", &secs, "--as", by])
+        }
         "columns" => s(&["columns", "--board", &need(a, "board")?]),
         "bookmarks" => {
             let mut v = s(&["bookmarks", "--board", &need(a, "board")?]);

@@ -87,7 +87,7 @@ pub fn focus(db: &Db, session: &str) -> crate::error::Result<Focus> {
 }
 
 /// Returns `text` on one line, cut to `max` characters with `…` as the last one when longer.
-fn clip(text: &str, max: usize) -> String {
+pub fn clip(text: &str, max: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= max {
         return line;

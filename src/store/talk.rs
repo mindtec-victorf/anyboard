@@ -3,7 +3,7 @@ use crate::model::ids::{check_agent, check_by, parse_ttl};
 use crate::model::text::{mentions, quoted};
 use crate::model::time::{iso, now, now_ts, parse_ts, short_time};
 use crate::store::board::{host_session, Board};
-use crate::store::db::{sql_err, Db};
+use crate::store::db::{sql_err, Db, WriteCtx};
 use crate::store::read::{claim_of, hand_back, messages_of};
 use serde_json::{json, Map, Value};
 
@@ -35,43 +35,47 @@ impl Board {
         Ok(due)
     }
 
-    /// Writes a claim as described by `claim`, tagging the event with `session` when given, and then with `host` as `claim` describes.
+    /// Writes a claim (see `claim_on`) in a transaction of its own and returns the card's view.
     #[allow(clippy::too_many_arguments)]
     fn claim_in(&self, db: &mut Db, cid: &str, agent: &str, ttl: &str, note: Option<&str>, force: bool, src: Option<&str>, session: Option<&str>) -> Result<Map<String, Value>> {
+        db.write(|ctx| self.claim_on(ctx, cid, agent, ttl, note, force, src, session))?;
+        self.view(&db.conn, cid)
+    }
+
+    /// Writes a claim as described by `claim` in the open transaction, tagging the event with `session` when given, and then with `host` as `claim` describes.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn claim_on(&self, ctx: &WriteCtx, cid: &str, agent: &str, ttl: &str, note: Option<&str>, force: bool, src: Option<&str>, session: Option<&str>) -> Result<()> {
         let agent = check_agent(agent)?;
         let seconds = parse_ttl(ttl)?;
         let note = note.map(str::trim).filter(|n| !n.is_empty());
-        db.write(|ctx| {
-            self.read_card(&ctx.tx, cid)?;
-            let cur = claim_of(&self.events(&ctx.tx, cid)?);
-            let mut extra = Vec::new();
-            if let Some(c) = cur {
-                let holder = c.get("agent").and_then(Value::as_str).unwrap_or("").to_string();
-                if holder != agent {
-                    if !force {
-                        let until = short_time(c.get("until").and_then(Value::as_str).unwrap_or(""));
-                        let why = c.get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!(" ({n})")).unwrap_or_default();
-                        return Err(BoardError::Claimed(format!(
-                            "card {} is claimed by {holder} until {until}{why}; pick another card or use --force",
-                            quoted(cid)
-                        )));
-                    }
-                    extra.push(("forced_from", json!(holder)));
+        self.read_card(&ctx.tx, cid)?;
+        let cur = claim_of(&self.events(&ctx.tx, cid)?);
+        let mut extra = Vec::new();
+        if let Some(c) = cur {
+            let holder = c.get("agent").and_then(Value::as_str).unwrap_or("").to_string();
+            if holder != agent {
+                if !force {
+                    let until = short_time(c.get("until").and_then(Value::as_str).unwrap_or(""));
+                    let why = c.get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!(" ({n})")).unwrap_or_default();
+                    return Err(BoardError::Claimed(format!(
+                        "card {} is claimed by {holder} until {until}{why}; pick another card or use --force",
+                        quoted(cid)
+                    )));
                 }
+                extra.push(("forced_from", json!(holder)));
             }
-            let until = now_ts() + seconds as f64;
-            let mut fields = vec![("agent", json!(agent)), ("ttl", json!(ttl)), ("until", json!(iso(until))), ("until_ts", json!(until))];
-            fields.extend(extra);
-            if let Some(s) = session {
-                fields.push(("session", json!(s)));
-                if let Some(h) = host_session() {
-                    fields.push(("host", json!(h)));
-                }
+        }
+        let until = now_ts() + seconds as f64;
+        let mut fields = vec![("agent", json!(agent)), ("ttl", json!(ttl)), ("until", json!(iso(until))), ("until_ts", json!(until))];
+        fields.extend(extra);
+        if let Some(s) = session {
+            fields.push(("session", json!(s)));
+            if let Some(h) = host_session() {
+                fields.push(("host", json!(h)));
             }
-            self.append_event(ctx, cid, &agent, "claim", None, note, fields, src)?;
-            Ok(())
-        })?;
-        self.view(&db.conn, cid)
+        }
+        self.append_event(ctx, cid, &agent, "claim", None, note, fields, src)?;
+        Ok(())
     }
 
     /// Drops `agent`'s claim on a card, with an optional handoff note; fails with `card <repr> is not claimed` when nobody holds it and with a conflict `card <repr> is claimed by <holder>, not <agent>` when someone else does.

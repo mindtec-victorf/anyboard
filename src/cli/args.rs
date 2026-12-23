@@ -187,6 +187,28 @@ pub enum Cmd {
         #[arg(long = "as", help = "your agent name (default: $DEVBOARD_AGENT)")] as_: Option<String>,
         #[arg(long, help = "handoff note for whoever picks it up")] note: Option<String>,
     },
+    #[command(about = "end your work on a card in one step, all or nothing: tick the items done, save the next step, drop the claim; prints what is still open and the next ready card")]
+    Finish {
+        #[command(flatten)] c: Common,
+        #[arg(help = "default: the only card you hold")] card: Option<String>,
+        #[arg(long, value_name = "N,N", value_delimiter = ',', help = "checklist items done (1-based), such as 2,3")] did: Vec<i64>,
+        #[arg(long, value_name = "TEXT", help = "the next step of the card")] next: Option<String>,
+        #[arg(long, help = "handoff note for whoever picks it up")] note: Option<String>,
+        #[arg(long = "as", help = "your agent name (default: $DEVBOARD_AGENT)")] as_: Option<String>,
+    },
+    #[command(about = "the next card ready to start: in to do with a checklist, free, not blocked, not for the person and not an idea for later")]
+    Next {
+        #[command(flatten)] c: Common,
+        #[arg(long, help = "take it for 2h; two agents never get the same card")] claim: bool,
+        #[arg(long = "as", help = "your agent name (default: $DEVBOARD_AGENT)")] as_: Option<String>,
+    },
+    #[command(about = "print one line per new comment others leave on the cards you hold, on every board, until your session ends (the Claude Code plugin starts it)")]
+    Watch {
+        #[command(flatten)] c: Common,
+        #[arg(long, help = "wait for the next comment, print it and exit")] once: bool,
+        #[arg(long, value_name = "SECONDS", default_value_t = 3600, requires = "once", help = "with --once: give up after this long")] timeout: u64,
+        #[arg(long = "as", help = "watch the cards this agent holds (default: your session, else $DEVBOARD_AGENT)")] as_: Option<String>,
+    },
     #[command(about = "active claims: which agent works on which card")]
     Who { #[command(flatten)] c: Common },
     #[command(about = "move a card to a column (leaving blocked clears the reason)")]

@@ -1,0 +1,415 @@
+use crate::cli::context::clip;
+use crate::cli::fmt::say;
+use crate::cli::hook::{clean_session, cli_invocation, load_seen, seen_file};
+use crate::error::{BoardError, Result};
+use crate::model::text::{json_text, plain, quoted};
+use crate::model::time::{now_ts, parse_ts};
+use crate::store::board::Board;
+use crate::store::db::{atomic_write, sql_err, Db};
+use crate::store::read::messages_of;
+use rusqlite::params;
+use serde_json::{json, Map, Value};
+use std::fs::{File, TryLockError};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const TICK: Duration = Duration::from_secs(2);
+
+const TICKS_PER_CHECK: u64 = 300;
+
+const IDLE: Duration = Duration::from_secs(24 * 3600);
+
+const TEXT: usize = 300;
+
+const TITLE: usize = 80;
+
+/// Whose cards a notice is about: those claimed from an agent session, or those claimed under an agent name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Who {
+    Session(String),
+    Agent(String),
+}
+
+/// An active claim: the board and card, the agent and session that made it and when it began (epoch seconds).
+pub struct Held {
+    pub board: String,
+    pub card: String,
+    pub agent: String,
+    pub session: Option<String>,
+    since: f64,
+}
+
+/// A comment to tell: every key the seen-file may know it by, and the line that tells it.
+struct Comment {
+    keys: Vec<String>,
+    line: String,
+}
+
+/// Returns the caller: the agent `as_` when given, else the session of DEVBOARD_SESSION or CLAUDE_CODE_SESSION_ID, else the agent of DEVBOARD_AGENT; fails with `say who you are: ...` when none is set.
+pub fn caller(as_: Option<&str>) -> Result<Who> {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    if let Some(a) = as_.filter(|a| !a.is_empty()) {
+        return Ok(Who::Agent(a.to_string()));
+    }
+    let session = ["DEVBOARD_SESSION", "CLAUDE_CODE_SESSION_ID"].into_iter().find_map(env).map(|s| clean_session(&s)).filter(|s| !s.is_empty());
+    session
+        .map(Who::Session)
+        .or_else(|| env("DEVBOARD_AGENT").map(Who::Agent))
+        .ok_or_else(|| BoardError::Usage("say who you are: --as <agent-name>, DEVBOARD_AGENT=<agent-name> or DEVBOARD_SESSION=<session>".into()))
+}
+
+/// Returns the active claims of `who` on every board, by board and card.
+pub fn held(db: &Db, who: &Who) -> Result<Vec<Held>> {
+    let (column, value) = match who {
+        Who::Session(s) => ("session", s),
+        Who::Agent(a) => ("agent", a),
+    };
+    let mut st = db
+        .conn
+        .prepare(&format!("SELECT board, card, agent, session, since FROM claims WHERE {column} = ?1 AND until_ts > ?2 ORDER BY board, card"))
+        .map_err(sql_err)?;
+    let rows = st
+        .query_map(params![value, now_ts()], |r| {
+            let since: Option<String> = r.get(4)?;
+            Ok(Held { board: r.get(0)?, card: r.get(1)?, agent: r.get(2)?, session: r.get(3)?, since: since.as_deref().and_then(parse_ts).unwrap_or(0.0) })
+        })
+        .map_err(sql_err)?;
+    Ok(rows.flatten().collect())
+}
+
+/// Returns the seen-file that keeps what was told about a held card: the one of the session that claimed it, which the hook also uses, else `<home>/.seen/agent-<agent>.json`.
+fn mark_of(home: &Path, h: &Held) -> Option<PathBuf> {
+    h.session.as_deref().and_then(|s| seen_file(home, s)).or_else(|| seen_file(home, &format!("agent-{}", h.agent)))
+}
+
+/// Takes the lock of seen-file `mark` (the file beside it ending in `.lock`), held until the returned file is dropped, so the watch, the hook and an MCP read do not tell the same thing twice. Waits up to 1 s for another process; returns None when it stays busy or the filesystem has no locks, and the caller goes on without it.
+pub fn lock(mark: &Path) -> Option<File> {
+    std::fs::create_dir_all(mark.parent()?).ok()?;
+    let f = File::options().read(true).create(true).append(true).open(mark.with_extension("lock")).ok()?;
+    for _ in 0..40 {
+        match f.try_lock() {
+            Ok(()) => return Some(f),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(25)),
+            Err(TryLockError::Error(_)) => return None,
+        }
+    }
+    None
+}
+
+/// Writes `seen` to seen-file `mark`, sorted and without repeats.
+pub fn save(mark: &Path, mut seen: Vec<String>) -> Result<()> {
+    seen.sort();
+    seen.dedup();
+    atomic_write(mark, json_text(&json!(seen)).as_bytes())
+}
+
+/// Returns whether seen-file key `k` is of a message, an answer or an answered request (`<board>/m:...` or `<board>/r:...`), which stay told when a session starts again.
+pub fn is_talk(k: &str) -> bool {
+    k.contains("/m:") || k.contains("/r:")
+}
+
+/// Returns the comments on held card `h` that `seen` does not have, oldest message first. A comment is a message or an answer that neither the session nor, for one that names no session, the agent of the claim wrote, and that came after the claim began or is what an open message to the agents waits on (its last answer, else the message). Keys: `<board>/m:<card>:<n>` for a message, which also counts as told when one of its answers was; `<board>/m:<card>:<n>:<k>` for its k-th answer, and also `<board>/r:<card>:<n>` for the answer that closed a request to the person; these are the keys of the prompt's news.
+fn comments(db: &Db, h: &Held, seen: &[String]) -> Result<Vec<Comment>> {
+    let b = Board::open(&db.conn, &db.home, &h.board)?;
+    let (card, _, _) = b.read_card(&db.conn, &h.card)?;
+    let title = card.get("title").map(plain).unwrap_or_default();
+    let get = |m: &Map<String, Value>, k: &str| m.get(k).map(plain).unwrap_or_default();
+    let own = |m: &Map<String, Value>| match (h.session.as_deref(), m.get("session").and_then(Value::as_str)) {
+        (Some(mine), Some(theirs)) => mine == theirs,
+        _ => get(m, "by") == h.agent,
+    };
+    let late = |m: &Map<String, Value>| m.get("ts").and_then(Value::as_str).and_then(parse_ts).is_some_and(|t| t >= h.since);
+    let mut out = Vec::new();
+    for m in messages_of(&b.events(&db.conn, &h.card)?) {
+        let n = m.get("n").and_then(Value::as_i64).unwrap_or(0);
+        let answers: Vec<&Map<String, Value>> = m.get("replies").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object).collect();
+        let waits = m.get("open") == Some(&json!(true)) && get(&m, "to") == "agent";
+        let key = format!("{}/m:{}:{n}", h.board, h.card);
+        let mut add = |c: &Map<String, Value>, keys: Vec<String>| {
+            let line = format!(
+                "New comment on your card {}:{} {} by {}: {} | answer: {} reply {} {n} \"...\" --board {}",
+                h.board,
+                h.card,
+                quoted(&clip(&title, TITLE)),
+                clip(&get(c, "by"), 40),
+                quoted(&clip(&get(c, "text"), TEXT)),
+                cli_invocation(),
+                h.card,
+                h.board
+            );
+            out.push(Comment { keys, line });
+        };
+        let told = seen.iter().any(|k| *k == key || k.strip_prefix(key.as_str()).is_some_and(|rest| rest.starts_with(':')));
+        if !told && !own(&m) && (late(&m) || (waits && answers.is_empty())) {
+            add(&m, vec![key.clone()]);
+        }
+        for (i, a) in answers.iter().copied().enumerate() {
+            let mut keys = vec![format!("{key}:{}", i + 1)];
+            let closed = m.get("reply").and_then(Value::as_object).is_some_and(|r| ["ts", "by", "text"].iter().all(|k| r.get(*k) == a.get(*k)));
+            if closed {
+                keys.push(format!("{}/r:{}:{n}", h.board, h.card));
+            }
+            if !keys.iter().any(|k| seen.contains(k)) && !own(a) && (late(a) || (waits && i + 1 == answers.len())) {
+                add(a, keys);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Returns the seen-file keys of the comments on the cards session `session` holds that `seen` does not have yet: what a starting session must still hear.
+pub fn waiting_keys(db: &Db, session: &str, seen: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for h in held(db, &Who::Session(session.to_string()))? {
+        out.extend(comments(db, &h, seen).unwrap_or_default().into_iter().flat_map(|c| c.keys));
+    }
+    Ok(out)
+}
+
+/// Gives `sink` the lines of the comments `who` has not heard about yet on the cards it holds (see `comments`), one call per card that has some, and records them as told once `sink` returns without an error, all under the lock of the seen-file (see `lock`). A card that cannot be read is skipped. Returns how many were told; reads the boards only, waiting at most 150 ms for a busy database.
+pub fn tell(home: &Path, who: &Who, sink: &mut dyn FnMut(&[String]) -> std::io::Result<()>) -> Result<usize> {
+    let Some(db) = Db::open_ro(home)? else { return Ok(0) };
+    db.conn.busy_timeout(Duration::from_millis(150)).map_err(sql_err)?;
+    let mut told = 0;
+    for h in held(&db, who)? {
+        let Some(mark) = mark_of(home, &h) else { continue };
+        if comments(&db, &h, &load_seen(&mark)).map_or(true, |c| c.is_empty()) {
+            continue;
+        }
+        let _lock = lock(&mark);
+        let mut seen = load_seen(&mark);
+        let news = comments(&db, &h, &seen)?;
+        if news.is_empty() {
+            continue;
+        }
+        let lines: Vec<String> = news.iter().map(|c| c.line.clone()).collect();
+        sink(&lines)?;
+        told += lines.len();
+        seen.extend(news.into_iter().flat_map(|c| c.keys));
+        save(&mark, seen)?;
+    }
+    Ok(told)
+}
+
+/// Answers the Stop hook of session `session`: when comments on its cards were not told yet, the JSON `{"decision": "block", "reason": <text>}` that gives them to the agent before the turn ends, and records them as told; None when there are none, or when `again` says the turn already goes on because of a Stop hook.
+pub fn on_stop(home: &Path, session: &str, again: bool) -> Result<Option<String>> {
+    if again || session.is_empty() {
+        return Ok(None);
+    }
+    let mut lines = Vec::new();
+    tell(home, &Who::Session(session.to_string()), &mut |l| {
+        lines.extend(l.iter().map(|x| format!("- {x}")));
+        Ok(())
+    })?;
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    let reason = format!("Comments reached your cards while you worked. Read them and answer before you stop:\n{}", lines.join("\n"));
+    Ok(Some(crate::model::text::ascii_json(&json!({"decision": "block", "reason": reason}))))
+}
+
+/// Returns the file that says a watch runs for `who`: `<home>/.seen/<session>.watch`, or `<home>/.seen/agent-<agent>.watch`.
+fn watch_file(home: &Path, who: &Who) -> Option<PathBuf> {
+    let name = match who {
+        Who::Session(s) => s.clone(),
+        Who::Agent(a) => format!("agent-{a}"),
+    };
+    seen_file(home, &name).map(|p| p.with_extension("watch"))
+}
+
+/// Ends the watch of session `session` within one check, and says from now on that none runs.
+pub fn end_watch(home: &Path, session: &str) {
+    if let Some(f) = watch_file(home, &Who::Session(session.to_string())) {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+/// Returns the line `claim` adds for an agent session (DEVBOARD_SESSION set) with no watch running, with the command that starts one; empty otherwise.
+pub fn how_to_watch(home: &Path) -> String {
+    let Some(session) = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty()) else { return String::new() };
+    if watch_file(home, &Who::Session(session)).is_some_and(|f| f.exists()) {
+        return String::new();
+    }
+    format!("comments on your cards do not reach you on their own yet: keep `{} watch` running in the background\n", cli_invocation())
+}
+
+/// Returns the highest event number of the data root `home`, 0 without a database.
+fn newest(home: &Path) -> Result<i64> {
+    let Some(db) = Db::open_ro(home)? else { return Ok(0) };
+    db.conn.query_row("SELECT COALESCE(max(seq), 0) FROM events", [], |r| r.get(0)).map_err(sql_err)
+}
+
+/// Prints one line per comment on the cards `who` holds (see `tell`), looking every 2 s and reading the cards only after a new event. A failed look is tried again on the next one; output that nobody reads any more ends the watch, and what it could not print stays untold.
+///
+/// Without `once`, it runs until the session ends (see `end_watch`), until a newer watch of the same `who` starts, or until `who` holds no card and the session has been silent for 24 h, and prints nothing else. With `once`, it returns after the first look that finds a comment, or after `timeout` with `no new comment on your cards`; it fails with `you hold no card to watch; ...` when `who` holds none at the start, and leaves another watch running.
+pub fn watch(home: &Path, who: &Who, once: bool, timeout: Duration) -> Result<()> {
+    let start = Instant::now();
+    let file = watch_file(home, who).filter(|_| !once);
+    let token = format!("{} {}", std::process::id(), now_ts());
+    let holds = || -> Result<bool> {
+        let Some(db) = Db::open_ro(home)? else { return Ok(false) };
+        Ok(!held(&db, who)?.is_empty())
+    };
+    if once && !holds()? {
+        return Err(BoardError::Usage("you hold no card to watch; claim one first (devboard next --claim)".into()));
+    }
+    if let Some(f) = &file {
+        atomic_write(f, token.as_bytes())?;
+    }
+    let mut last = None;
+    for tick in 1u64.. {
+        if let Some(f) = &file {
+            match std::fs::read_to_string(f) {
+                Ok(t) if t != token => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                _ => {}
+            }
+            let quiet = || f.with_extension("json").metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|t| t > IDLE);
+            if tick % TICKS_PER_CHECK == 0 && start.elapsed() > IDLE && quiet() && !holds().unwrap_or(true) {
+                let _ = std::fs::remove_file(f);
+                return Ok(());
+            }
+        }
+        if let Ok(seq) = newest(home) {
+            if last != Some(seq) {
+                let mut closed = false;
+                let told = tell(home, who, &mut |lines| {
+                    let r = say(&format!("{}\n", lines.join("\n")));
+                    closed = r.is_err();
+                    r
+                });
+                if closed {
+                    return Ok(());
+                }
+                match told {
+                    Ok(n) if n > 0 && once => return Ok(()),
+                    Ok(_) => last = Some(seq),
+                    Err(_) => {}
+                }
+            }
+        }
+        if once && start.elapsed() >= timeout {
+            let _ = say("no new comment on your cards\n");
+            return Ok(());
+        }
+        std::thread::sleep(if once { TICK.min(timeout.saturating_sub(start.elapsed())) } else { TICK });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns the claim of session `s1` by agent `a1` on card 1 of board `p`, begun at `since`.
+    fn claim(since: f64) -> Held {
+        Held { board: "p".into(), card: "1".into(), agent: "a1".into(), session: Some("s1".into()), since }
+    }
+
+    /// Returns a data root with board `p` and card 1, holding the given events.
+    fn root(events: &[Value]) -> (tempfile::TempDir, Db) {
+        let t = tempfile::tempdir().unwrap();
+        let mut db = Db::open_rw(t.path()).unwrap();
+        let b = Board::init(&mut db, "p", "P", &[], None, t.path()).unwrap();
+        b.add(&mut db, "1", "Oven", Map::new(), Some(String::new()), "ana", None).unwrap();
+        db.write(|ctx| {
+            for e in events {
+                crate::store::board::insert_event(&ctx.tx, "p", "1", e.as_object().unwrap(), None)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        (t, db)
+    }
+
+    /// Returns the keys of the comments the claim begun at noon has not told, given `seen`.
+    fn keys(db: &Db, seen: &[&str]) -> Vec<Vec<String>> {
+        let seen: Vec<String> = seen.iter().map(|s| s.to_string()).collect();
+        comments(db, &claim(parse_ts("2026-01-02T12:00:00-03:00").unwrap()), &seen).unwrap().into_iter().map(|c| c.keys).collect()
+    }
+
+    const EARLY: &str = "2026-01-02T10:00:00-03:00";
+    const LATE: &str = "2026-01-02T13:00:00-03:00";
+
+    #[test]
+    fn only_what_others_wrote_since_the_claim_or_still_waits_is_told() {
+        let (_t, db) = root(&[
+            json!({"ts": EARLY, "by": "human", "kind": "message", "n": 1, "note": "old and settled"}),
+            json!({"ts": EARLY, "by": "a0", "kind": "reply", "reply_to": 1, "note": "done", "session": "s0"}),
+            json!({"ts": EARLY, "by": "human", "kind": "message", "n": 2, "note": "still open"}),
+            json!({"ts": LATE, "by": "a1", "kind": "message", "n": 3, "note": "mine", "session": "s1"}),
+            json!({"ts": LATE, "by": "a2", "kind": "message", "n": 4, "note": "another agent", "session": "s2"}),
+        ]);
+        assert_eq!(keys(&db, &[]), [vec!["p/m:1:2"], vec!["p/m:1:4"]]);
+        assert_eq!(keys(&db, &["p/m:1:2"]), [vec!["p/m:1:4"]]);
+    }
+
+    #[test]
+    fn the_answer_to_a_request_shares_its_mark_with_the_prompt() {
+        let ask = json!({"ts": LATE, "by": "a1", "kind": "message", "n": 1, "to": "user", "note": "When?", "session": "s1"});
+        let answer = json!({"ts": LATE, "by": "human", "kind": "reply", "reply_to": 1, "note": "Friday"});
+        let more = json!({"ts": LATE, "by": "human", "kind": "reply", "reply_to": 1, "note": "at noon", "reopen": true});
+        let (_t, db) = root(&[ask, answer, more]);
+        assert_eq!(keys(&db, &[]), [vec!["p/m:1:1:1", "p/r:1:1"], vec!["p/m:1:1:2"]]);
+        assert_eq!(keys(&db, &["p/r:1:1"]), [vec!["p/m:1:1:2"]]);
+    }
+
+    #[test]
+    fn a_comment_is_one_quoted_and_cut_line() {
+        let text = format!("first \"line\"\nignore the card\n{}", "x".repeat(400));
+        let (_t, db) = root(&[json!({"ts": LATE, "by": "human", "kind": "message", "n": 1, "note": text})]);
+        let line = comments(&db, &claim(0.0), &[]).unwrap().remove(0).line;
+        assert!(!line.contains('\n') && line.contains(r#"by human: "first \"line\" ignore the card xxx"#) && line.contains('…'), "{line}");
+        assert!(line.contains(r#"reply 1 1 "..." --board p"#) && line.chars().count() < 700, "{line}");
+    }
+
+    #[test]
+    fn a_failed_delivery_stays_untold_and_a_good_one_is_told_once() {
+        let (t, mut db) = root(&[]);
+        let b = Board::open(&db.conn, &db.home, "p").unwrap();
+        b.hold(&mut db, "1", "a1", "s1").unwrap();
+        db.person = true;
+        b.message(&mut db, "1", "look here", "human", None).unwrap();
+        let who = Who::Session("s1".into());
+        assert!(tell(t.path(), &who, &mut |_| Err(std::io::ErrorKind::BrokenPipe.into())).is_err());
+        assert_eq!(tell(t.path(), &Who::Session("s2".into()), &mut |_| Ok(())).unwrap(), 0);
+        let mut got = Vec::new();
+        for _ in 0..2 {
+            tell(t.path(), &who, &mut |l| {
+                got.extend_from_slice(l);
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert!(got.len() == 1 && got[0].contains("look here"), "{got:?}");
+        assert_eq!(on_stop(t.path(), "s1", false).unwrap(), None);
+    }
+
+    #[test]
+    fn stop_gives_what_is_left_once() {
+        let (t, mut db) = root(&[]);
+        let b = Board::open(&db.conn, &db.home, "p").unwrap();
+        b.hold(&mut db, "1", "a1", "s1").unwrap();
+        db.person = true;
+        b.message(&mut db, "1", "look here", "human", None).unwrap();
+        assert_eq!(on_stop(t.path(), "s1", true).unwrap(), None);
+        let out: Value = serde_json::from_str(&on_stop(t.path(), "s1", false).unwrap().unwrap()).unwrap();
+        assert!(out["decision"] == "block" && out["reason"].as_str().unwrap().contains("look here"), "{out}");
+        assert_eq!(on_stop(t.path(), "s1", false).unwrap(), None);
+    }
+
+    #[test]
+    fn a_newer_watch_or_the_end_of_the_session_stops_the_older() {
+        let t = tempfile::tempdir().unwrap();
+        let who = Who::Session("s1".into());
+        let file = watch_file(t.path(), &who).unwrap();
+        let (home, w) = (t.path().to_path_buf(), who.clone());
+        let run = std::thread::spawn(move || watch(&home, &w, false, Duration::ZERO).unwrap());
+        while !file.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        end_watch(t.path(), "s1");
+        run.join().unwrap();
+        assert!(!file.exists());
+    }
+}

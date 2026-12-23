@@ -1,0 +1,7 @@
+[
+  {
+    "name": "devboard-comments",
+    "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/devboard\" watch",
+    "description": "New comments on the AnyBoard cards this session holds"
+  }
+]

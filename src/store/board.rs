@@ -444,7 +444,7 @@ impl Board {
     }
 
     /// Clears the `next` of card `cid`, read in the open transaction after a write, when that write took it into Done from state `before`, and logs the cleared field in a `set` event by `by` of its own; does nothing for any other write or a card with no `next`.
-    fn drop_next(&self, ctx: &WriteCtx, cid: &str, before: Option<&str>, by: &str, src: Option<&str>) -> Result<()> {
+    pub(super) fn drop_next(&self, ctx: &WriteCtx, cid: &str, before: Option<&str>, by: &str, src: Option<&str>) -> Result<()> {
         let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
         let Some(old) = card.remove("next") else { return Ok(()) };
         if before == Some("done") || self.state(&ctx.tx, cid)?.as_deref() != Some("done") {
@@ -458,7 +458,7 @@ impl Board {
     }
 
     /// Returns the derived state of card `cid` (todo, blocked, doing, final or done) as read on `conn`.
-    fn state(&self, conn: &Connection, cid: &str) -> Result<Option<String>> {
+    pub(super) fn state(&self, conn: &Connection, cid: &str) -> Result<Option<String>> {
         Ok(crate::store::read::state_of(&self.view(conn, cid)?).map(str::to_string))
     }
 
@@ -488,7 +488,7 @@ impl Board {
     }
 
     /// Checks card `cid`, read in the open transaction after a write, when it has entered Final or Done from state `before`: fails with `card <cid> has a divergence waiting for the person: #<n> (they accept or refuse it on the card)` while one of its divergences is unanswered; then, for open checklist items no divergence names (see `open_items`), fails with `card <cid> has open checklist items before <state>: #<n> <item>; ... (tick each with devboard check <cid> <n>, or declare the gap with devboard diverge <cid> --item <n> "<why>")`, or, when a person writes (`WriteCtx::person`), passes and adds the notice `card <cid> is in <state> with open checklist items: #<n> <item>; ...` to the context's warnings; last, fails with `card <cid> needs proof before <state>: <refs> (run devboard verify <cid>)` while one of its references is unproven (see `unproven`). Any other write, and a card with none of these, passes.
-    fn require_proof(&self, ctx: &mut WriteCtx, cid: &str, before: Option<&str>) -> Result<()> {
+    pub(super) fn require_proof(&self, ctx: &mut WriteCtx, cid: &str, before: Option<&str>) -> Result<()> {
         let conn = &ctx.tx;
         let after = self.state(conn, cid)?;
         let Some(after) = after.filter(|a| (a == "final" || a == "done") && before != Some(a.as_str())) else { return Ok(()) };
