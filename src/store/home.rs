@@ -68,7 +68,6 @@ pub fn resolve(db: Option<&Db>, cwd: &Path) -> Result<Option<String>> {
     Ok(best)
 }
 
-/// How many of the newest events `touched_by` looks at.
 const SESSION_WINDOW: i64 = 20_000;
 
 /// Returns the text every event written from agent session `session` carries in its compact JSON line, and no other event does (a quote inside a note is escaped).

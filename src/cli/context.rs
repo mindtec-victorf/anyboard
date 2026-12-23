@@ -7,13 +7,10 @@ use crate::store::home::{archived, held_by, touched_by};
 use crate::store::read::state_of;
 use serde_json::{Map, Value};
 
-/// The most characters a session's opening context holds when the session has a card.
 pub const LIMIT: usize = 1500;
 
-/// The most cards one hook call speaks about.
 const MAX_CARDS: usize = 3;
 
-/// How many of the cards a session claimed, the latest first, are tried when it holds none.
 const LAST_CARDS: usize = 5;
 
 /// A card of the session: the board it sits on, its view and its open checklist items as (number, text).
@@ -126,7 +123,7 @@ pub fn untold(seen: &mut Vec<String>, facts: Vec<(String, String)>) -> Vec<Strin
     out
 }
 
-/// Returns the text that puts a session back on its cards, at most `limit` characters: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, blocked, waiting, next, brief and situation when set, and each open checklist item with its number, and at the end the command that shows a card whole. A title is cut to 120 characters, a brief to 600 and the other fields to 300, these two shared among the cards. Lines enter whole while they fit, in the order: head, cards, stale, blocked, waiting and next, brief, situation, items; the last line counts the ones left out.
+/// Returns the text that puts a session back on its cards, at most `limit` characters: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, blocked, waiting, next, brief and situation when set, and each open checklist item with its number, and at the end the command that shows a card whole. A title is cut to 120 characters, a brief to 400 and the other fields to 300, these two shared among the cards. Lines enter whole while they fit, in the order: head, cards, stale, blocked, waiting and next, brief, the first 3 open items of each card, situation, the other items; the last line counts the ones left out.
 pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> String {
     let share = cards.len().max(1);
     let mut lines: Vec<(u8, String)> = vec![(0, head.to_string())];
@@ -138,13 +135,13 @@ pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> Strin
         if let Some((_, line)) = stale_line(&c.board, &c.view) {
             lines.push((2, format!("  {line}")));
         }
-        for (rank, key, max) in [(3, "blocked", 300), (3, "waiting", 300), (3, "next", 300), (4, "brief", 600), (5, "situation", 300)] {
+        for (rank, key, max) in [(3, "blocked", 300), (3, "waiting", 300), (3, "next", 300), (4, "brief", 400), (6, "situation", 300)] {
             if truthy(c.view.get(key)) {
                 lines.push((rank, format!("  {key}: {}", clip(&get(key), max / share))));
             }
         }
-        for (n, text) in &c.items {
-            lines.push((6, format!("  open item {n}: {}", clip(text, 300))));
+        for (i, (n, text)) in c.items.iter().enumerate() {
+            lines.push((if i < 3 { 5 } else { 7 }, format!("  open item {n}: {}", clip(text, 300))));
         }
     }
     let show = match cards {
