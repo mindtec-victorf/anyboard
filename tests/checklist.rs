@@ -234,3 +234,16 @@ fn check_and_attach_take_several_at_once_and_a_wrong_one_writes_none() {
     let left: Vec<String> = std::fs::read_dir(h.join("p/files/1")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+#[test]
+fn a_new_title_changes_the_heading_that_was_the_old_title() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["set", "1", "--title", "Entrada"]).2, 0);
+    let (show, _, _) = dev(h, &["show", "1", "--json"]);
+    assert!(show.contains("\"title\": \"Entrada\"") && show.contains("\"md\": \"# Entrada\\n"), "{show}");
+    let ops = h.join("ops.json");
+    std::fs::write(&ops, r##"[{"op": "text", "card": "1", "md": "# Meu texto\n"}, {"op": "set", "card": "1", "changes": {"title": "Porta"}}]"##).unwrap();
+    assert_eq!(dev(h, &["apply", &ops.to_string_lossy()]).2, 0);
+    assert!(dev(h, &["show", "1", "--json"]).0.contains("\"md\": \"# Meu texto\\n"), "a heading of its own stays");
+}
