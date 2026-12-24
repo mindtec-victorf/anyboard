@@ -383,6 +383,42 @@ test('dragging opens a gap where the card will land', async ({ open, page, base 
   await expect(page.locator('#board .slot')).toHaveCount(0);
 });
 
+test('the whole card follows the pointer, its old place stays marked, and Esc puts it back', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  const src = page.locator('#board .c[data-id="6"]');
+  const [box, from] = [await src.boundingBox(), await src.evaluate((e) => e.closest('.col').dataset.col)];
+  await grab(page, '.c[data-id="6"]', '.col[data-col="doing"] .cards');
+  await page.mouse.move(700, 420, { steps: 3 });
+  const fly = page.locator('body > .fly');
+  await expect(fly).toHaveCount(1);
+  await expect.poll(async () => {
+    const b = await fly.boundingBox();
+    return [b.x + b.width / 2, b.y + b.height / 2, b.width].map(Math.round);
+  }).toEqual([700, 420, Math.round(box.width)]);
+  expect(await fly.locator('.c').evaluate((e) => {
+    const st = getComputedStyle(e);
+    return [st.opacity, st.backgroundColor.startsWith('rgb('), st.transform !== 'none', getComputedStyle(e.parentElement).pointerEvents];
+  })).toEqual(['1', true, true, 'none']);
+  await expect(page.locator(`.col[data-col="${from}"] .hole`)).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(fly).toHaveCount(0);
+  await expect(page.locator('#board :is(.slot, .hole)')).toHaveCount(0);
+  await page.mouse.up();
+  await expect(src).toBeVisible();
+  expect((await card(base, '6')).column).toBe(from);
+});
+
+test('with reduced motion the card in hand is not tilted, and a drop takes it off the page', async ({ open, page, base }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open('#/b/checkout');
+  await grab(page, '.c[data-id="6"]', '.col[data-col="doing"] .cards');
+  expect(await page.locator('.fly > .c').evaluate((e) => getComputedStyle(e).transform)).toBe('none');
+  await page.mouse.up();
+  await expect(page.locator('.fly')).toHaveCount(0);
+  await expect(page.locator('#board .hole')).toHaveCount(0);
+  await expect.poll(async () => (await card(base, '6')).column).toBe('doing');
+});
+
 test('reduced motion turns the animations off', async ({ open, page }) => {
   await open('#/b/checkout');
   /** @returns {Promise<{dur: string, step: string, drawer: string[], col: string}>} */

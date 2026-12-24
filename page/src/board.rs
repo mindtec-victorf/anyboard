@@ -598,31 +598,36 @@ fn shut(s: &Element) {
     listen(s, "animationend", false, move |_| gone.remove());
 }
 
-/// Wires drag and drop. From the task after `dragstart` on, the dragged card leaves its column and a gap as tall as the card's layout height (not the pressed, scaled-down box) stands where it will land: in its own place at first, then, over a column, before the card at the drop index (see `drop_index`), the old gap closing as the new one opens. Every column takes a dragged card wherever the pointer enters it, the gap included. A drop on any column puts the card in the gap at once and saves the move to the gap's column and index (to the column under the pointer and its drop index when no gap is open): in another column the card goes there with a rank between its new neighbours; in the same column only the rank changes. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column. The end of the drag, dropped or not, takes every gap and every column highlight away and shows the card again.
+/// Wires drag and drop. From the task after `dragstart` on, the dragged card leaves its column and a gap as tall as the card's layout height (not the pressed, scaled-down box) stands where it will land: in its own place at first, then, over a column, before the card at the drop index (see `drop_index`), the old gap closing as the new one opens. The place it came from stays marked (`div.hole`) while the gap is elsewhere, and is the gap again when the pointer comes back to it. A whole copy of the card follows the pointer (see `fly::lift`). Every column takes a dragged card wherever the pointer enters it, the gap included. A drop on any column puts the card in the gap at once and saves the move to the gap's column and index (to the column under the pointer and its drop index when no gap is open): in another column the card goes there with a rank between its new neighbours; in the same column only the rank changes. On For you a same-column drop stores the person's order and a drop on Done delivers the card. Linked cards only change column. The end of the drag, dropped or not, takes every gap, the marked place and every column highlight away and shows the card again.
 fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
     let drag: Rc<RefCell<Option<String>>> = Rc::default();
     let gap: Gap = Rc::default();
+    let home: Gap = Rc::default();
     let tall: Rc<Cell<f64>> = Rc::default();
     for card in qsa(board, ".c[draggable=true]") {
-        let (d1, c1, g1, t1) = (drag.clone(), card.clone(), gap.clone(), tall.clone());
+        let (d1, c1, g1, h1, t1) = (drag.clone(), card.clone(), gap.clone(), home.clone(), tall.clone());
         listen(&card, "dragstart", false, move |e| {
+            if let Some(d) = e.dyn_ref::<DragEvent>() {
+                crate::fly::lift(&c1, d);
+            }
             let id = c1.get_attribute("data-id").unwrap_or_default();
             *d1.borrow_mut() = Some(id.clone());
             let _ = c1.class_list().add_1("dragging");
             t1.set(window().get_computed_style(&c1).ok().flatten().and_then(|st| st.get_property_value("height").ok()).and_then(|h| h.trim_end_matches("px").parse().ok()).unwrap_or_else(|| c1.get_bounding_client_rect().height()));
-            let (c, d, g, t) = (c1.clone(), d1.clone(), g1.clone(), t1.clone());
+            let (c, d, g, h, t) = (c1.clone(), d1.clone(), g1.clone(), h1.clone(), t1.clone());
             set_timeout(0, move || {
                 let Some(list) = c.parent_element() else { return };
                 if d.borrow().is_none() {
                     return;
                 }
                 let _ = c.class_list().add_1("lift");
-                if g.borrow().is_some() {
-                    return;
-                }
                 let at = qsa(&list, ".c").iter().position(|x| x == &c).unwrap_or(0);
                 let s = slot(t.get(), false);
                 let _ = c.before_with_node_1(&s);
+                *h.borrow_mut() = Some((list.clone(), at, s.clone()));
+                if g.borrow().is_some() {
+                    return s.set_class_name("hole");
+                }
                 *g.borrow_mut() = Some((list, at, s));
             });
             if let Some(dt) = e.dyn_ref::<DragEvent>().and_then(|d| d.data_transfer()) {
@@ -630,13 +635,14 @@ fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
                 dt.set_effect_allowed("move");
             }
         });
-        let (d2, c2, g2, b2) = (drag.clone(), card.clone(), gap.clone(), board.clone());
+        let (d2, c2, g2, h2, b2) = (drag.clone(), card.clone(), gap.clone(), home.clone(), board.clone());
         listen(&card, "dragend", false, move |_| {
             let _ = c2.class_list().remove_1("dragging");
             let _ = c2.class_list().remove_1("lift");
             *d2.borrow_mut() = None;
             *g2.borrow_mut() = None;
-            for s in qsa(&b2, ".slot") {
+            *h2.borrow_mut() = None;
+            for s in qsa(&b2, ".slot, .hole") {
                 s.remove();
             }
             for c in qsa(&b2, ".col.drop") {
@@ -645,7 +651,7 @@ fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
         });
     }
     for col in qsa(board, ".col") {
-        let (d1, c1, g1, t1) = (drag.clone(), col.clone(), gap.clone(), tall.clone());
+        let (d1, c1, g1, h1, t1) = (drag.clone(), col.clone(), gap.clone(), home.clone(), tall.clone());
         listen(&col, "dragover", false, move |e| {
             let Some(id) = d1.borrow().clone() else { return };
             e.prevent_default();
@@ -657,8 +663,18 @@ fn wire_drag(board: &Element, data: Rc<Value>, act: Rc<BoardAct>) {
             if g.as_ref().is_some_and(|(l, k, _)| *l == list && *k == i) {
                 return;
             }
+            let from = h1.borrow().clone();
             if let Some((_, _, old)) = g.take() {
-                shut(&old);
+                if from.as_ref().is_some_and(|(_, _, s)| *s == old) {
+                    old.set_class_name("hole");
+                } else {
+                    shut(&old);
+                }
+            }
+            if let Some((l, k, s)) = from.filter(|(l, k, _)| *l == list && *k == i) {
+                s.set_class_name("slot");
+                *g = Some((l, k, s));
+                return;
             }
             let s = slot(t1.get(), true);
             let next: Option<web_sys::Node> = qsa(&list, ".c").into_iter().filter(|x| x.get_attribute("data-id").as_deref() != Some(id.as_str())).nth(i).map(Into::into);

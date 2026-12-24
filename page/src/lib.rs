@@ -11,6 +11,7 @@ mod deadlines;
 mod dom;
 mod drawer;
 mod filters;
+mod fly;
 mod guess;
 mod home;
 mod i18n;
@@ -1197,6 +1198,7 @@ pub fn start() {
         });
         cloud::install();
         card::install_tips();
+        fly::install();
         drawer::install_pop();
         live::subscribe(Rc::new(refresh), Rc::new(|| with(|s| s.route.board.clone())));
         on_route(|r| spawn(show(r)));
