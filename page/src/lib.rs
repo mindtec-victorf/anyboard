@@ -148,7 +148,7 @@ fn without_card() -> Route {
     with(|s| Route { card: None, ..s.route.clone() })
 }
 
-/// Renders the top bar: home button (the white squares of the logo), the board name, whose menu switches board, starts a new one, saves the board as a template (also behind AnyBoard Cloud, for who can edit it) or archives it (see `templates::name_menu`), background, Archived and links with their favorites (on a regular board), board/table/timeline toggle, the sync indicator (when a board syncs with the Cloud), the ⌘K search, behind AnyBoard Cloud on a regular board who opens it and Share (see `share::top`), Today with how many things wait for the person and the avatar, whose menu (see `cloud::profile_items`, which also holds the theme and Settings) opens under it with My deadlines (with the late count at its end). In Today (see `in_today`), the pill names it with the same menu, without saving or archiving, and the toggle offers list and table on the deadlines, and list, board, table and timeline on what is for the person.
+/// Renders the top bar. On the left, what changes what is on screen: home button (the white squares of the logo), the board name, whose menu switches board, starts a new one, saves the board as a template (also behind AnyBoard Cloud, for who can edit it) or archives it (see `templates::name_menu`), the board/table/timeline toggle and the filters (see `filter_bar`; not on For you's list). In the middle, the search, which opens the palette. On the right, information and settings: the sync indicator (when a board syncs with the Cloud), links with their favorites, Archived and background (on a regular board; the home has only the background), sharing (behind AnyBoard Cloud), Today with how many cards wait for the person and the profile menu. Narrow windows show the settings as icons, named by their tooltip. A redraw keeps the focused control of the bar with its caret and the scroll of the filter panel.
 fn render_top() {
     let (route, d, view) = with(|s| (s.route.clone(), s.data.clone(), cur_view(s)));
     let day = in_today(&route.name);
@@ -176,36 +176,6 @@ fn render_top() {
     } else {
         el("span.pill").c(icon("board")).c(t("home.title"))
     });
-    if route.name == "home" {
-        parts.push(el("button.pill#tb-bg").a("aria-haspopup", "dialog").on("click", |e| {
-            e.stop_propagation();
-            let Some(anchor) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
-            let done: Rc<dyn Fn()> = Rc::new(|| {
-                close_picker();
-                refresh();
-            });
-            spawn(toggle_picker(anchor, picker::HOME.into(), picker::home_background(), done));
-        }).c(icon("img")).c(t("bg.title")));
-    }
-    if let Some(d) = d.as_ref().filter(|d| on_board && s(d, "kind") == "board") {
-        let bg = get(get(d, "board"), "background").clone();
-        parts.push(el("button.pill").a("aria-haspopup", "dialog").on("click", move |e| {
-            e.stop_propagation();
-            let Some(anchor) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
-            let done: Rc<dyn Fn()> = Rc::new(|| {
-                close_picker();
-                refresh();
-            });
-            spawn(toggle_picker(anchor, board(), bg.clone(), done));
-        }).c(icon("img")).c(t("bg.title")));
-        parts.push(el("button.pill#tb-arch").a("aria-haspopup", "dialog").on("click", |e| {
-            e.stop_propagation();
-            if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
-                archive::toggle(&b, board(), Rc::new(refresh));
-            }
-        }).c(icon("archive")).c(t("arch.title")));
-        parts.extend(links::top(board(), get(d, "board"), Rc::new(refresh)));
-    }
     let btn = |id: &str, key: &'static str, v: &'static str, label: String, ic: &str, on: bool| {
         el("button").a("id", id).cls(if on { "on" } else { "" }).a("aria-pressed", if on { "true" } else { "false" }).a("aria-label", label).on("click", move |_| set_view(key, v)).c(icon(ic))
     };
@@ -218,8 +188,41 @@ fn render_top() {
         let key = if mine { MINE_VIEW } else { BOARD_VIEW };
         parts.push(el("div.icons").a("role", "group").a("aria-label", t("top.view")).c(mine.then(|| btn("tb-list", key, "list", t("deadlines.list"), "list", view == "list"))).c(btn("tb-board", key, "board", t("tab.board"), "board", view == "board")).c(btn("tb-table", key, "table", t("tab.table"), "table", view == "table")).c(btn("tb-timeline", key, "timeline", t("tab.timeline"), "timeline", view == "timeline")));
     }
-    parts.extend(cloud::indicator());
+    if let Some(d) = d.as_ref().filter(|_| on_board && view != "list") {
+        parts.push(filter_bar(d));
+    }
     parts.push(el("button.search").on("click", |_| palette()).a("aria-label", t("pal.label")).c(icon("search")).c(t("top.search")).c(el("kbd").c(if mac { "⌘K" } else { "Ctrl K" })));
+    parts.extend(cloud::indicator());
+    if route.name == "home" {
+        parts.push(el("button.pill#tb-bg").a("aria-haspopup", "dialog").on("click", |e| {
+            e.stop_propagation();
+            let Some(anchor) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+            let done: Rc<dyn Fn()> = Rc::new(|| {
+                close_picker();
+                refresh();
+            });
+            spawn(toggle_picker(anchor, picker::HOME.into(), picker::home_background(), done));
+        }).cls("cfg").a("title", t("bg.title")).c(icon("img")).c(el("span.l").c(t("bg.title"))));
+    }
+    if let Some(d) = d.as_ref().filter(|d| on_board && s(d, "kind") == "board") {
+        parts.extend(links::top(board(), get(d, "board"), Rc::new(refresh)));
+        parts.push(el("button.pill#tb-arch").a("aria-haspopup", "dialog").on("click", |e| {
+            e.stop_propagation();
+            if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
+                archive::toggle(&b, board(), Rc::new(refresh));
+            }
+        }).cls("cfg").a("title", t("arch.title")).c(icon("archive")).c(el("span.l").c(t("arch.title"))));
+        let bg = get(get(d, "board"), "background").clone();
+        parts.push(el("button.pill").a("aria-haspopup", "dialog").on("click", move |e| {
+            e.stop_propagation();
+            let Some(anchor) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+            let done: Rc<dyn Fn()> = Rc::new(|| {
+                close_picker();
+                refresh();
+            });
+            spawn(toggle_picker(anchor, board(), bg.clone(), done));
+        }).cls("cfg").a("title", t("bg.title")).c(icon("img")).c(el("span.l").c(t("bg.title"))));
+    }
     if d.as_ref().is_some_and(|d| on_board && s(d, "kind") == "board") {
         parts.extend(share::top(&board()));
     }
@@ -233,9 +236,19 @@ fn render_top() {
             menu::open_under_end(&b, cloud::profile_items(item));
         }
     }).c(cloud::avatar()));
-    if let Some(top) = by_id("top") {
-        top.replace_children_with_node_0();
-        dom::add(&top, parts.into());
+    let Some(top) = by_id("top") else { return };
+    let held = doc().active_element().filter(|e| !e.id().is_empty() && top.contains(Some(e))).map(|e| (e.id(), selection(&e)));
+    let scrolled = by_id("fpanel").map_or(0, |p| p.scroll_top());
+    top.replace_children_with_node_0();
+    dom::add(&top, parts.into());
+    if let Some(p) = by_id("fpanel") {
+        p.set_scroll_top(scrolled);
+    }
+    if let Some((e, range)) = held.and_then(|(id, range)| Some((by_id(&id)?, range))) {
+        focus(&e);
+        if let Some((from, to)) = range {
+            select_text(&e, from, to);
+        }
     }
 }
 
@@ -459,7 +472,7 @@ fn paint(enter: bool) {
             today::mine()
         } else if view == "table" {
             let (only, sort, sel) = with(|s| (s.only.clone(), s.sort.clone(), s.sel.clone()));
-            el("div").style("height:100%").c(filter_bar(&d)).c(render_table(&d, TableOpts {
+            el("div").style("height:100%").c(render_table(&d, TableOpts {
                 only,
                 sort,
                 selected: sel,
@@ -471,10 +484,10 @@ fn paint(enter: bool) {
             })).e()
         } else if view == "timeline" {
             let (only, sel) = with(|s| (s.only.clone(), s.sel.clone()));
-            el("div").style("height:100%").c(filter_bar(&d)).c(render_timeline(&d, TimelineOpts { only, selected: sel, open: Rc::new(open_card) })).e()
+            el("div").style("height:100%").c(render_timeline(&d, TimelineOpts { only, selected: sel, open: Rc::new(open_card) })).e()
         } else {
-            let (requests, sel, only, filter, filter_error) = with(|s| (s.requests.clone(), s.sel.clone(), s.only.clone(), s.filter.clone(), s.filter_error.clone()));
-            render_board(d, BoardOpts { requests, selected: sel, only, filter, filter_error, folded: folded_cols(), board: board(), act: board_actions() })
+            let (requests, sel, only) = with(|s| (s.requests.clone(), s.sel.clone(), s.only.clone()));
+            render_board(d, BoardOpts { requests, selected: sel, only, folded: folded_cols(), board: board(), act: board_actions() })
         };
         if route.name == "foryou" && view != "list" { today::over(shown) } else { shown }
     };
@@ -540,7 +553,7 @@ fn hash_or_root() -> String {
     if h.is_empty() { "#/".into() } else { h }
 }
 
-/// Returns the filter bar used above the table (the board view draws its own).
+/// Returns the Filters button of the top bar with its panel, for the board, table and timeline of `d` (see `filters::bar`).
 fn filter_bar(d: &Value) -> dom::El {
     let (filter, err, found) = with(|s| (s.filter.clone(), s.filter_error.clone(), s.only.as_ref().map(HashSet::len)));
     filters::bar(d, &filter, &err, found, Rc::new(on_filter))
@@ -625,7 +638,6 @@ fn toggle_fold(key: &str) {
 fn board_actions() -> Rc<BoardAct> {
     Rc::new(BoardAct {
         open: Rc::new(open_card),
-        filter: Rc::new(on_filter),
         fold: Rc::new(|key| toggle_fold(&key)),
         move_to: Rc::new(move_card),
         order: Rc::new(|ids| write("user".into(), vec![json!({"op": "user_order", "cards": ids})], t("toast.reordered"))),

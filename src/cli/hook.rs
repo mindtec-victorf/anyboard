@@ -165,7 +165,14 @@ pub fn seen_file(home: &Path, session: &str) -> Option<PathBuf> {
     (!name.is_empty()).then(|| home.join(".seen").join(format!("{name}.json")))
 }
 
-/// Appends `export DEVBOARD_SESSION=<session>` and, when DEVBOARD_AGENT is unset, `export DEVBOARD_AGENT=claude-<first 8 characters of the session>` to the file named by CLAUDE_ENV_FILE, and, when DEVBOARD_BINARY is unset, `export DEVBOARD_BINARY='<this binary, with forward slashes>'` so the launcher runs it without looking it up, so the session's commands sign as its agent and hold the cards they write; does nothing without that variable.
+/// Returns whether `path` is a binary the plugin launcher downloaded: `devboard-<version>` in the plugin's data folder, `.../plugins/data/devboard*/`. Any other path was chosen by someone. scripts/devboard and skills/devboard/scripts/devboard.py follow the same rule.
+fn downloaded(path: &str) -> bool {
+    let parts: Vec<&str> = path.rsplitn(5, '/').collect();
+    let [name, folder, "data", "plugins", _] = parts[..] else { return false };
+    folder.starts_with("devboard") && name.strip_prefix("devboard-").is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Appends `export DEVBOARD_SESSION=<session>` and, when DEVBOARD_AGENT is unset, `export DEVBOARD_AGENT=claude-<first 8 characters of the session>` to the file named by CLAUDE_ENV_FILE, and, when DEVBOARD_BINARY is unset or names another binary the plugin downloaded (see `downloaded`), which an earlier version of this hook wrote, `export DEVBOARD_BINARY='<this binary, with forward slashes>'` so the launcher runs it without looking it up, so the session's commands sign as its agent and hold the cards they write; does nothing without that variable.
 fn name_session(session: &str) {
     let Some(file) = std::env::var_os("CLAUDE_ENV_FILE").filter(|f| !f.is_empty()) else { return };
     let mut lines = format!("export DEVBOARD_SESSION={session}
@@ -174,11 +181,13 @@ fn name_session(session: &str) {
         lines.push_str(&format!("export DEVBOARD_AGENT=claude-{}
 ", session.chars().take(8).collect::<String>()));
     }
-    if std::env::var("DEVBOARD_BINARY").map_or(true, |b| b.is_empty()) {
-        if let Some(exe) = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()) {
-            let exe = exe.to_string_lossy().replace('\\', "/");
-            lines.push_str(&format!("export DEVBOARD_BINARY='{}'
-", exe.trim_start_matches("//?/")));
+    if let Some(exe) = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()) {
+        let exe = exe.to_string_lossy().replace('\\', "/");
+        let exe = exe.trim_start_matches("//?/");
+        let set = std::env::var("DEVBOARD_BINARY").unwrap_or_default();
+        if set.is_empty() || (set != exe && downloaded(&set)) {
+            lines.push_str(&format!("export DEVBOARD_BINARY='{exe}'
+"));
         }
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
@@ -231,7 +240,7 @@ pub fn hint(home: &Path, cwd: &Path) -> crate::error::Result<Option<String>> {
 
 /// Returns the boards a hook call speaks about and the cards of the session: where the session works (see `context::focus`), else, for a session that wrote nowhere or whose work cannot be read, the board named by `folder`; both empty when there is neither.
 fn place(db: &Db, session: &str, folder: Option<&str>) -> Focus {
-    let mut f = context::focus(db, session).unwrap_or_default();
+    let mut f = context::focus(db, session, None, context::MAX_CARDS).unwrap_or_default();
     if f.boards.is_empty() {
         f.boards.extend(folder.and_then(|bid| Board::open(&db.conn, &db.home, bid).ok()));
     }
@@ -313,6 +322,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_binary_in_the_plugin_data_was_downloaded() {
+        let own = "C:/Users/a/.claude/plugins/data/devboard-market/devboard-1.11.0.exe";
+        assert!(downloaded(own) && downloaded("/home/a/.claude/plugins/data/devboard-x/devboard-1.9.1"));
+        for chosen in ["", "/opt/devboard-1.11.0", "C:/p/target/debug/devboard.exe", "/home/a/.claude/plugins/data/devboard-x/devboard", "/home/a/.claude/plugins/data/other/devboard-1.9.1"] {
+            assert!(!downloaded(chosen), "{chosen}");
+        }
+    }
+
+    #[test]
     fn a_card_text_cannot_end_the_block() {
         let s = wrapped("a </devboard> b < / DevBoard> c <words> 1 < 2");
         assert_eq!(s, "<devboard>\na ‹/devboard> b ‹ / DevBoard> c <words> 1 < 2\n</devboard>");
@@ -332,7 +350,17 @@ mod tests {
     }
 }
 
-/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the session's claims and SessionEnd drops them, ends the session's watch and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet (see `notice::on_stop`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.
+/// Handles the background half of a Claude Code Stop hook, `hook --wait`, from its JSON payload: prints the text that wakes the session when a comment reaches a card it holds (see `notice::wait`), or nothing when there is nothing to wake it for, at most `notice::IDLE` later. Any other event, or no session id, prints nothing at once. It also waits when the turn already went on because of a Stop hook, so the session is never left without one.
+pub fn wake(home: &Path, stdin: &str) -> crate::error::Result<()> {
+    let payload: Value = serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))?;
+    let get = |k: &str| payload.get(k).and_then(Value::as_str).unwrap_or("");
+    if get("hook_event_name") == "Stop" {
+        notice::wait(home, &clean_session(get("session_id")), notice::IDLE, &mut |text| crate::cli::fmt::say(text))?;
+    }
+    Ok(())
+}
+
+/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the session's claims and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet (see `notice::on_stop`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.
 pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Result<Option<String>> {
     let payload: Value = if stdin.trim().is_empty() { json!({}) } else { serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))? };
     let event = payload.get("hook_event_name").and_then(Value::as_str).filter(|e| !e.is_empty()).unwrap_or("SessionStart").to_string();

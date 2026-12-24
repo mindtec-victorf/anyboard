@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.12.2
+What agents using 1.12.1 asked for, and the first fixes from hands-on use.
+- **No more notes nobody wrote.** The board logged sentences of Claude's internal helpers, such as a guess of the
+  person's next message, as notes of a subagent. They are no longer logged, and the old ones no longer show anywhere.
+- **A note does not take the card.** Writing a note, asking, attaching a file or adding a checklist item leaves the card
+  free. Ticking an item, starting or reporting progress still reserves it, and now says so and how to free it.
+- **A short skill.** The agent reads one page with the daily cycle; the rest is in reference files, read when needed.
+- **Old sessions run the new version.** A session opened with an earlier plugin kept calling its old program.
+- **Everything that waits for you.** `today` and `requests` give the full count and the command that lists the rest, and
+  recent cards come first among those that fell behind. `search` puts cards in progress ahead of finished ones.
+- **Clearer answers.** `where` suggests the first open item when there is no next step, `--version` exists, `apply` takes
+  a plain list, and an existing card is named when `add` repeats it. Over MCP, an unknown board lists the ones there are.
+- **Comments wake a stopped session.** A comment on a card a Claude session holds wakes it by itself.
+- **Sync behind an antivirus.** Sign-in and sync trust the certificates of the system. Archiving a board travels
+  both ways.
+- **References of any kind.** A card's proof of delivery no longer depends on one tool.
+- **Cards can be dragged in the Windows app.** The app window kept every drag for itself, so cards could only be dragged
+  in the browser. Files dropped on a card work the same way.
+- **A top bar in two halves.** On the left, what changes the screen: board, view and filters, now in the same line. On
+  the right, information and settings: sync, links, archived and background. Narrow windows show the settings as icons.
+- **New board in every folder.** Hovering a folder shows an empty tile after its boards, like the one in Other.
+- **One dot, one tooltip.** Each signal dot of a card says only what it means.
+- **The version in the window title.** The app window shows its name and version, such as "AnyBoard 1.12.2".
+- **A smaller due date.** The date and time of the card form take only the room they need.
+
 ## 1.12.1
 - **What you type stays.** A redraw of the board, from an agent's update or your own last card, no longer takes the open
   "Add a card" form: its text, focus and caret stay. Before, the letters typed after it was gone ran as shortcuts.

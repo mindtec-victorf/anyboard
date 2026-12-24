@@ -1,10 +1,11 @@
+//! `Spent`: time spent on a card against its estimate, in seconds: what was measured, what was typed (the `spent` field included) and the estimate, None when the card has none that reads as a length.
+
 use crate::card::hours;
 use crate::dom::{el, El};
 use crate::i18n::{t, tf};
 use crate::val::{arr, get, has, n, s};
 use serde_json::{json, Value};
 
-/// Time spent on a card against its estimate, in seconds: what was measured, what was typed (the `spent` field included) and the estimate, None when the card has none that reads as a length.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spent {
     pub measured: f64,

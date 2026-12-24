@@ -1,3 +1,13 @@
+//! `AGENTS`: source of the time measured from the agents' claims.
+//!
+//! `TYPED`: source of the time a person or an agent typed.
+//!
+//! `Period`: a stretch of time an agent spent on a card, in epoch seconds.
+//!
+//! `Entry`: one time entry in the neutral format any program can send: `seconds` spent on `day` (YYYY-MM-DD), `measured` by a clock or typed, named by `source` (the program) and `id` (its own, stable name for the entry).
+//!
+//! `Line`: one line of a card's time: what a source says about a day. `seconds` is what counts, `was` the original of a corrected line, `off` a measure left out because another source measured that day, `agents` who worked and `each` the sum of what each did, for a line measured from the claims, with `from` and `to` when a single agent worked.
+
 use crate::error::{BoardError, Result};
 use crate::model::ids::check_by;
 use crate::model::time::{iso, now, now_ts, parse_ts};
@@ -9,13 +19,10 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-/// Source of the time measured from the agents' claims.
 pub const AGENTS: &str = "agents";
-/// Source of the time a person or an agent typed.
 pub const TYPED: &str = "typed";
 const DAY: i64 = 86_400;
 
-/// A stretch of time an agent spent on a card, in epoch seconds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Period {
     pub agent: String,
@@ -23,7 +30,6 @@ pub struct Period {
     pub end: f64,
 }
 
-/// One time entry in the neutral format any program can send: `seconds` spent on `day` (YYYY-MM-DD), `measured` by a clock or typed, named by `source` (the program) and `id` (its own, stable name for the entry).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub source: String,
@@ -147,7 +153,6 @@ fn by_day(list: Vec<Period>) -> BTreeMap<String, Vec<Period>> {
     out
 }
 
-/// One line of a card's time: what a source says about a day. `seconds` is what counts, `was` the original of a corrected line, `off` a measure left out because another source measured that day, `agents` who worked and `each` the sum of what each did, for a line measured from the claims, with `from` and `to` when a single agent worked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
     pub entry: Entry,

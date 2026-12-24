@@ -286,14 +286,15 @@ fn plan_user(db: &Db, op: &Value) -> Result<Op> {
     }
 }
 
-/// Reads a batch file and returns (spec, src) where src is `apply:` + the first 8 hex digits of the sha1 of the file bytes; fails with the OS error, `<path>: invalid JSON (<reason>)` or `<path>: expected {"board": "<id>", "ops": [...]}`.
+/// Reads a batch file and returns (spec, src) where src is `apply:` + the first 8 hex digits of the sha1 of the file bytes; a bare list of ops is read as `{"ops": [...]}`, a batch that names no board. Fails with the OS error, `<path>: invalid JSON (<reason>)` or `<path>: expected {"board": "<id>", "ops": [...]} or a list of ops`.
 pub fn load(path: &str) -> Result<(Map<String, Value>, String)> {
     use sha1::{Digest, Sha1};
     let raw = std::fs::read(path).map_err(|e| os_error(&e, path))?;
     let spec: Value = serde_json::from_slice(&raw).map_err(|e| BoardError::Usage(format!("{path}: invalid JSON ({e})")))?;
+    let spec = if spec.is_array() { json!({"ops": spec}) } else { spec };
     let ok = spec.as_object().is_some_and(|o| o.get("ops").is_some_and(Value::is_array));
     if !ok {
-        return Err(BoardError::Usage(format!("{path}: expected {{\"board\": \"<id>\", \"ops\": [...]}}")));
+        return Err(BoardError::Usage(format!("{path}: expected {{\"board\": \"<id>\", \"ops\": [...]}} or a list of ops")));
     }
     let src: String = Sha1::digest(&raw).iter().map(|b| format!("{b:02x}")).collect::<String>()[..8].to_string();
     Ok((spec.as_object().cloned().unwrap_or_default(), format!("apply:{src}")))
@@ -369,9 +370,6 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
     let no_checklist = o.get("no_checklist").and_then(Value::as_str).map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
     match kind.as_str() {
         Some("add") => {
-            if known.contains_key(&cid) {
-                return Err(BoardError::Usage(format!("card {} already exists", crate::model::text::quoted(&cid))));
-            }
             let mut all = o.get("fields").and_then(Value::as_object).cloned().unwrap_or_default();
             all.insert("title".into(), o.get("title").cloned().unwrap_or(Value::Null));
             let mut data = validate_changes(all)?;
@@ -454,7 +452,26 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
     }
 }
 
-/// Validates every op of a batch against the board and the earlier ops, writing nothing. With `OpSet::Apply07` every error is prefixed `op <n>: ` (1-based): a conflict for an `etag` that is not the current one, else a usage error, and read-only boards fail with `rollout boards are read-only`. With `OpSet::Page` usage errors are prefixed the same way, conflicts and read-only errors pass through unchanged, the `user` board takes `move` and `user_order`, and rollouts fail with their read-only message.
+/// Returns the message that refuses a batch for adding cards that are already there: every `add` whose card board `b` has (see `Board::taken`) or an earlier op of the batch adds, as `op <n>: <why>` (1-based), and that nothing was written.
+fn repeated(db: &Db, b: &Board, ops: &[Value]) -> Result<String> {
+    let mut first: HashMap<&str, usize> = HashMap::new();
+    let mut lines = Vec::new();
+    for (i, op) in ops.iter().enumerate().filter(|(_, op)| op["op"] == "add") {
+        let Some(cid) = op["card"].as_str() else { continue };
+        if b.read_card(&db.conn, cid).is_ok() {
+            lines.push(format!("op {}: {}", i + 1, b.taken(&db.conn, cid)?));
+        } else if let Some(n) = first.get(cid) {
+            lines.push(format!("op {}: card {} is already added by op {n} of this batch", i + 1, crate::model::text::quoted(cid)));
+        } else {
+            first.insert(cid, i + 1);
+        }
+    }
+    let tail = if lines.len() == 1 { "nothing was written".to_string() } else { format!("nothing was written: {} cards of this batch already exist", lines.len()) };
+    lines.push(tail);
+    Ok(lines.join("\n"))
+}
+
+/// Validates every op of a batch against the board and the earlier ops, writing nothing. With `OpSet::Apply07` every error is prefixed `op <n>: ` (1-based): a conflict for an `etag` that is not the current one, else a usage error, and read-only boards fail with `rollout boards are read-only`. The first `add` of a card that is already there refuses the batch naming every one like it (see `repeated`). With `OpSet::Page` usage errors are prefixed the same way, conflicts and read-only errors pass through unchanged, the `user` board takes `move` and `user_order`, and rollouts fail with their read-only message.
 pub fn plan(db: &Db, board: &AnyBoard, ops: &[Value], set: OpSet) -> Result<Vec<Op>> {
     let wrap = |i: usize, e: BoardError| match e {
         BoardError::Conflict(..) | BoardError::ReadOnly(_) if set == OpSet::Page => e,
@@ -474,6 +491,9 @@ pub fn plan(db: &Db, board: &AnyBoard, ops: &[Value], set: OpSet) -> Result<Vec<
     }
     let mut out = Vec::new();
     for (i, op) in ops.iter().enumerate() {
+        if op["op"] == "add" && op["card"].as_str().is_some_and(|c| known.contains_key(c)) {
+            return Err(BoardError::Usage(repeated(db, b, ops)?));
+        }
         out.push(plan_one(db, board, b, op, &mut known, set).map_err(|e| wrap(i, e))?);
     }
     Ok(out)

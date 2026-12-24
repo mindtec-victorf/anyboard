@@ -322,7 +322,7 @@ pub fn hours(txt: &str) -> Option<f64> {
     found.then_some(total)
 }
 
-/// Shows, while the pointer is over the signal dots of a card (see `dots`) or over anything with a tooltip of its own (see `tipped`), a small panel under it, or above it when there is no room below. The panel floats over the page: it takes no room and moves nothing. The dots get one line each: the dot and what it means. It hides when the pointer leaves, presses or the page scrolls.
+/// Shows, while the pointer is over a signal dot of a card (see `dots`) or over anything with a tooltip of its own (see `tipped`), a small panel under it, or above it when there is no room below. The panel floats over the page: it takes no room and moves nothing. A dot gives one line: that dot and what it means. It hides when the pointer leaves, presses or the page scrolls.
 pub fn install_tips() {
     let doc = crate::dom::doc();
     let tip = el("div.tip").a("role", "tooltip").flag("hidden", true).e();
@@ -331,7 +331,7 @@ pub fn install_tips() {
     }
     let shown = tip.clone();
     crate::dom::listen(&doc, "pointerover", true, move |e| {
-        let over = e.target().and_then(|x| x.dyn_into::<Element>().ok()).and_then(|x| x.closest("span.dots, [data-tip]").ok().flatten());
+        let over = e.target().and_then(|x| x.dyn_into::<Element>().ok()).and_then(|x| x.closest("span.dots i, [data-tip]").ok().flatten());
         let Some(over) = over else {
             let _ = shown.set_attribute("hidden", "");
             return;
@@ -339,10 +339,7 @@ pub fn install_tips() {
         let rows = over.get_attribute("data-tip").and_then(|j| serde_json::from_str::<Value>(&j).ok());
         let lines: Vec<El> = match &rows {
             Some(rows) => rows.as_array().into_iter().flatten().map(tip_row).collect(),
-            None => crate::dom::qsa(&over, "i")
-                .iter()
-                .map(|i| el("div").c(el("span.dots").c(el("i").cls(&i.class_name().replace("live", "")))).c(i.get_attribute("aria-label").unwrap_or_default()))
-                .collect(),
+            None => vec![el("div").c(el("span.dots").c(el("i").cls(&over.class_name().replace("live", "")))).c(over.get_attribute("aria-label").unwrap_or_default())],
         };
         shown.replace_children_with_node_1(&el("div").c(lines).e());
         let _ = shown.remove_attribute("hidden");

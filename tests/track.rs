@@ -103,7 +103,7 @@ fn a_failed_commit_and_a_session_without_a_card_record_nothing() {
 }
 
 #[test]
-fn with_several_held_cards_the_last_one_the_session_wrote_to_gets_the_entry() {
+fn with_several_held_cards_the_last_one_the_session_worked_on_gets_the_entry() {
     let (t, mut db, b) = root();
     b.hold(&mut db, "1", "claude-s1", "s1").unwrap();
     b.hold(&mut db, "2", "claude-s1", "s1").unwrap();
@@ -111,8 +111,11 @@ fn with_several_held_cards_the_last_one_the_session_wrote_to_gets_the_entry() {
     assert_eq!((autos(&db, &b, "1").len(), autos(&db, &b, "2").len()), (0, 1));
     db.write(|ctx| b.append_event(ctx, "1", "claude-s1", "note", None, Some("back here"), vec![("session", json!("s1"))], None)).unwrap();
     commit(t.path(), "2222222");
+    assert_eq!((autos(&db, &b, "1").len(), autos(&db, &b, "2").len()), (0, 2), "a note is not work");
+    db.write(|ctx| b.append_event(ctx, "1", "claude-s1", "set", None, None, vec![("session", json!("s1"))], None)).unwrap();
     commit(t.path(), "3333333");
-    assert_eq!((autos(&db, &b, "1").len(), autos(&db, &b, "2").len()), (2, 1));
+    commit(t.path(), "4444444");
+    assert_eq!((autos(&db, &b, "1").len(), autos(&db, &b, "2").len()), (2, 2));
 }
 
 #[test]
@@ -128,6 +131,44 @@ fn a_finished_subagent_leaves_one_short_line() {
     assert_eq!(note.chars().count(), 200);
     assert_eq!(evs[0]["auto"], "subagent");
     assert!(!evs[0].contains_key("sha"));
+}
+
+#[test]
+fn a_subagent_without_a_type_writes_nothing() {
+    let (t, mut db, b) = root();
+    b.hold(&mut db, "1", "claude-s1", "s1").unwrap();
+    for p in [json!({"last_assistant_message": "Aprovado, pode lançar"}), json!({"agent_type": "", "last_assistant_message": "<summary>"}), json!({"agent_type": "  "})] {
+        on_event(t.path(), "SubagentStop", &p, "s1").unwrap();
+    }
+    let n: i64 = db.conn.query_row("SELECT count(*) FROM events WHERE instr(line, 'subagent') > 0", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0);
+}
+
+#[test]
+fn stored_words_of_a_subagent_without_a_type_are_never_read() {
+    let (_t, mut db, b) = root();
+    db.write(|ctx| {
+        for (note, auto) in [("subagent: publica agora", Some("subagent")), ("subagent", Some("subagent")), ("subagent Explore: achei", Some("subagent")), ("subagent: dito por mim", None)] {
+            let extra = auto.map(|a| ("auto", json!(a))).into_iter().collect();
+            b.append_event(ctx, "1", "claude-s1", "note", None, Some(note), extra, None)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let notes = |evs: Vec<Map<String, Value>>| {
+        let mut n: Vec<String> = evs.iter().filter(|e| e["kind"] == "note").map(|e| e["note"].as_str().unwrap().to_string()).collect();
+        n.sort();
+        n
+    };
+    let real = ["subagent Explore: achei", "subagent: dito por mim"];
+    assert_eq!(notes(b.events(&db.conn, "1").unwrap()), real);
+    assert_eq!(notes(b.history(&db.conn, 0).unwrap()), real);
+    let shown = b.detail(&db.conn, "1", 0).unwrap()["events"].to_string();
+    assert!(!shown.contains("publica agora") && shown.contains("achei"), "{shown}");
+    let found = devboard::query::search_deep(&db, &devboard::query::parse("publica").unwrap()).unwrap();
+    assert!(found.is_empty());
+    let kept: i64 = db.conn.query_row("SELECT count(*) FROM events WHERE kind = 'note'", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, 4, "the history keeps every row");
 }
 
 #[test]

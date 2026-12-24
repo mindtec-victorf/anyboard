@@ -406,7 +406,7 @@ fn a_remote_caller_is_checked_on_every_step() {
     let (bad, out) = tool(&s, "carla.claude", "commenter", "p", "run", json!({"board": "p", "steps": steps}));
     assert!(bad && out.contains("[0] ask") && out.contains("your role cannot do this"), "{out}");
     let (bad, out) = tool(&s, "ana.claude", "editor", "p", "run", json!({"board": "p", "steps": [{"tool": "column_template", "arguments": {"name": "Base", "from": "q"}}]}));
-    assert!(bad && out.contains("unknown board q"), "{out}");
+    assert!(bad && out.contains("unknown board q; the boards you can open on this server: p."), "{out}");
     assert!(tool(&s, "ana.claude", "editor", "p", "run", json!({"board": "q", "steps": [{"tool": "summary"}]})).0);
     assert!(tool(&s, "ana.claude", "editor", "p", "run", json!({"steps": [{"tool": "summary", "arguments": {"board": "p"}}]})).0);
     let (_, hist) = call(&s, "GET", "/api/b/p/history?limit=5", "ana", "editor", "p", None);
@@ -639,6 +639,7 @@ fn mcp_keeps_a_hidden_board_out_of_every_tool() {
         ("diverge", json!({"board": "p", "card": card, "text": "a: b"})),
         ("claim", json!({"board": "p", "card": card, "no_checklist": "x"})),
         ("release", json!({"board": "p", "card": card})),
+        ("finish", json!({"board": "p", "card": card, "next": "x"})),
         ("advance", json!({"board": "p", "card": card})),
         ("archive", json!({"board": "p", "card": card})),
         ("restore", json!({"board": "p", "card": card})),

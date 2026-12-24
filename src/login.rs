@@ -8,6 +8,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use ureq::tls::{RootCerts, TlsConfig};
 
 pub const DEFAULT_CLOUD: &str = "https://anyboard.ocerne.org";
 
@@ -91,9 +92,27 @@ fn fail(e: impl std::fmt::Display) -> BoardError {
     BoardError::Io(format!("cloud: {e}"))
 }
 
+/// Returns whose certificates the HTTP client trusts: those of the operating system, checked by Windows or macOS itself, so an antivirus or a company proxy that inspects TLS works once its certificate is installed there. On Linux they are read from the CA files of the system (or `SSL_CERT_FILE` and `SSL_CERT_DIR`); a machine with none gets the Mozilla list built into the program. A server certificate is always validated.
+fn roots() -> RootCerts {
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    {
+        static NONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| rustls::RootCertStore::empty().add_parsable_certificates(rustls_native_certs::load_native_certs().certs).0 == 0);
+        if *NONE {
+            return RootCerts::WebPki;
+        }
+    }
+    RootCerts::PlatformVerifier
+}
+
+/// Returns the settings every HTTP client of devboard starts from, with the certificates of `roots`; installs the TLS crypto provider first (see `tls`).
+pub(crate) fn client() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    tls();
+    ureq::Agent::config_builder().tls_config(TlsConfig::builder().root_certs(roots()).build())
+}
+
 /// Returns an HTTP client whose every request gives up after 20 seconds.
 fn http() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).build().into()
+    client().timeout_global(Some(Duration::from_secs(20))).build().into()
 }
 
 /// Reads the JSON body of a Cloud answer.
@@ -270,34 +289,35 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// Returns the page the browser lands on: the AnyBoard mark, a round green check (`ok`) or red cross, `title`, `body` (HTML, already escaped), the button `back` that closes this tab and `note`. A success page also tries to close the tab by itself after a moment.
+/// Returns the page the browser lands on: the AnyBoard mark, a round green check (`ok`) or red cross, `title`, `body` (HTML, already escaped), the button `back` that closes this tab and `note`, light or dark as the system is. It takes the sign-in's `code` and `state` out of the address bar, and a success page also tries to close the tab by itself after a moment.
 fn page(pt: bool, ok: bool, title: &str, body: &str, note: &str, back: &str) -> String {
     let (bg, mark) = if ok { ("#16a34a", "<path d=\"M5 12l5 5L20 7\"/>") } else { ("#d92d20", "<path d=\"M6 6l12 12M18 6L6 18\"/>") };
-    let close = if ok { "<script>setTimeout(function(){window.close()},1500)</script>" } else { "" };
+    let close = if ok { ";setTimeout(function(){window.close()},1500)" } else { "" };
     format!(
-        "<!doctype html><html lang=\"{lang}\"><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>AnyBoard</title>\
+        "<!doctype html><html lang=\"{lang}\"><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><meta name=color-scheme content=\"light dark\"><title>AnyBoard</title>\
 <style>body{{margin:0;min-height:100vh;display:grid;place-items:center;font:14px/1.55 Inter,system-ui,\"Segoe UI\",sans-serif;background:linear-gradient(160deg,#0e7490,#2b3a42);color:#1a2330}}\
 .card{{width:min(440px,92vw);box-sizing:border-box;background:#fff;border-radius:16px;box-shadow:0 30px 80px rgba(0,0,0,.45);padding:32px 32px 26px;text-align:center}}\
 .brand{{display:flex;align-items:center;justify-content:center;gap:10px;font-weight:700;font-size:16px;margin-bottom:18px}}.brand svg{{width:34px;height:34px}}\
 .mark{{width:52px;height:52px;border-radius:50%;display:grid;place-items:center;margin:0 auto 14px;color:#fff;background:{bg}}}.mark svg{{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}}\
-h1{{font-size:21px;margin:0 0 8px}}p{{margin:0 0 20px;color:#5b6573}}button{{height:38px;padding:0 18px;border:0;border-radius:8px;background:#2563eb;color:#fff;font:inherit;font-weight:600;cursor:pointer}}small{{display:block;margin-top:14px;color:#5b6573;font-size:12px}}</style>\
-<div class=card><div class=brand>{logo}AnyBoard</div><div class=mark><svg viewBox=\"0 0 24 24\">{mark}</svg></div><h1>{title}</h1><p>{body}</p><button onclick=\"window.close()\">{back}</button><small>{note}</small></div>{close}",
+h1{{font-size:21px;margin:0 0 8px}}p{{margin:0 0 20px;color:#5b6573}}button{{height:38px;padding:0 18px;border:0;border-radius:8px;background:#2563eb;color:#fff;font:inherit;font-weight:600;cursor:pointer}}small{{display:block;margin-top:14px;color:#5b6573;font-size:12px}}\
+@media(prefers-color-scheme:dark){{body{{background:linear-gradient(160deg,#0b3b47,#14191d);color:#e6eaf0}}.card{{background:#22272b}}p,small{{color:#9fadbc}}}}</style>\
+<div class=card><div class=brand>{logo}AnyBoard</div><div class=mark><svg viewBox=\"0 0 24 24\">{mark}</svg></div><h1>{title}</h1><p>{body}</p><button onclick=\"window.close()\">{back}</button><small>{note}</small></div><script>history.replaceState(null,\"\",location.pathname){close}</script>",
         lang = if pt { "pt-BR" } else { "en" },
         logo = include_str!("../skills/devboard/web/favicon.svg"),
     )
 }
 
-/// Returns the final page for `outcome` in Portuguese when `pt`, else English: signed in (AnyBoard is connected, this tab closes itself) or "Failed to connect" with why (another attempt, the Cloud's refusal, no code) and that nothing left this computer.
+/// Returns the final page for `outcome` in Portuguese when `pt`, else English: signed in (AnyBoard is connected, this tab closes itself) or "Failed to connect" with why (another attempt, the Cloud's refusal, no code), how to try again, and that nothing left this computer.
 fn final_page(pt: bool, outcome: &Outcome) -> String {
     let t = |en: &'static str, pt_: &'static str| if pt { pt_ } else { en };
     let back = t("Back to AnyBoard", "Voltar ao AnyBoard");
-    let again = t("Go back to AnyBoard and click Connect to the Cloud again.", "Volte ao AnyBoard e clique em Conectar ao Cloud de novo.");
+    let again = t("Go back to AnyBoard and click Connect to the Cloud again, or run devboard login.", "Volte ao AnyBoard e clique em Conectar ao Cloud de novo, ou rode devboard login.");
     let sent = t("Nothing was sent from this computer.", "Nada foi enviado deste computador.");
     let failed = t("Failed to connect", "Falha ao conectar");
     match outcome {
-        Outcome::Signed => page(pt, true, t("You are signed in", "Pronto, você entrou"), t("AnyBoard on this computer is connected to the Cloud.", "O AnyBoard deste computador está conectado ao Cloud."), t("This tab closes by itself. If it does not, you can close it.", "Esta aba fecha sozinha. Se não fechar, pode fechar."), back),
+        Outcome::Signed => page(pt, true, t("You are signed in", "Pronto, você entrou"), t("AnyBoard on this computer is connected to the Cloud and your boards can sync. Go back to the app, the terminal or the chat.", "O AnyBoard deste computador está conectado ao Cloud e os quadros já podem sincronizar. Volte ao aplicativo, ao terminal ou ao chat."), t("This tab closes by itself. If it does not, you can close it.", "Esta aba fecha sozinha. Se não fechar, pode fechar."), back),
         Outcome::Other => page(pt, false, failed, &format!("{} {again}", t("This answer belongs to another connection attempt.", "Este retorno pertence a outra tentativa de conexão.")), sent, back),
-        Outcome::Refused(why) => page(pt, false, failed, &format!("{} {}", t("The Cloud did not sign you in:", "O Cloud não concluiu a entrada:"), esc(why)), sent, back),
+        Outcome::Refused(why) => page(pt, false, failed, &format!("{} {}. {again}", t("The Cloud did not sign you in:", "O Cloud não concluiu a entrada:"), esc(why.trim_end_matches('.'))), sent, back),
         Outcome::NoCode => page(pt, false, failed, &format!("{} {again}", t("The Cloud sent no sign-in code.", "O Cloud não devolveu o código de entrada.")), sent, back),
     }
 }
@@ -387,4 +407,20 @@ pub fn access(home: &Path, url: &str, renew: bool) -> Result<String> {
         (_, m) => fail(m),
     })?;
     Ok(tok(&keep(home, url, &client_id, &token, &t)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::http;
+    use ureq::tls::RootCerts;
+
+    #[test]
+    fn the_client_trusts_the_system_and_still_validates() {
+        let agent = http();
+        let tls = agent.config().tls_config();
+        assert!(!tls.disable_verification());
+        if cfg!(any(windows, target_vendor = "apple")) {
+            assert!(matches!(tls.root_certs(), RootCerts::PlatformVerifier));
+        }
+    }
 }

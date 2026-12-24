@@ -11,6 +11,7 @@ const HELP: &str = "devboard — local project board (cards + checklist + histor
 
 Start here
   today --board <board>     how things stand, and what waits for the user
+  requests --all            everything that waits for the user, card by card
   where                     your card and its next step; without one, what is free
   next --claim              take the next card that is ready
 Find and read
@@ -41,7 +42,7 @@ pub fn every_command() -> String {
 }
 
 #[derive(Parser, Debug, Clone)]
-#[command(name = "devboard", about = ABOUT, override_help = HELP, disable_version_flag = true)]
+#[command(name = "devboard", about = ABOUT, override_help = HELP, version = env!("CARGO_PKG_VERSION"), bin_name = "devboard")]
 pub struct Cli {
     #[command(subcommand)]
     pub cmd: Cmd,
@@ -86,7 +87,7 @@ pub struct Fields {
     pub untag: Vec<String>,
     #[arg(long, help = "the card's brief: what delivery means and the points that matter (agents read it when they take the card; about 800 characters)")]
     pub brief: Option<String>,
-    #[arg(long = "ref", value_name = "REF", help = "add an approved screen the real page must match before Final or Done: anyfeedback:<canvas>/<artboard>@<url> (repeatable)")]
+    #[arg(long = "ref", value_name = "REF", help = "add an approved screen the real page must match before Final or Done: <kind>:<approved screen>@<url> (repeatable)")]
     pub add_ref: Vec<String>,
     #[arg(long = "unref", value_name = "REF", help = "remove a delivery reference (repeatable)")]
     pub unref: Vec<String>,
@@ -189,7 +190,7 @@ pub enum Cmd {
     Show {
         #[command(flatten)] c: Common,
         card: String,
-        #[arg(long, default_value_t = 5, allow_negative_numbers = true, help = "how many events (0 = all)")] events: i64,
+        #[arg(long, allow_negative_numbers = true, help = "how many events, 0 = all (default 5; all with --json)")] events: Option<i64>,
         #[arg(long, help = "the whole card text, however long")] full: bool,
     },
     #[command(about = "board timeline, newest first")]
@@ -220,7 +221,7 @@ pub enum Cmd {
     Validate { #[command(flatten)] c: Common },
     #[command(about = "replay history vs files (exit 1 on drift)")]
     Audit { #[command(flatten)] c: Common },
-    #[command(about = "run a batch of ops from a JSON file")]
+    #[command(about = "run a batch of ops from a JSON file: all of them or none", after_help = "The file is {\"board\": \"<id>\", \"ops\": [...]}, or only the list of ops when --board or the current folder gives the board:\n  [{\"op\": \"add\", \"card\": \"login\", \"title\": \"Login page\"},\n   {\"op\": \"set\", \"card\": \"login\", \"changes\": {\"next\": \"draw the form\"}, \"note\": \"scope agreed\"}]\nOps: add, set, note, check, ask, relate, unrelate, text.")]
     Apply { #[command(flatten)] c: Common, file: String, #[arg(long)] dry_run: bool },
     #[command(about = "import columns and cards (content, due date, tags, nested subcards, comments) from a JSON file {columns, cards} into the board, all checked before anything is written")]
     Import { #[command(flatten)] c: Common, file: String },
@@ -346,7 +347,7 @@ pub enum Cmd {
     },
     #[command(about = "ask the user for something; the card is for the user until they answer")]
     Ask { #[command(flatten)] c: Common, card: String, text: String },
-    #[command(about = "requests the agents left for the user (--all: every board)")]
+    #[command(about = "what waits for the user: the requests the agents left and the cards assigned to them (--all: every board)")]
     Requests { #[command(flatten)] c: Common, #[arg(long, help = "across all boards (the automatic 'user' board)")] all: bool },
     #[command(about = "today across every board, or on one with --board: what waits for the user, is in progress, fell behind and was finished today (at most 2,000 characters; --json has every card)")]
     Today { #[command(flatten)] c: Common },
@@ -436,11 +437,13 @@ pub enum Cmd {
         every: Option<u64>,
         #[arg(long, help = "send what waits on the synced boards once, as the one sender of this data folder, then exit (does nothing while the app, the page server or the MCP server sends)")]
         drain: bool,
+        #[arg(long = "include-archived", help = "with --board, send an archived board the Cloud does not have yet (skipped otherwise)")]
+        include_archived: bool,
     },
     #[command(about = "MCP server on stdin/stdout: the board commands as tools for agents and apps")]
     Mcp { #[command(flatten)] c: Common },
     #[command(about = "SessionStart hook entry point (reads the hook JSON on stdin)")]
-    Hook { #[command(flatten)] c: Common },
+    Hook { #[command(flatten)] c: Common, #[arg(long, help = "for the Stop hook in the background: wait for a comment on a card the session holds and print it")] wait: bool },
     #[command(about = "one line about the board of this folder (prints nothing when there is none)")]
     Hint { #[command(flatten)] c: Common, #[arg(long, help = "folder to check (default: the current one)")] cwd: Option<String> },
     #[command(name = "setup-agent", about = "write devboard instructions for another agent (idempotent)")]
@@ -452,7 +455,7 @@ pub enum Cmd {
     },
 }
 
-/// Parses the process arguments with long options accepted by unique prefix on every subcommand (`--prio` for `--priority`); prints help and exits 0 for `-h`/`--help`, prints the error and exits 2 on a usage error.
+/// Parses the process arguments with long options accepted by unique prefix on every subcommand (`--prio` for `--priority`); prints help and exits 0 for `-h`/`--help`, prints `devboard <version>` and exits 0 for `-V`/`--version`, prints the error and exits 2 on a usage error.
 pub fn parse() -> Cli {
     use clap::{CommandFactory, FromArgMatches};
     let cmd = Cli::command().infer_long_args(true).mut_subcommands(|s| s.infer_long_args(true));

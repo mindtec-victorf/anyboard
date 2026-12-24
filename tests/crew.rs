@@ -66,3 +66,20 @@ fn time_is_added_and_imported_once() {
     assert!(code == 2 && err.contains("line 2"), "{err}");
     assert!(run(&["show", "1"]).0.contains("time: 2h30 "), "nothing of a bad file is written");
 }
+
+#[test]
+fn talking_about_a_card_leaves_it_alone_and_working_on_it_marks_presence() {
+    let t = root();
+    let run = |who: &str, args: &[&str]| dev(t.path(), who, &[args, &["--board", "p"]].concat());
+    std::fs::write(t.path().join("a.txt"), "x").unwrap();
+    for args in [&["note", "1", "seen"][..], &["ask", "1", "ship?"], &["attach", "1", "a.txt"]] {
+        let (_, err, code) = run("ana", args);
+        assert!(code == 0 && !err.contains("release 1"), "{args:?} {err}");
+    }
+    assert!(!run("ana", &["who"]).0.contains("ana"));
+    let (_, err, code) = run("ana", &["check", "1", "1"]);
+    assert!(code == 0 && err.contains("you (ana) now show as working on card 1") && err.contains("release 1 --board p"), "{err}");
+    assert!(run("ana", &["who"]).0.contains("ana"));
+    assert!(!run("ana", &["check", "1", "2"]).1.contains("release 1"));
+    assert_eq!(run("bia", &["claim", "1"]).2, 0, "presence holds nothing");
+}

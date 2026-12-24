@@ -227,3 +227,14 @@ fn mentions_name_people_agents_and_boards() {
     assert_eq!(m, want);
     assert!(mentions("e-mail a@b.c e @[só texto]").is_empty());
 }
+
+#[test]
+fn a_reference_has_a_kind_a_screen_and_a_page() {
+    use crate::model::card::is_ref;
+    for r in ["figma:file/frame@https://app.test/login", "https://design.test/7@https://app.test/login"] {
+        assert!(is_ref(r), "{r}");
+    }
+    for r in ["check:exit 0", "check:mail ana@x.test", "figma:file/frame", "figma:@https://app.test", "figma:file@ ", "file/frame@https:", "Figma:file@https://app.test", ""] {
+        assert!(!is_ref(r), "{r}");
+    }
+}

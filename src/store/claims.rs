@@ -1,3 +1,7 @@
+//! `Claim`: one agent's place on a card. With `item` (the text of a checklist item) it holds that item alone; with `presence` it only says the agent wrote on the card, holding nothing; with neither it holds the whole card.
+//!
+//! `Want`: what a claim asks for: `Any` renews the item the agent holds, else takes the whole card; `Item` takes the checklist item of that number (1-based); `Presence` renews the item or the whole card the agent holds, else marks it as being on the card, holding nothing.
+
 use crate::error::{BoardError, Result};
 use crate::model::derive;
 use crate::model::ids::{check_agent, check_by, parse_ttl};
@@ -8,7 +12,6 @@ use crate::store::db::{sql_err, Db, WriteCtx};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 
-/// One agent's place on a card. With `item` (the text of a checklist item) it holds that item alone; with `presence` it only says the agent wrote on the card, holding nothing; with neither it holds the whole card.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Claim {
     pub agent: String,
@@ -22,7 +25,6 @@ pub struct Claim {
     pub host: Option<String>,
 }
 
-/// What a claim asks for: `Any` renews the item the agent holds, else takes the whole card; `Item` takes the checklist item of that number (1-based); `Presence` renews the item or the whole card the agent holds, else marks it as being on the card, holding nothing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Want {
     Any,

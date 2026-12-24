@@ -1,5 +1,5 @@
 {
   "stdout": "",
-  "stderr": "error: card \"1\" already exists\n",
+  "stderr": "error: card \"1\" already exists: \"A\", in column todo (see it: devboard show 1 --board p; change it: devboard set 1 --board p)\n",
   "code": 2
 }

@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 pub const LIMIT: usize = 1500;
 
-const MAX_CARDS: usize = 3;
+pub const MAX_CARDS: usize = 3;
 
 const LAST_CARDS: usize = 5;
 
@@ -45,13 +45,14 @@ impl Focus {
     }
 }
 
-/// Returns a card that session `session` can go on with and its board, or None when the board or card cannot be read, the card is done or archived, or others hold it and the session does not.
-fn open_card(db: &Db, session: &str, bid: &str, cid: &str) -> Option<(Board, OwnCard)> {
+/// Returns a card that session `session` can go on with and its board, or None when the board or card cannot be read, the card is done or archived, or others hold it and none of them is this session (and, when `agent` is given, that agent).
+fn open_card(db: &Db, session: &str, agent: Option<&str>, bid: &str, cid: &str) -> Option<(Board, OwnCard)> {
     let b = Board::open(&db.conn, &db.home, bid).ok()?;
     let view = b.view(&db.conn, cid).ok()?;
+    let is = |c: &Value, k: &str, v: &str| c.get(k).and_then(Value::as_str) == Some(v);
     let one = view.get("claimed_by").filter(|c| !c.is_null()).map(std::slice::from_ref);
     let holders = view.get("claims").and_then(Value::as_array).map(Vec::as_slice).or(one).unwrap_or_default();
-    let taken = !holders.is_empty() && !holders.iter().any(|c| c.get("session").and_then(Value::as_str) == Some(session));
+    let taken = !holders.is_empty() && !holders.iter().any(|c| is(c, "session", session) && agent.is_none_or(|a| is(c, "agent", a)));
     if taken || truthy(view.get("archived")) || state_of(&view) == Some("done") {
         return None;
     }
@@ -60,18 +61,18 @@ fn open_card(db: &Db, session: &str, bid: &str, cid: &str) -> Option<(Board, Own
     Some((b, OwnCard { board: bid.to_string(), view, items, crew }))
 }
 
-/// Returns where agent session `session` works. When it holds cards: up to `MAX_CARDS` of them, the most recently written first, with their boards. Else: the board of its latest event and, among the last `LAST_CARDS` cards it claimed, the latest one it can go on with (see `open_card`), whose board comes second when it is another one. Archived boards are left out. Empty for an empty session id and for a session with no recent event (see `touched_by`).
-pub fn focus(db: &Db, session: &str) -> crate::error::Result<Focus> {
+/// Returns where agent session `session` works, or, when `agent` is given, that agent of the session: a card another agent holds is then not one of its cards. When it holds cards: up to `max` of them, the most recently written first, with their boards. Else: the board of its latest event and, among the last `LAST_CARDS` cards it claimed, the latest one it can go on with (see `open_card`), whose board comes second when it is another one. Archived boards are left out. Empty for an empty session id and for a session with no recent event (see `touched_by`).
+pub fn focus(db: &Db, session: &str, agent: Option<&str>, max: usize) -> crate::error::Result<Focus> {
     let mut f = Focus::default();
     if session.is_empty() {
         return Ok(f);
     }
     let hidden = archived(Some(db))?;
     for (bid, cid) in held_by(db, session)?.into_iter().filter(|(b, _)| !hidden.contains(b)) {
-        if f.cards.len() == MAX_CARDS {
+        if f.cards.len() == max {
             break;
         }
-        if let Some((b, card)) = open_card(db, session, &bid, &cid) {
+        if let Some((b, card)) = open_card(db, session, agent, &bid, &cid) {
             f.add(b, card);
         }
     }
@@ -82,7 +83,7 @@ pub fn focus(db: &Db, session: &str) -> crate::error::Result<Focus> {
     let mut touched = touched_by(db, session)?;
     touched.retain(|t| !hidden.contains(&t.0));
     f.boards.extend(touched.iter().find_map(|t| Board::open(&db.conn, &db.home, &t.0).ok()));
-    if let Some((b, card)) = touched.iter().filter(|t| t.2).take(LAST_CARDS).find_map(|t| open_card(db, session, &t.0, &t.1)) {
+    if let Some((b, card)) = touched.iter().filter(|t| t.2).take(LAST_CARDS).find_map(|t| open_card(db, session, agent, &t.0, &t.1)) {
         f.add(b, card);
     }
     Ok(f)

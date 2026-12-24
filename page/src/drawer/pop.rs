@@ -1,8 +1,11 @@
+//! `Of`: what the open form of the time panel changes: a new typed entry, the typed entry of an id, the undated time of the `spent` field, a measured line (source, id), or the estimate.
+//!
+//! `Form`: the form open in the time panel, with what was typed so far; `day` is an ISO date.
+
 use super::*;
 use crate::crew;
 use crate::spent::{short, Spent};
 
-/// What the open form of the time panel changes: a new typed entry, the typed entry of an id, the undated time of the `spent` field, a measured line (source, id), or the estimate.
 #[derive(Clone, PartialEq)]
 pub(super) enum Of {
     New,
@@ -12,7 +15,6 @@ pub(super) enum Of {
     Estimate,
 }
 
-/// The form open in the time panel, with what was typed so far; `day` is an ISO date.
 #[derive(Clone)]
 pub(super) struct Form {
     of: Of,

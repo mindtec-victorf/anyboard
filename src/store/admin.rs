@@ -5,7 +5,7 @@ use crate::model::ids::{check_by, is_id};
 use crate::model::paths::home_dir;
 use crate::model::text::quoted;
 use crate::model::text::{json_text, pretty};
-use crate::model::time::{now, parse_ts};
+use crate::model::time::parse_ts;
 use crate::special::AnyBoard;
 use crate::store::board::{same_value, Board};
 use crate::store::db::{sql_err, Db};
@@ -27,14 +27,15 @@ pub fn tilde(path: &str) -> String {
     }
 }
 
-/// Hides (`on` = true) or shows again a board by appending {ts, by, board, archived} to the archive log and an `archive`/`unarchive` board event in the same transaction; fails with `NotFound` for an unknown board and with the `by` rule for a blank writer.
+/// Hides (`on` = true) or shows again a board by appending {ts, by, board, archived} to the archive log and an `archive`/`unarchive` board event with the same `ts` (see `archive_time`) in the same transaction; the event takes it to the other machines through the sync; fails with `NotFound` for an unknown board and with the `by` rule for a blank writer.
 pub fn set_archived(db: &mut Db, bid: &str, on: bool, by: &str) -> Result<Map<String, Value>> {
     let by = check_by(by)?;
     crate::store::home::open_any(db, bid)?;
-    let line = json_text(&json!({"ts": now(), "by": by, "board": bid, "archived": on}));
     db.write(|ctx| {
+        let ts = json!(crate::store::home::archive_time(ctx, bid)?);
+        let line = json_text(&json!({"ts": ts, "by": by, "board": bid, "archived": on}));
         ctx.tx.execute("INSERT INTO archive_log (line) VALUES (?1)", [line]).map_err(sql_err)?;
-        crate::store::board::append_board_event(ctx, bid, if on { "archive" } else { "unarchive" }, Map::new(), &by)?;
+        crate::store::board::append_board_event(ctx, bid, if on { "archive" } else { "unarchive" }, Map::from_iter([("ts".to_string(), ts)]), &by)?;
         Ok(())
     })?;
     Ok(json!({"id": bid, "archived": on}).as_object().cloned().unwrap_or_default())

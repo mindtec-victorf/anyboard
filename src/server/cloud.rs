@@ -28,7 +28,7 @@ fn set_login(v: Value) {
     }
 }
 
-/// Returns the Cloud of `home` for the page, without any token: {cloud: the address of the login, else of `DEVBOARD_CLOUD_URL`, else the default Cloud; signed: whether this machine is signed in; connecting, start, opens (whether the server opens the browser itself, see `embedded`) and error of a sign-in started here; failed: when the last sync round failed (epoch seconds, 0 for never); key: the agent key of `DEVBOARD_CLOUD_KEY` masked (see `mask`), "" without one; account: who the Cloud sees for this machine, see `account`; links: the Cloud addresses of the avatar menu, see `links`; boards: [{id, title, on: whether it syncs on its own, pending: events still to send, at: when it last synced (epoch seconds, 0 for never)}] for every board of the data root}.
+/// Returns the Cloud of `home` for the page, without any token: {cloud: the address of the login, else of `DEVBOARD_CLOUD_URL`, else the default Cloud; signed: whether this machine is signed in; connecting, start, opens (whether the server opens the browser itself, see `embedded`) and error of a sign-in started here; failed: when the last sync round failed (epoch seconds, 0 for never); key: the agent key of `DEVBOARD_CLOUD_KEY` masked (see `mask`), "" without one; account: who the Cloud sees for this machine, see `account`; links: the Cloud addresses of the avatar menu, see `links`; boards: [{id, title, on: whether it syncs on its own, pending: events still to send, at: when it last synced (epoch seconds, 0 for never), error: why its last sync failed in one word (see `sync::error`), null once it syncs}] for every board of the data root but the archived ones that never synced (see `sync::held_back`)}.
 pub fn status(home: &Path) -> Result<(u16, Value)> {
     let login = crate::login::saved(home)?;
     let env = std::env::var("DEVBOARD_CLOUD_URL").ok().map(|v| v.trim().trim_end_matches('/').to_string()).filter(|v| !v.is_empty());
@@ -40,11 +40,12 @@ pub fn status(home: &Path) -> Result<(u16, Value)> {
         failed = crate::sync::cursor(&db, crate::sync::FAILED)?;
         let mut st = db.conn.prepare("SELECT id, meta_json FROM boards WHERE id != ?1 ORDER BY id").map_err(sql_err)?;
         let rows: Vec<(String, String)> = st.query_map([crate::store::board::USER_BOARD], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.collect::<rusqlite::Result<_>>().map_err(sql_err)?;
-        for (id, meta) in rows {
+        let held = crate::sync::held_back(&db)?;
+        for (id, meta) in rows.into_iter().filter(|(id, _)| !held.contains(id)) {
             let meta: Value = serde_json::from_str(&meta).unwrap_or_default();
             let (pending, _, _) = crate::sync::status(&db, &id)?;
             let at = crate::sync::cursor(&db, &format!("sync.{id}.at"))?;
-            boards.push(json!({"id": id, "title": meta["title"].as_str().unwrap_or(&id), "on": on.contains(&id), "pending": pending, "at": at}));
+            boards.push(json!({"id": id, "title": meta["title"].as_str().unwrap_or(&id), "on": on.contains(&id), "pending": pending, "at": at, "error": crate::sync::error(&db, &id)?}));
         }
     }
     let l = login_state();
@@ -65,9 +66,8 @@ fn account(home: &Path, url: &str, key: Option<&str>, signed: bool) -> Value {
     if let Some((_, _, v)) = ACCOUNT.lock().ok().and_then(|a| a.clone()).filter(|(at, i, _)| *i == id && at.elapsed() < ACCOUNT_TTL) {
         return v;
     }
-    crate::login::tls();
     let me = format!("{}/api/me", url.trim_end_matches('/'));
-    let http: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(5))).timeout_global(Some(Duration::from_secs(10))).build().into();
+    let http: ureq::Agent = crate::login::client().timeout_connect(Some(Duration::from_secs(5))).timeout_global(Some(Duration::from_secs(10))).build().into();
     let read = |tok: &str| -> Result<Value> {
         let mut r = http.get(&me).header("Authorization", &format!("Bearer {tok}")).call().map_err(|e| match e {
             ureq::Error::StatusCode(401) => BoardError::Io(crate::sync::REFUSED.into()),

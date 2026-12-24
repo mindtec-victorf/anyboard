@@ -138,8 +138,12 @@ fn writes_from_a_session_claim_the_card() {
     let (_t, home, repo) = board("x", &[]);
     assert_eq!(run(&home, &repo, &["note", "1", "plain write"], &[("DEVBOARD_AGENT", "claude-s1")], "").2, 0);
     assert!(claim(&home, &repo, "1").is_null(), "no session, no claim");
-    assert_eq!(run(&home, &repo, &["note", "1", "started"], &SESSION, "").2, 0);
+    let (_, err, code, _) = run(&home, &repo, &["set", "1", "--progress", "10"], &SESSION, "");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("reserved for you") && err.contains("release 1 --board p"), "{err}");
     assert_eq!(claim(&home, &repo, "1")["agent"], "claude-s1");
+    let (_, err, _, _) = run(&home, &repo, &["set", "1", "--progress", "20"], &SESSION, "");
+    assert!(!err.contains("reserved for you"), "told once: {err}");
     assert_eq!(run(&home, &repo, &["move", "1", "done"], &SESSION, "").2, 0);
     assert!(claim(&home, &repo, "1").is_null(), "done releases the claim");
 }
@@ -147,7 +151,7 @@ fn writes_from_a_session_claim_the_card() {
 #[test]
 fn planning_writes_from_a_session_leave_the_card_free() {
     let (_t, home, repo) = board("x", &[]);
-    for args in [&["set", "1", "--next", "plan it"][..], &["set", "1", "--priority", "1"], &["set", "1", "--title", "Renamed"], &["move", "1", "blocked"], &["move", "1", "todo"]] {
+    for args in [&["set", "1", "--next", "plan it"][..], &["set", "1", "--priority", "1"], &["set", "1", "--title", "Renamed"], &["move", "1", "blocked"], &["move", "1", "todo"], &["note", "1", "seen it"], &["set", "1", "--note", "a word"], &["set", "1", "--item", "one"], &["ask", "1", "When?"]] {
         assert_eq!(run(&home, &repo, args, &SESSION, "").2, 0, "{args:?}");
         assert!(claim(&home, &repo, "1").is_null(), "{args:?} claimed the card");
     }
@@ -371,6 +375,37 @@ fn a_stale_card_is_told_once_per_episode() {
     assert!(stale_line("q", serde_json::json!({"id": "7"}).as_object().unwrap()).is_none(), "a current card has no line");
 }
 
+/// Checks through the hook itself that a card three commits behind is told on one prompt only, that neither more commits nor a resumed session tell it again, and that falling behind after an update is told again.
+#[test]
+fn prompts_tell_a_card_behind_once_until_it_is_updated() {
+    let (_t, home, repo) = board("Ship the export", &[]);
+    assert_eq!(run(&home, &repo, &["set", "1", "--item", "opens in Excel", "--start"], &SESSION, "").2, 0);
+    let commit = |sha: &str| {
+        let p = serde_json::json!({
+            "hook_event_name": "PostToolUse", "cwd": repo, "session_id": "s1", "tool_name": "Bash",
+            "tool_input": {"command": "git commit -m x"},
+            "tool_response": {"stdout": format!("[main {sha}] work\n 1 file changed\n"), "stderr": "", "interrupted": false, "isImage": false}
+        });
+        assert_eq!(run(&home, &repo, &["hook"], &[], &p.to_string()).2, 0);
+    };
+    let behind = |event: &str| context(&home, &repo, event).matches("card p:1 is out of date").count();
+    context(&home, &repo, "SessionStart");
+    ["1111111", "2222222"].iter().for_each(|sha| commit(sha));
+    assert_eq!(behind("UserPromptSubmit"), 0, "two commits are not a delay");
+    commit("3333333");
+    assert_eq!(behind("UserPromptSubmit"), 1);
+    assert_eq!(behind("UserPromptSubmit"), 0, "told once");
+    commit("4444444");
+    assert_eq!(behind("UserPromptSubmit"), 0, "the same delay with one more commit");
+    context(&home, &repo, "SessionStart");
+    assert_eq!(behind("UserPromptSubmit"), 0, "a resumed session keeps what it was told");
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(run(&home, &repo, &["note", "1", "where it stands"], &SESSION, "").2, 0);
+    assert_eq!(behind("UserPromptSubmit"), 0);
+    ["5555555", "6666666", "7777777"].iter().for_each(|sha| commit(sha));
+    assert_eq!(behind("UserPromptSubmit"), 1, "a new delay is told");
+}
+
 #[test]
 fn tool_and_subagent_events_print_nothing() {
     let (_t, home, repo) = board("x", &[]);
@@ -411,4 +446,21 @@ fn a_claim_says_how_to_hear_comments_until_a_watch_runs() {
     assert!(!claim().contains("watch`"));
     context(&home, &repo, "SessionEnd");
     assert!(!home.join(".seen/s1.watch").exists());
+    assert!(!run(&home, &other, &["claim", "7"], &[SESSION[0], SESSION[1], ("CLAUDE_CODE_SESSION_ID", "s1")], "").0.contains("watch`"));
+}
+
+/// Checks the plugin's background Stop command from hooks/hooks.json, run through a POSIX shell with a launcher that ends with `code` after printing `text`: it exits 2, with the text on both outputs, only for a launcher that ends well and prints something, so a failing launcher never wakes the session.
+#[test]
+fn only_a_comment_wakes_the_session() {
+    let hooks: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("hooks/hooks.json")).unwrap()).unwrap();
+    let hook = &hooks["hooks"]["Stop"][0]["hooks"][1];
+    assert!(hook["asyncRewake"] == true && hook["timeout"].as_u64().unwrap() > 24 * 3600, "the hook outlives its own wait: {hook}");
+    let t = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(t.path().join("scripts")).unwrap();
+    for (text, code, want) in [("a comment", 0, 2), ("", 0, 0), ("", 2, 0), ("usage", 2, 0)] {
+        std::fs::write(t.path().join("scripts/devboard"), format!("printf '%s' '{text}'; echo warning >&2; exit {code}\n")).unwrap();
+        let o = Command::new("sh").args(["-c", hook["command"].as_str().unwrap()]).env("CLAUDE_PLUGIN_ROOT", t.path().to_string_lossy().replace('\\', "/")).output().unwrap();
+        let shown = if want == 2 { format!("{text}\n") } else { String::new() };
+        assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref(), String::from_utf8_lossy(&o.stderr).as_ref()), (Some(want), shown.as_str(), shown.as_str()), "{text:?} {code}");
+    }
 }

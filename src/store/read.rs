@@ -278,6 +278,8 @@ pub fn state_of(c: &Map<String, Value>) -> Option<&str> {
     }
 }
 
+const SAID: &str = "NOT (COALESCE(kind, '') = 'note' AND instr(line, '\"auto\":\"subagent\"') > 0 AND (instr(line, '\"note\":\"subagent:') > 0 OR instr(line, '\"note\":\"subagent\"') > 0))";
+
 /// Returns the names of the agents on a card view, in the order they came: those of its `claims`, else the one of `claimed_by`.
 pub fn agents_on(c: &Map<String, Value>) -> Vec<&str> {
     match c.get("claims").and_then(Value::as_array) {
@@ -295,9 +297,9 @@ impl Board {
         Ok(ids)
     }
 
-    /// Returns a card's events in history order, each as the JSON object devboard 0.7 wrote (ts, by, kind, then the other keys).
+    /// Returns a card's events in history order, without those `SAID` leaves out, each as the JSON object devboard 0.7 wrote (ts, by, kind, then the other keys).
     pub fn events(&self, conn: &Connection, cid: &str) -> Result<Vec<Map<String, Value>>> {
-        let mut st = conn.prepare_cached("SELECT line FROM events WHERE board = ?1 AND card = ?2 ORDER BY seq").map_err(sql_err)?;
+        let mut st = conn.prepare_cached(&format!("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND {SAID} ORDER BY seq")).map_err(sql_err)?;
         let lines: Vec<String> = st.query_map(params![self.id, cid], |r| r.get(0)).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
         Ok(lines.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v.as_object().cloned()).collect())
     }
@@ -394,10 +396,10 @@ impl Board {
         }
         let ids = json!(ids).to_string();
         let mut st = conn
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT card, kind, ts, CASE WHEN kind <> 'note' OR instr(line, '\"auto\":\"') = 0 THEN NULL WHEN instr(line, '\"auto\":\"commit\"') > 0 THEN 'commit' ELSE 'other' END
-                 FROM events WHERE board = ?1 AND card IN (SELECT value FROM json_each(?2)) AND kind NOT IN ('claim', 'release') ORDER BY card, seq",
-            )
+                 FROM events WHERE board = ?1 AND card IN (SELECT value FROM json_each(?2)) AND kind NOT IN ('claim', 'release') AND {SAID} ORDER BY card, seq",
+            ))
             .map_err(sql_err)?;
         let rows = st
             .query_map(params![self.id, ids], |r| {
@@ -516,12 +518,12 @@ impl Board {
         Ok(v)
     }
 
-    /// Returns the board timeline: every event with `card`, `seq` (its index in the card's history) and, for an event an agent session wrote, `back` (see `with_back`) added, sorted newest first by (time, card id as text, seq), limited to the first `limit` (0 means all). SQLite sorts and cuts, so only the returned events are parsed.
+    /// Returns the board timeline: every event (without those `SAID` leaves out) with `card`, `seq` (its index in the card's history) and, for an event an agent session wrote, `back` (see `with_back`) added, sorted newest first by (time, card id as text, seq), limited to the first `limit` (0 means all). SQLite sorts and cuts, so only the returned events are parsed.
     pub fn history(&self, conn: &Connection, limit: i64) -> Result<Vec<Map<String, Value>>> {
         let mut st = conn
-            .prepare_cached(
-                "SELECT card, line, n FROM (SELECT card, line, ts, seq, ROW_NUMBER() OVER (PARTITION BY card ORDER BY seq) - 1 AS n                  FROM events WHERE board = ?1 AND card <> '') ORDER BY COALESCE(julianday(ts), 0) DESC, card DESC, n DESC LIMIT ?2",
-            )
+            .prepare_cached(&format!(
+                "SELECT card, line, n FROM (SELECT card, line, ts, seq, ROW_NUMBER() OVER (PARTITION BY card ORDER BY seq) - 1 AS n                  FROM events WHERE board = ?1 AND card <> '' AND {SAID}) ORDER BY COALESCE(julianday(ts), 0) DESC, card DESC, n DESC LIMIT ?2",
+            ))
             .map_err(sql_err)?;
         let rows: Vec<(String, String, i64)> = st
             .query_map(params![self.id, if limit > 0 { limit } else { -1 }], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))

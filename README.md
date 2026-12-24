@@ -228,7 +228,7 @@ Scripts and services use the HTTP API: `GET /api/boards`, `GET /api/b/<board>`, 
 | `claim <card> --item <n>` | Take one checklist item, so several agents share the card |
 | `time add <card> 1h30` · `time import <file.jsonl>` | Add time you typed · import time other programs recorded |
 | `next` | Show the next card ready to start (`--claim` takes it) |
-| `watch` | Print each new comment on the cards you hold until your session ends (`--once` waits for one); the Claude Code plugin starts it |
+| `watch` | Print each new comment on the cards you hold until your session ends (`--once` waits for one). In Claude Code the plugin does it for you: a comment wakes a session that stopped with the card |
 | `inbox` · `reply <card> <n> "text"` | Read messages · answer one (`inbox --watch` keeps printing as messages arrive) |
 | `ask <card> "text"` · `requests` | Ask the person for something · list what waits for them (`--all`: every board) |
 | `attach <card> <file>` · `files <card>` · `detach <card> <name>` | Attachments (`--link` keeps the file where it is) |
