@@ -88,12 +88,12 @@ pub fn confirmed(view: &Map<String, Value>, agent: &str) -> String {
     item_of(view, agent).map(|n| format!("claimed item {n} for {agent} until {until}\n")).unwrap_or_default()
 }
 
-/// Returns how agent session `session` stands on a divided card: `your item: <n> <text>` when it holds one, then `others: ...` with the other agents; empty on a card nobody divided.
-pub fn standing(view: &Map<String, Value>, session: &str) -> Vec<String> {
+/// Returns how `who`, by the field `key` of the claims (`session` or `agent`), stands on a divided card: `your item: <n> <text>` when it holds one, then `others: ...` with the other agents; empty on a card nobody divided.
+pub fn standing(view: &Map<String, Value>, key: &str, who: &str) -> Vec<String> {
     if !divided(view) {
         return Vec::new();
     }
-    let (mine, rest): (Vec<_>, Vec<_>) = all(view).into_iter().partition(|c| text(c, "session") == session);
+    let (mine, rest): (Vec<_>, Vec<_>) = all(view).into_iter().partition(|c| text(c, key) == who);
     let mut out: Vec<String> = mine.iter().filter_map(|c| c.get("n").filter(|n| !n.is_null()).map(|n| format!("your item: {} {}", plain(n), text(c, "item")))).collect();
     if !rest.is_empty() {
         out.push(format!("others: {}", names(rest.into_iter())));
@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(others(&v, "pay").unwrap(), "tests, guest");
         assert_eq!(marked("- [x] A\n- [ ] Pay\n- [ ] C\n", &v), "- [x] A\n- [ ] Pay  @pay\n- [ ] C  (free)\n");
         assert_eq!(confirmed(&v, "pay"), "claimed item 2 for pay until 2026-01-02 10:00\n");
-        assert_eq!(standing(&v, "s1"), ["your item: 2 Pay", "others: tests, guest"]);
+        assert_eq!(standing(&v, "session", "s1"), ["your item: 2 Pay", "others: tests, guest"]);
         assert!(lost("b", &v, "s1").is_empty() && lost("b", &v, "s3").is_empty());
         assert!(lost("b", &v, "s2")[0].1.contains("Old text"));
     }
@@ -150,7 +150,7 @@ mod tests {
         let v = json!({"claimed_by": {"agent": "a1", "session": "s1", "until": "2026-01-02T10:00:00-03:00"}}).as_object().cloned().unwrap();
         assert_eq!(claimed(&v).unwrap(), "a1 (until 2026-01-02 10:00)");
         assert_eq!(marked("- [ ] A\n", &v), "- [ ] A\n");
-        assert!(standing(&v, "s1").is_empty() && confirmed(&v, "a1").is_empty() && others(&v, "a1").is_none());
+        assert!(standing(&v, "session", "s1").is_empty() && confirmed(&v, "a1").is_empty() && others(&v, "a1").is_none());
         assert!(claimed(&Map::new()).is_none());
     }
 }

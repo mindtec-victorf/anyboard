@@ -1,5 +1,5 @@
 use crate::cli::args::{Cmd, Common, TimeCmd};
-use crate::cli::context::{focus, Focus, OwnCard};
+use crate::cli::context::{focus, held_as, Focus, OwnCard};
 use crate::cli::fmt::json_out;
 use crate::cli::hook::cli_invocation;
 use crate::error::{BoardError, Result};
@@ -253,12 +253,14 @@ pub fn overview(db: &Db, b: &AnyBoard, json: bool, at: Option<&str>) -> Result<S
     Ok((2..=30).rev().map(build).find(|s| s.chars().count() <= GLANCE).unwrap_or_else(|| build(1)))
 }
 
-/// Returns a card of the session as `where` answers it: {board, id, title, column, progress, priority, next, item: its first open checklist item as {n, text} or null, parent: {id, title} or null, siblings: the cards beside it, under the same parent}.
-fn around(db: &Db, card: &OwnCard) -> Result<Value> {
+/// Returns a card of the session as `where` answers it: {board, id, title, column, progress, priority, next, handoff: how many characters its handoff text has (see `handoff::size`), as: the name that holds it when it is not `agent`, else null, item: its first open checklist item as {n, text} or null, parent: {id, title} or null, siblings: the cards beside it, under the same parent}.
+fn around(db: &Db, card: &OwnCard, agent: Option<&str>) -> Result<Value> {
     let v = Value::Object(card.view.clone());
     let short = |c: &Value| json!({"id": c["id"], "title": c["title"], "column": c["column"], "progress": c["progress"]});
     let mut out = short(&v);
     out["board"] = json!(card.board);
+    out["handoff"] = json!(card.handoff);
+    out["as"] = json!(card.names.first().filter(|_| agent.is_some_and(|me| !card.names.iter().any(|n| n == me))));
     out["next"] = v.get("next").cloned().unwrap_or(Value::Null);
     out["priority"] = v.get("priority").cloned().unwrap_or(Value::Null);
     out["item"] = card.items.first().map_or(Value::Null, |(n, t)| json!({"n": n, "text": t}));
@@ -290,15 +292,21 @@ fn free(db: &Db, b: &AnyBoard, cwd: &Path, agent: Option<&str>) -> Result<Vec<Va
     Ok(cards.iter().map(|c| json!({"id": c.get("id"), "title": c.get("title"), "column": c.get("column"), "progress": c.get("progress")})).collect())
 }
 
-/// Returns where agent `agent` of session `session` stands, as {board: {id, title}, held, cards, free}: all its cards (see `focus` and `around`), without those another agent of the session holds, only those of `board` when given; without a card, the board (`board`, else the one the session last wrote on, else the one of folder `cwd`) and the cards free to take on it (see `free`). A reader limited to some boards (`db.only`) has no session or folder here, so it always gets the board view. Fails like `pick` when there is no board.
-pub fn gather(db: &Db, session: &str, board: Option<&str>, cwd: &Path, agent: Option<&str>) -> Result<Value> {
-    let mut f = if db.only.is_some() { Focus::default() } else { focus(db, session, agent, usize::MAX)? };
+/// Returns where session `session` stands, as {board: {id, title}, held, cards, free}: all the cards it holds (see `focus` and `around`), those claimed by its agent `agent` first and then those it claimed with another name, only those of `board` when given; with `named`, the cards `agent` holds in any session instead (see `held_as`); without a card, the board (`board`, else the one the session last wrote on, else the one of folder `cwd`) and the cards free to take on it (see `free`). A reader limited to some boards (`db.only`) has no session or folder here, so it always gets the board view. Fails like `pick` when there is no board.
+pub fn gather(db: &Db, session: &str, board: Option<&str>, cwd: &Path, agent: Option<&str>, named: bool) -> Result<Value> {
+    let mut f = match agent.filter(|_| named) {
+        _ if db.only.is_some() => Focus::default(),
+        Some(a) => held_as(db, a)?,
+        None => focus(db, session, usize::MAX)?,
+    };
     if let Some(b) = board {
         f.cards.retain(|c| c.board == b);
     }
+    let mine = |c: &OwnCard| c.names.iter().any(|n| Some(n.as_str()) == agent);
+    f.cards.sort_by_key(|c| !mine(c));
     let head = |b: &AnyBoard| json!({"id": b.id(), "title": b.meta(db).get("title")});
     if let Some(first) = f.cards.first() {
-        let cards = f.cards.iter().map(|c| around(db, c)).collect::<Result<Vec<_>>>()?;
+        let cards = f.cards.iter().map(|c| around(db, c, agent)).collect::<Result<Vec<_>>>()?;
         return Ok(json!({"board": head(&open(db, &first.board)?), "held": f.held, "cards": cards, "free": []}));
     }
     let b = match (board, f.boards.first()) {
@@ -316,29 +324,42 @@ fn next_line(c: &Value) -> String {
     if c["item"].is_object() { format!("Next, the first open item: #{} {}\n", c["item"]["n"], get(&c["item"], "text")) } else { String::new() }
 }
 
-/// Returns the cards of a session that has several, from `around`, and the first of them: how many they are, then one group per board and parent, its line with how many other cards are beside them and the command that lists those, and one line per card with its title, column, progress and priority. Cards go by priority inside a group (1 first, none last) and groups by their first card, ties in the order given. At most `MINE` cards are shown, then how many are left and the command that has them all. `at` gives the `--board` part of a command.
+/// Returns the line of `where` with the command that reads the handoff text of a card from `around`, `at` being the `--board` part; empty for a card without one.
+fn handoff_line(c: &Value, at: &str) -> String {
+    let n = c["handoff"].as_u64().unwrap_or(0);
+    if n == 0 { String::new() } else { format!("  its handoff text {}{at} ({n} characters of context, read it whole)\n", arg(&get(c, "id"))) }
+}
+
+/// Returns how a card from `around` that was claimed with another name of the session is told: ` · as <name> · to free it: release <card> --as <name>` with the `--board` part `at`; empty for a card of the current name.
+fn other_name(c: &Value, at: &str) -> String {
+    let name = get(c, "as");
+    if name.is_empty() { String::new() } else { format!(" · as {name} · to free it: release {} --as {}{at}", arg(&get(c, "id")), arg(&name)) }
+}
+
+/// Returns the cards of a session that has several, from `around`, and the first of them: how many they are, then one group per board and parent, its line with how many other cards are beside them and the command that lists those, and one line per card with its title, column, progress, priority and other name (see `other_name`). The cards of the current name come before those claimed with another one, in groups of their own. Cards go by priority inside a group (1 first, none last) and groups by their first card, ties in the order given. At most `MINE` cards are shown, then how many are left and the command that has them all. `at` gives the `--board` part of a command.
 fn several<'a>(cards: &'a [Value], at: &dyn Fn(&str) -> String) -> (String, &'a Value) {
     let urgency = |c: &Value| c["priority"].as_i64().filter(|p| *p > 0).unwrap_or(i64::MAX);
     let mut mine: Vec<&Value> = cards.iter().collect();
-    mine.sort_by_key(|c| urgency(c));
-    let front = |c: &Value| (get(c, "board"), get(&c["parent"], "id"));
-    let mut fronts: Vec<((String, String), Vec<&Value>)> = Vec::new();
+    mine.sort_by_key(|c| (c["as"].is_string(), urgency(c)));
+    let front = |c: &Value| (get(c, "board"), get(&c["parent"], "id"), c["as"].is_string());
+    let mut fronts: Vec<((String, String, bool), Vec<&Value>)> = Vec::new();
     for c in mine {
         match fronts.iter_mut().find(|f| f.0 == front(c)) {
             Some(f) => f.1.push(c),
             None => fronts.push((front(c), vec![c])),
         }
     }
-    let mut s = format!("{} cards of yours\n", cards.len());
+    let whose = if cards.iter().any(|c| c["as"].is_string()) { "this session" } else { "yours" };
+    let mut s = format!("{} cards of {whose}\n", cards.len());
     let mut room = MINE;
-    for ((bid, parent), group) in &fronts {
+    for ((bid, parent, _), group) in &fronts {
         if room == 0 {
             break;
         }
         s.push_str(&format!("Board {bid}"));
         if !parent.is_empty() {
             s.push_str(&format!(" · in {parent} · {}", get(&group[0]["parent"], "title")));
-            let others = (group[0]["siblings"].as_array().map_or(0, Vec::len) + 1).saturating_sub(group.len());
+            let others = (group[0]["siblings"].as_array().map_or(0, Vec::len) + 1).saturating_sub(cards.iter().filter(|c| get(c, "board") == *bid && get(&c["parent"], "id") == *parent).count());
             if others > 0 {
                 s.push_str(&format!(" · +{others} beside: list {}{}", arg(parent), at(bid)));
             }
@@ -346,7 +367,7 @@ fn several<'a>(cards: &'a [Value], at: &dyn Fn(&str) -> String) -> (String, &'a 
         s.push('\n');
         for c in group.iter().take(room) {
             let priority = c["priority"].as_i64().filter(|p| *p > 0).map(|p| format!(" · P{p}")).unwrap_or_default();
-            s.push_str(&format!("  {} · {} · {} {}{priority}\n", get(c, "id"), get(c, "title"), get(c, "column"), percent(c)));
+            s.push_str(&format!("  {} · {} · {} {}{priority}{}\n", get(c, "id"), get(c, "title"), get(c, "column"), percent(c), other_name(c, &at(bid))));
         }
         room -= group.len().min(room);
     }
@@ -364,15 +385,15 @@ pub fn where_text(w: &Value, here: Option<&str>, cli: &str) -> String {
         let (list, c) = several(cards, &at);
         let (id, parent, at) = (get(c, "id"), get(&c["parent"], "id"), at(&get(c, "board")));
         let up = if parent.is_empty() { String::new() } else { format!("  its parent  show {}{at}\n", arg(&parent)) };
-        return format!("{list}\nCard {id} · {}\n{}Go to ({cli} ...)\n  the card    show {}{at}\n{up}  the column  list {}{at}\n", get(c, "title"), next_line(c), arg(&id), arg(&get(c, "column")));
+        return format!("{list}\nCard {id} · {}\n{}Go to ({cli} ...)\n{}  the card    show {}{at}\n{up}  the column  list {}{at}\n", get(c, "title"), next_line(c), handoff_line(c, &at), arg(&id), arg(&get(c, "column")));
     }
     let mut s = String::new();
     if let Some(c) = cards.first() {
         let (bid, id) = (get(c, "board"), get(c, "id"));
         let (at, column) = (at(&bid), get(c, "column"));
         let lead = if w["held"] == true { "Card" } else { "Last card (not held now)" };
-        s.push_str(&format!("Board {bid}\n{lead} {id} · {} · {column} {}\n", get(c, "title"), percent(c)));
-        let mut go = format!("  the card    show {}{at}\n", arg(&id));
+        s.push_str(&format!("Board {bid}\n{lead} {id} · {} · {column} {}{}\n", get(c, "title"), percent(c), other_name(c, &at)));
+        let mut go = format!("{}  the card    show {}{at}\n", handoff_line(c, &at), arg(&id));
         let parent = get(&c["parent"], "id");
         if !parent.is_empty() {
             s.push_str(&format!("In {parent} · {}\n", get(&c["parent"], "title")));
@@ -404,10 +425,10 @@ pub fn where_text(w: &Value, here: Option<&str>, cli: &str) -> String {
     s + &format!("Go to ({cli} ...)\n  how it is   today --board {}\n  a card      show <card>{at}\n  the column  list doing{at}\n  the board   list{at}\n", arg(&bid))
 }
 
-/// Runs `devboard where` (see `gather`) and returns what it prints: the text, or every card with `json`.
-pub fn whereabouts(db: &Db, board: Option<&str>, cwd: &Path, json: bool) -> Result<String> {
+/// Runs `devboard where` (see `gather`) for the agent `as_`, else the session and agent of the environment, and returns what it prints: the text, or every card with `json`.
+pub fn whereabouts(db: &Db, board: Option<&str>, cwd: &Path, json: bool, as_: Option<&str>) -> Result<String> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let w = gather(db, &env("DEVBOARD_SESSION").unwrap_or_default(), board, cwd, env("DEVBOARD_AGENT").as_deref())?;
+    let w = gather(db, &env("DEVBOARD_SESSION").unwrap_or_default(), board, cwd, as_.or(env("DEVBOARD_AGENT").as_deref()), as_.is_some())?;
     if json {
         return Ok(json_out(&w));
     }
@@ -433,6 +454,7 @@ pub fn asked(cmd: &Cmd) -> Option<Asked> {
         Cmd::Files { c, card } => make("files", c, card, true),
         Cmd::List { c, what: Some(what), column: false, .. } => make("list", c, what, true),
         Cmd::Brief { c, card: Some(card), set, replace, .. } => make("brief", c, card, set.is_none() && replace.is_none()),
+        Cmd::Text { c, card, set, replace, .. } => make("text", c, card, set.is_none() && replace.is_none()),
         Cmd::Set { c, card, .. } => make("set", c, card, false),
         Cmd::Note { c, card, .. } => make("note", c, card, false),
         Cmd::Check { c, card, .. } => make("check", c, card, false),
@@ -509,7 +531,7 @@ pub fn elsewhere(db: &Db, cwd: &Path, a: &Asked, e: BoardError) -> Result<String
 
 /// Points a read to board `board` (see `elsewhere`); any other command stays as it is.
 pub fn on_board(cmd: &mut Cmd, board: &str) {
-    if let Cmd::Show { c, .. } | Cmd::Files { c, .. } | Cmd::List { c, .. } | Cmd::Brief { c, .. } = cmd {
+    if let Cmd::Show { c, .. } | Cmd::Files { c, .. } | Cmd::List { c, .. } | Cmd::Brief { c, .. } | Cmd::Text { c, .. } = cmd {
         c.board = Some(board.to_string());
     }
 }
@@ -621,6 +643,16 @@ mod tests {
         two.push(json!({"board": "b", "id": "x", "title": "Solto", "column": "todo", "priority": 2, "parent": null}));
         let s = where_text(&json!({"held": true, "cards": two}), Some("a"), "devboard");
         assert!(s.contains("  c2 · Card 2 · doing 2% · P1\n  c1 · Card 1 · doing 1%\nBoard b\n  x · Solto · todo "), "{s}");
+    }
+
+    #[test]
+    fn where_puts_the_cards_of_another_name_last_with_the_command_to_free_them() {
+        let mut both = held(3);
+        both[2]["as"] = json!("codex-1");
+        let s = where_text(&json!({"held": true, "cards": both}), Some("a"), "devboard");
+        assert!(s.starts_with("3 cards of this session\nBoard a · in pai · Pacote · +2 beside: list pai\n  c1 · Card 1 · doing 1%\n  c2 · Card 2 · doing 2%\nBoard a · in pai · Pacote · +2 beside: list pai\n  c3 · Card 3 · doing 3% · P1 · as codex-1 · to free it: release c3 --as codex-1\n\nCard c1 "), "{s}");
+        let one = where_text(&json!({"held": true, "cards": [both[2]]}), None, "devboard");
+        assert!(one.contains("Card c3 · Card 3 · doing 3% · as codex-1 · to free it: release c3 --as codex-1 --board a\n"), "{one}");
     }
 
     #[test]

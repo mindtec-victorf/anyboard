@@ -206,6 +206,15 @@ pub enum Cmd {
         #[arg(long, requires = "with")] replace: Option<String>,
         #[arg(long, requires = "replace")] with: Option<String>,
     },
+    #[command(about = "the card's text, its handoff: print it whole, or write it: --set all of it (- reads stdin), --section only what is under one heading, --replace a part --with its new text")]
+    Text {
+        #[command(flatten)] c: Common,
+        card: String,
+        #[arg(long, allow_hyphen_values = true, conflicts_with = "replace", help = "the new text; - reads it from stdin")] set: Option<String>,
+        #[arg(long, conflicts_with = "replace", help = "read or write only what is under the heading ## NAME, created when missing")] section: Option<String>,
+        #[arg(long, allow_hyphen_values = true, requires = "with")] replace: Option<String>,
+        #[arg(long, allow_hyphen_values = true, requires = "replace")] with: Option<String>,
+    },
     #[command(about = "declare where the delivery differs from the brief or a reference (\"<item>: <why>\"); it asks the person, and the card cannot enter Final or Done until they answer")]
     Diverge { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, help = "the checklist item (1-based) the delivery leaves open; Final and Done then accept it open")] item: Option<i64> },
     #[command(about = "record that you compared the card's pages with their approved screens, in the tool you chose, with the result as proof; it runs nothing")]
@@ -337,7 +346,10 @@ pub enum Cmd {
         #[arg(long, default_value_t = 1, help = "page of the results (--json has them all)")] page: usize,
     },
     #[command(about = "where you are: your board and card, its parent and siblings, the next step and the commands to go on; without a card, what is free to take")]
-    Where { #[command(flatten)] c: Common },
+    Where {
+        #[command(flatten)] c: Common,
+        #[arg(long = "as", help = "the cards this agent name holds, in any session (default: those of this session)")] as_: Option<String>,
+    },
     #[command(about = "the whole board at a glance, column by column; with a name, the cards of a column or the subcards of a card, 20 a page")]
     List {
         #[command(flatten)] c: Common,
@@ -444,7 +456,7 @@ pub enum Cmd {
     #[command(about = "MCP server on stdin/stdout: the board commands as tools for agents and apps")]
     Mcp { #[command(flatten)] c: Common },
     #[command(about = "SessionStart hook entry point (reads the hook JSON on stdin)")]
-    Hook { #[command(flatten)] c: Common, #[arg(long, help = "for the Stop hook in the background: wait for a comment on a card the session holds and print it")] wait: bool },
+    Hook { #[command(flatten)] c: Common, #[arg(long, help = "for the Stop hook in the background: wait for a comment on a card the session holds, print it and exit 2")] wait: bool },
     #[command(about = "one line about the board of this folder (prints nothing when there is none)")]
     Hint { #[command(flatten)] c: Common, #[arg(long, help = "folder to check (default: the current one)")] cwd: Option<String> },
     #[command(name = "setup-agent", about = "write devboard instructions for another agent (idempotent)")]

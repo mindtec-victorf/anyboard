@@ -257,7 +257,13 @@ fn where_shows_the_card_of_the_session_or_what_is_free() {
     as_session(&["release", "a", "--board", "p"]);
     as_session(&["claim", "b", "--as", "codex-1", "--sem-checklist", "teste", "--board", "p"]);
     let other = as_session(&["where", "--board", "p"]);
-    assert!(!other.contains("Card b · "), "a card another agent of the session holds is not mine: {other}");
+    assert!(other.contains("Card b · Hook · ") && other.contains(" · as codex-1 · to free it: release b --as codex-1"), "the session holds it with another name: {other}");
+    as_session(&["claim", "a", "--sem-checklist", "teste", "--board", "p"]);
+    let both = as_session(&["where"]);
+    assert!(both.starts_with("2 cards of this session\n") && both.contains("\nCard a · Tela\n") && both.find("  a · Tela").unwrap() < both.find("  b · Hook").unwrap(), "{both}");
+    let named = dev(&home, &["where", "--as", "codex-1", "--board", "p"]).0;
+    assert!(named.contains("Card b · Hook · ") && !named.contains("to free it") && !named.contains("Tela"), "{named}");
+    assert!(dev(&home, &["where", "--as", "ninguem", "--board", "p"]).0.contains("No card of yours\n"));
 }
 
 /// Checks that every read that leaves something out says how much and the command that shows it, and that the same read in JSON is whole.

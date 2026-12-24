@@ -126,7 +126,7 @@ impl Board {
                 (None, Some((c, n, _))) => (id(c), Want::Item(*n)),
                 (None, None) => return Ok(None),
             };
-            self.claim_on(ctx, &cid, agent, ttl, None, want, false, src, session.as_deref())?;
+            self.claim_on(ctx, &cid, agent, ttl, None, want, false, false, src, session.as_deref())?;
             Ok(Some(cid))
         })?;
         picked.map(|cid| self.view(&db.conn, &cid)).transpose()

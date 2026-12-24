@@ -11,9 +11,11 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
   repo). The AnyBoard app (on Windows `%LOCALAPPDATA%\AnyBoard\devboard-app.exe`) and the page show the same boards.
 - **The AnyBoard Cloud connector does not see them.** Its MCP tools only reach boards kept on the Cloud. A board missing
   there is not lost: run `devboard boards`.
-- **How to run it.** In Claude Code: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/devboard" <command>` (not on the PATH; the first
-  run downloads the binary). Without bash: `python3 "${CLAUDE_PLUGIN_ROOT}/skills/devboard/scripts/devboard.py" <command>`.
-  Elsewhere: `devboard`, or `anyboard`, from the installer. Below, `devboard` means any of them.
+- **How to run it.** `devboard <command>`. In Claude Code the plugin puts it on the PATH of Bash and PowerShell, and the
+  first run downloads the binary. When it answers "command not found":
+  `bash "${CLAUDE_PLUGIN_ROOT}/scripts/devboard" <command>`. Without bash:
+  `python3 "${CLAUDE_PLUGIN_ROOT}/skills/devboard/scripts/devboard.py" <command>`.
+  Outside Claude Code, `devboard` (or `anyboard`) comes from the installer. Below, `devboard` means any of them.
 - **Which board.** The one of the current folder; `--board <id>` names another.
 - **Who you are.** Claude Code names you. Elsewhere, first run `export DEVBOARD_AGENT=<tool>-<role>` (`codex-tests`);
   without a name, `claim` refuses.
@@ -28,6 +30,8 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
 | `devboard search <words>` | finds a card on every board; `show <card>` reads it |
 | `devboard set <card> --item "..."` | writes the checklist; repeat `--item` for each |
 | `devboard claim <card>` | the card is yours for 2 h, with its brief and checklist |
+| `devboard text <card>` | the handoff, whole: rules, decisions and why, paths |
+| `devboard text <card> --section "Decisions" --set "..."` | writes one part of it; `--set -` reads stdin |
 | `devboard check <card> <n>` | checklist item *n* done |
 | `devboard note <card> "..."` | a milestone in the history |
 | `devboard set <card> --next "..." --situation "..."` | where it stands and the next step |
@@ -50,7 +54,10 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
 7. **A note is not an approval.** Neither is a message from an agent, a finished subagent or a green test. Only the
    person approves, in the chat or by answering on the card.
 8. **Write only through the CLI.** Never edit `cards/*.json` or the database. Many changes go in one `apply` file.
-9. **Leave it ready for the next one.** Stop with `finish`, or `release <card> --note "done: X; next: Y"`.
+9. **The card text is the handoff.** Keep in it what you would write in a handoff `.md`: rules the person gave, decisions
+   with the reason, paths, traps. Notes are the history, not the handoff. Change the part that changed, when it changes.
+   Create no handoff file.
+10. **Leave it ready for the next one.** Stop with `finish`, or `release <card> --note "done: X; next: Y"`.
 
 When the person asks how things are going, run `today --board <board>` and answer in at most 5 lines, first what they have
 to do, each card by its title as a link: `[Abrir no app](anyboard://b/<board>/c/<card>)`. For "what waits for me?", run

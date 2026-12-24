@@ -17,7 +17,8 @@ you exported a name) and `DEVBOARD_SESSION`. It speaks about the board you work 
 you last wrote to, else the board of the folder. When a session opens, resumes or is compacted with a card, it gets
 the card back: brief, next, situation, what blocks it and the open checklist items. Then work on a card (`check`,
 or `set` with `--start`, `--progress`, `--block` or `--wait`) claims it for you when nobody holds it, and says so. A
-note, an attachment, a new checklist item and planning (`set --next`, `--title`, `--priority`, `move`) leave it free. Each prompt renews your claims, moving a card to Done releases it, and closing
+note, an attachment, a new checklist item and planning (`set --next`, `--title`, `--priority`, `move`) leave it free. Each prompt renews your claims on the cards you
+wrote on or claimed in the last 2 h; the others run out, moving a card to Done releases it, and closing
 the session releases the rest. Claim explicitly anyway when you start a card without writing to it yet. Every event
 you write from the session records it, so people can go back to it from the card: the page opens the session from
 your avatar, a message, a question or a history line, and `show` prints `(back: <link>)`.
@@ -27,7 +28,8 @@ your avatar, a message, a question or a history line, and `show` prints `(back: 
 Every card you work on has a checklist that says what delivery means, and you write it before you start. The CLI
 holds you to it.
 
-1. **Read the brief.** `devboard brief <card>` gives the briefs of the board, the parents and the card.
+1. **Read the brief.** `devboard brief <card>` gives the briefs of the board, the parents and the card. `claim` shows
+   them too, those of the board and the parents only once per session.
 2. **Write the checklist.** One item per thing a reviewer will check, each saying how to check it (a command, a
    screenshot or a criterion): `devboard set <card> --item "login refuses a wrong password (cargo test --test login)" --item "..."`.
    - Good: `CSV export keeps accents (open out.csv: "São Paulo")`, `p95 under 300 ms at 200 rps (k6 run load.js)`.
@@ -41,6 +43,19 @@ holds you to it.
 Final and Done refuse a card with an open item. An item you will not deliver is a divergence:
 `devboard diverge <card> --item <n> "<why>"` asks the person, and the card waits for their answer. A person who
 moves the card on the page gets a warning instead of a refusal.
+
+## The handoff: one text, on the card
+
+A session that starts cold reads one text and goes on. That text is the card's, not a `.md` in the repo and not the
+notes, which are the history. `claim`, `where` and the start of the session say when a card has one.
+
+- Read it whole: `devboard text <card>`.
+- Write one part, by its heading, created when missing: `devboard text <card> --section "Decisions" --set "..."`. For
+  several lines, `--set -` reads them from stdin (`<<'EOF'`).
+- Change a sentence: `devboard text <card> --replace "old" --with "new"`.
+- What goes in it: the rules the person gave, each decision with its reason, the paths and commands that matter, what was
+  tried and failed. The next step goes in `--next`, what delivery means in the brief and the checklist.
+- When: as soon as the fact changes, not only at the end. For a front of several cards, use the parent's text.
 
 ## The round — do this every time you pick up work
 
@@ -99,7 +114,7 @@ a link, never by the bare id or a bare address: `[Abrir no app](anyboard://b/<bo
 or `devboard open hoje` opens the app there.
 
 "What is waiting for me?": run `devboard requests --all` (or `--board <board>`). It lists every card that waits for the person, one by
-one with its last news, while `today` folds the cards of one package into a row (`+N under it`). For a script, `today --json`
+one with its last news, while `today` folds the cards of one package into a row (`+N under it`), except in progress, where each card being worked on has its own. For a script, `today --json`
 has them all: the folded ones are in `under`.
 
 ## The cost law
@@ -107,8 +122,8 @@ has them all: the folded ones are in `under`.
 - **Write only through the CLI.** One command per update. Never edit `cards/*.json` by hand — `audit`
   replays the history and flags any file that does not match it.
 - **Many changes → one `apply` file**, validated before any write (one bad op → zero writes).
-- **Long text** (goal, context, decisions) lives in `cards/<id>.md`; editing it with your file tools is
-  fine. Tick checklist boxes with `check` so the event is logged.
+- **Long text** (goal, context, decisions) is the card text. Write it with `text`, never in the file, so the history
+  keeps the version before. Tick checklist boxes with `check`.
 - **Don't paste, attach.** PRDs, screenshots, PDFs and videos go on the card with `attach`.
 - **The order inside a column** is the person's: they drag cards up and down (`rank`). Leave it alone unless
   asked; `move <card> <column> --rank N` sets it (lower goes first).

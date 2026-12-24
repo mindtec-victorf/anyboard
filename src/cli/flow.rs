@@ -1,14 +1,14 @@
 use crate::cli::args::Common;
-use crate::cli::commands::{agent_name, board_of, brief_chain, checklist_text, shown, Ctx};
+use crate::cli::commands::{agent_name, board_of, brief_levels, checklist_text, shown, Ctx};
 use crate::cli::fmt::{line, out, plain};
-use crate::cli::hook::cli_invocation;
-use crate::cli::crew;
+use crate::cli::{crew, handoff};
+use crate::cli::hook::{cli_invocation, load_seen, seen_file};
 use crate::cli::navigate::arg;
-use crate::cli::notice::{caller, held, how_to_watch};
+use crate::cli::notice::{caller, held, how_to_watch, lock, save, Who};
 use crate::model::derive::checklist;
 use crate::error::{BoardError, Result};
 use crate::model::ids::check_agent;
-use crate::store::board::Board;
+use crate::store::board::{etag_of, Board};
 use crate::store::db::Db;
 use crate::store::read::state_of;
 use serde_json::{Map, Value};
@@ -147,9 +147,37 @@ pub fn next(ctx: &Ctx, c: &Common, claim: bool, as_: Option<&str>) -> Result<()>
     Ok(())
 }
 
-/// Returns what a claim of `agent` prints: the item it took, when it took one, the card line, the briefs to work from, the checklist (with the owner of each open item on a card agents divided) and, for an agent session no watch serves, how to start one (see `how_to_watch`).
+/// Returns the briefs a claim of card `cid` by `agent` shows (see `brief_levels`). In an agent session, a brief of the board or of a parent that this agent was already shown there, with the same text, gives way to one line with the levels left out and the command that reads them; the brief of the card itself always comes whole. What is shown is kept in the seen-file of the session as `brief:<agent>:<board>:<level>:<etag of the line>`, which a session that starts again or is compacted forgets.
+fn briefs(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, agent: &str) -> Result<String> {
+    let levels = brief_levels(tb, db, cid)?;
+    let session = caller(None).ok().and_then(|w| if let Who::Session(s) = w { Some(s) } else { None });
+    let Some(mark) = session.and_then(|s| seen_file(&ctx.home, &s)).filter(|_| !levels.is_empty()) else {
+        return Ok(levels.into_iter().map(|l| l.1).collect());
+    };
+    let _lock = lock(&mark);
+    let mut seen = load_seen(&mark);
+    let (mut s, mut known) = (String::new(), Vec::new());
+    for (level, line) in levels {
+        let key = format!("brief:{agent}:{}:{level}:{}", tb.id, etag_of(line.as_bytes(), b""));
+        if level != format!("#{cid}") && seen.contains(&key) {
+            known.push(level);
+        } else {
+            s.push_str(&line);
+            seen.push(key);
+        }
+    }
+    let _ = save(&mark, seen);
+    if !known.is_empty() {
+        s = format!("briefs you already read in this session: {} · again: {} brief {} --board {}\n{s}", known.join(", "), cli_invocation(), arg(cid), arg(&tb.id));
+    }
+    Ok(s)
+}
+
+/// Returns what a claim of `agent` prints: the item it took, when it took one, the card line, the briefs to work from (see `briefs`), that the card has a handoff text and how to read it (see `handoff::line`), the checklist (with the owner of each open item on a card agents divided) and, for an agent session no watch serves, how to start one (see `how_to_watch`).
 pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Value>, linked: bool, agent: &str) -> Result<String> {
     let (_, md, _) = tb.read_card(&db.conn, cid)?;
+    let title = view.get("title").and_then(Value::as_str).unwrap_or("");
+    let told = handoff::line(handoff::size(&md, &tb.render_template(title)), cid, &tb.id);
     let (first, md) = (crew::confirmed(&view, agent), crew::marked(&md, &view));
-    Ok(format!("{first}{}\n{}{}{}", line(&shown(tb, linked, view)), brief_chain(tb, db, cid)?, checklist_text(&md), how_to_watch(&ctx.home)))
+    Ok(format!("{first}{}\n{}{told}{}{}", line(&shown(tb, linked, view)), briefs(ctx, tb, db, cid, agent)?, checklist_text(&md), how_to_watch(&ctx.home)))
 }
