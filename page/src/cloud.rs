@@ -251,10 +251,10 @@ pub fn indicator() -> Option<El> {
         _ => ("cloud-off", t("cloud.off")),
     };
     let badge = (cls == "off" && waiting > 0).then(|| el("span.n").c(waiting.to_string()));
-    Some(el("button.pill.sy").a("id", "cloud-sync").cls(cls).a("aria-label", t("cloud.label")).a("aria-expanded", (open_now() == "pop").to_string()).on("click", |e| {
+    Some(el("button.pill.sy.cfg").a("title", label.clone()).a("id", "cloud-sync").cls(cls).a("aria-label", t("cloud.label")).a("aria-expanded", (open_now() == "pop").to_string()).on("click", |e| {
         e.stop_propagation();
         toggle("pop");
-    }).c(icon(ic)).c(label).c(badge))
+    }).c(icon(ic)).c(el("span.l").c(label)).c(badge))
 }
 
 /// Returns the initials of `name`: the first letter of its first and of its last word, uppercased; one letter for a one-word name.

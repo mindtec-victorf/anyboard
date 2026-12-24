@@ -143,10 +143,9 @@ pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
             let folder = folder.clone();
             el(tag).a("aria-haspopup", "dialog").on("click", move |_| crate::templates::new_board(folder.clone())).c(el("span").c(icon("plus")).c(t("btpl.new_board")))
         };
-        let small = (*g != rollouts && Some(i) != last).then(|| add("button.fnew"));
-        let nb = (Some(i) == last).then(|| add("button.tile.nb"));
+        let nb = (*g != rollouts).then(|| add(if Some(i) == last { "button.tile.nb" } else { "button.tile.nb.hid" }));
         let tiles = el("div.tiles").c(rows.iter().map(|r| tile(r, d, &o, Some(names.clone()))).collect::<Vec<_>>()).c(nb);
-        parts.push(el("div.fold").c(el("div.fh").c(el("div.grp").a("title", g).c(name(g))).c(small)).c(tiles).into());
+        parts.push(el("div.fold").c(el("div.fh").c(el("div.grp").a("title", g).c(name(g)))).c(tiles).into());
     }
     if archived > 0 {
         let f = o.toggle_archived.clone();

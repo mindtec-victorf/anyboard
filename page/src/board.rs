@@ -116,7 +116,6 @@ pub struct BoardAct {
     pub add: Rc<dyn Fn(String, String, Value)>,
     pub move_all: Rc<dyn Fn(String, String)>,
     pub color: Rc<dyn Fn(String, String)>,
-    pub filter: Rc<dyn Fn(String)>,
     pub fold: Rc<dyn Fn(String)>,
     pub set: Rc<dyn Fn(String, Value)>,
     pub archive: Rc<dyn Fn(String)>,
@@ -128,14 +127,12 @@ pub struct BoardOpts {
     pub requests: HashMap<String, (String, String)>,
     pub selected: Option<String>,
     pub only: Option<HashSet<String>>,
-    pub filter: String,
-    pub filter_error: String,
     pub folded: HashSet<String>,
     pub board: String,
     pub act: Rc<BoardAct>,
 }
 
-/// Renders the board view: the filter bar (see `filters::bar`), then one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns, and a click opens a card in the drawer or a link card's address (a `#/` address in this page, any other in a new tab); the count beside a column's name leaves divider and link cards out; "+ Add a card" (the card form, see `card_form`) with its ▾ (Divider, Link and Import, see `add_menu`) and the column menu (color, "Move all to…", "Collapse column", "Archive column") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. A column whose key is in `o.folded` shows only a 52 px spine (its icon, card count and name turned sideways) and a button that expands it again; folding is private to the person (see `act.fold`) and stays a drop target. Read-only boards show no drag, add or menu. An editable board ends with the "Add column" tile (see `templates::add_tile`). A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
+/// Renders the board view: one 365 px glass column per column of the board (`lanes_of`; For you shows the five base columns and adds Done as an empty drop target). Cards can be dragged within and between columns, and a click opens a card in the drawer or a link card's address (a `#/` address in this page, any other in a new tab); the count beside a column's name leaves divider and link cards out; "+ Add a card" (the card form, see `card_form`) with its ▾ (Divider, Link and Import, see `add_menu`) and the column menu (color, "Move all to…", "Collapse column", "Archive column") write through `act`; each column carries its color (`lane_color`) as a straight line on top and a dot before its name. A column whose key is in `o.folded` shows only a 52 px spine (its icon, card count and name turned sideways) and a button that expands it again; folding is private to the person (see `act.fold`) and stays a drop target. Read-only boards show no drag, add or menu. An editable board ends with the "Add column" tile (see `templates::add_tile`). A board with more than `BIG` cards gets the `big` class, so the browser skips layout and paint of the cards off screen.
 pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     let user = s(&data, "kind") == "user";
     let ro = has(&data, "readonly") && !user;
@@ -213,8 +210,7 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
     if !ro {
         wire_drag(&board, data.clone(), o.act.clone());
     }
-    let bar = crate::filters::bar(&data, &o.filter, &o.filter_error, o.only.as_ref().map(HashSet::len), o.act.filter.clone());
-    el("div").style("height:100%").c(bar).c(board).e()
+    board
 }
 
 /// Opens the right-click menu of card `id`: Open, Move to (a flyout of every column; the card's own column does nothing), Send to the agent (a flyout: any agent, then each agent named on the board's cards), Make a subcard of (no arrow: it reopens the menu at the pointer as a titled list of the board's other own cards), Copy link and Archive. Moving goes through `act.move_to`; the field changes (agent, subcard, archive) through `act.set`; Copy link puts the card's `#/b/<board>/c/<card>` address on the clipboard. Each entry carries a glyph without a coloured box; Open shows "Enter" and Copy link "Ctrl L" (pressing Ctrl+L while the menu is open copies the link and closes it); the Move to flyout opens with a "Move to" title, leads each column with a dot of its color and ends with "Other board…" (left out for a linked card, on For you, behind AnyBoard Cloud, where a guest cannot move a card to another board, and when there is no other open board), which reopens the menu at the pointer as a titled list of the other boards; choosing one sends `move_board` and the card leaves this board.
