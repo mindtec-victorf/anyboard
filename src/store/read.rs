@@ -4,7 +4,10 @@ use crate::model::ids::is_agent_name;
 use crate::model::lanes::{self, Lane};
 use crate::model::time::{now_ts, parse_ts};
 use crate::store::board::{etag_of, Board};
+pub use crate::store::claims::claim_of;
+use crate::store::claims::Claim;
 use crate::store::db::sql_err;
+use crate::store::worktime::{lines, worked_of, Line};
 use rusqlite::{params, Connection};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -192,78 +195,7 @@ pub fn filed_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map
     (out.into_iter().map(|(_, r)| r).collect(), gone.into_iter().map(|(_, r)| r).collect())
 }
 
-/// Replays a card's events into its active claim {agent, since, until, note, and session and host when the claim came from an agent session}: a claim by the same agent before expiry keeps `since`, a release clears it, and a claim whose `until_ts` has passed counts as none.
-pub fn claim_of(evs: &[Map<String, Value>]) -> Option<Map<String, Value>> {
-    let mut cur: Option<(Map<String, Value>, f64)> = None;
-    for ev in evs {
-        match ev.get("kind").and_then(Value::as_str) {
-            Some("claim") => {
-                let agent = ev.get("agent").cloned().unwrap_or(Value::Null);
-                let ev_ts = ev.get("ts").and_then(Value::as_str).and_then(parse_ts).unwrap_or(0.0);
-                let since = match &cur {
-                    Some((c, u)) if c.get("agent") == Some(&agent) && *u > ev_ts => c["since"].clone(),
-                    _ => ev.get("ts").cloned().unwrap_or(Value::Null),
-                };
-                let mut c = Map::new();
-                c.insert("agent".into(), agent);
-                c.insert("since".into(), since);
-                c.insert("until".into(), ev.get("until").cloned().unwrap_or(Value::Null));
-                c.insert("note".into(), ev.get("note").cloned().unwrap_or(Value::Null));
-                for k in ["session", "host"] {
-                    if let Some(s) = ev.get(k) {
-                        c.insert(k.into(), s.clone());
-                    }
-                }
-                cur = Some((c, ev.get("until_ts").and_then(Value::as_f64).unwrap_or(0.0)));
-            }
-            Some("release") => cur = None,
-            _ => {}
-        }
-    }
-    cur.filter(|(_, u)| *u > now_ts()).map(|(c, _)| c)
-}
-
-/// Returns the seconds agents spent on a card, replayed from its events up to `now`: a claim opens a period, a renewal or any event by the holder moves its last activity, and the period closes at a release, at a claim by another agent, or, once the claim expires unreleased, at the holder's last activity; a claim still running counts up to `now`.
-pub fn worked_of(evs: &[Map<String, Value>], now: f64) -> f64 {
-    let mut total = 0.0;
-    let mut cur: Option<(String, f64, f64, f64)> = None;
-    for ev in evs {
-        let t = ev.get("ts").and_then(Value::as_str).and_then(parse_ts).unwrap_or(0.0);
-        if let Some((_, start, last, until)) = &cur {
-            if t > *until {
-                total += last - start;
-                cur = None;
-            }
-        }
-        let kind = ev.get("kind").and_then(Value::as_str).unwrap_or("");
-        let agent = ev.get(if kind == "claim" { "agent" } else { "by" }).and_then(Value::as_str).unwrap_or("").to_string();
-        match (kind, cur.as_mut()) {
-            ("claim", Some(c)) if c.0 == agent => {
-                c.2 = t;
-                c.3 = ev.get("until_ts").and_then(Value::as_f64).unwrap_or(t);
-            }
-            ("claim", _) => {
-                if let Some((_, start, _, _)) = cur.take() {
-                    total += t - start;
-                }
-                cur = Some((agent, t, t, ev.get("until_ts").and_then(Value::as_f64).unwrap_or(t)));
-            }
-            ("release", Some(_)) => {
-                if let Some((_, start, _, _)) = cur.take() {
-                    total += t - start;
-                }
-            }
-            (_, Some(c)) if c.0 == agent => c.2 = t,
-            _ => {}
-        }
-    }
-    if let Some((_, start, last, until)) = cur {
-        total += if now < until { now - start } else { last - start };
-    }
-    total.max(0.0)
-}
-
-/// Returns a card's (progress, column, status its column stands for) from its fields, its text and its subtask rows: its own progress when it has no checklist and no subtasks, else the mean over its checklist items (0 or 100 each) and its subtasks (100 when done, else their progress or 0), rounded half to even; a card with a subtask in a column standing for doing, final or done counts as started.
+/// Returns a card's (progress, column, status its column stands for) from its fields, its text and its subtask rows: its own progress when it has no checklist and no subtasks, else the mean over its checklist items (0 or 100 each) and its subtasks (100 when done, else their progress or 0), rounded half to even and never above 99 while a subtask is not done; a card with a subtask in a column standing for doing, final or done counts as started.
 fn settle(card: &Map<String, Value>, md: &str, kids: Option<&[(Map<String, Value>, Option<String>)]>, lanes: &[Lane]) -> (Option<i64>, String, Option<String>) {
     let items = derive::checklist(md);
     let done = items.iter().filter(|i| i.1).count();
@@ -273,7 +205,8 @@ fn settle(card: &Map<String, Value>, md: &str, kids: Option<&[(Map<String, Value
             let ks = kids.unwrap_or_default();
             let sum: i64 = done as i64 * 100
                 + ks.iter().map(|(k, st)| if st.as_deref() == Some("done") { 100 } else { k.get("progress").and_then(Value::as_i64).unwrap_or(0) }).sum::<i64>();
-            Some(derive::round_half_even(sum as f64 / (items.len() + ks.len()) as f64))
+            let whole = ks.iter().all(|(_, st)| st.as_deref() == Some("done"));
+            Some(derive::round_half_even(sum as f64 / (items.len() + ks.len()) as f64).min(if whole { 100 } else { 99 }))
         }
     };
     let moving = kids.is_some_and(|ks| ks.iter().any(|(_, st)| matches!(st.as_deref(), Some("doing" | "final" | "done"))));
@@ -333,7 +266,7 @@ pub struct Projections {
     pub messages_open: HashMap<String, i64>,
     pub requests_open: HashMap<String, i64>,
     pub files_count: HashMap<String, i64>,
-    pub claims: HashMap<String, Map<String, Value>>,
+    pub claims: HashMap<String, Vec<Claim>>,
     pub lanes: Vec<Lane>,
     pub children: HashMap<String, Vec<(Map<String, Value>, Option<String>)>>,
 }
@@ -348,6 +281,14 @@ pub fn state_of(c: &Map<String, Value>) -> Option<&str> {
 
 const SAID: &str = "NOT (COALESCE(kind, '') = 'note' AND instr(line, '\"auto\":\"subagent\"') > 0 AND (instr(line, '\"note\":\"subagent:') > 0 OR instr(line, '\"note\":\"subagent\"') > 0))";
 
+/// Returns the names of the agents on a card view, in the order they came: those of its `claims`, else the one of `claimed_by`.
+pub fn agents_on(c: &Map<String, Value>) -> Vec<&str> {
+    match c.get("claims").and_then(Value::as_array) {
+        Some(l) => l.iter().filter_map(|x| x.get("agent").and_then(Value::as_str)).collect(),
+        None => c.get("claimed_by").and_then(|v| v.get("agent")).and_then(Value::as_str).into_iter().collect(),
+    }
+}
+
 impl Board {
     /// Returns the board's card ids in display order (numeric ids by value, then the others alphabetically).
     pub fn card_ids(&self, conn: &Connection) -> Result<Vec<String>> {
@@ -361,16 +302,16 @@ impl Board {
     pub fn events(&self, conn: &Connection, cid: &str) -> Result<Vec<Map<String, Value>>> {
         let mut st = conn.prepare_cached(&format!("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND {SAID} ORDER BY seq")).map_err(sql_err)?;
         let lines: Vec<String> = st.query_map(params![self.id, cid], |r| r.get(0)).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
-        Ok(lines.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v.as_object().cloned()).collect())
+        Ok(lines.iter().filter_map(|l| serde_json::from_str(l).ok()).collect())
     }
 
-    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims ({agent, since, until, note}, plus session and host when the claim recorded them), the board's columns, and per parent card its subtasks (divider and link cards left out) in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
+    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims in the order the agents came, the board's columns, and per parent card its subtasks (divider and link cards left out) in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
     pub fn projections(&self, conn: &Connection) -> Result<Projections> {
         let mut p = Projections {
             messages_open: HashMap::new(),
             requests_open: HashMap::new(),
             files_count: HashMap::new(),
-            claims: HashMap::new(),
+            claims: crate::store::claims::active(conn, &self.id)?,
             lanes: self.lanes(),
             children: HashMap::new(),
         };
@@ -410,32 +351,10 @@ impl Board {
         for (card, n) in st.query_map([&self.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).map_err(sql_err)?.flatten() {
             p.files_count.insert(card, n);
         }
-        let mut st = conn
-            .prepare_cached("SELECT card, agent, since, until, note, session, host FROM claims WHERE board = ?1 AND until_ts > ?2")
-            .map_err(sql_err)?;
-        let rows = st
-            .query_map(params![self.id, now_ts()], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    json!({"agent": r.get::<_, String>(1)?, "since": r.get::<_, Option<String>>(2)?, "until": r.get::<_, Option<String>>(3)?, "note": r.get::<_, Option<String>>(4)?}),
-                    r.get::<_, Option<String>>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                ))
-            })
-            .map_err(sql_err)?;
-        for (card, claim, session, host) in rows.flatten() {
-            let mut c = claim.as_object().cloned().unwrap_or_default();
-            for (k, v) in [("session", session), ("host", host)] {
-                if let Some(v) = v.filter(|v| !v.is_empty()) {
-                    c.insert(k.into(), json!(v));
-                }
-            }
-            p.claims.insert(card, c);
-        }
         Ok(p)
     }
 
-    /// Builds a card view: the stored fields (with `archived: true` also when the card sits in an archived column) followed by progress, progress_source, checklist ([total, done] or null), children ([total, done] of its own subtasks, only for a card with subtasks), column, state (only when the column is not a base one: the status it stands for, or null), etag, messages_open, requests_open, files_count and claimed_by. Progress and column come from `settle`, each subtask's progress already climbed from its own subtasks; progress_source is `subtasks`, `checklist` or `manual`.
+    /// Builds a card view: the stored fields (with `archived: true` also when the card sits in an archived column) followed by progress, progress_source, checklist ([total, done] or null), children ([total, done] of its own subtasks, only for a card with subtasks), column, state (only when the column is not a base one: the status it stands for, or null), etag, messages_open, requests_open, files_count, claimed_by (the first agent on the card, see `Claim::view`) and claims (everyone on it in the order they came, only when they are several or one holds a checklist item). Progress and column come from `settle`, each subtask's progress already climbed from its own subtasks; progress_source is `subtasks`, `checklist` or `manual`.
     pub fn build_view(&self, card: Map<String, Value>, md: &str, etag: String, p: &Projections) -> Map<String, Value> {
         let cid = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         let items = derive::checklist(md);
@@ -461,14 +380,19 @@ impl Board {
         v.insert("messages_open".into(), json!(p.messages_open.get(&cid).copied().unwrap_or(0)));
         v.insert("requests_open".into(), json!(p.requests_open.get(&cid).copied().unwrap_or(0)));
         v.insert("files_count".into(), json!(p.files_count.get(&cid).copied().unwrap_or(0)));
-        v.insert("claimed_by".into(), p.claims.get(&cid).cloned().map(Value::Object).unwrap_or(Value::Null));
+        let held: Vec<Map<String, Value>> = p.claims.get(&cid).into_iter().flatten().map(|c| c.view(&items)).collect();
+        v.insert("claimed_by".into(), held.first().cloned().map(Value::Object).unwrap_or(Value::Null));
+        if held.len() > 1 || held.iter().any(|c| c.contains_key("item")) {
+            v.insert("claims".into(), Value::Array(held.into_iter().map(Value::Object).collect()));
+        }
         v
     }
 
-    /// Adds `stale` to the views of the cards that are behind (see `derive::Pulse::stale`), among those that are open (not archived, no divider or link) in a column standing for doing or final. One query reads the kind, time and `auto` of the events of those cards alone, whatever the number of cards.
+    /// Adds `stale` to the views of the cards that are behind (see `derive::Pulse::stale`), among those that are open (not archived, no divider or link) in a column standing for doing or final. One query reads the kind, time and `auto` of the events of those cards alone, whatever the number of cards. The same events give `updated`: the time of the last note somebody wrote, when it is later than the last change stored, for those cards and for a view given alone; the stored card keeps its own.
     fn mark_stale(&self, conn: &Connection, views: &mut [Map<String, Value>]) -> Result<()> {
         let open = |v: &&Map<String, Value>| matches!(state_of(v), Some("doing" | "final")) && !v.contains_key("archived") && !v.contains_key("kind");
-        let ids: Vec<&str> = views.iter().filter(open).filter_map(|v| v.get("id").and_then(Value::as_str)).collect();
+        let one = views.len() == 1;
+        let ids: Vec<&str> = views.iter().filter(|v| one || open(v)).filter_map(|v| v.get("id").and_then(Value::as_str)).collect();
         if ids.is_empty() {
             return Ok(());
         }
@@ -485,12 +409,21 @@ impl Board {
             })
             .map_err(sql_err)?;
         let mut pulses: HashMap<String, derive::Pulse> = HashMap::new();
+        let time = |s: &str| parse_ts(s).unwrap_or(0.0);
+        let mut noted: HashMap<String, String> = HashMap::new();
         for (card, kind, ts, auto) in rows.flatten() {
+            if kind == "note" && auto.is_none() && noted.get(&card).is_none_or(|last| time(last) <= time(&ts)) {
+                noted.insert(card.clone(), ts.clone());
+            }
             pulses.entry(card).or_default().add(&kind, auto.as_deref(), &ts);
         }
         let now = now_ts();
         for v in views {
-            let stale = v.get("id").and_then(Value::as_str).and_then(|id| pulses.get(id)).and_then(|p| p.stale(now));
+            let id = v.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            if let Some(ts) = noted.get(&id).filter(|ts| time(ts) > v.get("updated").and_then(Value::as_str).map_or(0.0, time)) {
+                v.insert("updated".into(), json!(ts));
+            }
+            let stale = pulses.get(&id).filter(|_| open(&&*v)).and_then(|p| p.stale(now));
             if let Some(s) = stale {
                 v.insert("stale".into(), s);
             }
@@ -498,14 +431,22 @@ impl Board {
         Ok(())
     }
 
-    /// Returns the view of one card (see `build_view`), with `stale` when it is behind (see `mark_stale`).
+    /// Returns the view of one card (see `build_view`), with `stale` when it is behind (see `mark_stale`) and `time` when time was spent on it (see `mark_time`).
     pub fn view(&self, conn: &Connection, cid: &str) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
         let p = self.projections(conn)?;
         let mut v = [self.build_view(card, &md, etag, &p)];
         self.mark_stale(conn, &mut v)?;
+        self.mark_time(conn, &mut v)?;
         let [v] = v;
         Ok(v)
+    }
+
+    /// Returns whether card `cid` would sit in Done if nothing pinned it to a column: its checklist, subtasks and progress are at 100 and it is not blocked or waiting.
+    pub(super) fn complete(&self, conn: &Connection, cid: &str) -> Result<bool> {
+        let (mut card, md, etag) = self.read_card(conn, cid)?;
+        card.remove("status");
+        Ok(state_of(&self.build_view(card, &md, etag, &self.projections(conn)?)) == Some("done"))
     }
 
     /// Returns the views of every card that is not archived (see `build_view`) in display order, reading each card row once, the projections once, and each card text from the cache when its file has not changed (see `file_stamp`).
@@ -513,12 +454,12 @@ impl Board {
         self.cards_with(conn, true)
     }
 
-    /// Returns the card views like `cards`, with an empty etag when `with_etag` is false (for text output, which never shows it).
+    /// Returns the card views like `cards`, with an empty etag and no `time` when `with_etag` is false (for text output, which never shows them).
     pub fn cards_with(&self, conn: &Connection, with_etag: bool) -> Result<Vec<Map<String, Value>>> {
         Ok(self.all_cards(conn, with_etag)?.into_iter().filter(|c| c.get("archived").is_none()).collect())
     }
 
-    /// Returns the views of every card of the board, archived ones included, like `cards_with`, with `stale` on those that are behind (see `mark_stale`).
+    /// Returns the views of every card of the board, archived ones included, like `cards_with`, with `stale` on those that are behind (see `mark_stale`) and `time` on those with time spent (see `mark_time`).
     pub fn all_cards(&self, conn: &Connection, with_etag: bool) -> Result<Vec<Map<String, Value>>> {
         let p = self.projections(conn)?;
         let mut st = conn.prepare_cached("SELECT id, json FROM cards WHERE board = ?1").map_err(sql_err)?;
@@ -550,10 +491,13 @@ impl Board {
             out.push(self.build_view(card, &String::from_utf8_lossy(&md), etag, &p));
         }
         self.mark_stale(conn, &mut out)?;
+        if with_etag {
+            self.mark_time(conn, &mut out)?;
+        }
         Ok(out)
     }
 
-    /// Returns a card view (with `stale` when it is behind, see `mark_stale`) plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `files`, `unsaid` (only when some message was deleted: the deleted messages, see `said_of`), `detached` (only when some detached file can still come back: those records, see `filed_of` and `kept`) and `worked` (the whole seconds agents spent on it, see `worked_of`).
+    /// Returns a card view (with `stale` when it is behind, see `mark_stale`) plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `files`, `unsaid` (only when some message was deleted: the deleted messages, see `said_of`), `detached` (only when some detached file can still come back: those records, see `filed_of` and `kept`), `worked` (the whole seconds agents spent on it, see `worked_of`) and `times` (only when it has some: its time lines, see `worktime::lines`).
     pub fn detail(&self, conn: &Connection, cid: &str, events: i64) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
         let p = self.projections(conn)?;
@@ -561,6 +505,7 @@ impl Board {
         flatten(&p.children, cid, 0, &mut Vec::new(), &mut subtasks);
         let mut v = [self.build_view(card, &md, etag, &p)];
         self.mark_stale(conn, &mut v)?;
+        self.mark_time(conn, &mut v)?;
         let [mut v] = v;
         if !subtasks.is_empty() {
             v.insert("subtasks".into(), Value::Array(subtasks));
@@ -584,7 +529,12 @@ impl Board {
         if !detached.is_empty() {
             v.insert("detached".into(), Value::Array(detached.into_iter().map(Value::Object).collect()));
         }
-        v.insert("worked".into(), json!(worked_of(&evs, now_ts()).round() as i64));
+        let now = now_ts();
+        v.insert("worked".into(), json!(worked_of(&evs, now).round() as i64));
+        let times: Vec<Value> = lines(&evs, now).iter().map(Line::to_value).collect();
+        if !times.is_empty() {
+            v.insert("times".into(), Value::Array(times));
+        }
         Ok(v)
     }
 
@@ -659,37 +609,6 @@ pub fn head_of<T>(mut items: Vec<T>, limit: i64) -> Vec<T> {
     let end = if limit == 0 { len } else if limit > 0 { limit.min(len) } else { (len + limit).max(0) };
     items.truncate(end as usize);
     items
-}
-
-#[cfg(test)]
-mod tests {
-    use super::worked_of;
-    use crate::model::time::iso;
-    use serde_json::{json, Map, Value};
-
-    fn ev(kind: &str, who: &str, at: f64, until: f64) -> Map<String, Value> {
-        let key = if kind == "claim" { "agent" } else { "by" };
-        match json!({"kind": kind, key: who, "ts": iso(at), "until_ts": until}) {
-            Value::Object(o) => o,
-            _ => unreachable!(),
-        }
-    }
-
-    #[test]
-    fn worked_time_sums_claim_periods() {
-        let h = 3600.0;
-        let evs = vec![
-            ev("claim", "claude", 0.0, 2.0 * h),
-            ev("set", "claude", 0.5 * h, 0.0),
-            ev("release", "claude", h, 0.0),
-            ev("claim", "codex", 10.0 * h, 12.0 * h),
-            ev("set", "codex", 10.25 * h, 0.0),
-            ev("set", "user", 20.0 * h, 0.0),
-            ev("claim", "claude", 30.0 * h, 32.0 * h),
-        ];
-        assert_eq!(worked_of(&evs, 30.5 * h), h + 0.25 * h + 0.5 * h);
-        assert_eq!(worked_of(&evs[..4], 10.0 * h + 60.0), h + 60.0);
-    }
 }
 
 impl Board {

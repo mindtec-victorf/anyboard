@@ -23,6 +23,7 @@ pub struct Source {
     pub cards: Vec<Map<String, Value>>,
     pub finished: HashMap<String, String>,
     pub asks: HashMap<String, String>,
+    pub worked: HashMap<String, String>,
 }
 
 /// Returns the text of field `k` of a card or event, empty when it has none.
@@ -56,11 +57,36 @@ fn blocked_by_others(lanes: &[Lane], c: &Map<String, Value>) -> bool {
     state_of(c) == Some("blocked") && !truthy(c.get("kind")) && !lanes.iter().any(|l| l.later && l.key == text(c, "column"))
 }
 
-/// Returns how many of the cards `cards` of a board with columns `lanes` are waiting for the person, in progress, behind and blocked by others, each card counted once by the rules of Today.
+/// Returns the ids of the cards of `cards`, on a board with columns `lanes`, that stand in progress only for the cards under them: one of these, at any depth, is in progress or behind (see `open_group`), and no agent holds the card itself (being present on it holds nothing).
+fn packages<'a>(lanes: &[Lane], cards: &'a [Map<String, Value>]) -> HashSet<&'a str> {
+    let by_id: HashMap<&str, &Map<String, Value>> = cards.iter().map(|c| (text(c, "id"), c)).collect();
+    let mut out = HashSet::new();
+    for c in cards.iter().filter(|c| matches!(open_group(lanes, c), Some(1 | 2))) {
+        let mut seen = HashSet::from([text(c, "id")]);
+        let mut at = c;
+        while let Some(up) = by_id.get(text(at, "parent")).copied() {
+            if !seen.insert(text(up, "id")) {
+                break;
+            }
+            out.insert(text(up, "id"));
+            at = up;
+        }
+    }
+    let holds = |c: &Value| c.is_object() && !truthy(c.get("presence"));
+    out.retain(|id| {
+        let c = by_id[id];
+        !c.get("claimed_by").is_some_and(holds) && !c.get("claims").and_then(Value::as_array).is_some_and(|l| l.iter().any(holds))
+    });
+    out
+}
+
+/// Returns how many of the cards `cards` of a board with columns `lanes` are waiting for the person, in progress, behind and blocked by others, each card counted once by the rules of Today; a card in progress only for the cards under it (see `packages`) is not counted.
 pub fn tally(lanes: &[Lane], cards: &[Map<String, Value>]) -> [usize; 4] {
     let mut n = [0; 4];
+    let packages = packages(lanes, cards);
     for c in cards {
         match open_group(lanes, c) {
+            Some(1) if packages.contains(text(c, "id")) => {}
             Some(g) => n[g] += 1,
             None => n[3] += usize::from(blocked_by_others(lanes, c)),
         }
@@ -91,14 +117,16 @@ fn root_of<'a>(by_id: &HashMap<&'a str, &'a Map<String, Value>>, id: &'a str) ->
     at
 }
 
-/// Returns the names of the agents on the cards a row stands for, each once, the one of card `c` first and then in the order of `members`: the agent holding a card, else the agent it is assigned to (`agent:<name>@<repo>` gives `<name>`). The person is never in it, and `agent`, an assignee that names no one, is in it only when no named agent is.
+/// Returns the names of the agents on the cards a row stands for, each once, the one of card `c` first and then in the order of `members`: the agents holding a card, else the agent it is assigned to (`agent:<name>@<repo>` gives `<name>`). The person is never in it, and `agent`, an assignee that names no one, is in it only when no named agent is.
 fn agents_of(c: &Map<String, Value>, members: &[&Map<String, Value>]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for m in std::iter::once(c).chain(members.iter().copied()) {
-        let raw = m.get("claimed_by").and_then(|v| v.get("agent")).and_then(Value::as_str).unwrap_or(text(m, "assignee"));
-        let name = raw.strip_prefix("agent:").unwrap_or(raw).split('@').next().unwrap_or_default();
-        if !name.is_empty() && name != "user" && !names.iter().any(|n| n == name) {
-            names.push(name.to_string());
+        let held = crate::store::read::agents_on(m);
+        for raw in if held.is_empty() { vec![text(m, "assignee")] } else { held } {
+            let name = raw.strip_prefix("agent:").unwrap_or(raw).split('@').next().unwrap_or_default();
+            if !name.is_empty() && name != "user" && !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
         }
     }
     if names.len() > 1 {
@@ -158,13 +186,14 @@ fn row(s: &Source, c: &Map<String, Value>, top: Option<&Map<String, Value>>, mem
     Value::Object(r)
 }
 
-/// Returns Today built from `boards`: {waiting, doing, behind, finished, blocked}: each group a list of rows (see `row`), newest update first, and blocked how many blocked cards are in no group (see `blocked_by_others`). Each card is in one group at most (see `group_of`). Within a group, the cards under the same top card are one row, shown as the top card when it is in the group itself, else as the most recently updated of them.
+/// Returns Today built from `boards`: {waiting, doing, behind, finished, blocked}: each group a list of rows (see `row`), newest update first, and blocked how many blocked cards are in no group (see `blocked_by_others`). Each card is in one group at most (see `group_of`). Within a group, the cards under the same top card are one row, shown as the top card when it is in the group itself, else as the most recently updated of them. In doing, each card is a row of its own instead, the last worked on first (see `Source::worked`, its last update when it has none) and then the most urgent priority, and a card that only stands for those under it (see `packages`) has none.
 pub fn group(boards: &[Source]) -> Value {
     let when = |c: &Map<String, Value>| parse_ts(text(c, "updated")).unwrap_or(0.0);
-    let mut out: [Vec<(f64, Value)>; 4] = Default::default();
+    let mut out: [Vec<(f64, i64, Value)>; 4] = Default::default();
     let mut blocked = 0;
     for s in boards {
         let by_id: HashMap<&str, &Map<String, Value>> = s.cards.iter().map(|c| (text(c, "id"), c)).collect();
+        let packages = packages(&s.lanes, &s.cards);
         let mut rows: Vec<(usize, &str, Vec<&Map<String, Value>>)> = Vec::new();
         for c in &s.cards {
             let Some(g) = group_of(s, c) else {
@@ -172,6 +201,15 @@ pub fn group(boards: &[Source]) -> Value {
                 continue;
             };
             let root = root_of(&by_id, text(c, "id"));
+            if g == 1 {
+                if !packages.contains(text(c, "id")) {
+                    let top = by_id.get(root).copied().filter(|_| text(c, "id") != root);
+                    let at = s.worked.get(text(c, "id")).and_then(|t| parse_ts(t)).unwrap_or_else(|| when(c));
+                    let priority = c.get("priority").and_then(Value::as_i64).filter(|p| *p > 0).unwrap_or(i64::MAX);
+                    out[g].push((at, priority, row(s, c, top, &[c])));
+                }
+                continue;
+            }
             match rows.iter_mut().find(|r| r.0 == g && r.1 == root) {
                 Some(r) => r.2.push(c),
                 None => rows.push((g, root, vec![c])),
@@ -182,13 +220,13 @@ pub fn group(boards: &[Source]) -> Value {
             let newest = members[0];
             let lead = members.iter().copied().find(|c| text(c, "id") == root).unwrap_or(newest);
             let top = by_id.get(root).copied().filter(|_| text(lead, "id") != root);
-            out[g].push((when(newest), row(s, lead, top, &members)));
+            out[g].push((when(newest), 0, row(s, lead, top, &members)));
         }
     }
     let mut day = Map::new();
     for (name, mut rows) in GROUPS.into_iter().zip(out) {
-        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
-        day.insert(name.into(), rows.into_iter().map(|r| r.1).collect());
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        day.insert(name.into(), rows.into_iter().map(|r| r.2).collect());
     }
     day.insert("blocked".into(), json!(blocked));
     Value::Object(day)
@@ -206,6 +244,19 @@ fn finished_since(evs: &[Map<String, Value>], lanes: &[Lane], start: f64) -> Opt
             || e.get("md").is_some_and(|md| ticked(md) && !e.get("was").is_some_and(ticked))
     };
     evs.iter().rev().filter(|e| parse_ts(text(e, "ts")).is_some_and(|t| t >= start)).find(|e| finishes(e)).map(|e| text(e, "ts").to_string())
+}
+
+/// Returns the time of the last work written on each card of `ids` of board `board`, by card: the latest event that is neither a claim, a release nor a message with its answers and reactions.
+fn last_work(db: &Db, board: &str, ids: &[&str]) -> Result<HashMap<String, String>> {
+    let mut st = db
+        .conn
+        .prepare_cached(
+            "SELECT card, ts, max(julianday(ts)) FROM events WHERE board = ?1 AND card IN (SELECT value FROM json_each(?2)) \
+             AND kind NOT IN ('claim', 'release', 'message', 'reply', 'react', 'unsay', 'resay') GROUP BY card",
+        )
+        .map_err(sql_err)?;
+    let rows = st.query_map(params![board, json!(ids).to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default()))).map_err(sql_err)?;
+    Ok(rows.flatten().collect())
 }
 
 /// Returns Today as {date, waiting, doing, behind, finished, blocked, due, late} (see `group`; due is how many open cards have a due date and late how many of these are past it), read from every board that is not archived (see `sources`, which honours `db.only`), or from `board` alone when given, whose id then comes as `only`; an unknown board fails with `NotFound`. `date` is the local date, whose midnight starts "finished today". A card linked on other boards appears once, from its own board.
@@ -227,6 +278,8 @@ pub fn gather(db: &Db, board: Option<&str>) -> Result<Value> {
                 s.finished.insert(text(c, "id").to_string(), at);
             }
         }
+        let doing: Vec<&str> = s.cards.iter().filter(|c| open_group(&s.lanes, c) == Some(1)).map(|c| text(c, "id")).collect();
+        s.worked = last_work(db, &b.id, &doing)?;
         for d in s.cards.iter().filter(|c| state_of(c) != Some("done")).map(|c| text(c, "due")).filter(|d| !d.is_empty()) {
             due += 1;
             late += usize::from(due_key(d).as_str() <= at.get(..16).unwrap_or(""));
@@ -327,32 +380,59 @@ mod tests {
     #[test]
     fn subcards_fold_into_their_top_card() {
         let day = group(&[source("a", vec![
-            json!({"id": "1", "title": "Top", "column": "doing", "updated": "2026-12-20T09:00:00-03:00"}),
-            json!({"id": "2", "title": "Mid", "column": "doing", "parent": "1", "updated": "2026-12-22T09:00:00-03:00"}),
-            json!({"id": "3", "title": "Leaf", "column": "doing", "parent": "2"}),
+            json!({"id": "1", "title": "Top", "column": "doing", "stale": {"why": "silent"}, "updated": "2026-12-20T09:00:00-03:00"}),
+            json!({"id": "2", "title": "Mid", "column": "doing", "stale": {"why": "silent"}, "parent": "1", "updated": "2026-12-22T09:00:00-03:00"}),
+            json!({"id": "3", "title": "Leaf", "column": "doing", "stale": {"why": "silent"}, "parent": "2"}),
             json!({"id": "4", "title": "For me", "column": "todo", "parent": "2", "assignee": "user"}),
-            json!({"id": "5", "title": "Loop", "column": "doing", "parent": "5"}),
+            json!({"id": "5", "title": "Loop", "column": "doing", "stale": {"why": "silent"}, "parent": "5"}),
         ])]);
-        assert_eq!(ids(&day, "doing"), ["a:1", "a:5"]);
-        assert_eq!((&day["doing"][0]["more"], &day["doing"][0]["updated"]), (&json!(2), &json!("2026-12-22T09:00:00-03:00")));
-        assert!(day["doing"][0].get("parent").is_none());
-        assert_eq!(day["doing"][0]["under"], json!([{"id": "2", "title": "Mid"}, {"id": "3", "title": "Leaf"}]));
-        assert!(day["doing"][1].get("under").is_none(), "{day}");
+        assert_eq!(ids(&day, "behind"), ["a:1", "a:5"]);
+        assert_eq!((&day["behind"][0]["more"], &day["behind"][0]["updated"]), (&json!(2), &json!("2026-12-22T09:00:00-03:00")));
+        assert!(day["behind"][0].get("parent").is_none());
+        assert_eq!(day["behind"][0]["under"], json!([{"id": "2", "title": "Mid"}, {"id": "3", "title": "Leaf"}]));
+        assert!(day["behind"][1].get("under").is_none(), "{day}");
         assert_eq!((ids(&day, "waiting"), &day["waiting"][0]["parent"]["title"]), (vec!["a:4".to_string()], &json!("Top")));
+    }
+
+    #[test]
+    fn in_progress_lists_the_cards_worked_on_and_not_their_packages() {
+        let cards = |top: Value, mid: Value| {
+            let mut all = vec![
+                json!({"id": "1", "title": "Package", "column": "doing", "updated": "2026-12-23T12:00:00-03:00"}),
+                json!({"id": "2", "title": "Stage", "column": "doing", "parent": "1"}),
+                json!({"id": "3", "title": "Old idea", "column": "doing", "parent": "2", "priority": 3, "updated": "2026-12-23T11:00:00-03:00"}),
+                json!({"id": "4", "title": "Now", "column": "doing", "parent": "2", "priority": 1, "updated": "2026-12-20T09:00:00-03:00"}),
+                json!({"id": "5", "title": "Same time", "column": "doing", "priority": 2, "updated": "2026-12-23T11:00:00-03:00"}),
+                json!({"id": "6", "title": "Alone", "column": "doing", "updated": "2026-12-01T11:00:00-03:00"}),
+                json!({"id": "7", "title": "To do", "column": "todo", "parent": "6"}),
+            ];
+            all[0]["claimed_by"] = top;
+            all[1]["claimed_by"] = mid;
+            let mut s = source("a", all);
+            s.worked.insert("4".into(), "2026-12-23T15:00:00-03:00".into());
+            s
+        };
+        let s = cards(Value::Null, json!({"agent": "claude", "presence": true}));
+        let day = group(std::slice::from_ref(&s));
+        assert_eq!(ids(&day, "doing"), ["a:4", "a:5", "a:3", "a:6"]);
+        assert_eq!((&day["doing"][0]["parent"]["title"], &day["doing"][0]["more"]), (&json!("Package"), &json!(0)));
+        assert_eq!(tally(&s.lanes, &s.cards)[1], 4, "the count of the hook is the one of Today");
+        let held = group(&[cards(json!({"agent": "claude"}), Value::Null)]);
+        assert_eq!(ids(&held, "doing"), ["a:4", "a:1", "a:5", "a:3", "a:6"], "a package an agent holds is work itself");
     }
 
     #[test]
     fn a_row_names_every_agent_under_it_once() {
         let day = group(&[source("a", vec![
-            json!({"id": "1", "title": "Top", "column": "doing", "assignee": "agent"}),
-            json!({"id": "2", "title": "A", "column": "doing", "parent": "1", "claimed_by": {"agent": "claude-a"}, "updated": "2026-12-23T09:00:00-03:00"}),
-            json!({"id": "3", "title": "B", "column": "doing", "parent": "1", "assignee": "agent:codex@site", "updated": "2026-12-23T08:00:00-03:00"}),
-            json!({"id": "4", "title": "C", "column": "doing", "parent": "1", "claimed_by": {"agent": "claude-a"}, "updated": "2026-12-23T07:00:00-03:00"}),
-            json!({"id": "5", "title": "Alone", "column": "doing"}),
+            json!({"id": "1", "title": "Top", "column": "doing", "stale": {"why": "silent"}, "assignee": "agent"}),
+            json!({"id": "2", "title": "A", "column": "doing", "stale": {"why": "silent"}, "parent": "1", "claimed_by": {"agent": "claude-a"}, "updated": "2026-12-23T09:00:00-03:00"}),
+            json!({"id": "3", "title": "B", "column": "doing", "stale": {"why": "silent"}, "parent": "1", "assignee": "agent:codex@site", "updated": "2026-12-23T08:00:00-03:00"}),
+            json!({"id": "4", "title": "C", "column": "doing", "stale": {"why": "silent"}, "parent": "1", "claimed_by": {"agent": "claude-a"}, "updated": "2026-12-23T07:00:00-03:00"}),
+            json!({"id": "5", "title": "Alone", "column": "doing", "stale": {"why": "silent"}}),
             json!({"id": "6", "title": "Mine", "column": "todo", "assignee": "user"}),
         ])]);
-        assert_eq!(day["doing"][0]["agents"], json!(["claude-a", "codex"]));
-        assert!(day["doing"][1].get("agents").is_none() && day["waiting"][0].get("agents").is_none(), "{day}");
+        assert_eq!(day["behind"][0]["agents"], json!(["claude-a", "codex"]));
+        assert!(day["behind"][1].get("agents").is_none() && day["waiting"][0].get("agents").is_none(), "{day}");
     }
 
     #[test]

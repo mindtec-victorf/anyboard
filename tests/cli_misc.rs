@@ -181,3 +181,21 @@ fn timeline_runs_from_start_or_creation_to_due() {
     let (out, _, _) = dev(&home, &repo, &["timeline", "--board", "h"], &[]);
     assert_eq!(out, "   1 2026-12-05 → 2026-12-08  Roteiro\n   2 2026-12-02 → 2026-12-11 (created)  Reunião\n");
 }
+
+#[test]
+fn show_cuts_a_long_event_to_one_line_and_says_how_to_read_it_whole() {
+    let t = tempfile::tempdir().unwrap();
+    let (home, repo) = (t.path().join("home"), t.path().join("repo"));
+    std::fs::create_dir_all(&repo).unwrap();
+    let run = |args: &[&str]| dev(&home, &repo, args, &[]).0;
+    run(&["init", "p", "--title", "P", "--repo", "."]);
+    run(&["add", "1", "--title", "A"]);
+    assert!(!run(&["show", "1"]).contains("events cut"));
+    let brief = format!("entrega {}FIM", "palavra ".repeat(80));
+    run(&["brief", "1", "--set", &brief]);
+    let out = run(&["show", "1"]);
+    let events = out.split("--- events\n").nth(1).unwrap();
+    assert!(events.lines().all(|l| l.chars().count() <= 160) && !events.contains("FIM"), "{events}");
+    assert!(events.contains("events cut to one line; whole: show 1 --json\n"), "{events}");
+    assert!(run(&["show", "1", "--json"]).contains("FIM"));
+}

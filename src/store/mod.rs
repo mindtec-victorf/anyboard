@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod board;
 pub mod bookmarks;
+pub mod claims;
 pub mod db;
 pub mod home;
 pub mod lock;
@@ -11,3 +12,4 @@ pub mod tags;
 pub mod talk;
 pub mod files;
 pub mod flow;
+pub mod worktime;

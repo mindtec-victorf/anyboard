@@ -434,7 +434,7 @@ pub(super) fn mentionable() -> Vec<crate::compose::Who> {
     if let Some(b) = crate::data() {
         for c in arr(&b, "cards") {
             names.push(s(c, "assignee"));
-            names.push(s(field(c, "claimed_by"), "agent"));
+            names.extend(crate::crew::agents(c).iter().map(|a| s(a, "agent")));
         }
     }
     let members = members();

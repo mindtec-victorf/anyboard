@@ -104,7 +104,7 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | Request | Answer |
 |---|---|
 | `GET /api/boards` | Every board with counts, claims and what waits for the person |
-| `GET /api/today` | Today, across every board that is not archived: `{date, waiting, doing, behind, finished, blocked, due, late}` (`due`: open cards with a due date; `late`: those past it). Each group lists rows, newest update first: `{board, board_title, id, title, more, updated, progress?, next?, who?, agents?, ask?, stale?, finished?, under?: [{id, title, next?, ask?}], parent?: {id, title}}`; cards under the same top card are one row, standing for the `more` others that `under` lists, and `agents` names every agent on them, each once. `blocked` counts the blocked cards that wait for someone else. Dividers, links and the cards of a `later` column stay out |
+| `GET /api/today` | Today, across every board that is not archived: `{date, waiting, doing, behind, finished, blocked, due, late}` (`due`: open cards with a due date; `late`: those past it). Each group lists rows, newest update first: `{board, board_title, id, title, more, updated, progress?, next?, who?, agents?, ask?, stale?, finished?, under?: [{id, title, next?, ask?}], parent?: {id, title}}`; cards under the same top card are one row, standing for the `more` others that `under` lists, and `agents` names every agent on them, each once. In `doing`, each card being worked on is a row of its own, the last worked on first, and a card that only stands for those under it has none. `blocked` counts the blocked cards that wait for someone else. Dividers, links and the cards of a `later` column stay out |
 | `GET /api/b/<board>` | `{board, kind, readonly, rev, cards: [...]}` |
 | `GET /api/b/<board>/cards/<card>?events=N` | One card in full (0 = every event) |
 | `GET /api/b/<board>/history?limit=N` | The board's timeline, newest first |
@@ -151,12 +151,32 @@ All ops apply or none do. The answer is `{applied, seq, cards: {<id>: <card>}}`;
 `done`) and 405 (read-only board). The ops are those of the `update` step of the MCP `run`, plus an optional `etag` on
 each to refuse writing over a newer card.
 
-The page also sends `message`, `reply`, `unsay`, `resay`, `move`, `detach`, `reattach` and `react`. `{"op": "react", "card": "30", "n": 2,
+`{"op": "set", "card": "30", "item_text": {"2": "new text"}}` corrects the text of checklist item 2 (from 1) without
+changing its tick; the history gets an `items` event with `item` and `text: [old, new]`.
+
+The page also sends `message`, `reply`, `unsay`, `resay`, `move`, `detach`, `reattach`, `react`, `free`, `type_time`, `fix_time` and `use_time`. `{"op": "react", "card": "30", "n": 2,
 "emoji": "👍"}` turns the writer's reaction on message 2 on, or off when it was on (`"reply_by"` and `"reply_ts"`, the `by` and `ts` of an
 answer, aim at that answer);
 the card's `messages` (and their `replies`) then list `reactions: [{emoji, by: [writers]}]`. A message or answer
 mentions someone with `@[label](user:<name>)`, `@[label](agent:<name>)` or `@[label](board:<id>)`; one an agent
 writes that mentions a person shows the person a desktop notice.
+
+A card one agent holds whole has it in `claimed_by` (`{agent, since, until, note, session?, host?}`). When several agents are
+on the card, or one holds a checklist item, the card also has `claims`: one entry per agent with the same fields plus `item`
+(the item's text), `n` (its number, missing once the text left the checklist) or `presence: true` for an agent that wrote on the
+card and holds nothing; `claimed_by` is then the first of them. `{"op": "free", "card": "30", "agent": "codex-1"}` ends one agent's claim.
+
+A card with a minute or more of work has `time: {measured, typed}`, in seconds. The card in full also has `times`, its lines, newest day
+first: `{source, id, day, seconds, how: measured|typed|corrected, by, note, was?, off?, agents?, each?, from?, to?}`. Claims are measured
+as source `agents`, one line a day, and agents working at once count once (`each` is the sum of what each did). On a day another
+program measured, its measure counts and the other stays with `off: true`. The page writes them with
+`{"op": "type_time", "card", "day", "seconds", "id"?, "note"?}` (0 seconds removes entry `id`),
+`{"op": "fix_time", "card", "source", "id", "seconds", "note"?}` (corrects a measure and keeps the original in `was`; `null` undoes it) and
+`{"op": "use_time", "card", "day", "source"}` (which measure counts that day).
+
+Other programs send time through `devboard time import <file>`, one JSON object per line:
+`{"board": "anyboard", "card": "30", "day": "2026-12-22", "seconds": 5400, "how": "measured", "source": "my-tracker", "id": "e-1", "note": "review"}`.
+`source` and `id` name the entry: sending it again replaces it, and 0 seconds removes it.
 
 Deleting a message (`unsay`) or detaching a file (`detach`) can be undone. The card then lists `unsaid` (the deleted
 messages as they stood, each with `unsaid: {ts, by}`) and `detached` (the detached files that can come back, each with
@@ -345,7 +365,7 @@ names the boards instead):
 
 Each sync is one request that sends what changed here since the last sync and brings back what
 changed there since the last answer. History lines are merged without repeats. A card merges field by field: the copy with
-the newer `updated` wins, with its text; a field only the other copy changed since the last sync keeps that change; a
+the newer `updated` wins, with its text (a text or checklist only the other copy changed stays); a field only the other copy changed since the last sync keeps that change; a
 field both changed to different values keeps the newer one and leaves a `conflict` event by `sync` with
 `{"fields": {"<field>": {"kept": …, "lost": …}}}`, logged once by the side that merges first. The last synced event
 numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with the time of the last sync (`sync.<board>.at`) and why the last one failed (`sync.<board>.error`, gone once it syncs), and that of the last failed round (`sync.failed`). A key that may only read the board brings the changes back without sending any.

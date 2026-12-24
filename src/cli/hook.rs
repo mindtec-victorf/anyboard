@@ -3,15 +3,30 @@ use crate::cli::notice;
 use crate::model::ids::assignee_for;
 use crate::store::board::Board;
 use crate::store::db::Db;
-use crate::store::home::resolve;
+use crate::store::home::{idle, resolve};
 use crate::store::read::messages_of;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-/// Returns the command people and agents should type to run devboard: `bash <launcher>` when started through the plugin launcher (DEVBOARD_LAUNCHER, quoted when it has spaces), else `devboard` when this program is a `devboard` binary sitting in a PATH folder, else this program's own path. No file is looked up, so slow PATH folders (network or Windows drives) cost nothing.
+/// Returns whether plain `devboard` runs the plugin that owns `launcher` in the commands of an agent: its `bin` folder, which Claude Code adds to the PATH of the commands it runs, is in `path`, or `in_plugin` says this is a process of the plugin itself (a hook or an MCP server, whose own PATH may not have it) and the folder has the command.
+fn short_name_works(launcher: &str, path: Option<&std::ffi::OsStr>, in_plugin: bool) -> bool {
+    let Some(bin) = Path::new(launcher).parent().and_then(Path::parent).map(|root| root.join("bin")) else { return false };
+    let same = |p: &Path| {
+        let text = p.to_string_lossy().replace('\\', "/");
+        let text = text.trim_end_matches('/');
+        if cfg!(windows) { text.to_lowercase() } else { text.to_string() }
+    };
+    path.is_some_and(|all| std::env::split_paths(all).any(|d| same(&d) == same(&bin))) || (in_plugin && bin.join("devboard").is_file())
+}
+
+/// Returns the command people and agents should type to run devboard: when started through the plugin launcher (DEVBOARD_LAUNCHER), `devboard` when that is enough (see `short_name_works`; CLAUDE_PLUGIN_ROOT marks a process of the plugin) and else `bash <launcher>`, quoted when it has spaces; started otherwise, `devboard` when this program is a `devboard` binary sitting in a PATH folder, else this program's own path. No PATH folder is read, so slow ones (network or Windows drives) cost nothing.
 pub fn cli_invocation() -> String {
     let quote = |p: &str| if p.chars().any(char::is_whitespace) { format!("\"{p}\"") } else { p.to_string() };
     if let Some(l) = std::env::var("DEVBOARD_LAUNCHER").ok().filter(|l| !l.is_empty()) {
+        let in_plugin = std::env::var_os("CLAUDE_PLUGIN_ROOT").is_some_and(|r| !r.is_empty());
+        if short_name_works(&l, std::env::var_os("PATH").as_deref(), in_plugin) {
+            return "devboard".into();
+        }
         return format!("bash {}", quote(&l));
     }
     let exe = std::env::current_exe().unwrap_or_default();
@@ -26,8 +41,7 @@ pub fn cli_invocation() -> String {
 
 /// Opens the data for the hook and hint without writing anything: the database read-only with a 150 ms busy timeout, or, for a data root that only devboard 0.x wrote (no database, or one still without boards), an in-memory copy of its files.
 fn open_quiet(home: &Path) -> crate::error::Result<Option<Db>> {
-    if let Some(db) = Db::open_ro(home)? {
-        db.conn.busy_timeout(std::time::Duration::from_millis(150)).map_err(crate::store::db::sql_err)?;
+    if let Some(db) = Db::open_quick(home)? {
         let boards: i64 = db.conn.query_row("SELECT count(*) FROM boards", [], |r| r.get(0)).map_err(crate::store::db::sql_err)?;
         if boards > 0 || !crate::migrate::import::has_legacy(home) {
             return Ok(Some(db));
@@ -195,25 +209,20 @@ fn name_session(session: &str) {
     }
 }
 
-/// Renews (see `Board::hold`) or, with `end`, drops every active claim made from agent session `session`, on any board; the database is opened for writing only when the session holds a claim.
+const RENEW_WITHIN: f64 = 2.0 * 3600.0;
+
+/// Renews (see `Board::hold`) the active claims agent session `session` made, on any board, or, with `end`, drops them. A claim is renewed only when the session worked on the card, or claimed it, in the last `RENEW_WITHIN` seconds (see `home::idle`); the others run out on their own. The database is opened for writing only when there is a claim to renew or drop.
 fn tend(home: &Path, session: &str, end: bool) -> crate::error::Result<()> {
-    let Some(ro) = Db::open_ro(home)? else { return Ok(()) };
-    ro.conn.busy_timeout(std::time::Duration::from_millis(150)).map_err(crate::store::db::sql_err)?;
-    let mut st = ro.conn.prepare("SELECT board, card FROM claims WHERE until_ts > ?1").map_err(crate::store::db::sql_err)?;
-    let rows: Vec<(String, String)> = st
-        .query_map([crate::model::time::now_ts()], |r| Ok((r.get(0)?, r.get(1)?)))
+    let Some(ro) = Db::open_quick(home)? else { return Ok(()) };
+    let mut st = ro.conn.prepare("SELECT board, card, agent FROM holds WHERE session = ?1 AND until_ts > ?2").map_err(crate::store::db::sql_err)?;
+    let mut mine: Vec<(String, String, String)> = st
+        .query_map(rusqlite::params![session, crate::model::time::now_ts()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .map_err(crate::store::db::sql_err)?
         .flatten()
         .collect();
     drop(st);
-    let mut mine = Vec::new();
-    for (bid, cid) in rows {
-        let b = Board::open(&ro.conn, &ro.home, &bid)?;
-        if let Some(c) = crate::store::read::claim_of(&b.events(&ro.conn, &cid)?) {
-            if c.get("session").and_then(Value::as_str) == Some(session) {
-                mine.push((bid, cid, c.get("agent").and_then(Value::as_str).unwrap_or("").to_string()));
-            }
-        }
+    if !end {
+        mine.retain(|(bid, cid, _)| !idle(&ro, bid, cid, session, RENEW_WITHIN).unwrap_or(false));
     }
     drop(ro);
     if mine.is_empty() {
@@ -249,14 +258,14 @@ pub fn hint(home: &Path, cwd: &Path) -> crate::error::Result<Option<String>> {
 
 /// Returns the boards a hook call speaks about and the cards of the session: where the session works (see `context::focus`), else, for a session that wrote nowhere or whose work cannot be read, the board named by `folder`; both empty when there is neither.
 fn place(db: &Db, session: &str, folder: Option<&str>) -> Focus {
-    let mut f = context::focus(db, session, None, context::MAX_CARDS).unwrap_or_default();
+    let mut f = context::focus(db, session, context::MAX_CARDS).unwrap_or_default();
     if f.boards.is_empty() {
         f.boards.extend(folder.and_then(|bid| Board::open(&db.conn, &db.home, bid).ok()));
     }
     f
 }
 
-/// Returns the text of a prompt, or None when there is nothing new, and adds to `seen` everything true now. Each board of `f` gives one block: `New on board <id> since your last turn:` and one `- <line>` per news not in `seen` (see `news`). A board the session has just started to work on, one `seen` does not know while it knows another, gives its hint line and only the news of the session's cards instead, the rest counting as seen. The first block also carries the open questions the session asked the person (see `asked`) and one line for each stale card it holds (see `context::stale_line`), each told once. `seen` keeps `b:<board>` for each board told and `<board>/<key>` for its news; on the board of the folder it also honors the bare keys of older versions. `started` says the session already had a seen-file.
+/// Returns the text of a prompt, or None when there is nothing new, and adds to `seen` everything true now. Each board of `f` gives one block: `New on board <id> since your last turn:` and one `- <line>` per news not in `seen` (see `news`). A board the session has just started to work on, one `seen` does not know while it knows another, gives its hint line and only the news of the session's cards instead, the rest counting as seen. The first block also carries the open questions the session asked the person (see `asked`) one line for each stale card it holds (see `context::stale_line`) and one for each item it holds that left the checklist (see `crew::lost`), each told once. `seen` keeps `b:<board>` for each board told and `<board>/<key>` for its news; on the board of the folder it also honors the bare keys of older versions. `started` says the session already had a seen-file.
 fn prompt_text(db: &Db, f: &Focus, session: &str, cwd: &Path, folder: Option<&str>, seen: &mut Vec<String>, started: bool) -> crate::error::Result<Option<String>> {
     let marked = seen.iter().any(|k| k.starts_with("b:"));
     let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
@@ -282,6 +291,7 @@ fn prompt_text(db: &Db, f: &Focus, session: &str, cwd: &Path, folder: Option<&st
     let mut own = if session.is_empty() { Vec::new() } else { asked(db, session)? };
     if f.held {
         own.extend(f.cards.iter().filter_map(|c| context::stale_line(&c.board, &c.view)));
+        own.extend(f.cards.iter().flat_map(|c| crate::cli::crew::lost(&c.board, &c.view, session)));
     }
     let own = context::untold(seen, own);
     if let (Some(first), Some(b), false) = (blocks.first_mut(), f.boards.first(), own.is_empty()) {
@@ -330,6 +340,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_short_name_is_taught_only_where_it_runs_the_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = dir.path().join("scripts/devboard").to_string_lossy().into_owned();
+        let bin = dir.path().join("bin");
+        let path = |last: &Path| std::env::join_paths([Path::new("other"), last]).unwrap();
+        assert!(short_name_works(&launcher, Some(&path(&bin)), false));
+        assert!(!short_name_works(&launcher, Some(&path(dir.path())), false) && !short_name_works(&launcher, None, true));
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join("devboard"), "").unwrap();
+        assert!(short_name_works(&launcher, None, true) && !short_name_works(&launcher, None, false));
+    }
+
+    #[test]
     fn only_a_binary_in_the_plugin_data_was_downloaded() {
         let own = "C:/Users/a/.claude/plugins/data/devboard-market/devboard-1.11.0.exe";
         assert!(downloaded(own) && downloaded("/home/a/.claude/plugins/data/devboard-x/devboard-1.9.1"));
@@ -358,17 +381,21 @@ mod tests {
     }
 }
 
-/// Handles the background half of a Claude Code Stop hook, `hook --wait`, from its JSON payload: prints the text that wakes the session when a comment reaches a card it holds (see `notice::wait`), or nothing when there is nothing to wake it for, at most `notice::IDLE` later. Any other event, or no session id, prints nothing at once. It also waits when the turn already went on because of a Stop hook, so the session is never left without one.
-pub fn wake(home: &Path, stdin: &str) -> crate::error::Result<()> {
+/// Handles the background half of a Claude Code Stop hook, `hook --wait`, from its JSON payload: prints on stdout and stderr the text that wakes the session when a comment reaches a card it holds (see `notice::wait`) and returns true, or prints nothing and returns false when there is nothing to wake it for, at most `notice::IDLE` later. Any other event, or no session id, returns false at once. It also waits when the turn already went on because of a Stop hook, so the session is never left without one.
+pub fn wake(home: &Path, stdin: &str) -> crate::error::Result<bool> {
     let payload: Value = serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))?;
     let get = |k: &str| payload.get(k).and_then(Value::as_str).unwrap_or("");
-    if get("hook_event_name") == "Stop" {
-        notice::wait(home, &clean_session(get("session_id")), notice::IDLE, &mut |text| crate::cli::fmt::say(text))?;
+    if get("hook_event_name") != "Stop" {
+        return Ok(false);
     }
-    Ok(())
+    notice::wait(home, &clean_session(get("session_id")), notice::IDLE, &mut |text| {
+        crate::cli::fmt::say(text)?;
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), text.as_bytes());
+        Ok(())
+    })
 }
 
-/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the session's claims and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet (see `notice::on_stop`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.
+/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the claims the session still works on and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet (see `notice::on_stop`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.
 pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Result<Option<String>> {
     let payload: Value = if stdin.trim().is_empty() { json!({}) } else { serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))? };
     let event = payload.get("hook_event_name").and_then(Value::as_str).filter(|e| !e.is_empty()).unwrap_or("SessionStart").to_string();
@@ -407,8 +434,8 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
     }
     let seen_path = seen_file(home, &session);
     let _lock = seen_path.as_deref().and_then(notice::lock);
-    let started = seen_path.as_ref().is_some_and(|p| p.exists());
     let mut seen = seen_path.as_deref().map(load_seen).unwrap_or_default();
+    let started = seen_path.as_ref().is_some_and(|p| p.exists()) && (seen.is_empty() || seen.iter().any(|k| !k.starts_with("brief:")));
     let text = if event == "UserPromptSubmit" {
         if seen_path.is_none() {
             return Ok(None);

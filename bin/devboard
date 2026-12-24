@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+self=$(readlink -f "$0" 2>/dev/null || echo "$0")
+DEVBOARD_SELF="${self%/*}/../scripts/devboard"
+. "$DEVBOARD_SELF"

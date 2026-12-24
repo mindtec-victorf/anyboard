@@ -2,6 +2,7 @@ use crate::error::{BoardError, Result};
 use crate::store::schema;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// An open devboard database. `person` says the writes come from a person on the page rather than from an agent (CLI or MCP): a person's move into Final or Done with open checklist items passes and leaves a notice in `warnings` instead of failing. `only`, when set, names the boards a guest of AnyBoard Cloud may open: the automatic board (`user`) is then built from those boards alone.
 pub struct Db {
@@ -38,14 +39,16 @@ pub fn db_path(home: &Path) -> PathBuf {
     home.join("devboard.db")
 }
 
-/// Applies the connection settings every devboard connection uses: a 5 s busy timeout, foreign keys on, and WAL journaling.
-fn configure(conn: &Connection) -> Result<()> {
-    conn.busy_timeout(std::time::Duration::from_millis(5000)).map_err(sql_err)?;
+const BUSY: Duration = Duration::from_secs(5);
+
+/// Applies the connection settings every devboard connection uses: how long it waits for a busy database, foreign keys on, and WAL journaling.
+fn configure(conn: &Connection, busy: Duration) -> Result<()> {
+    conn.busy_timeout(busy).map_err(sql_err)?;
     conn.pragma_update(None, "foreign_keys", "ON").map_err(sql_err)?;
     Ok(())
 }
 
-/// Adds the `session` and `host` columns to a `claims` table made before schema 3; does nothing when the table is missing or already has them.
+/// Adds the `session`, `host` and `list` columns to a `claims` table made before schema 4; does nothing when the table is missing or already has them.
 fn add_claim_columns(conn: &Connection) -> Result<()> {
     let cols: Vec<String> = conn
         .prepare("SELECT name FROM pragma_table_info('claims')")
@@ -54,7 +57,7 @@ fn add_claim_columns(conn: &Connection) -> Result<()> {
     if cols.is_empty() {
         return Ok(());
     }
-    for c in ["session", "host"] {
+    for c in ["session", "host", "list"] {
         if !cols.iter().any(|x| x == c) {
             conn.execute_batch(&format!("ALTER TABLE claims ADD COLUMN {c} TEXT")).map_err(sql_err)?;
         }
@@ -67,7 +70,7 @@ impl Db {
     pub fn open_rw(home: &Path) -> Result<Db> {
         std::fs::create_dir_all(home)?;
         let conn = Connection::open(db_path(home)).map_err(sql_err)?;
-        configure(&conn)?;
+        configure(&conn, BUSY)?;
         let current: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).map_err(sql_err)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(sql_err)?;
         let was_shared = version > 0 && current.eq_ignore_ascii_case("delete");
@@ -80,6 +83,7 @@ impl Db {
             conn.execute_batch(schema::SQL).map_err(sql_err)?;
             conn.pragma_update(None, "user_version", schema::VERSION).map_err(sql_err)?;
         }
+        crate::store::claims::make_view(&conn)?;
         Ok(Db { conn, home: home.to_path_buf(), shared, person: false, warnings: Vec::new(), only: None })
     }
 
@@ -87,18 +91,30 @@ impl Db {
     pub fn empty(home: &Path) -> Result<Db> {
         let conn = Connection::open_in_memory().map_err(sql_err)?;
         conn.execute_batch(schema::SQL).map_err(sql_err)?;
+        crate::store::claims::make_view(&conn)?;
         Ok(Db { conn, home: home.to_path_buf(), shared: false, person: false, warnings: Vec::new(), only: None })
     }
 
-    /// Opens the database of `home` read-only; returns None when the database file does not exist yet.
+    /// Opens the database of `home` read-only, waiting up to 5 s for a busy one; returns None when the database file does not exist yet.
     pub fn open_ro(home: &Path) -> Result<Option<Db>> {
+        Self::open_within(home, BUSY)
+    }
+
+    /// Opens the database like `open_ro` for a hook, which must never hold a session up: every read, those of the opening included, waits at most 150 ms for a busy database.
+    pub fn open_quick(home: &Path) -> Result<Option<Db>> {
+        Self::open_within(home, Duration::from_millis(150))
+    }
+
+    /// Opens the database of `home` read-only with `busy` as the longest wait for a busy one; returns None when the database file does not exist yet.
+    fn open_within(home: &Path, busy: Duration) -> Result<Option<Db>> {
         let path = db_path(home);
         if !path.exists() {
             return Ok(None);
         }
         let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
             .map_err(sql_err)?;
-        configure(&conn)?;
+        configure(&conn, busy)?;
+        crate::store::claims::make_view(&conn)?;
         Ok(Some(Db { conn, home: home.to_path_buf(), shared: false, person: false, warnings: Vec::new(), only: None }))
     }
 

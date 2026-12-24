@@ -8,7 +8,8 @@ SHA256_aarch64_apple_darwin=
 SHA256_x86_64_pc_windows_msvc=a2adacb3375d6f4c7d1bd1fefc94231fce8b1e984d3f4ca691db079ce8dcb750
 RELEASES="${DEVBOARD_RELEASES:-https://github.com/mindtec-victorf/anyboard/releases/download}"
 
-self=$(readlink -f "$0" 2>/dev/null || echo "$0")
+self=${DEVBOARD_SELF:-$0}
+self=$(readlink -f "$self" 2>/dev/null || echo "$self")
 DEVBOARD_LAUNCHER="$self"
 export DEVBOARD_LAUNCHER
 
@@ -16,13 +17,24 @@ case "${DEVBOARD_BINARY:-}" in
   */plugins/data/devboard*/devboard-[0-9]*)
     data="${DEVBOARD_BINARY%/*}"
     case "$DEVBOARD_BINARY" in *.exe) own="$data/devboard-$VERSION.exe" ;; *) own="$data/devboard-$VERSION" ;; esac
-    if [ "$DEVBOARD_BINARY" != "$own" ]; then
-      unset DEVBOARD_BINARY
-      if [ -x "$own" ]; then exec "$own" "$@"; fi
+    if [ "$DEVBOARD_BINARY" != "$own" ]; then unset DEVBOARD_BINARY; fi
+    if [ -x "$own" ]; then exec "$own" "$@"; fi
+    if [ -z "${DEVBOARD_BINARY:-}" ]; then
       CLAUDE_PLUGIN_DATA="${CLAUDE_PLUGIN_DATA:-$data}"
       export CLAUDE_PLUGIN_DATA
     fi ;;
 esac
+refused=2
+if [ "${1:-} ${2:-}" = "hook --wait" ]; then
+  refused=0
+  if [ -n "${DEVBOARD_BINARY:-}" ]; then
+    out=$("$DEVBOARD_BINARY" "$@" 2>/dev/null) || :
+    if [ -z "$out" ]; then exit 0; fi
+    printf '%s\n' "$out"
+    printf '%s\n' "$out" >&2
+    exit 2
+  fi
+fi
 if [ -n "${DEVBOARD_BINARY:-}" ]; then
   exec "$DEVBOARD_BINARY" "$@"
 fi
@@ -30,7 +42,7 @@ fi
 case "$(uname -m)" in
   x86_64|amd64) arch=x86_64 ;;
   aarch64|arm64) arch=aarch64 ;;
-  *) echo "devboard: unsupported processor $(uname -m); set DEVBOARD_BINARY to a devboard binary" >&2; exit 2 ;;
+  *) echo "devboard: unsupported processor $(uname -m); set DEVBOARD_BINARY to a devboard binary" >&2; exit "$refused" ;;
 esac
 
 winhome=
@@ -71,7 +83,7 @@ else
     Linux) os=unknown-linux-musl; ext= ;;
     Darwin) os=apple-darwin; ext= ;;
     MINGW*|MSYS*|CYGWIN*|Windows_NT) os=pc-windows-msvc; ext=.exe ;;
-    *) echo "devboard: unsupported system $(uname -s); set DEVBOARD_BINARY to a devboard binary" >&2; exit 2 ;;
+    *) echo "devboard: unsupported system $(uname -s); set DEVBOARD_BINARY to a devboard binary" >&2; exit "$refused" ;;
   esac
   cache="${CLAUDE_PLUGIN_DATA:-${DEVBOARD_HOME:-$HOME/.devboard}/bin}"
 fi

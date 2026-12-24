@@ -26,5 +26,13 @@ command the line gives); `devboard requests` lists what still waits for the pers
   (`forced_from`), and the previous owner sees it in the history.
 - **Writes on someone else's card go through with a warning.** Claims coordinate; they never block a
   person or a fix. If you see the warning, you are probably on the wrong card.
-- **Split work so claims make sense:** one card per piece that one agent can finish. A card two agents
-  need at once should be two cards.
+- **Split work so claims make sense:** one card per piece that one agent can finish. When several agents share one
+  card, each takes one checklist item: `devboard claim <card> --item <n>`. The others see it as yours, and the rest stays
+  free. A refusal lists the free items with the command that takes one. `finish` releases only your item and names who
+  is still there.
+- **A plain `claim <card>` takes the whole card,** so nobody can take an item of it. If your item is rewritten or removed
+  while you hold it, the hook tells you: read the card again and take an item.
+- **Talking is not working.** `note`, `ask`, `reply` and `attach` never put you on a card. A tick, a start or progress
+  shows you as working on it, without holding it; the answer says so once, with the command to leave.
+- **Time is measured for you** from the claims; agents working at once count once. Add what was not measured with
+  `devboard time add <card> 1h30 [--day YYYY-MM-DD --note T]`.

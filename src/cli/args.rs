@@ -116,6 +116,20 @@ pub struct Fields {
 }
 
 #[derive(Subcommand, Debug, Clone)]
+pub enum TimeCmd {
+    #[command(about = "add time to a card, such as 1h30, 45m or 2h; it always counts, on top of what was measured")]
+    Add {
+        #[command(flatten)] c: Common,
+        card: String,
+        length: String,
+        #[arg(long, value_name = "YYYY-MM-DD", help = "the day it was spent (default: today)")] day: Option<String>,
+        #[arg(long)] note: Option<String>,
+    },
+    #[command(about = "import time entries from a file with one JSON object per line: {board, card, day, seconds, how: measured or typed, source, id, note?}; the same source and id replaces the entry")]
+    Import { #[command(flatten)] c: Common, file: String },
+}
+
+#[derive(Subcommand, Debug, Clone)]
 pub enum Cmd {
     #[command(about = "list boards, rollouts included (archived ones with --all)")]
     Boards { #[command(flatten)] c: Common, #[arg(long, help = "include archived boards")] all: bool },
@@ -158,16 +172,17 @@ pub enum Cmd {
         #[arg(long)] title: Option<String>,
         #[arg(long)] note: Option<String>,
         #[arg(long = "item", value_name = "TEXT", help = "add a checklist item: what delivery means and how to check it (repeatable)")] items: Vec<String>,
+        #[arg(long = "item-text", num_args = 2, value_names = ["N", "TEXT"], allow_hyphen_values = true, help = "correct the text of checklist item N (1-based); its tick stays and the history keeps both texts (repeatable)")] item_text: Vec<String>,
         #[arg(long = "sem-checklist", value_name = "REASON", help = "start a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
         #[command(flatten)] f: Fields,
     },
     #[command(about = "log a milestone on a card")]
     Note { #[command(flatten)] c: Common, card: String, text: String },
-    #[command(about = "tick checklist item N (1-based)")]
+    #[command(about = "tick checklist items (1-based), all of them or none; the last one takes the card to Final, and `move <card> done` closes it")]
     Check {
         #[command(flatten)] c: Common,
         card: String,
-        #[arg(allow_negative_numbers = true)] item: i64,
+        #[arg(required = true, value_name = "ITEM", allow_negative_numbers = true)] items: Vec<i64>,
         #[arg(long, help = "untick instead")] undo: bool,
     },
     #[command(about = "one line per card; past 10 done cards, those are counted and left out (list done)")]
@@ -190,6 +205,15 @@ pub enum Cmd {
         #[arg(long, conflicts_with = "replace")] set: Option<String>,
         #[arg(long, requires = "with")] replace: Option<String>,
         #[arg(long, requires = "replace")] with: Option<String>,
+    },
+    #[command(about = "the card's text, its handoff: print it whole, or write it: --set all of it (- reads stdin), --section only what is under one heading, --replace a part --with its new text")]
+    Text {
+        #[command(flatten)] c: Common,
+        card: String,
+        #[arg(long, allow_hyphen_values = true, conflicts_with = "replace", help = "the new text; - reads it from stdin")] set: Option<String>,
+        #[arg(long, conflicts_with = "replace", help = "read or write only what is under the heading ## NAME, created when missing")] section: Option<String>,
+        #[arg(long, allow_hyphen_values = true, requires = "with")] replace: Option<String>,
+        #[arg(long, allow_hyphen_values = true, requires = "replace")] with: Option<String>,
     },
     #[command(about = "declare where the delivery differs from the brief or a reference (\"<item>: <why>\"); it asks the person, and the card cannot enter Final or Done until they answer")]
     Diverge { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, help = "the checklist item (1-based) the delivery leaves open; Final and Done then accept it open")] item: Option<i64> },
@@ -219,8 +243,11 @@ pub enum Cmd {
         #[arg(long, default_value = "2h", help = "how long the claim lasts: 30m, 2h, 1d (default 2h)")] ttl: String,
         #[arg(long, help = "what you are doing, for the others")] note: Option<String>,
         #[arg(long, help = "take over another agent's active claim (logged)")] force: bool,
+        #[arg(long, value_name = "N", help = "take only checklist item N (1-based), so other agents can take the rest of the card")] item: Option<i64>,
         #[arg(long = "sem-checklist", value_name = "REASON", help = "claim a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
     },
+    #[command(about = "time spent on a card besides what claims measure: add what you typed, or import what other programs recorded")]
+    Time { #[command(subcommand)] what: TimeCmd },
     #[command(about = "drop your claim on a card")]
     Release {
         #[command(flatten)] c: Common,
@@ -319,7 +346,10 @@ pub enum Cmd {
         #[arg(long, default_value_t = 1, help = "page of the results (--json has them all)")] page: usize,
     },
     #[command(about = "where you are: your board and card, its parent and siblings, the next step and the commands to go on; without a card, what is free to take")]
-    Where { #[command(flatten)] c: Common },
+    Where {
+        #[command(flatten)] c: Common,
+        #[arg(long = "as", help = "the cards this agent name holds, in any session (default: those of this session)")] as_: Option<String>,
+    },
     #[command(about = "the whole board at a glance, column by column; with a name, the cards of a column or the subcards of a card, 20 a page")]
     List {
         #[command(flatten)] c: Common,
@@ -342,11 +372,11 @@ pub enum Cmd {
     },
     #[command(about = "answer message N of a card (the first answer closes it; later ones continue its thread)")]
     Reply { #[command(flatten)] c: Common, card: String, #[arg(allow_negative_numbers = true)] n: i64, text: String },
-    #[command(about = "attach a file to a card (copied; --link keeps it in place)")]
+    #[command(about = "attach files to a card, all of them or none (copied; --link keeps them in place)")]
     Attach {
         #[command(flatten)] c: Common,
         card: String,
-        path: String,
+        #[arg(required = true, value_name = "PATH")] paths: Vec<String>,
         #[arg(long, help = "reference the file in place (live PRD, big video)")] link: bool,
     },
     #[command(about = "remove an attachment")]
@@ -426,7 +456,7 @@ pub enum Cmd {
     #[command(about = "MCP server on stdin/stdout: the board commands as tools for agents and apps")]
     Mcp { #[command(flatten)] c: Common },
     #[command(about = "SessionStart hook entry point (reads the hook JSON on stdin)")]
-    Hook { #[command(flatten)] c: Common, #[arg(long, help = "for the Stop hook in the background: wait for a comment on a card the session holds and print it")] wait: bool },
+    Hook { #[command(flatten)] c: Common, #[arg(long, help = "for the Stop hook in the background: wait for a comment on a card the session holds, print it and exit 2")] wait: bool },
     #[command(about = "one line about the board of this folder (prints nothing when there is none)")]
     Hint { #[command(flatten)] c: Common, #[arg(long, help = "folder to check (default: the current one)")] cwd: Option<String> },
     #[command(name = "setup-agent", about = "write devboard instructions for another agent (idempotent)")]

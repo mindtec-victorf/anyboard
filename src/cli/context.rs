@@ -1,4 +1,6 @@
+use crate::cli::{crew, handoff};
 use crate::cli::hook::cli_invocation;
+use crate::cli::notice::{held, Who};
 use crate::model::text::{plain, truthy};
 use crate::model::time::short_time;
 use crate::store::board::Board;
@@ -17,6 +19,9 @@ pub struct OwnCard {
     pub board: String,
     pub view: Map<String, Value>,
     pub items: Vec<(i64, String)>,
+    pub crew: Vec<String>,
+    pub names: Vec<String>,
+    pub handoff: usize,
 }
 
 impl OwnCard {
@@ -43,22 +48,40 @@ impl Focus {
     }
 }
 
-/// Returns a card that session `session` can go on with and its board, or None when the board or card cannot be read, the card is done or archived, or someone else holds it: another session or, when `agent` is given, another agent of the same session.
-fn open_card(db: &Db, session: &str, agent: Option<&str>, bid: &str, cid: &str) -> Option<(Board, OwnCard)> {
+/// Returns a card one can go on with and its board, or None when the board or card cannot be read, the card is done or archived, or others hold it and no claim on it is of `who`, by the field `key` of the claims (`session` or `agent`).
+fn open_card(db: &Db, key: &str, who: &str, bid: &str, cid: &str) -> Option<(Board, OwnCard)> {
     let b = Board::open(&db.conn, &db.home, bid).ok()?;
     let view = b.view(&db.conn, cid).ok()?;
-    let holder = view.get("claimed_by").filter(|c| !c.is_null());
-    let is = |c: &Value, k: &str, v: &str| c.get(k).and_then(Value::as_str) == Some(v);
-    let taken = holder.is_some_and(|c| !is(c, "session", session) || agent.is_some_and(|a| !is(c, "agent", a)));
+    let one = view.get("claimed_by").filter(|c| !c.is_null()).map(std::slice::from_ref);
+    let holders = view.get("claims").and_then(Value::as_array).map(Vec::as_slice).or(one).unwrap_or_default();
+    let own: Vec<&Value> = holders.iter().filter(|c| c.get(key).and_then(Value::as_str) == Some(who)).collect();
+    let taken = !holders.is_empty() && own.is_empty();
+    let names = own.iter().filter_map(|c| c.get("agent").and_then(Value::as_str)).map(str::to_string).collect();
     if taken || truthy(view.get("archived")) || state_of(&view) == Some("done") {
         return None;
     }
-    let items = b.open_items(&db.conn, cid).unwrap_or_default();
-    Some((b, OwnCard { board: bid.to_string(), view, items }))
+    let items = b.open_items(&db.conn, cid).unwrap_or_default().into_iter().map(|(n, t)| (n, t + &crew::owner(&view, n))).collect();
+    let crew = crew::standing(&view, key, who);
+    let title = view.get("title").and_then(Value::as_str).unwrap_or("");
+    let handoff = b.read_card(&db.conn, cid).map(|(_, md, _)| handoff::size(&md, &b.render_template(title))).unwrap_or(0);
+    Some((b, OwnCard { board: bid.to_string(), view, items, crew, names, handoff }))
 }
 
-/// Returns where agent session `session` works, or, when `agent` is given, that agent of the session: a card another agent holds is then not one of its cards. When it holds cards: up to `max` of them, the most recently written first, with their boards. Else: the board of its latest event and, among the last `LAST_CARDS` cards it claimed, the latest one it can go on with (see `open_card`), whose board comes second when it is another one. Archived boards are left out. Empty for an empty session id and for a session with no recent event (see `touched_by`).
-pub fn focus(db: &Db, session: &str, agent: Option<&str>, max: usize) -> crate::error::Result<Focus> {
+/// Returns the cards agent `agent` holds now, from any session, with their boards, by board and card (see `notice::held` and `open_card`). Archived boards are left out.
+pub fn held_as(db: &Db, agent: &str) -> crate::error::Result<Focus> {
+    let mut f = Focus::default();
+    let hidden = archived(Some(db))?;
+    for h in held(db, &Who::Agent(agent.to_string()))?.into_iter().filter(|h| !hidden.contains(&h.board)) {
+        if let Some((b, card)) = open_card(db, "agent", agent, &h.board, &h.card) {
+            f.add(b, card);
+        }
+    }
+    f.held = !f.cards.is_empty();
+    Ok(f)
+}
+
+/// Returns where agent session `session` works, whatever the names its agents claimed with. When it holds cards: up to `max` of them, the most recently written first, with their boards. Else: the board of its latest event and, among the last `LAST_CARDS` cards it claimed, the latest one it can go on with (see `open_card`), whose board comes second when it is another one. Archived boards are left out. Empty for an empty session id and for a session with no recent event (see `touched_by`).
+pub fn focus(db: &Db, session: &str, max: usize) -> crate::error::Result<Focus> {
     let mut f = Focus::default();
     if session.is_empty() {
         return Ok(f);
@@ -68,7 +91,7 @@ pub fn focus(db: &Db, session: &str, agent: Option<&str>, max: usize) -> crate::
         if f.cards.len() == max {
             break;
         }
-        if let Some((b, card)) = open_card(db, session, agent, &bid, &cid) {
+        if let Some((b, card)) = open_card(db, "session", session, &bid, &cid) {
             f.add(b, card);
         }
     }
@@ -79,7 +102,7 @@ pub fn focus(db: &Db, session: &str, agent: Option<&str>, max: usize) -> crate::
     let mut touched = touched_by(db, session)?;
     touched.retain(|t| !hidden.contains(&t.0));
     f.boards.extend(touched.iter().find_map(|t| Board::open(&db.conn, &db.home, &t.0).ok()));
-    if let Some((b, card)) = touched.iter().filter(|t| t.2).take(LAST_CARDS).find_map(|t| open_card(db, session, agent, &t.0, &t.1)) {
+    if let Some((b, card)) = touched.iter().filter(|t| t.2).take(LAST_CARDS).find_map(|t| open_card(db, "session", session, &t.0, &t.1)) {
         f.add(b, card);
     }
     Ok(f)
@@ -122,7 +145,7 @@ pub fn untold(seen: &mut Vec<String>, facts: Vec<(String, String)>) -> Vec<Strin
     out
 }
 
-/// Returns the text that puts a session back on its cards, at most `limit` characters: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, blocked, waiting, next, brief and situation when set, and each open checklist item with its number, and at the end the command that shows a card whole. A title is cut to 120 characters, a brief to 400 and the other fields to 300, these two shared among the cards. Lines enter whole while they fit, in the order: head, cards, stale, blocked, waiting and next, brief, the first 3 open items of each card, situation, the other items; the last line counts the ones left out.
+/// Returns the text that puts a session back on its cards, at most `limit` characters: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, that it has a handoff text and how to read it (see `handoff::line`), its place on a card agents divided (see `crew::standing`), what is blocked, waiting, next, brief and situation when set, and each open checklist item with its number, and at the end the command that shows a card whole. A title is cut to 120 characters, a brief to 400 and the other fields to 300, these two shared among the cards. Lines enter whole while they fit, in the order: head, cards, stale and place, blocked, waiting and next, brief, the first 3 open items of each card, situation, the other items; the last line counts the ones left out.
 pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> String {
     let share = cards.len().max(1);
     let mut lines: Vec<(u8, String)> = vec![(0, head.to_string())];
@@ -134,6 +157,10 @@ pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> Strin
         if let Some((_, line)) = stale_line(&c.board, &c.view) {
             lines.push((2, format!("  {line}")));
         }
+        if c.handoff > 0 {
+            lines.push((2, format!("  {}", handoff::line(c.handoff, c.id(), &c.board).trim_end())));
+        }
+        lines.extend(c.crew.iter().map(|l| (2, format!("  {}", clip(l, 300)))));
         for (rank, key, max) in [(3, "blocked", 300), (3, "waiting", 300), (3, "next", 300), (4, "brief", 400), (6, "situation", 300)] {
             if truthy(c.view.get(key)) {
                 lines.push((rank, format!("  {key}: {}", clip(&get(key), max / share))));

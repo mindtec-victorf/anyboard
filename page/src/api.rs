@@ -59,9 +59,12 @@ async fn post(path: &str, body: &Value) -> Result<Value, ApiErr> {
 
 /// Sends one batch of page ops to `POST /api/ops` for `board` (`user` for For you); the server applies all of them or none. Errors: 400 invalid op, 405 read-only board, 409 conflict with `body.card`.
 ///
-/// The page shows the ops at once (see `crate::foresee`) and takes them back when they are refused; writes go one at a time, in the order they were made.
+/// The page shows the ops at once (see `crate::foresee`; an op's `shows` is for that alone and is not sent) and takes them back when they are refused; writes go one at a time, in the order they were made.
 pub async fn ops(board: &str, mut list: Vec<Value>) -> Result<Value, ApiErr> {
     let before = crate::foresee(board, &list);
+    for op in list.iter_mut().filter_map(Value::as_object_mut) {
+        op.remove("shows");
+    }
     let going = guess::begin();
     let turn = guess::turn().await;
     guess::loosen(board, &mut list);

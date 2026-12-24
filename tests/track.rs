@@ -33,9 +33,9 @@ fn commit(home: &Path, sha: &str) {
     on_event(home, "PostToolUse", &bash("git commit -m x", &format!("[main {sha}] work\n 1 file changed\n")), "s1").unwrap();
 }
 
-/// Returns the automatic entries of card `cid`.
+/// Returns the entries devboard wrote on its own (commits and subagents) of card `cid`.
 fn autos(db: &Db, b: &Board, cid: &str) -> Vec<Map<String, Value>> {
-    b.events(&db.conn, cid).unwrap().into_iter().filter(|e| e.contains_key("auto")).collect()
+    b.events(&db.conn, cid).unwrap().into_iter().filter(|e| e.get("auto").is_some_and(Value::is_string)).collect()
 }
 
 /// Returns the value of `next` stored on card `cid`.
@@ -103,7 +103,7 @@ fn a_failed_commit_and_a_session_without_a_card_record_nothing() {
 }
 
 #[test]
-fn with_several_held_cards_the_last_one_the_session_wrote_to_gets_the_entry() {
+fn with_several_held_cards_the_last_one_the_session_worked_on_gets_the_entry() {
     let (t, mut db, b) = root();
     b.hold(&mut db, "1", "claude-s1", "s1").unwrap();
     b.hold(&mut db, "2", "claude-s1", "s1").unwrap();
@@ -111,8 +111,11 @@ fn with_several_held_cards_the_last_one_the_session_wrote_to_gets_the_entry() {
     assert_eq!((autos(&db, &b, "1").len(), autos(&db, &b, "2").len()), (0, 1));
     db.write(|ctx| b.append_event(ctx, "1", "claude-s1", "note", None, Some("back here"), vec![("session", json!("s1"))], None)).unwrap();
     commit(t.path(), "2222222");
+    assert_eq!((autos(&db, &b, "1").len(), autos(&db, &b, "2").len()), (0, 2), "a note is not work");
+    db.write(|ctx| b.append_event(ctx, "1", "claude-s1", "set", None, None, vec![("session", json!("s1"))], None)).unwrap();
     commit(t.path(), "3333333");
-    assert_eq!((autos(&db, &b, "1").len(), autos(&db, &b, "2").len()), (2, 1));
+    commit(t.path(), "4444444");
+    assert_eq!((autos(&db, &b, "1").len(), autos(&db, &b, "2").len()), (2, 2));
 }
 
 #[test]
@@ -191,6 +194,20 @@ fn three_commits_make_the_card_stale_until_a_deliberate_note() {
 }
 
 #[test]
+fn a_note_is_the_last_update_of_its_card() {
+    let (_t, mut db, b) = root();
+    for cid in ["3", "4"] {
+        old_card(&mut db, &b, cid, &[("create", None)]);
+        assert_eq!(b.view(&db.conn, cid).unwrap()["updated"], OLD);
+    }
+    b.note(&mut db, "3", "where it stands", "ana", None).unwrap();
+    b.set(&mut db, "4", Map::new(), Some("where it stands"), "ana", None, None).unwrap();
+    for cid in ["3", "4"] {
+        assert_ne!(b.view(&db.conn, cid).unwrap()["updated"], OLD, "{cid}");
+    }
+}
+
+#[test]
 fn a_quiet_card_is_stale_only_while_open_and_a_claim_does_not_count() {
     let (_t, mut db, b) = root();
     old_card(&mut db, &b, "3", &[("create", None)]);
@@ -208,7 +225,7 @@ fn a_quiet_card_is_stale_only_while_open_and_a_claim_does_not_count() {
 }
 
 #[test]
-fn finishing_a_card_clears_its_next_on_every_path() {
+fn closing_a_card_clears_its_next_on_every_path() {
     let (_t, mut db, b) = root();
     let ready = |db: &mut Db, id: &str, md: &str| {
         b.add(db, id, "Card", obj(json!({"started": true, "next": "ship it"})), Some(md.to_string()), "ana", None).unwrap();
@@ -216,11 +233,12 @@ fn finishing_a_card_clears_its_next_on_every_path() {
     for id in ["10", "11", "12"] {
         ready(&mut db, id, "");
     }
-    ready(&mut db, "13", "- [ ] a\n");
-    ready(&mut db, "14", "- [ ] a\n");
     b.set(&mut db, "10", obj(json!({"status": "done"})), None, "ana", None, None).unwrap();
     b.move_(&mut db, "11", "done", "ana", None, None, Some(json!(1))).unwrap();
     b.set(&mut db, "12", obj(json!({"progress": 100})), None, "ana", None, None).unwrap();
+    db.person = true;
+    ready(&mut db, "13", "- [ ] a\n");
+    ready(&mut db, "14", "- [ ] a\n");
     b.check(&mut db, "13", 1, true, "ana", None, None).unwrap();
     b.rewrite(&mut db, "14", "- [x] a\n", "ana", None).unwrap();
     for id in ["10", "11", "12", "13", "14"] {
