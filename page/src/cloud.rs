@@ -36,7 +36,7 @@ fn hhmm(at: f64) -> String {
     format!("{:02}:{:02}", d.get_hours(), d.get_minutes())
 }
 
-/// Returns the sync state of status `c` for the indicator: None when not signed in or no board syncs, else (class `ok`, `ing`, `off` or `err`, events waiting on the synced boards, the last time one synced, 0 for never). `off` means the Cloud was not reached for any of them, `err` that some board fails (see `failing`). A status without `error` on its boards, from an older server, is `off` when the last round failed after the last sync.
+/// Returns the sync state of status `c` for the indicator: None when not signed in or no board syncs, else (class `ok`, `ing` or `off`, events waiting on the synced boards, the last time one synced, 0 for never). Offline means the last round failed after the last sync.
 pub fn state(c: &Value) -> Option<(&'static str, i64, f64)> {
     let on: Vec<Value> = arr(c, "boards").iter().filter(|b| has(b, "on")).cloned().collect();
     if !has(c, "signed") || on.is_empty() {
@@ -44,29 +44,8 @@ pub fn state(c: &Value) -> Option<(&'static str, i64, f64)> {
     }
     let waiting: i64 = on.iter().map(|b| n(b, "pending").unwrap_or(0.0) as i64).sum();
     let last = on.iter().filter_map(|b| n(b, "at")).fold(0.0, f64::max);
-    let bad = failing(c);
-    let old = on.iter().all(|b| b.get("error").is_none());
-    let cls = if !bad.is_empty() && (bad.len() < on.len() || bad.iter().any(|b| s(b, "error") != "offline")) {
-        "err"
-    } else if !bad.is_empty() || (old && n(c, "failed").unwrap_or(0.0) > last) { "off" } else if waiting > 0 { "ing" } else { "ok" };
+    let cls = if n(c, "failed").unwrap_or(0.0) > last { "off" } else if waiting > 0 { "ing" } else { "ok" };
     Some((cls, waiting, last))
-}
-
-/// Returns the boards of status `c` that are in the automatic sync and whose last sync failed.
-fn failing(c: &Value) -> Vec<Value> {
-    arr(c, "boards").iter().filter(|b| has(b, "on") && !s(b, "error").is_empty()).cloned().collect()
-}
-
-/// Returns the text key that explains why board `b` failed to sync; a reason this page does not know counts as a problem of the Cloud.
-fn why(b: &Value) -> &'static str {
-    match s(b, "error").as_str() {
-        "login" => "cloud.why_login",
-        "access" => "cloud.why_access",
-        "certificate" => "cloud.why_certificate",
-        "offline" => "cloud.why_offline",
-        "local" => "cloud.why_local",
-        _ => "cloud.why_server",
-    }
 }
 
 /// Points the blank tab opened for the sign-in (see `act`) at the consent page once `c` brings its `start`, and closes it when the sign-in ended without one.
@@ -263,22 +242,16 @@ fn host(url: &str) -> String {
     url.split("://").nth(1).unwrap_or(url).trim_end_matches('/').to_string()
 }
 
-/// Returns the top-bar indicator of the sync, None when nothing syncs: Synced, Syncing, Offline with how many changes wait, or Sync failed with how many boards fail; a click opens its dropdown (see `pop`).
+/// Returns the top-bar indicator of the sync, None when nothing syncs: Synced, Syncing or Offline with how many changes wait; a click opens its dropdown (see `pop`).
 pub fn indicator() -> Option<El> {
     let (cls, waiting, _) = state(&status())?;
     let (ic, label) = match cls {
         "ok" => ("cloud-ok", t("cloud.ok")),
         "ing" => ("sync", t("cloud.ing")),
-        "err" => ("cloud-off", t("cloud.err")),
         _ => ("cloud-off", t("cloud.off")),
     };
-    let count = match cls {
-        "err" => failing(&status()).len() as i64,
-        "off" => waiting,
-        _ => 0,
-    };
-    let badge = (count > 0).then(|| el("span.n").c(count.to_string()));
-    Some(el("button.pill.sy.cfg").a("title", label.clone()).a("id", "cloud-sync").cls(if cls == "err" { "off" } else { cls }).a("aria-label", t("cloud.label")).a("aria-expanded", (open_now() == "pop").to_string()).on("click", |e| {
+    let badge = (cls == "off" && waiting > 0).then(|| el("span.n").c(waiting.to_string()));
+    Some(el("button.pill.sy.cfg").a("title", label.clone()).a("id", "cloud-sync").cls(cls).a("aria-label", t("cloud.label")).a("aria-expanded", (open_now() == "pop").to_string()).on("click", |e| {
         e.stop_propagation();
         toggle("pop");
     }).c(icon(ic)).c(el("span.l").c(label)).c(badge))
@@ -523,21 +496,14 @@ fn headline(c: &Value) -> (String, String) {
     let Some((cls, waiting, last)) = state(c) else { return (String::new(), String::new()) };
     let when = if last > 0.0 { hhmm(last) } else { String::new() };
     match cls {
-        "err" => match failing(c).as_slice() {
-            [one] => (tf("cloud.err_one", &[("board", &s(one, "title"))]), tf("cloud.err_why", &[("why", &t(why(one)))])),
-            many => (tf("cloud.err_many", &[("n", &many.len())]), t("cloud.err_each")),
-        },
         "off" => (tf("cloud.offline_box", &[("n", &waiting)]), tf("cloud.offline_since", &[("time", &when)])),
         "ing" => (tf("cloud.waiting", &[("n", &waiting)]), if last > 0.0 { tf("cloud.last", &[("time", &when)]) } else { t("cloud.never") }),
         _ => (t("cloud.all_synced"), if last > 0.0 { tf("cloud.last", &[("time", &when)]) } else { t("cloud.never") }),
     }
 }
 
-/// Returns the line under a board: why its last sync failed, how many changes wait, when it last synced, or that it stays on this computer.
+/// Returns the line under a board: how many changes wait, when it last synced, or that it stays on this computer.
 fn board_line(b: &Value) -> String {
-    if has(b, "on") && !s(b, "error").is_empty() {
-        return t(why(b));
-    }
     let waiting = n(b, "pending").unwrap_or(0.0) as i64;
     match (has(b, "on"), waiting, n(b, "at").unwrap_or(0.0)) {
         (false, _, _) => t("cloud.board_local"),
@@ -560,7 +526,7 @@ fn pop(c: &Value) -> Vec<El> {
         _ => title,
     };
     let color = match state(c).map(|s| s.0) {
-        Some("off" | "err") => "#e0a526",
+        Some("off") => "#e0a526",
         Some("ing") => "#2563eb",
         _ => "#16a34a",
     };
@@ -606,12 +572,12 @@ fn settings(c: &Value) -> Vec<El> {
     let (title, sub) = headline(c);
     if let Some((cls, _, last)) = state(c) {
         let color = match cls {
-            "off" | "err" => "#e0a526",
+            "off" => "#e0a526",
             "ing" => "#2563eb",
             _ => "#16a34a",
         };
         let sub = if cls == "off" && last > 0.0 { tf("cloud.last", &[("time", &hhmm(last))]) } else { sub };
-        out.push(el("div.stt").cls(if cls == "err" { "off" } else { cls }).c(head_icon(if color == "#e0a526" { "cloud-off" } else { "cloud" }, color)).c(el("div").c(el("b").c(title)).c(el("small").c(sub)))
+        out.push(el("div.stt").cls(cls).c(head_icon(if cls == "off" { "cloud-off" } else { "cloud" }, color)).c(el("div").c(el("b").c(title)).c(el("small").c(sub)))
             .c(el("button.btn").on("click", |_| act("sync".into(), json!({}))).c(icon("sync")).c(t("cloud.retry"))));
     }
     let connected = tf("cloud.connected", &[("cloud", &host(&cloud))]);
@@ -664,22 +630,6 @@ mod tests {
         assert_eq!(state(&c(200, 2)), Some(("off", 2, 100.0)));
         assert_eq!(state(&json!({"signed": false, "boards": [{"on": true}]})), None);
         assert_eq!(state(&json!({"signed": true, "boards": [{"on": false}]})), None);
-    }
-
-    #[test]
-    fn a_failing_board_shows_even_when_another_syncs_later() {
-        let c = |a: Value, b: Value| json!({"signed": true, "failed": 100, "boards": [{"id": "a", "title": "Site", "on": true, "pending": 0, "at": 100, "error": a}, {"id": "b", "title": "App", "on": true, "pending": 0, "at": 200, "error": b}]});
-        let cls = |v: Value| state(&v).unwrap().0;
-        assert_eq!(cls(c(json!("access"), json!(null))), "err");
-        assert_eq!(cls(c(json!("offline"), json!(null))), "err");
-        assert_eq!(cls(c(json!("offline"), json!("offline"))), "off");
-        assert_eq!(cls(c(json!("login"), json!("login"))), "err");
-        assert_eq!(cls(c(json!(null), json!(null))), "ok");
-        assert_eq!(failing(&c(json!("access"), json!(null))).len(), 1);
-        assert_eq!(why(&json!({"error": "access"})), "cloud.why_access");
-        assert_eq!(why(&json!({"error": "novidade"})), "cloud.why_server");
-        let off = json!({"signed": true, "boards": [{"on": true, "at": 100, "error": null}, {"on": false, "at": 0, "error": "access"}]});
-        assert_eq!(cls(off), "ok");
     }
 
     #[test]
