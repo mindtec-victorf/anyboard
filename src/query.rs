@@ -254,7 +254,7 @@ pub fn search(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<S
 }
 
 /// Adds to each found card (board id, view without them) its `etag` and, when it has some, its `time` (see `Board::mark_time`); cards of one board must come together.
-fn finish<'a>(db: &crate::store::db::Db, found: impl Iterator<Item = (&'a str, &'a mut Map<String, Value>)>) -> Result<()> {
+pub fn finish<'a>(db: &crate::store::db::Db, found: impl Iterator<Item = (&'a str, &'a mut Map<String, Value>)>) -> Result<()> {
     let mut open: Option<crate::store::board::Board> = None;
     for (bid, c) in found {
         if open.as_ref().is_none_or(|b| b.id != bid) {
@@ -269,7 +269,7 @@ fn finish<'a>(db: &crate::store::db::Db, found: impl Iterator<Item = (&'a str, &
 }
 
 /// Returns the cards `search` finds, with an empty `etag` and no `time` (see `finish`).
-fn candidates(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>)>> {
+pub fn candidates(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>)>> {
     let hidden = crate::store::home::archived(Some(db))?;
     let mut ids: Vec<String> = crate::store::home::list_boards(Some(db))?.into_iter().filter(|(_, k)| k == "board").map(|(b, _)| b).collect();
     ids.sort();

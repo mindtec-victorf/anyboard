@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.13.1
+- **A search with words is fast again.** Looking for related words, it worked out the time spent and the version mark of
+  every card and threw most of it away. It now does that only for the cards it returns as JSON.
+
 ## 1.13.0
 Several agents on one card, the time spent on it, and what three agent sessions said a plain Markdown file still did better.
 - **Several agents on the same card.** `claim <card> --item <n>` takes one checklist item and leaves the others free. The
