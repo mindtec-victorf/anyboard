@@ -346,7 +346,6 @@ pub fn state_of(c: &Map<String, Value>) -> Option<&str> {
     }
 }
 
-/// SQL condition on the columns of `events` that every reading of a history uses: it leaves out the automatic notes about a subagent with no type (`auto` is `subagent` and the text is `subagent` or begins with `subagent:`), whose words come from internal agents of Claude Code and which nobody said. The rows stay stored, and the sync, the export and a move to another board still carry them.
 const SAID: &str = "NOT (COALESCE(kind, '') = 'note' AND instr(line, '\"auto\":\"subagent\"') > 0 AND (instr(line, '\"note\":\"subagent:') > 0 OR instr(line, '\"note\":\"subagent\"') > 0))";
 
 impl Board {

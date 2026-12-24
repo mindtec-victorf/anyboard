@@ -2,7 +2,6 @@ use crate::cli::{args, commands, fmt};
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
 
-/// The agent guide served at `anyboard://guide`: the skill followed by all its reference files.
 const GUIDE: &str = concat!(
     include_str!("../skills/devboard/SKILL.md"),
     "\n",
@@ -30,7 +29,6 @@ pub struct Session {
     pub remote: Option<Remote>,
 }
 
-/// Who an MCP call comes from when the server runs behind AnyBoard Cloud: the author of its writes, the boards it may open, and whether its role on the board of the call lets it edit (`update`, `claim`, `release`, `finish`, `next` with `claim`, `column`, `advance`) and talk (`ask`, `reply`).
 pub struct Remote {
     pub by: String,
     pub boards: Vec<String>,

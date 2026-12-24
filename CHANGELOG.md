@@ -11,10 +11,10 @@ What agents using 1.12.1 asked for, and the first fixes from hands-on use.
 - **Everything that waits for you.** `today` and `requests` give the full count and the command that lists the rest, and
   recent cards come first among those that fell behind. `search` puts cards in progress ahead of finished ones.
 - **Clearer answers.** `where` suggests the first open item when there is no next step, `--version` exists, `apply` takes
-  a plain list, an existing card is named when `add` repeats it, and an unknown board lists the ones there are.
+  a plain list, and an existing card is named when `add` repeats it. Over MCP, an unknown board lists the ones there are.
 - **Comments wake a stopped session.** A comment on a card a Claude session holds wakes it by itself.
-- **Sync behind an antivirus.** Sign-in and sync trust the certificates of the system. A board that fails to sync is
-  named with the reason, and archiving a board travels both ways.
+- **Sync behind an antivirus.** Sign-in and sync trust the certificates of the system. Archiving a board travels
+  both ways.
 - **References of any kind.** A card's proof of delivery no longer depends on one tool.
 - **Cards can be dragged in the Windows app.** The app window kept every drag for itself, so cards could only be dragged
   in the browser. Files dropped on a card work the same way.
