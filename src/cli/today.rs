@@ -7,6 +7,8 @@ pub const LIMIT: usize = 2000;
 
 const RECENT_DAYS: f64 = 14.0;
 
+const BEHIND_SHOWN: usize = 3;
+
 const HEADINGS: [&str; 4] = ["Waiting for you", "In progress", "Behind", "Finished today"];
 
 /// Returns `s` on one line (runs of spaces and line breaks become one space), cut to `max` characters with `…` as the last one when longer.
@@ -58,7 +60,7 @@ fn is_old(day: &Value, r: &Value) -> bool {
     matches!((at(&day["date"]), at(&r["updated"])), (Some(d), Some(u)) if u < d - RECENT_DAYS * 86400.0)
 }
 
-/// Returns Today with at most `per` rows in each group: per group that has rows, its heading with how many cards there are (and in how many fronts, when a row stands for more than one card), the rows, and `  +N more` for those left out; the old cards that are behind (see `is_old`) have no row, only one line with how many they are and the command that has them; when the cards that wait for the person are not all on a row of their own, how many they are and the command that lists each one (`requests`, run as `cli`); then `every card: today --json` when some card of any group is not on a row, `<n> blocked by others` when there are any.
+/// Returns Today with at most `per` rows in each group: per group that has rows, its heading with how many cards there are (and in how many fronts, when a row stands for more than one card), the rows, and `  +N more` for those left out; of those that are behind, at most `BEHIND_SHOWN` rows and none for the old ones (see `is_old`), then one line with how many cards are left, how many of them are old and the command that has them all; when the cards that wait for the person are not all on a row of their own, how many they are and the command that lists each one (`requests`, run as `cli`); then `every card: today --json` when some card of any group is not on a row, `<n> blocked by others` when there are any.
 fn build(day: &Value, per: usize, cli: &str) -> String {
     let (mut s, mut hidden) = (String::new(), false);
     for (g, heading) in crate::special::today::GROUPS.into_iter().zip(HEADINGS) {
@@ -67,18 +69,20 @@ fn build(day: &Value, per: usize, cli: &str) -> String {
             continue;
         }
         let (old, rows): (Vec<&Value>, Vec<&Value>) = every.iter().partition(|r| g == "behind" && is_old(day, r));
+        let per = if g == "behind" { per.min(BEHIND_SHOWN) } else { per };
         let cards = |rows: &[&Value]| rows.iter().map(|r| 1 + r["more"].as_u64().unwrap_or(0)).sum::<u64>();
         let older = cards(&old);
         let all = cards(&rows) + older;
         let fronts = if all > every.len() as u64 { format!(" cards in {} front{}", every.len(), if every.len() == 1 { "" } else { "s" }) } else { String::new() };
         s.push_str(&format!("{heading} ({all}{fronts})\n"));
         s.extend(rows.iter().take(per).map(|r| line(g, r)));
-        if rows.len() > per {
-            s.push_str(&format!("  +{} more\n", cards(&rows[per..])));
-        }
-        if older > 0 {
+        let cut = cards(&rows[rows.len().min(per)..]);
+        if g == "behind" && cut + older > 0 {
             let scope = day["only"].as_str().map_or(String::new(), |id| format!(" --board {}", arg(id)));
-            s.push_str(&format!("  +{older} older, no change in {RECENT_DAYS} days: {cli} today{scope} --json\n"));
+            let quiet = if older > 0 { format!(" ({older} with no change in {RECENT_DAYS} days)") } else { String::new() };
+            s.push_str(&format!("  +{} more{quiet}: {cli} today{scope} --json\n", cut + older));
+        } else if cut > 0 {
+            s.push_str(&format!("  +{cut} more\n"));
         }
         if all - older > rows.len().min(per) as u64 {
             hidden = true;
@@ -134,7 +138,7 @@ mod tests {
         let day = json!({"date": "2026-12-23", "waiting": rows, "doing": rows, "behind": rows, "finished": rows});
         let s = text(&day, "devboard");
         assert!(s.chars().count() <= LIMIT, "{}", s.chars().count());
-        assert!(HEADINGS.iter().all(|h| s.contains(&format!("{h} (150)\n"))) && s.matches(" more\n").count() == 4 && s.contains("every card: today --json\n"), "{s}");
+        assert!(HEADINGS.iter().all(|h| s.contains(&format!("{h} (150)\n"))) && s.matches(" more\n").count() == 3 && s.contains("  +147 more: devboard today --json\n") && s.contains("every card: today --json\n"), "{s}");
         assert!(s.contains("  all 150, one by one with the last news: devboard requests --all\n"), "{s}");
     }
 
@@ -144,11 +148,15 @@ mod tests {
         let mut day = json!({"date": "2026-12-23", "behind": [row("1", "2026-12-20T10:00:00-03:00", 0), row("2", "2026-12-09T10:00:00-03:00", 0), row("3", "2026-12-01T10:00:00-03:00", 1), row("4", "2026-11-01T10:00:00-03:00", 0)]});
         assert_eq!(
             text(&day, "devboard"),
-            "Every board · nothing finished today yet\nBehind (5 cards in 4 fronts)\n- T [a:1] · 6 commit(s) since the last note\n- T [a:2] · 6 commit(s) since the last note\n  +3 older, no change in 14 days: devboard today --json\n"
+            "Every board · nothing finished today yet\nBehind (5 cards in 4 fronts)\n- T [a:1] · 6 commit(s) since the last note\n- T [a:2] · 6 commit(s) since the last note\n  +3 more (3 with no change in 14 days): devboard today --json\n"
         );
+        day["behind"] = (1..=5).map(|i| row(&i.to_string(), "2026-12-20T10:00:00-03:00", 1)).chain([row("6", "2026-11-01T10:00:00-03:00", 0)]).collect();
+        let s = text(&day, "devboard");
+        assert!(s.contains("Behind (11 cards in 6 fronts)\n") && s.matches("- T [").count() == 3, "{s}");
+        assert!(s.ends_with("  +5 more (1 with no change in 14 days): devboard today --json\nevery card: today --json\n"), "{s}");
         day["only"] = json!("a");
         day["behind"] = json!([row("4", "2026-11-01T10:00:00-03:00", 0)]);
-        assert!(text(&day, "devboard").ends_with("Behind (1)\n  +1 older, no change in 14 days: devboard today --board a --json\n"));
+        assert!(text(&day, "devboard").ends_with("Behind (1)\n  +1 more (1 with no change in 14 days): devboard today --board a --json\n"));
     }
 
     #[test]
