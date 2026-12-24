@@ -91,6 +91,20 @@ export async function api(base, path, body) {
 }
 
 /**
+ * Waits until the page has asked the server for nothing for 1 s. A write shows on the page before the server confirms it, and the page draws again once it does; this returns after that second drawing.
+ * @param {import('@playwright/test').Page} page
+ */
+export async function quiet(page) {
+  let last = Date.now();
+  const seen = () => { last = Date.now(); };
+  page.on('request', seen);
+  page.on('requestfinished', seen);
+  while (Date.now() - last < 1000) await page.waitForTimeout(50);
+  page.off('request', seen);
+  page.off('requestfinished', seen);
+}
+
+/**
  * Drags `src` onto `dst` with real mouse steps (down, ten moves, up). It scrolls `dst` into view and waits until animations have finished; measures an element only once two readings 50 ms apart agree (up to 20 tries, else throws); presses on the middle of `src` and throws unless that point is over `src`; after the ten moves it measures `dst` again and, while the pointer is not over `dst` (the board scrolled or shifted during the drag), moves to the new point (up to 3 tries, else throws) before releasing. `dy` is the drop point from the top of `dst`, its middle by default.
  * @param {import('@playwright/test').Page} page
  * @param {string} src

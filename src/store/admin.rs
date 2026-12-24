@@ -91,7 +91,7 @@ pub fn overview(db: Option<&Db>) -> Result<Vec<Map<String, Value>>> {
 
 type Loaded = Result<(AnyBoard, Vec<Map<String, Value>>)>;
 
-/// Opens the boards `ids` and reads their cards, split over up to four threads that each read the data root on a connection of their own; the answers come in the order of `ids`.
+/// Opens the boards `ids` and reads their cards, split over up to four threads that each read the data root on a connection of their own (an empty one when it has no database yet, so rollout ledgers still open); the answers come in the order of `ids`.
 fn load_boards(d: &Db, ids: &[String]) -> Vec<Loaded> {
     let share = ids.len().div_ceil(4).max(1);
     std::thread::scope(|s| {
@@ -100,7 +100,7 @@ fn load_boards(d: &Db, ids: &[String]) -> Vec<Loaded> {
             .map(|part| {
                 let (home, only) = (d.home.clone(), d.only.clone());
                 let job = s.spawn(move || -> Result<Vec<Loaded>> {
-                    let mut db = Db::open_ro(&home)?.ok_or_else(|| BoardError::Io("no database".into()))?;
+                    let mut db = Db::open_ro(&home)?.map_or_else(|| Db::empty(&home), Ok)?;
                     db.only = only;
                     Ok(part.iter().map(|id| crate::store::home::open_any(&db, id).and_then(|b| b.cards(&db).map(|cs| (b, cs)))).collect())
                 });

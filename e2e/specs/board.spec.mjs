@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test, expect, api, cli, drag, seedHome, SETTLED } from '../fixtures.mjs';
+import { test, expect, api, cli, drag, quiet, seedHome, SETTLED } from '../fixtures.mjs';
 
 /**
  * Returns card `id` of `board` as the API gives it.
@@ -56,7 +56,7 @@ test('dragging card 6 onto In progress moves it there; dragging another card abo
   await drag(page, '.c[data-id="6"]', '.col[data-col="doing"] .cards');
   await page.waitForSelector('.col[data-col="doing"] .c[data-id="6"]');
   await expect.poll(async () => (await card(base, '6')).column).toBe('doing');
-  await page.waitForFunction(SETTLED);
+  await quiet(page);
   const first = await page.locator('.col[data-col="doing"] .c').first().getAttribute('data-id');
   const other = first !== '7' ? '7' : '3';
   await drag(page, `.c[data-id="${other}"]`, `.col[data-col="doing"] .c[data-id="${first}"]`, 4);
@@ -123,6 +123,7 @@ test('the line on top of a column and the stripe of a colored card are straight 
         radius: b.borderRadius === getComputedStyle(el).borderRadius && b.borderRadius !== '0px',
         size: b.backgroundSize,
         repeat: b.backgroundRepeat,
+        colors: JSON.stringify({ want, top: [0, 1, 2, 3, 4, 5].map((y) => [...g.getImageData(Math.floor(img.width / 2), y, 1, 1).data].slice(0, 3)), left: [0, 1, 2, 3, 4, 5].map((x) => [...g.getImageData(x, Math.floor(img.height / 2), 1, 1).data].slice(0, 3)), k, box: el.getBoundingClientRect() }),
         painted: pts.map(([x, y]) => [...g.getImageData(Math.floor(x * k), Math.floor(y * k), 1, 1).data].slice(0, 3).every((v, i) => Math.abs(v - want[i]) <= 3)),
       };
     }, [sel, prop, png.toString('base64'), points]);
@@ -136,11 +137,11 @@ test('the line on top of a column and the stripe of a colored card are straight 
 
   const col = await inspect('.col[data-col="doing"]', '--cc', [[180, 1.5], [10, 2], [1, 1]]);
   expect(col.size).toBe('100% 3px');
-  expect(col.painted, 'band on top, reaching the corner, trimmed by the curve').toEqual([true, true, false]);
+  expect(col.painted, `band on top, reaching the corner, trimmed by the curve: ${col.colors}`).toEqual([true, true, false]);
 
   const card = await inspect('.c.tint[data-id="5"]', '--ct', [[1.5, 70], [2, 10], [1, 1]]);
   expect(card.size).toBe('4px 100%');
-  expect(card.painted, 'stripe on the left, reaching the corner, trimmed by the curve').toEqual([true, true, false]);
+  expect(card.painted, `stripe on the left, reaching the corner, trimmed by the curve: ${card.colors}`).toEqual([true, true, false]);
 });
 
 test('+ Add a card in In progress opens the card form; title, description, who and due go in; Enter creates card 8 in that column and opens it', async ({ open, page, base }) => {
@@ -212,13 +213,13 @@ test('the ··· menu of To do moves every card of the column to Final touches',
   await expect.poll(async () => [(await card(base, '5')).column, (await card(base, '6')).column]).toEqual(['final', 'final']);
 });
 
-test('the ··· menu of a column lists Collapse column (only for you), Rename column and Archive column, then Column color with six swatches, then Move all to… last; Rename column renames it in place and it stays after a reload', async ({ open, page, base, home }) => {
+test('the ··· menu of a column lists Collapse column (only for you), Rename column, Ideas and future and Archive column, then Column color with six swatches, then Move all to… last; Rename column renames it in place and it stays after a reload', async ({ open, page, base, home }) => {
   cli(home.env, 'column', 'review', '--title', 'Review', '--status', 'final', '--after', 'doing', '--board', 'checkout');
   await open('#/b/checkout');
   await page.click('.col[data-col="review"] .dots');
   const menu = page.locator('#ctx-menu');
   const seq = await menu.evaluate((m) => [...m.children].map((c) => (c.matches('.mh') ? `# ${c.textContent}` : c.matches('.sws') ? `sw${c.children.length}` : c.matches('hr') ? '-' : c.querySelector('.mi-l').firstChild.textContent)));
-  expect(seq.slice(0, 9)).toEqual(['Collapse column', 'Rename column', 'Archive column', '-', '# Column color', 'sw6', '-', '# Move all to…', 'To do']);
+  expect(seq.slice(0, 10)).toEqual(['Collapse column', 'Rename column', 'Ideas and future', 'Archive column', '-', '# Column color', 'sw6', '-', '# Move all to…', 'To do']);
   await expect(menu.locator('.mi', { hasText: 'Collapse column' }).locator('small')).toHaveText('only for you');
   await menu.locator('.mi', { hasText: 'Rename column' }).click();
   await expect(menu).toHaveCount(0);
