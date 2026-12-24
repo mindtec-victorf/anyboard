@@ -9,7 +9,6 @@ use serde_json::{Map, Value};
 
 pub const LIMIT: usize = 1500;
 
-/// How many held cards a hook speaks about.
 pub const MAX_CARDS: usize = 3;
 
 const LAST_CARDS: usize = 5;

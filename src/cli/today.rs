@@ -5,7 +5,6 @@ use serde_json::Value;
 
 pub const LIMIT: usize = 2000;
 
-/// How many days without a change make a card that is behind an old one.
 const RECENT_DAYS: f64 = 14.0;
 
 const HEADINGS: [&str; 4] = ["Waiting for you", "In progress", "Behind", "Finished today"];
