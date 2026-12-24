@@ -124,6 +124,19 @@ fn search_cli_line() {
     assert_eq!(dev(&home, &["search", "is:blocked board:q"]).0.matches("· blocked\n").count(), 1);
 }
 
+/// Checks that a move to the column where the card already is says so, and that a real move and a change of place do not.
+#[test]
+fn a_move_to_the_same_column_says_the_card_did_not_move() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    dev(&home, &["init", "p", "--title", "P"]);
+    dev(&home, &["add", "1", "--title", "Card", "--board", "p"]);
+    let said = |args: &[&str]| dev(&home, &[args, &["--board", "p"]].concat()).1;
+    assert!(!said(&["move", "1", "doing"]).contains("did not move"));
+    assert!(said(&["move", "1", "doing"]).contains("card 1 was already in doing; it did not move"));
+    assert!(!said(&["move", "1", "doing", "--rank", "2"]).contains("did not move"));
+}
+
 /// Checks that `--version`, `-V` and `version` print the version that runs, and that help and usage errors say `devboard` whatever the file is called.
 #[test]
 fn the_version_is_told_and_the_help_says_devboard() {
