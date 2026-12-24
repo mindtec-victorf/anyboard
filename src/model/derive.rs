@@ -16,10 +16,10 @@ pub struct Pulse {
 }
 
 impl Pulse {
-    /// Takes in the card's next event, in history order: its kind, the value of its `auto` field when it has one, and its time. A claim or release counts for nothing. A `create`, `set`, `check`, `items` or `text`, or a `note` without `auto`, is a deliberate update and starts the commit count over; a note whose `auto` is `commit` adds one to it; every other event only moves the time of the latest event.
+    /// Takes in the card's next event, in history order: its kind, the value of its `auto` field when it has one, and its time. A claim, a release or an event about time spent counts for nothing. A `create`, `set`, `check`, `items` or `text`, or a `note` without `auto`, is a deliberate update and starts the commit count over; a note whose `auto` is `commit` adds one to it; every other event only moves the time of the latest event.
     pub fn add(&mut self, kind: &str, auto: Option<&str>, ts: &str) {
         match (kind, auto) {
-            ("claim" | "release", _) => return,
+            ("claim" | "release" | "time" | "time_fix" | "time_use", _) => return,
             ("create" | "set" | "check" | "items" | "text", _) | ("note", None) => {
                 self.commits = 0;
                 self.told = Some(ts.to_string());

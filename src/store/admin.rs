@@ -10,7 +10,7 @@ use crate::special::AnyBoard;
 use crate::store::board::{same_value, Board};
 use crate::store::db::{sql_err, Db};
 use crate::store::home::{archived, list_boards};
-use crate::store::read::files_of;
+use crate::store::read::{agents_on, files_of};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -194,7 +194,7 @@ pub fn page_overview(db: Option<&Db>) -> Result<Vec<Map<String, Value>>> {
         row.insert("requests_open".into(), json!(sum("requests_open")));
         row.insert("updated".into(), newest);
         if kind == "board" {
-            let agents: std::collections::BTreeSet<&str> = cs.iter().filter(|c| !c.contains_key("source_board")).filter_map(|c| c.get("claimed_by")?.get("agent")?.as_str()).collect();
+            let agents: std::collections::BTreeSet<&str> = cs.iter().filter(|c| !c.contains_key("source_board")).flat_map(|c| agents_on(c)).collect();
             row.insert("agents".into(), json!(agents.len()));
             row.insert("background".into(), meta.get("background").cloned().unwrap_or(Value::Null));
         }

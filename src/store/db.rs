@@ -45,7 +45,7 @@ fn configure(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Adds the `session` and `host` columns to a `claims` table made before schema 3; does nothing when the table is missing or already has them.
+/// Adds the `session`, `host` and `list` columns to a `claims` table made before schema 4; does nothing when the table is missing or already has them.
 fn add_claim_columns(conn: &Connection) -> Result<()> {
     let cols: Vec<String> = conn
         .prepare("SELECT name FROM pragma_table_info('claims')")
@@ -54,7 +54,7 @@ fn add_claim_columns(conn: &Connection) -> Result<()> {
     if cols.is_empty() {
         return Ok(());
     }
-    for c in ["session", "host"] {
+    for c in ["session", "host", "list"] {
         if !cols.iter().any(|x| x == c) {
             conn.execute_batch(&format!("ALTER TABLE claims ADD COLUMN {c} TEXT")).map_err(sql_err)?;
         }
@@ -80,6 +80,7 @@ impl Db {
             conn.execute_batch(schema::SQL).map_err(sql_err)?;
             conn.pragma_update(None, "user_version", schema::VERSION).map_err(sql_err)?;
         }
+        crate::store::claims::make_view(&conn)?;
         Ok(Db { conn, home: home.to_path_buf(), shared, person: false, warnings: Vec::new(), only: None })
     }
 
@@ -87,6 +88,7 @@ impl Db {
     pub fn empty(home: &Path) -> Result<Db> {
         let conn = Connection::open_in_memory().map_err(sql_err)?;
         conn.execute_batch(schema::SQL).map_err(sql_err)?;
+        crate::store::claims::make_view(&conn)?;
         Ok(Db { conn, home: home.to_path_buf(), shared: false, person: false, warnings: Vec::new(), only: None })
     }
 
@@ -99,6 +101,7 @@ impl Db {
         let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
             .map_err(sql_err)?;
         configure(&conn)?;
+        crate::store::claims::make_view(&conn)?;
         Ok(Some(Db { conn, home: home.to_path_buf(), shared: false, person: false, warnings: Vec::new(), only: None }))
     }
 
