@@ -205,6 +205,15 @@ pub enum Cmd {
         #[arg(long, requires = "with")] replace: Option<String>,
         #[arg(long, requires = "replace")] with: Option<String>,
     },
+    #[command(about = "the card's text, its handoff: print it whole, or write it: --set all of it (- reads stdin), --section only what is under one heading, --replace a part --with its new text")]
+    Text {
+        #[command(flatten)] c: Common,
+        card: String,
+        #[arg(long, allow_hyphen_values = true, conflicts_with = "replace", help = "the new text; - reads it from stdin")] set: Option<String>,
+        #[arg(long, conflicts_with = "replace", help = "read or write only what is under the heading ## NAME, created when missing")] section: Option<String>,
+        #[arg(long, allow_hyphen_values = true, requires = "with")] replace: Option<String>,
+        #[arg(long, allow_hyphen_values = true, requires = "replace")] with: Option<String>,
+    },
     #[command(about = "declare where the delivery differs from the brief or a reference (\"<item>: <why>\"); it asks the person, and the card cannot enter Final or Done until they answer")]
     Diverge { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, help = "the checklist item (1-based) the delivery leaves open; Final and Done then accept it open")] item: Option<i64> },
     #[command(about = "record that you compared the card's pages with their approved screens, in the tool you chose, with the result as proof; it runs nothing")]

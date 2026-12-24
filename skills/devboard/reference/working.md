@@ -43,6 +43,19 @@ Final and Done refuse a card with an open item. An item you will not deliver is 
 `devboard diverge <card> --item <n> "<why>"` asks the person, and the card waits for their answer. A person who
 moves the card on the page gets a warning instead of a refusal.
 
+## The handoff: one text, on the card
+
+A session that starts cold reads one text and goes on. That text is the card's, not a `.md` in the repo and not the
+notes, which are the history. `claim`, `where` and the start of the session say when a card has one.
+
+- Read it whole: `devboard text <card>`.
+- Write one part, by its heading, created when missing: `devboard text <card> --section "Decisions" --set "..."`. For
+  several lines, `--set -` reads them from stdin (`<<'EOF'`).
+- Change a sentence: `devboard text <card> --replace "old" --with "new"`.
+- What goes in it: the rules the person gave, each decision with its reason, the paths and commands that matter, what was
+  tried and failed. The next step goes in `--next`, what delivery means in the brief and the checklist.
+- When: as soon as the fact changes, not only at the end. For a front of several cards, use the parent's text.
+
 ## The round — do this every time you pick up work
 
 1. **Orient.** The SessionStart text (or `devboard hint`, for the folder) tells you which board is yours, how many
@@ -108,8 +121,8 @@ has them all: the folded ones are in `under`.
 - **Write only through the CLI.** One command per update. Never edit `cards/*.json` by hand — `audit`
   replays the history and flags any file that does not match it.
 - **Many changes → one `apply` file**, validated before any write (one bad op → zero writes).
-- **Long text** (goal, context, decisions) lives in `cards/<id>.md`; editing it with your file tools is
-  fine. Tick checklist boxes with `check` so the event is logged.
+- **Long text** (goal, context, decisions) is the card text. Write it with `text`, never in the file, so the history
+  keeps the version before. Tick checklist boxes with `check`.
 - **Don't paste, attach.** PRDs, screenshots, PDFs and videos go on the card with `attach`.
 - **The order inside a column** is the person's: they drag cards up and down (`rank`). Leave it alone unless
   asked; `move <card> <column> --rank N` sets it (lower goes first).

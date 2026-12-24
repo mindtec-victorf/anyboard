@@ -11,6 +11,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `init <id> --title T --repo <folder>` | new board (`--template stages`) |
 | `add <card> --title T [--priority N --tag T --estimate T --due D --next T --for WHO --md-file F --start --sem-checklist WHY]` | new card (`--start` needs a checklist in the text, or `--sem-checklist`) |
 | `add <card> --title T --kind divider` · `--kind link --url URL` | a divider (a title that splits the column) or a link card (opens `http(s)://…` or `#/b/<board>[/c/<card>]`); neither counts in the column or the progress |
+| `text <card> [--section H] [--set T\|- / --replace OLD --with NEW]` | the card text, its handoff: print it whole or one section · write all of it, one section (created when missing) or a sentence; it never erases the checklist |
 | `set <card> --item T [--item T ...]` | add checklist items (what delivery means and how to check each) |
 | `set <card> [--progress N --start --block T/--unblock --wait T/--unwait --for WHO/--unassign --next T --situation T --estimate T --spent T --status S --color #RRGGBB] [--note T]` | change fields (color: stripe on the board card) |
 | `note` · `check <card> <n> [--undo]` · `move <card> <column> [--rank N]` | milestone · tick item n · pin the column (and place) |

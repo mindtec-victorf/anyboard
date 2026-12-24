@@ -8,6 +8,7 @@ pub mod crew;
 pub mod find;
 pub mod flow;
 pub mod fmt;
+pub mod handoff;
 pub mod hook;
 pub mod import;
 pub mod move_card;

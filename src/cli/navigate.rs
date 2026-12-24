@@ -253,12 +253,13 @@ pub fn overview(db: &Db, b: &AnyBoard, json: bool, at: Option<&str>) -> Result<S
     Ok((2..=30).rev().map(build).find(|s| s.chars().count() <= GLANCE).unwrap_or_else(|| build(1)))
 }
 
-/// Returns a card of the session as `where` answers it: {board, id, title, column, progress, priority, next, as: the name that holds it when it is not `agent`, else null, item: its first open checklist item as {n, text} or null, parent: {id, title} or null, siblings: the cards beside it, under the same parent}.
+/// Returns a card of the session as `where` answers it: {board, id, title, column, progress, priority, next, handoff: how many characters its handoff text has (see `handoff::size`), as: the name that holds it when it is not `agent`, else null, item: its first open checklist item as {n, text} or null, parent: {id, title} or null, siblings: the cards beside it, under the same parent}.
 fn around(db: &Db, card: &OwnCard, agent: Option<&str>) -> Result<Value> {
     let v = Value::Object(card.view.clone());
     let short = |c: &Value| json!({"id": c["id"], "title": c["title"], "column": c["column"], "progress": c["progress"]});
     let mut out = short(&v);
     out["board"] = json!(card.board);
+    out["handoff"] = json!(card.handoff);
     out["as"] = json!(card.names.first().filter(|_| agent.is_some_and(|me| !card.names.iter().any(|n| n == me))));
     out["next"] = v.get("next").cloned().unwrap_or(Value::Null);
     out["priority"] = v.get("priority").cloned().unwrap_or(Value::Null);
@@ -323,6 +324,12 @@ fn next_line(c: &Value) -> String {
     if c["item"].is_object() { format!("Next, the first open item: #{} {}\n", c["item"]["n"], get(&c["item"], "text")) } else { String::new() }
 }
 
+/// Returns the line of `where` with the command that reads the handoff text of a card from `around`, `at` being the `--board` part; empty for a card without one.
+fn handoff_line(c: &Value, at: &str) -> String {
+    let n = c["handoff"].as_u64().unwrap_or(0);
+    if n == 0 { String::new() } else { format!("  its handoff text {}{at} ({n} characters of context, read it whole)\n", arg(&get(c, "id"))) }
+}
+
 /// Returns how a card from `around` that was claimed with another name of the session is told: ` · as <name> · to free it: release <card> --as <name>` with the `--board` part `at`; empty for a card of the current name.
 fn other_name(c: &Value, at: &str) -> String {
     let name = get(c, "as");
@@ -378,7 +385,7 @@ pub fn where_text(w: &Value, here: Option<&str>, cli: &str) -> String {
         let (list, c) = several(cards, &at);
         let (id, parent, at) = (get(c, "id"), get(&c["parent"], "id"), at(&get(c, "board")));
         let up = if parent.is_empty() { String::new() } else { format!("  its parent  show {}{at}\n", arg(&parent)) };
-        return format!("{list}\nCard {id} · {}\n{}Go to ({cli} ...)\n  the card    show {}{at}\n{up}  the column  list {}{at}\n", get(c, "title"), next_line(c), arg(&id), arg(&get(c, "column")));
+        return format!("{list}\nCard {id} · {}\n{}Go to ({cli} ...)\n{}  the card    show {}{at}\n{up}  the column  list {}{at}\n", get(c, "title"), next_line(c), handoff_line(c, &at), arg(&id), arg(&get(c, "column")));
     }
     let mut s = String::new();
     if let Some(c) = cards.first() {
@@ -386,7 +393,7 @@ pub fn where_text(w: &Value, here: Option<&str>, cli: &str) -> String {
         let (at, column) = (at(&bid), get(c, "column"));
         let lead = if w["held"] == true { "Card" } else { "Last card (not held now)" };
         s.push_str(&format!("Board {bid}\n{lead} {id} · {} · {column} {}{}\n", get(c, "title"), percent(c), other_name(c, &at)));
-        let mut go = format!("  the card    show {}{at}\n", arg(&id));
+        let mut go = format!("{}  the card    show {}{at}\n", handoff_line(c, &at), arg(&id));
         let parent = get(&c["parent"], "id");
         if !parent.is_empty() {
             s.push_str(&format!("In {parent} · {}\n", get(&c["parent"], "title")));
@@ -447,6 +454,7 @@ pub fn asked(cmd: &Cmd) -> Option<Asked> {
         Cmd::Files { c, card } => make("files", c, card, true),
         Cmd::List { c, what: Some(what), column: false, .. } => make("list", c, what, true),
         Cmd::Brief { c, card: Some(card), set, replace, .. } => make("brief", c, card, set.is_none() && replace.is_none()),
+        Cmd::Text { c, card, set, replace, .. } => make("text", c, card, set.is_none() && replace.is_none()),
         Cmd::Set { c, card, .. } => make("set", c, card, false),
         Cmd::Note { c, card, .. } => make("note", c, card, false),
         Cmd::Check { c, card, .. } => make("check", c, card, false),
@@ -523,7 +531,7 @@ pub fn elsewhere(db: &Db, cwd: &Path, a: &Asked, e: BoardError) -> Result<String
 
 /// Points a read to board `board` (see `elsewhere`); any other command stays as it is.
 pub fn on_board(cmd: &mut Cmd, board: &str) {
-    if let Cmd::Show { c, .. } | Cmd::Files { c, .. } | Cmd::List { c, .. } | Cmd::Brief { c, .. } = cmd {
+    if let Cmd::Show { c, .. } | Cmd::Files { c, .. } | Cmd::List { c, .. } | Cmd::Brief { c, .. } | Cmd::Text { c, .. } = cmd {
         c.board = Some(board.to_string());
     }
 }

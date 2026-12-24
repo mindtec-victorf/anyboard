@@ -1,4 +1,4 @@
-use crate::cli::crew;
+use crate::cli::{crew, handoff};
 use crate::cli::hook::cli_invocation;
 use crate::cli::notice::{held, Who};
 use crate::model::text::{plain, truthy};
@@ -21,6 +21,7 @@ pub struct OwnCard {
     pub items: Vec<(i64, String)>,
     pub crew: Vec<String>,
     pub names: Vec<String>,
+    pub handoff: usize,
 }
 
 impl OwnCard {
@@ -61,7 +62,9 @@ fn open_card(db: &Db, key: &str, who: &str, bid: &str, cid: &str) -> Option<(Boa
     }
     let items = b.open_items(&db.conn, cid).unwrap_or_default().into_iter().map(|(n, t)| (n, t + &crew::owner(&view, n))).collect();
     let crew = crew::standing(&view, key, who);
-    Some((b, OwnCard { board: bid.to_string(), view, items, crew, names }))
+    let title = view.get("title").and_then(Value::as_str).unwrap_or("");
+    let handoff = b.read_card(&db.conn, cid).map(|(_, md, _)| handoff::size(&md, &b.render_template(title))).unwrap_or(0);
+    Some((b, OwnCard { board: bid.to_string(), view, items, crew, names, handoff }))
 }
 
 /// Returns the cards agent `agent` holds now, from any session, with their boards, by board and card (see `notice::held` and `open_card`). Archived boards are left out.
@@ -142,7 +145,7 @@ pub fn untold(seen: &mut Vec<String>, facts: Vec<(String, String)>) -> Vec<Strin
     out
 }
 
-/// Returns the text that puts a session back on its cards, at most `limit` characters: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, its place on a card agents divided (see `crew::standing`), what is blocked, waiting, next, brief and situation when set, and each open checklist item with its number, and at the end the command that shows a card whole. A title is cut to 120 characters, a brief to 400 and the other fields to 300, these two shared among the cards. Lines enter whole while they fit, in the order: head, cards, stale and place, blocked, waiting and next, brief, the first 3 open items of each card, situation, the other items; the last line counts the ones left out.
+/// Returns the text that puts a session back on its cards, at most `limit` characters: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, that it has a handoff text and how to read it (see `handoff::line`), its place on a card agents divided (see `crew::standing`), what is blocked, waiting, next, brief and situation when set, and each open checklist item with its number, and at the end the command that shows a card whole. A title is cut to 120 characters, a brief to 400 and the other fields to 300, these two shared among the cards. Lines enter whole while they fit, in the order: head, cards, stale and place, blocked, waiting and next, brief, the first 3 open items of each card, situation, the other items; the last line counts the ones left out.
 pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> String {
     let share = cards.len().max(1);
     let mut lines: Vec<(u8, String)> = vec![(0, head.to_string())];
@@ -153,6 +156,9 @@ pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> Strin
         lines.push((1, format!("{lead} {}:{} — {} ({}{progress})", c.board, c.id(), clip(&get("title"), 120), get("column"))));
         if let Some((_, line)) = stale_line(&c.board, &c.view) {
             lines.push((2, format!("  {line}")));
+        }
+        if c.handoff > 0 {
+            lines.push((2, format!("  {}", handoff::line(c.handoff, c.id(), &c.board).trim_end())));
         }
         lines.extend(c.crew.iter().map(|l| (2, format!("  {}", clip(l, 300)))));
         for (rank, key, max) in [(3, "blocked", 300), (3, "waiting", 300), (3, "next", 300), (4, "brief", 400), (6, "situation", 300)] {

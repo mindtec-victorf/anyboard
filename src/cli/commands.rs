@@ -718,6 +718,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 None => out(&brief_chain(&tb, &db, &tc)?),
             }
         }
+        Cmd::Text { c, card, set, section, replace, with } => crate::cli::handoff::text(&ctx, &c, &card, set, replace.zip(with), section.as_deref())?,
         Cmd::Diverge { c, card, text, item } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;

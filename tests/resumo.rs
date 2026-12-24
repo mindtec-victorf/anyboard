@@ -55,6 +55,26 @@ fn the_agent_reads_the_briefs_of_the_board_the_parents_and_the_card() {
 }
 
 #[test]
+fn the_card_text_is_the_handoff_and_claim_says_so() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["set", "1", "--item", "entra (abrir a tela)"]).2, 0);
+    let (out, _, _) = dev(h, &["claim", "1", "--as", "codex-1"]);
+    assert!(!out.contains("handoff:"), "an untouched text has nothing to hand over: {out}");
+    let (_, err, code) = dev(h, &["text", "1", "--section", "Decisions", "--set", "- passkey, porque a senha vaza"]);
+    assert_eq!(code, 0, "{err}");
+    let (out, _, _) = dev(h, &["text", "1"]);
+    assert!(out.contains("## Decisions\n\n- passkey, porque a senha vaza") && out.contains("- [ ] entra"), "{out}");
+    assert_eq!(dev(h, &["text", "1", "--section", "decisions"]).0, "- passkey, porque a senha vaza\n");
+    assert_eq!(dev(h, &["text", "1", "--replace", "vaza", "--with", "se perde"]).2, 0);
+    assert_ne!(dev(h, &["text", "1", "--set", "sem lista"]).2, 0, "the checklist is never erased");
+    let (out, _, _) = dev(h, &["claim", "1", "--as", "codex-1"]);
+    assert!(out.contains("handoff: 34 characters") && out.contains(" text 1 --board p"), "{out}");
+    let (out, _, _) = dev(h, &["where", "--as", "codex-1"]);
+    assert!(out.contains("  its handoff text 1") && out.contains("read it whole"), "{out}");
+}
+
+#[test]
 fn a_divergence_waits_for_the_person_before_done() {
     let t = board();
     let h = t.path();
