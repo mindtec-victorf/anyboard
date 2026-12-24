@@ -187,6 +187,7 @@ fn an_item_text_is_corrected_by_command_and_by_apply_without_changing_its_tick()
     let (_, err, code) = dev(h, &["set", "1", "--item-text", "1", "opens in Excel", "--item-text", "2", "keeps ç and ã"]);
     assert_eq!(code, 0, "{err}");
     let (show, _, _) = dev(h, &["show", "1", "--json"]);
+    let show = show.replace("\\r", "");
     assert!(show.contains("- [x] opens in Excel\\n- [ ] keeps ç and ã"), "{show}");
     let (hist, _, _) = dev(h, &["history"]);
     assert!(hist.contains("claude-t items 1: opens in Exel → opens in Excel"), "{hist}");
@@ -241,6 +242,7 @@ fn a_new_title_changes_the_heading_that_was_the_old_title() {
     let h = t.path();
     assert_eq!(dev(h, &["set", "1", "--title", "Entrada"]).2, 0);
     let (show, _, _) = dev(h, &["show", "1", "--json"]);
+    let show = show.replace("\\r", "");
     assert!(show.contains("\"title\": \"Entrada\"") && show.contains("\"md\": \"# Entrada\\n"), "{show}");
     let ops = h.join("ops.json");
     std::fs::write(&ops, r##"[{"op": "text", "card": "1", "md": "# Meu texto\n"}, {"op": "set", "card": "1", "changes": {"title": "Porta"}}]"##).unwrap();

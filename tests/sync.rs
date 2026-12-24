@@ -1212,7 +1212,7 @@ fn a_newer_note_or_title_keeps_the_ticks_of_the_other_machine() {
     for (name, h) in [("a", &a), ("b", &b), ("cloud", &cloud)] {
         for (card, title) in [("1", "# Hero"), ("2", "# Banner")] {
             let v: serde_json::Value = serde_json::from_str(&ok(h, &url, &["show", card, "--board", "s", "--json"])).unwrap();
-            let md = v["md"].as_str().unwrap();
+            let md = v["md"].as_str().unwrap().replace('\r', "");
             assert!(md.starts_with(title) && md.contains("- [x] one\n- [ ] two"), "{name} {card}: {md}");
             let when = |s: &str| devboard::model::time::parse_ts(s).unwrap();
             assert_eq!(when(v["updated"].as_str().unwrap()), when("2026-01-01T12:00:00+00:00"), "{name} {card}: the note is the last change");

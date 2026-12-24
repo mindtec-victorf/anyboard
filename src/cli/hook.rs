@@ -41,8 +41,7 @@ pub fn cli_invocation() -> String {
 
 /// Opens the data for the hook and hint without writing anything: the database read-only with a 150 ms busy timeout, or, for a data root that only devboard 0.x wrote (no database, or one still without boards), an in-memory copy of its files.
 fn open_quiet(home: &Path) -> crate::error::Result<Option<Db>> {
-    if let Some(db) = Db::open_ro(home)? {
-        db.conn.busy_timeout(std::time::Duration::from_millis(150)).map_err(crate::store::db::sql_err)?;
+    if let Some(db) = Db::open_quick(home)? {
         let boards: i64 = db.conn.query_row("SELECT count(*) FROM boards", [], |r| r.get(0)).map_err(crate::store::db::sql_err)?;
         if boards > 0 || !crate::migrate::import::has_legacy(home) {
             return Ok(Some(db));
@@ -214,8 +213,7 @@ const RENEW_WITHIN: f64 = 2.0 * 3600.0;
 
 /// Renews (see `Board::hold`) the active claims agent session `session` made, on any board, or, with `end`, drops them. A claim is renewed only when the session worked on the card, or claimed it, in the last `RENEW_WITHIN` seconds (see `home::idle`); the others run out on their own. The database is opened for writing only when there is a claim to renew or drop.
 fn tend(home: &Path, session: &str, end: bool) -> crate::error::Result<()> {
-    let Some(ro) = Db::open_ro(home)? else { return Ok(()) };
-    ro.conn.busy_timeout(std::time::Duration::from_millis(150)).map_err(crate::store::db::sql_err)?;
+    let Some(ro) = Db::open_quick(home)? else { return Ok(()) };
     let mut st = ro.conn.prepare("SELECT board, card, agent FROM holds WHERE session = ?1 AND until_ts > ?2").map_err(crate::store::db::sql_err)?;
     let mut mine: Vec<(String, String, String)> = st
         .query_map(rusqlite::params![session, crate::model::time::now_ts()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))

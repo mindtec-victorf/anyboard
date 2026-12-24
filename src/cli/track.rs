@@ -61,8 +61,7 @@ pub fn on_event(home: &Path, event: &str, payload: &Value, session: &str) -> Res
 
 /// Returns (board, card, agent) of the active claim made from agent session `session`; with several, the card that session worked on last, a claim counting when it was first taken; renewals, automatic entries, notes, messages and attachments do not count. None when the session holds no card or there is no database. Reads only, waiting at most 150 ms for a busy database.
 fn held(home: &Path, session: &str) -> Result<Option<(String, String, String)>> {
-    let Some(db) = Db::open_ro(home)? else { return Ok(None) };
-    db.conn.busy_timeout(std::time::Duration::from_millis(150)).map_err(sql_err)?;
+    let Some(db) = Db::open_quick(home)? else { return Ok(None) };
     db.conn
         .query_row(
             "SELECT c.board, c.card, c.agent FROM holds c WHERE c.session = ?1 AND c.until_ts > ?2

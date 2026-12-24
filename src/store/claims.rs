@@ -302,7 +302,7 @@ impl Board {
             blocker = others.iter().find(|c| c.whole() || c.item.as_deref() == Some(text.as_str()));
             item = Some(text);
         } else if want == Want::Any && item.is_none() {
-            blocker = others.first();
+            blocker = others.iter().find(|c| !c.presence);
         }
         let mut fields = Vec::new();
         if let Some(b) = blocker {

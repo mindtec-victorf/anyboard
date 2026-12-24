@@ -32,7 +32,9 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
 | `devboard claim <card>` | the card is yours for 2 h, with its brief and checklist |
 | `devboard text <card>` | the handoff, whole: rules, decisions and why, paths |
 | `devboard text <card> --section "Decisions" --set "..."` | writes one part of it; `--set -` reads stdin |
-| `devboard check <card> <n>` | checklist item *n* done |
+| `devboard check <card> 1 3` | items done; the last one leaves the card in Final, still yours |
+| `devboard set <card> --item-text <n> "..."` | corrects the text of an item |
+| `devboard attach <card> a.png b.pdf` | evidence, one or more files |
 | `devboard note <card> "..."` | a milestone in the history |
 | `devboard set <card> --next "..." --situation "..."` | where it stands and the next step |
 | `devboard ask <card> "..."` | a question to the person |
@@ -45,7 +47,8 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
 2. **One holder.** Never work on a card another agent holds; `--force` only when a person tells you to. A done card is
    reopened first: `move <card> doing`.
 3. **Record as you go,** one command per fact.
-4. **Prove it.** Move to Done only with evidence in a note or an attachment. A screen with a `--ref` needs your
+4. **Prove it.** With every item ticked, the card waits in Final. Close it with `move <card> done`, only with evidence in a
+   note or an attachment. A screen with a `--ref` needs your
    comparison: `verify <card> --proof <file>`. AnyBoard runs nothing for you.
 5. **Do not hide a gap.** Final and Done refuse open items. What you will not deliver is
    `diverge <card> --item <n> "<why>"`, and the person decides.

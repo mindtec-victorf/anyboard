@@ -169,8 +169,7 @@ pub fn waiting_keys(db: &Db, session: &str, seen: &[String]) -> Result<Vec<Strin
 
 /// Gives `sink` the lines of the comments `who` has not heard about yet on the cards it holds (see `comments`), one call per card that has some, and records them as told once `sink` returns without an error, all under the lock of the seen-file (see `lock`). A card that cannot be read is skipped. Returns how many were told; reads the boards only, waiting at most 150 ms for a busy database.
 pub fn tell(home: &Path, who: &Who, sink: &mut dyn FnMut(&[String]) -> std::io::Result<()>) -> Result<usize> {
-    let Some(db) = Db::open_ro(home)? else { return Ok(0) };
-    db.conn.busy_timeout(Duration::from_millis(150)).map_err(sql_err)?;
+    let Some(db) = Db::open_quick(home)? else { return Ok(0) };
     let mut told = 0;
     for h in held(&db, who)? {
         let Some(mark) = mark_of(home, &h) else { continue };

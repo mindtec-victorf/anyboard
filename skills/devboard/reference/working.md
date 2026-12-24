@@ -37,7 +37,9 @@ holds you to it.
 3. **Claim.** `devboard claim <card>` shows the briefs and the checklist. It refuses a card without a checklist, and
    so do `set --start` and `add --start` (give `add` a `--md-file` with `- [ ]` items). A card that really needs none (a rename, a one-line fix) passes with
    `--sem-checklist "<why>"`, and the reason goes in its history.
-4. **Work, and tick each item when it is done:** `devboard check <card> <n>`.
+4. **Work, and tick each item when it is done:** `devboard check <card> <n>`, or several at once: `check <card> 1 2 3`.
+   The last tick leaves the card in Final, with its next step and your claim. `move <card> done` or `finish` closes it.
+   To correct an item, `set <card> --item-text <n> "..."` keeps its tick, and the history keeps both texts.
 5. **Prove it:** compare the real pages with the approved screens and record it with `devboard verify <card>` (see Organizing the board, in `organizing.md`).
 
 Final and Done refuse a card with an open item. An item you will not deliver is a divergence:
@@ -73,7 +75,7 @@ notes, which are the history. `claim`, `where` and the start of the session say 
 5. **Work and record as you go** — one command per fact, never a summary at the end:
    - a milestone: `devboard note <card> "migration 000190 merged"`
    - a checklist item done: `devboard check <card> <n>`
-   - evidence: `devboard attach <card> report.pdf` (`--link` for a file that keeps changing in a repo)
+   - evidence: `devboard attach <card> report.pdf screen.png` (`--link` for a file that keeps changing in a repo)
    - state: `devboard set <card> --next "run the import in staging" --situation "code reviewed"`
 6. **Blocked?** Say why and on whom, concretely: `devboard set <card> --wait "DBA: index on Orders"`
    (or `--block "..."` for an internal blocker). Then release with a note so nobody waits on you.

@@ -33,9 +33,9 @@ fn commit(home: &Path, sha: &str) {
     on_event(home, "PostToolUse", &bash("git commit -m x", &format!("[main {sha}] work\n 1 file changed\n")), "s1").unwrap();
 }
 
-/// Returns the automatic entries of card `cid`.
+/// Returns the entries devboard wrote on its own (commits and subagents) of card `cid`.
 fn autos(db: &Db, b: &Board, cid: &str) -> Vec<Map<String, Value>> {
-    b.events(&db.conn, cid).unwrap().into_iter().filter(|e| e.contains_key("auto")).collect()
+    b.events(&db.conn, cid).unwrap().into_iter().filter(|e| e.get("auto").is_some_and(Value::is_string)).collect()
 }
 
 /// Returns the value of `next` stored on card `cid`.

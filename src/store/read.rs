@@ -2,7 +2,7 @@ use crate::error::Result;
 use crate::model::derive;
 use crate::model::ids::is_agent_name;
 use crate::model::lanes::{self, Lane};
-use crate::model::time::now_ts;
+use crate::model::time::{now_ts, parse_ts};
 use crate::store::board::{etag_of, Board};
 pub use crate::store::claims::claim_of;
 use crate::store::claims::Claim;
@@ -388,10 +388,11 @@ impl Board {
         v
     }
 
-    /// Adds `stale` to the views of the cards that are behind (see `derive::Pulse::stale`), among those that are open (not archived, no divider or link) in a column standing for doing or final. One query reads the kind, time and `auto` of the events of those cards alone, whatever the number of cards.
+    /// Adds `stale` to the views of the cards that are behind (see `derive::Pulse::stale`), among those that are open (not archived, no divider or link) in a column standing for doing or final. One query reads the kind, time and `auto` of the events of those cards alone, whatever the number of cards. The same events give `updated`: the time of the last note somebody wrote, when it is later than the last change stored, for those cards and for a view given alone; the stored card keeps its own.
     fn mark_stale(&self, conn: &Connection, views: &mut [Map<String, Value>]) -> Result<()> {
         let open = |v: &&Map<String, Value>| matches!(state_of(v), Some("doing" | "final")) && !v.contains_key("archived") && !v.contains_key("kind");
-        let ids: Vec<&str> = views.iter().filter(open).filter_map(|v| v.get("id").and_then(Value::as_str)).collect();
+        let one = views.len() == 1;
+        let ids: Vec<&str> = views.iter().filter(|v| one || open(v)).filter_map(|v| v.get("id").and_then(Value::as_str)).collect();
         if ids.is_empty() {
             return Ok(());
         }
@@ -408,12 +409,21 @@ impl Board {
             })
             .map_err(sql_err)?;
         let mut pulses: HashMap<String, derive::Pulse> = HashMap::new();
+        let time = |s: &str| parse_ts(s).unwrap_or(0.0);
+        let mut noted: HashMap<String, String> = HashMap::new();
         for (card, kind, ts, auto) in rows.flatten() {
+            if kind == "note" && auto.is_none() && noted.get(&card).is_none_or(|last| time(last) <= time(&ts)) {
+                noted.insert(card.clone(), ts.clone());
+            }
             pulses.entry(card).or_default().add(&kind, auto.as_deref(), &ts);
         }
         let now = now_ts();
         for v in views {
-            let stale = v.get("id").and_then(Value::as_str).and_then(|id| pulses.get(id)).and_then(|p| p.stale(now));
+            let id = v.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            if let Some(ts) = noted.get(&id).filter(|ts| time(ts) > v.get("updated").and_then(Value::as_str).map_or(0.0, time)) {
+                v.insert("updated".into(), json!(ts));
+            }
+            let stale = pulses.get(&id).filter(|_| open(&&*v)).and_then(|p| p.stale(now));
             if let Some(s) = stale {
                 v.insert("stale".into(), s);
             }

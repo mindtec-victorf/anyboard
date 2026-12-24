@@ -435,12 +435,12 @@ impl Board {
             if diff.is_empty() && note.is_none() {
                 return Ok(diff);
             }
-            for (k, pair) in &diff {
-                card.insert(k.clone(), pair[1].clone());
-            }
-            card.insert("updated".into(), json!(now()));
-            self.store_card(ctx, &card)?;
             if !diff.is_empty() {
+                for (k, pair) in &diff {
+                    card.insert(k.clone(), pair[1].clone());
+                }
+                card.insert("updated".into(), json!(now()));
+                self.store_card(ctx, &card)?;
                 let titles = diff.get("title").and_then(|t| Some((t[0].as_str()?, t[1].as_str()?)));
                 if let Some(text) = titles.and_then(|(old, new)| derive::retitle(&md, old, new)) {
                     self.write_card_md(ctx, cid, &text)?;
@@ -631,7 +631,7 @@ impl Board {
         Ok(ns)
     }
 
-    /// Logs a milestone on a card and updates `updated`; fails with `note is empty` for blank text.
+    /// Logs a milestone on a card, whose view then has the time of the note as `updated` (see `mark_stale`); fails with `note is empty` for blank text.
     pub fn note(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         let text = text.trim();
@@ -639,9 +639,7 @@ impl Board {
             return Err(BoardError::Usage("note is empty".into()));
         }
         db.write(|ctx| {
-            let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
-            card.insert("updated".into(), json!(now()));
-            self.store_card(ctx, &card)?;
+            self.read_card(&ctx.tx, cid)?;
             self.append_event(ctx, cid, &by, "note", None, Some(text), vec![], src)?;
             Ok(())
         })?;
