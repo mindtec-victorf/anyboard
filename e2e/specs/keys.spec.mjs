@@ -28,6 +28,27 @@ test('j selects the first card, l the next column, Enter opens it, Esc closes it
   await expect.poll(async () => (await api(base, `/api/b/checkout/cards/${second}`))[1].column).toBe('final');
 });
 
+test('Esc closes a card that is still loading, and its late answer does not open it again', async ({ open, page }) => {
+  await open('#/b/checkout');
+  let answer;
+  const held = new Promise((resolve) => { answer = resolve; });
+  await page.route('**/api/b/checkout/cards/3?*', async (route) => {
+    await held;
+    await route.continue();
+  });
+  const late = page.waitForResponse((r) => r.url().includes('/api/b/checkout/cards/3?'));
+  await page.evaluate("location.hash = '#/b/checkout/c/3'");
+  await page.waitForSelector('#drawer.on .skel');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction("location.hash === '#/b/checkout'");
+  await expect(page.locator('#drawer.on')).toHaveCount(0);
+  answer();
+  await (await late).finished();
+  await page.waitForTimeout(200);
+  await expect(page.locator('#drawer.on')).toHaveCount(0);
+  expect(await page.evaluate('location.hash')).toBe('#/b/checkout');
+});
+
 test('Ctrl K opens the palette with its first item selected; typing keeps the first line selected', async ({ open, page }) => {
   await open('#/b/checkout');
   await page.keyboard.press('Control+k');

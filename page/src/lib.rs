@@ -787,9 +787,7 @@ fn waiting(r: &Route) {
         s.data = None;
         s.rendered.clear();
     });
-    if drawer_open() {
-        close_drawer();
-    }
+    close_drawer();
     render_top();
     let Some(v) = by_id("view") else { return };
     let (kind, count) = match r.name.as_str() {
@@ -866,7 +864,7 @@ async fn open_route_card(card: Option<String>) {
             toast(&tf("drawer.missing", &[("id", &card)]));
             go_to(&without_card());
         }
-    } else if drawer_open() {
+    } else {
         close_drawer();
     }
 }
@@ -1161,9 +1159,7 @@ pub fn start() {
                 filters::close();
                 close_picker();
                 cloud::close();
-                if drawer_open() {
-                    go_to(&without_card());
-                }
+                drawer::leave();
             }),
             filter: Rc::new(filters::open_query),
             nav: Rc::new(nav),

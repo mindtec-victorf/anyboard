@@ -54,9 +54,11 @@ struct St {
     linking: bool,
 }
 
+type Wanted = (String, Rc<dyn Fn()>);
+
 thread_local! {
     static STATE: RefCell<Option<St>> = const { RefCell::new(None) };
-    static WANTED: RefCell<String> = const { RefCell::new(String::new()) };
+    static WANTED: RefCell<Option<Wanted>> = const { RefCell::new(None) };
 }
 
 /// Returns a copy of the open card's drawer state; panics when no card is open.
@@ -82,7 +84,7 @@ fn target(board: &str, d: &Value) -> (String, String) {
 pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), ApiErr> {
     let prev = STATE.with(|s| s.borrow().clone()).filter(|p| p.board == board && p.card == card);
     let want = format!("{board}/{card}");
-    WANTED.with(|w| w.borrow_mut().clone_from(&want));
+    WANTED.with(|w| *w.borrow_mut() = Some((want.clone(), o.on_close.clone())));
     if let Some(drawer) = by_id("drawer").filter(|_| prev.is_none()) {
         if !drawer_open() {
             drawer.replace_children_with_node_1(&el("div.skel.dw").a("role", "status").a("aria-label", t("load.wait")).c((0..5).map(|_| el("i")).collect::<Vec<_>>()).e());
@@ -91,7 +93,7 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
     }
     let mark = guess::mark();
     let got = get(&format!("/api/b/{}/cards/{}?events=0", enc(board), enc(card))).await;
-    if WANTED.with(|w| *w.borrow() != want) {
+    if WANTED.with(|w| w.borrow().as_ref().is_none_or(|(asked, _)| *asked != want)) {
         return Ok(());
     }
     if guess::fresh(mark) {
@@ -142,23 +144,23 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
     Ok(())
 }
 
-/// Closes the drawer without changing the route.
+/// Closes the drawer without changing the route, when it shows a card or waits for one; the answer of a card still loading is dropped.
 pub fn close_drawer() {
     STATE.with(|s| *s.borrow_mut() = None);
-    WANTED.with(|w| w.borrow_mut().clear());
+    WANTED.with(|w| *w.borrow_mut() = None);
     if let Some(d) = by_id("drawer") {
         let _ = d.class_list().remove_3("on", "wide", "wait");
     }
 }
 
-/// Closes the drawer and leaves the card through its `on_close`, when a card is open.
+/// Closes the drawer at once and leaves the card through its `on_close`, when a card is open or still loading.
 pub fn leave() {
-    let Some(x) = STATE.with(|s| s.borrow().clone()) else { return };
+    let Some((_, on_close)) = WANTED.with(|w| w.borrow().clone()) else { return };
     close_drawer();
-    (x.o.on_close)();
+    on_close();
 }
 
-/// Returns whether the drawer shows a card.
+/// Returns whether the drawer shows a loaded card; false while the first one loads.
 pub fn drawer_open() -> bool {
     STATE.with(|s| s.borrow().is_some())
 }
