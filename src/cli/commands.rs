@@ -1148,6 +1148,8 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let key = key.or_else(|| get("DEVBOARD_CLOUD_KEY"));
             if key.is_none() {
                 if let Err(e @ BoardError::Usage(_)) = crate::login::access(&ctx.home, &url, false) {
+                    let ids: Vec<&str> = boards.iter().map(String::as_str).collect();
+                    crate::sync::record(&ctx.home, &ids, &url, &e);
                     return Err(e);
                 }
             }

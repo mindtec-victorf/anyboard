@@ -1147,3 +1147,38 @@ fn an_archived_board_the_cloud_does_not_have_waits_for_a_yes() {
     ok(&a, &url, &["sync", "--board", "t", "--include-archived"]);
     assert!(is_archived(&cloud, "t"));
 }
+
+/// Returns why the last sync of board `board` on data root `home` failed, None when no failure is on record.
+fn sync_error(home: &Path, board: &str) -> Option<String> {
+    let db = rusqlite::Connection::open(home.join("devboard.db")).unwrap();
+    db.query_row("SELECT value FROM meta WHERE key = ?1", [format!("sync.{board}.error")], |r| r.get(0)).ok()
+}
+
+#[test]
+fn a_failure_stays_on_its_board_until_that_board_syncs() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    two_boards(&a);
+    let (refusing, _) = fake(&url, None, Some("t"));
+    round_on(&a, &refusing, "s,t");
+    assert_eq!((sync_error(&a, "s"), sync_error(&a, "t").as_deref()), (None, Some("access")));
+    ok(&a, &refusing, &["sync", "--board", "s"]);
+    assert_eq!(sync_error(&a, "t").as_deref(), Some("access"), "another board that syncs later does not hide it");
+    ok(&a, &url, &["sync", "--board", "t"]);
+    assert_eq!(sync_error(&a, "t"), None);
+}
+
+#[test]
+fn a_sync_by_hand_that_fails_is_on_the_status_of_the_page() {
+    let t = tempfile::tempdir().unwrap();
+    let a = t.path().join("a");
+    two_boards(&a);
+    let nowhere = "http://127.0.0.1:9";
+    assert!(!dev(&a, nowhere, &["sync", "--board", "s"]).status.success());
+    assert_eq!(sync_error(&a, "s").as_deref(), Some("offline"));
+    let (_page, page) = serve_signed(&a, nowhere);
+    let (_, status) = post_cloud(&page, "/api/cloud/cancel", serde_json::json!({}));
+    let errors: Vec<&serde_json::Value> = status["boards"].as_array().unwrap().iter().map(|b| &b["error"]).collect();
+    assert_eq!(errors, [&serde_json::json!("offline"), &serde_json::Value::Null], "{status}");
+}
