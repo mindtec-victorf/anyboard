@@ -511,9 +511,13 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let b = board_of(&ctx, Some(&db), &c)?;
             warn_claim(&b, &db, &card, &by_of(&c));
             let (tb, tc, linked) = b.target(&db, &card)?;
+            let stay = rank.is_none().then(|| tb.view(&db.conn, &tc)).transpose()?.and_then(|v| v.get("column").cloned());
             let rank = if linked { None } else { rank.map(|r| json!(r)) };
             let view = shown(&tb, linked, tb.move_(&mut db, &tc, &status, &by_of(&c), None, None, rank)?);
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
+            if stay.is_some() && stay.as_ref() == view.get("column") {
+                warn(&format!("card {card} was already in {}; it did not move", plain(&view["column"])));
+            }
             out(&format!("{}\n", line(&view)));
         }
         Cmd::Advance { c, card } => {

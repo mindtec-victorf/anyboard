@@ -42,7 +42,7 @@ pub fn every_command() -> String {
 }
 
 #[derive(Parser, Debug, Clone)]
-#[command(name = "devboard", about = ABOUT, override_help = HELP, disable_version_flag = true)]
+#[command(name = "devboard", about = ABOUT, override_help = HELP, version = env!("CARGO_PKG_VERSION"), bin_name = "devboard")]
 pub struct Cli {
     #[command(subcommand)]
     pub cmd: Cmd,
@@ -438,7 +438,7 @@ pub enum Cmd {
     },
 }
 
-/// Parses the process arguments with long options accepted by unique prefix on every subcommand (`--prio` for `--priority`); prints help and exits 0 for `-h`/`--help`, prints the error and exits 2 on a usage error.
+/// Parses the process arguments with long options accepted by unique prefix on every subcommand (`--prio` for `--priority`); prints help and exits 0 for `-h`/`--help`, prints `devboard <version>` and exits 0 for `-V`/`--version`, prints the error and exits 2 on a usage error.
 pub fn parse() -> Cli {
     use clap::{CommandFactory, FromArgMatches};
     let cmd = Cli::command().infer_long_args(true).mut_subcommands(|s| s.infer_long_args(true));

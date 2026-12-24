@@ -1,9 +1,12 @@
 use crate::cli::fmt::plain;
 use crate::cli::navigate::arg;
-use crate::model::time::short_time;
+use crate::model::time::{parse_ts, short_time};
 use serde_json::Value;
 
 pub const LIMIT: usize = 2000;
+
+/// How many days without a change make a card that is behind an old one.
+const RECENT_DAYS: f64 = 14.0;
 
 const HEADINGS: [&str; 4] = ["Waiting for you", "In progress", "Behind", "Finished today"];
 
@@ -49,23 +52,35 @@ fn line(g: &str, r: &Value) -> String {
     parts.join(" · ") + "\n"
 }
 
-/// Returns Today with at most `per` rows in each group: per group that has rows, its heading with how many cards there are (and in how many fronts, when a row stands for more than one card), the rows, and `  +N more` for those left out; when the cards that wait for the person are not all on a row of their own, how many they are and the command that lists each one (`requests`, run as `cli`); then `every card: today --json` when some card of any group is not on a row, `<n> blocked by others` when there are any.
+/// Returns whether row `r` of the day `day` had its last change more than `RECENT_DAYS` before the start of that day; a row or a day without a time has not.
+fn is_old(day: &Value, r: &Value) -> bool {
+    let at = |v: &Value| v.as_str().and_then(parse_ts);
+    matches!((at(&day["date"]), at(&r["updated"])), (Some(d), Some(u)) if u < d - RECENT_DAYS * 86400.0)
+}
+
+/// Returns Today with at most `per` rows in each group: per group that has rows, its heading with how many cards there are (and in how many fronts, when a row stands for more than one card), the rows, and `  +N more` for those left out; the old cards that are behind (see `is_old`) have no row, only one line with how many they are and the command that has them; when the cards that wait for the person are not all on a row of their own, how many they are and the command that lists each one (`requests`, run as `cli`); then `every card: today --json` when some card of any group is not on a row, `<n> blocked by others` when there are any.
 fn build(day: &Value, per: usize, cli: &str) -> String {
     let (mut s, mut hidden) = (String::new(), false);
     for (g, heading) in crate::special::today::GROUPS.into_iter().zip(HEADINGS) {
-        let rows = day[g].as_array().map(Vec::as_slice).unwrap_or_default();
-        if rows.is_empty() {
+        let every = day[g].as_array().map(Vec::as_slice).unwrap_or_default();
+        if every.is_empty() {
             continue;
         }
-        let cards = |rows: &[Value]| rows.iter().map(|r| 1 + r["more"].as_u64().unwrap_or(0)).sum::<u64>();
-        let all = cards(rows);
-        let fronts = if all > rows.len() as u64 { format!(" cards in {} front{}", rows.len(), if rows.len() == 1 { "" } else { "s" }) } else { String::new() };
+        let (old, rows): (Vec<&Value>, Vec<&Value>) = every.iter().partition(|r| g == "behind" && is_old(day, r));
+        let cards = |rows: &[&Value]| rows.iter().map(|r| 1 + r["more"].as_u64().unwrap_or(0)).sum::<u64>();
+        let older = cards(&old);
+        let all = cards(&rows) + older;
+        let fronts = if all > every.len() as u64 { format!(" cards in {} front{}", every.len(), if every.len() == 1 { "" } else { "s" }) } else { String::new() };
         s.push_str(&format!("{heading} ({all}{fronts})\n"));
         s.extend(rows.iter().take(per).map(|r| line(g, r)));
         if rows.len() > per {
             s.push_str(&format!("  +{} more\n", cards(&rows[per..])));
         }
-        if all > rows.len().min(per) as u64 {
+        if older > 0 {
+            let scope = day["only"].as_str().map_or(String::new(), |id| format!(" --board {}", arg(id)));
+            s.push_str(&format!("  +{older} older, no change in {RECENT_DAYS} days: {cli} today{scope} --json\n"));
+        }
+        if all - older > rows.len().min(per) as u64 {
             hidden = true;
             if g == "waiting" {
                 let scope = day["only"].as_str().map_or("--all".to_string(), |id| format!("--board {}", arg(id)));
@@ -121,6 +136,19 @@ mod tests {
         assert!(s.chars().count() <= LIMIT, "{}", s.chars().count());
         assert!(HEADINGS.iter().all(|h| s.contains(&format!("{h} (150)\n"))) && s.matches(" more\n").count() == 4 && s.contains("every card: today --json\n"), "{s}");
         assert!(s.contains("  all 150, one by one with the last news: devboard requests --all\n"), "{s}");
+    }
+
+    #[test]
+    fn behind_shows_the_recent_cards_and_counts_the_old_ones() {
+        let row = |id: &str, at: &str, more: u64| json!({"board": "a", "id": id, "title": "T", "updated": at, "stale": {"why": "commits", "commits": 6}, "more": more});
+        let mut day = json!({"date": "2026-12-23", "behind": [row("1", "2026-12-20T10:00:00-03:00", 0), row("2", "2026-12-09T10:00:00-03:00", 0), row("3", "2026-12-01T10:00:00-03:00", 1), row("4", "2026-11-01T10:00:00-03:00", 0)]});
+        assert_eq!(
+            text(&day, "devboard"),
+            "Every board · nothing finished today yet\nBehind (5 cards in 4 fronts)\n- T [a:1] · 6 commit(s) since the last note\n- T [a:2] · 6 commit(s) since the last note\n  +3 older, no change in 14 days: devboard today --json\n"
+        );
+        day["only"] = json!("a");
+        day["behind"] = json!([row("4", "2026-11-01T10:00:00-03:00", 0)]);
+        assert!(text(&day, "devboard").ends_with("Behind (1)\n  +1 older, no change in 14 days: devboard today --board a --json\n"));
     }
 
     #[test]

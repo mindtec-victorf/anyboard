@@ -39,6 +39,16 @@ fn rank(c: &Card, words: &[String]) -> u8 {
     }
 }
 
+/// Returns the turn of a card among those of the same `rank`, by what its column stands for: 0 in progress, 1 to do, blocked or none, 2 final, 3 done.
+fn turn(c: &Card) -> u8 {
+    match state_of(c) {
+        Some("doing") => 0,
+        Some("final") => 2,
+        Some("done") => 3,
+        _ => 1,
+    }
+}
+
 /// Returns where a card with text `md` has `words`, as `in <place>[: <excerpt>]`: `in id` or `in title` when these have them all, else the line of the next step (`next`), the situation, the checklist or the text that has the most words; empty when no line has any.
 fn place(c: &Card, md: &str, words: &[String]) -> String {
     match rank(c, words) {
@@ -251,7 +261,7 @@ pub struct Ask<'a> {
     pub json: bool,
 }
 
-/// Returns the answer of `devboard search`. In JSON: every card found, boards in id order and cards in board order, as [{board, card}], with `found` when deep (see `search_deep`), then the ones found by related words (see `related`), with those words in `related`. In text: `PAGE` cards a page, those with the words themselves first and then those with related ones (see `related`), each part the most likely first (see `rank`), each with where it was found or, for a query without words, what holds it (see `standing`); then the page line, and how many done cards also match, which the search leaves out, with the id and title of the first `DONE_NAMED` and the command that shows them all, and the related words it covered (see `searched_too`). When nothing is found, the closest cards (see `similar`), or `nothing found` with what else to try.
+/// Returns the answer of `devboard search`. In JSON: every card found, boards in id order and cards in board order, as [{board, card}], with `found` when deep (see `search_deep`), then the ones found by related words (see `related`), with those words in `related`. In text: `PAGE` cards a page, those with the words themselves first and then those with related ones (see `related`), each part the most likely first (see `rank`) and, among the equally likely, those in progress before the final and done ones (see `turn`), each with where it was found or, for a query without words, what holds it (see `standing`); then the page line, and how many done cards also match, which the search leaves out, with the id and title of the first `DONE_NAMED` and the command that shows them all, and the related words it covered (see `searched_too`). When nothing is found, the closest cards (see `similar`), or `nothing found` with what else to try.
 pub fn run(mut db: Db, a: &Ask) -> Result<String> {
     let q = parse(a.query)?;
     if let Some(b) = a.board {
@@ -276,7 +286,7 @@ pub fn run(mut db: Db, a: &Ask) -> Result<String> {
     let own = exact.into_iter().map(|(b, c, f)| (b, c, f, words.clone(), false));
     let mut hits: Vec<(String, Card, Vec<Value>, Vec<String>, bool)> = own.chain(more.into_iter().map(|(b, c, by)| (b, c, Vec::new(), by, true))).collect();
     let all = hits.len();
-    hits.sort_by_key(|(_, c, _, by, far)| (*far, rank(c, by)));
+    hits.sort_by_key(|(_, c, _, by, far)| (*far, rank(c, by), turn(c)));
     let mut ended: Vec<String> = Vec::new();
     if !q.wants_done() {
         let names = hits.iter().filter(|(_, c, ..)| state_of(c) == Some("done")).take(DONE_NAMED);

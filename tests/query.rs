@@ -124,6 +124,39 @@ fn search_cli_line() {
     assert_eq!(dev(&home, &["search", "is:blocked board:q"]).0.matches("· blocked\n").count(), 1);
 }
 
+/// Checks that a move to the column where the card already is says so, and that a real move and a change of place do not.
+#[test]
+fn a_move_to_the_same_column_says_the_card_did_not_move() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    dev(&home, &["init", "p", "--title", "P"]);
+    dev(&home, &["add", "1", "--title", "Card", "--board", "p"]);
+    let said = |args: &[&str]| dev(&home, &[args, &["--board", "p"]].concat()).1;
+    assert!(!said(&["move", "1", "doing"]).contains("did not move"));
+    assert!(said(&["move", "1", "doing"]).contains("card 1 was already in doing; it did not move"));
+    assert!(!said(&["move", "1", "doing", "--rank", "2"]).contains("did not move"));
+}
+
+/// Checks that `--version`, `-V` and `version` print the version that runs, and that help and usage errors say `devboard` whatever the file is called.
+#[test]
+fn the_version_is_told_and_the_help_says_devboard() {
+    let t = tempfile::tempdir().unwrap();
+    for a in ["--version", "-V", "version"] {
+        let (out, err, code) = dev(t.path(), &[a]);
+        assert_eq!((out.as_str(), code), (concat!("devboard ", env!("CARGO_PKG_VERSION"), "\n"), 0), "{a}: {err}");
+    }
+    let named = t.path().join(format!("devboard-9.9.9{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_devboard"), &named).unwrap();
+    let run = |args: &[&str]| {
+        let o = Command::new(&named).args(args).env("DEVBOARD_HOME", t.path()).output().unwrap();
+        String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).to_string()
+    };
+    for a in [&["show", "--help"][..], &["show", "--nada"], &["--nada"]] {
+        let said = run(a);
+        assert!(said.contains("Usage: devboard") && !said.contains("9.9.9"), "{a:?}: {said}");
+    }
+}
+
 /// Checks that a search in text puts the id and title first, cuts at 10 with the total and the next command, and counts the done cards it leaves out.
 #[test]
 fn search_ranks_pages_and_counts_what_it_leaves_out() {
@@ -142,6 +175,23 @@ fn search_ranks_pages_and_counts_what_it_leaves_out() {
     let (out, _, _) = dev(&home, &["search", "limite", "--board", "p", "--page", "2"]);
     assert!(out.starts_with("11 10 · Card 10\n") && out.contains("11-12 of 12\n"), "{out}");
     assert!(dev(&home, &["search", "1", "--board", "p"]).0.starts_with(" 1 1 · Card 1\n    p · todo\n    in id\n"));
+}
+
+/// Checks that, among cards that answer a search equally well, those in progress come first and the final and done ones last, and that a better answer still wins.
+#[test]
+fn search_puts_cards_in_progress_before_final_and_done_ones() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    dev(&home, &["init", "p", "--title", "P"]);
+    for (id, title, column) in [("a", "Limite", "done"), ("b", "Limite", "final"), ("c", "Limite", "todo"), ("d", "Limite", "doing"), ("e", "Outro", "doing")] {
+        dev(&home, &["add", id, "--title", title, "--next", "ver o limite", "--status", column, "--board", "p"]);
+    }
+    let order = |q: &str| {
+        let (out, _, _) = dev(&home, &["search", q, "--board", "p"]);
+        out.lines().filter(|l| l.contains(" · Limite") || l.contains(" · Outro")).filter_map(|l| l.split(" · ").next()?.split_whitespace().last().map(str::to_string)).collect::<Vec<_>>()
+    };
+    assert_eq!(order("limite")[..4], ["d", "c", "b", "e"]);
+    assert_eq!(order("limite is:done")[0], "a");
 }
 
 /// Checks that `list` shows the cards of a column and the subcards of a card, and says how to choose when the name is both.
@@ -268,7 +318,8 @@ fn where_lists_every_held_card() {
         dev(&home, &["add", &id, "--title", "Card", "--board", "p"]);
         as_session(&["claim", &id, "--sem-checklist", "teste", "--board", "p"]);
     }
-    assert_eq!(as_session(&["where"]).matches("\nCard ").count(), 5);
+    let text = as_session(&["where"]);
+    assert!(text.starts_with("5 cards of yours\nBoard p\n") && text.matches(" · Card · ").count() == 5 && text.matches("\nGo to (").count() == 1, "{text}");
     let whole: Value = serde_json::from_str(&as_session(&["where", "--json"])).unwrap();
     assert_eq!(whole["cards"].as_array().unwrap().len(), 5);
 }

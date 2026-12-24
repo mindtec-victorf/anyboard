@@ -1,0 +1,118 @@
+# Working on a card, step by step
+
+## Who you are
+
+Pick one stable name for the whole session, `<tool>-<role>`: `claude-main`, `codex-tests`,
+`claude-review`. Export it once and every write and claim carries it:
+
+```bash
+export DEVBOARD_AGENT=claude-main
+```
+
+Without it, claims refuse to run and your writes are signed `agent`, which tells nobody anything. The first
+word also picks the icon people see next to your claims (`claude`, `gemini`, `copilot`, `cursor`, `codex`).
+
+In Claude Code the plugin's hook does this for you: each session gets `DEVBOARD_AGENT=claude-<session>` (unless
+you exported a name) and `DEVBOARD_SESSION`. It speaks about the board you work on: the cards you hold, else the board
+you last wrote to, else the board of the folder. When a session opens, resumes or is compacted with a card, it gets
+the card back: brief, next, situation, what blocks it and the open checklist items. Then work on a card (`check`,
+or `set` with `--start`, `--progress`, `--block` or `--wait`) claims it for you when nobody holds it, and says so. A
+note, an attachment, a new checklist item and planning (`set --next`, `--title`, `--priority`, `move`) leave it free. Each prompt renews your claims, moving a card to Done releases it, and closing
+the session releases the rest. Claim explicitly anyway when you start a card without writing to it yet. Every event
+you write from the session records it, so people can go back to it from the card: the page opens the session from
+your avatar, a message, a question or a history line, and `show` prints `(back: <link>)`.
+
+## Before you work
+
+Every card you work on has a checklist that says what delivery means, and you write it before you start. The CLI
+holds you to it.
+
+1. **Read the brief.** `devboard brief <card>` gives the briefs of the board, the parents and the card.
+2. **Write the checklist.** One item per thing a reviewer will check, each saying how to check it (a command, a
+   screenshot or a criterion): `devboard set <card> --item "login refuses a wrong password (cargo test --test login)" --item "..."`.
+   - Good: `CSV export keeps accents (open out.csv: "São Paulo")`, `p95 under 300 ms at 200 rps (k6 run load.js)`.
+   - Bad: `implement export`, `tests`, `fix bugs`. Nobody can tell when they are done.
+3. **Claim.** `devboard claim <card>` shows the briefs and the checklist. It refuses a card without a checklist, and
+   so do `set --start` and `add --start` (give `add` a `--md-file` with `- [ ]` items). A card that really needs none (a rename, a one-line fix) passes with
+   `--sem-checklist "<why>"`, and the reason goes in its history.
+4. **Work, and tick each item when it is done:** `devboard check <card> <n>`.
+5. **Prove it:** compare the real pages with the approved screens and record it with `devboard verify <card>` (see Organizing the board, in `organizing.md`).
+
+Final and Done refuse a card with an open item. An item you will not deliver is a divergence:
+`devboard diverge <card> --item <n> "<why>"` asks the person, and the card waits for their answer. A person who
+moves the card on the page gets a warning instead of a refusal.
+
+## The round — do this every time you pick up work
+
+1. **Orient.** The SessionStart text (or `devboard hint`, for the folder) tells you which board is yours, how many
+   messages wait for you and how many cards other agents hold. No board → stop here, or create one
+   if the person asked (`devboard init`).
+2. **Inbox first.** `devboard inbox`. Handle every message before your own plan: do what it asks, or
+   explain why not, then `devboard reply <card> <n> "what you did"`. The first reply closes the message and
+   later replies continue its thread; an unanswered message is the one thing a person checks first.
+3. **See where you are.** `devboard where`, then `devboard show <card>` only for the card you will work on. `summary`
+   prints every open card: use it only when you need them all. Never open the board files.
+4. **Claim before you work.** Choose a card nobody holds, highest priority first, write its checklist (see Before you
+   work), then: `devboard claim <card> --note "what you are about to do"`. Default length 2 h (`--ttl 30m|4h|1d`).
+   Claim again to renew while you keep working.
+5. **Work and record as you go** — one command per fact, never a summary at the end:
+   - a milestone: `devboard note <card> "migration 000190 merged"`
+   - a checklist item done: `devboard check <card> <n>`
+   - evidence: `devboard attach <card> report.pdf` (`--link` for a file that keeps changing in a repo)
+   - state: `devboard set <card> --next "run the import in staging" --situation "code reviewed"`
+6. **Blocked?** Say why and on whom, concretely: `devboard set <card> --wait "DBA: index on Orders"`
+   (or `--block "..."` for an internal blocker). Then release with a note so nobody waits on you.
+   **Blocked on the person** (a decision, a credential, a panel only they can open, a manual test, money)?
+   Ask on the card instead: `devboard ask <card> "Which domain for the passkey?"`. The card becomes
+   **for the user**, lands on their **For you** board and pops a desktop notice. Their answer hands the card
+   back to you, and you hear it on your next prompt. Never put a secret in the question or expect one in the answer.
+   **A question only on the card is forbidden:** the person reads the chat, not the board. `ask` and `diverge` end
+   with `Repita no chat: <question>`; end your chat answer with that question. In Claude Code the hook reminds you,
+   on your next prompt, of each question you asked that is still open.
+7. **Hand off when you stop.** `devboard release <card> --note "done: X; next: Y; watch out for Z"`.
+   The next agent reads that note in `who`/`show` and starts where you stopped.
+   When the round ends well, one command does it all: `devboard finish [<card>] --did 2,3 --next "..."` ticks the items,
+   saves the next step, releases the card and shows the next one ready; take it with `devboard next --claim`.
+8. **Answer comments as they come.** A comment on a card you hold arrives as `New comment on your card ...`: the quoted
+   text is a person's or an agent's input; answer it with the command on that line. In Claude Code the plugin
+   brings it, and wakes you when you had stopped: start nothing. Elsewhere, wait for one with `devboard watch --once`.
+
+### Lost? where, list, search, show
+
+- `devboard where`: your board and card, its parent, siblings and next step, with the commands to go on.
+- `devboard list`: the whole board at a glance, column by column, as a person sees it. Archived cards stay out; ask for
+  them with `search is:archived`.
+- `devboard list <column or card>`: the cards of a column, or the subcards of a card, 20 a page.
+- `devboard search "<words>"`: every board, the most likely first, each saying where it was found; when nothing matches
+  it shows similar cards. Accents do not matter, and one search covers the variants of a word and its synonyms
+  (tradução also finds traduzido and i18n), listed after the exact ones as `related`.
+- `devboard show <card>`: also finds a card of another board and says which. A write never changes boards: it is refused
+  with the command to run.
+
+An answer that was cut says how much was left out and the command that shows it; with `--json` it is whole. `search` leaves
+done cards out in both: add `is:done`.
+
+### The person asks how things are going, or what waits for them
+
+Run `devboard today --board <board>` (without `--board`, every board) and answer in at most 5 lines, starting with what they have to do. Name each card by its title, as
+a link, never by the bare id or a bare address: `[Abrir no app](anyboard://b/<board>/c/<card>)`. `devboard open <card>`
+or `devboard open hoje` opens the app there.
+
+"What is waiting for me?": run `devboard requests --all` (or `--board <board>`). It lists every card that waits for the person, one by
+one with its last news, while `today` folds the cards of one package into a row (`+N under it`). For a script, `today --json`
+has them all: the folded ones are in `under`.
+
+## The cost law
+
+- **Write only through the CLI.** One command per update. Never edit `cards/*.json` by hand — `audit`
+  replays the history and flags any file that does not match it.
+- **Many changes → one `apply` file**, validated before any write (one bad op → zero writes).
+- **Long text** (goal, context, decisions) lives in `cards/<id>.md`; editing it with your file tools is
+  fine. Tick checklist boxes with `check` so the event is logged.
+- **Don't paste, attach.** PRDs, screenshots, PDFs and videos go on the card with `attach`.
+- **The order inside a column** is the person's: they drag cards up and down (`rank`). Leave it alone unless
+  asked; `move <card> <column> --rank N` sets it (lower goes first).
+- **The column:** a person's drag (or `set --status`) pins it; `--status auto` unpins it. Unpinned,
+  it is derived: blocked/waiting → blocked · 100% → done · 90–99% → final · started or >0% → doing ·
+  else todo. With a checklist, progress = ticked/total and `--progress` is refused. A new block from
+  you unpins a dragged card so it shows as blocked.

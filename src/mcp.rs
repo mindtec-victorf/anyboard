@@ -2,7 +2,24 @@ use crate::cli::{args, commands, fmt};
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
 
-const GUIDE: &str = include_str!("../skills/devboard/SKILL.md");
+/// The agent guide served at `anyboard://guide`: the skill followed by all its reference files.
+const GUIDE: &str = concat!(
+    include_str!("../skills/devboard/SKILL.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/working.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/agents.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/organizing.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/commands.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/cloud.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/wsl.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/import.md"),
+);
 const PROTOCOL: &str = "2025-06-18";
 const READS: &[&str] = &["boards", "summary", "show", "where", "list", "search", "inbox", "requests", "today", "brief", "columns", "tags", "bookmarks", "column_templates"];
 const INSTRUCTIONS: &str = "AnyBoard keeps one Kanban board per project for agents and people. The tools read, one call each: start a round with `where` (your card, or the cards free to take) and `inbox` (messages people left you); `today` answers how things stand and `requests` lists, card by card, everything that waits for the person. To find a card: `search`, `list` (the whole board, a column or the subcards of a card), `show`. Every write goes through `run`, in one call: steps in order, such as `next` (the next card ready; with claim, takes it), `claim` (say you are on a card), `update` (ops: add, set, note, check, ask, ...), `ask` (ask the person), `finish` (tick the items done, save the next step and let the card go); a step can use what an earlier step returned with {\"$ref\": n, \"path\": \"/json/pointer\"}. A typical round is two calls: `where`, then `run` [claim, update note, finish]. The full guide is the resource anyboard://guide.";
