@@ -326,7 +326,7 @@ They use these routes of the local server, which never answer behind a gateway a
 
 | Request | Answer |
 |---|---|
-| `GET /api/cloud` | `{cloud, signed, connecting, start, error, failed, boards: [{id, title, on, pending, at}]}` (`failed` and `at` in epoch seconds, 0 for never) |
+| `GET /api/cloud` | `{cloud, signed, connecting, start, error, failed, boards: [{id, title, on, pending, at, error}]}` (`failed` and `at` in epoch seconds, 0 for never; `error` is why the last sync of the board failed: `login`, `access`, `certificate`, `offline`, `server` or `local`, null once it syncs) |
 | `POST /api/cloud/login` | Starts the sign-in in the browser (`DEVBOARD_CLOUD_URL`, else https://anyboard.ocerne.org); 202 with the status, whose `connecting`, `start` and `error` follow it |
 | `POST /api/cloud/logout` | Forgets the login; the status |
 | `POST /api/cloud/sync` | Sends what waits and brings what changed, for every board in the automatic sync; the status |
@@ -347,7 +347,7 @@ changed there since the last answer. History lines are merged without repeats. A
 the newer `updated` wins, with its text; a field only the other copy changed since the last sync keeps that change; a
 field both changed to different values keeps the newer one and leaves a `conflict` event by `sync` with
 `{"fields": {"<field>": {"kept": …, "lost": …}}}`, logged once by the side that merges first. The last synced event
-numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with the time of the last sync (`sync.<board>.at`) and of the last failed round (`sync.failed`). A key that may only read the board brings the changes back without sending any.
+numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with the time of the last sync (`sync.<board>.at`) and why the last one failed (`sync.<board>.error`, gone once it syncs), and that of the last failed round (`sync.failed`). A key that may only read the board brings the changes back without sending any.
 An attachment that links a path (`attach --link`), or whose name is not a plain file name, stays on the machine that
 wrote it.
 
