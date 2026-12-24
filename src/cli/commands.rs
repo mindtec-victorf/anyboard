@@ -839,7 +839,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
         }
         Cmd::Today { c } => {
             let day = crate::special::today::gather(ctx.ro()?.as_ref().expect("db"), c.board.as_deref().filter(|b| !b.is_empty()))?;
-            out(&if c.json { json_out(&day) } else { crate::cli::today::text(&day) });
+            out(&if c.json { json_out(&day) } else { crate::cli::today::text(&day, &crate::cli::hook::cli_invocation()) });
         }
         Cmd::Open { c, what, port } => {
             let to = crate::cli::open::route(ctx.ro()?.as_ref().expect("db"), c.board.as_deref(), &ctx.cwd, what.as_deref())?;

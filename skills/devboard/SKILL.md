@@ -121,11 +121,15 @@ moves the card on the page gets a warning instead of a refusal.
 
 An answer that was cut ends with how many were left out and the command that shows them; `where`, `list` and `search` with `--json` are always whole.
 
-### The person asks how things are going
+### The person asks how things are going, or what waits for them
 
 Run `devboard today --board <board>` (without `--board`, every board) and answer in at most 5 lines, starting with what they have to do. Name each card by its title, as
 a link, never by the bare id or a bare address: `[Abrir no app](anyboard://b/<board>/c/<card>)`. `devboard open <card>`
 or `devboard open hoje` opens the app there.
+
+"What is waiting for me?": run `devboard requests --all` (or `--board <board>`). It lists every card that waits for the person, one by
+one with its last news, while `today` folds the cards of one package into a row (`+N under it`). For a script, `today --json`
+has them all: the folded ones are in `under`.
 
 ## What a card is
 

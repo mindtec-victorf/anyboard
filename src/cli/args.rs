@@ -11,6 +11,7 @@ const HELP: &str = "devboard — local project board (cards + checklist + histor
 
 Start here
   today --board <board>     how things stand, and what waits for the user
+  requests --all            everything that waits for the user, card by card
   where                     your card and its next step; without one, what is free
   next --claim              take the next card that is ready
 Find and read

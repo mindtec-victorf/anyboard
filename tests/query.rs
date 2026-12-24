@@ -204,6 +204,10 @@ fn where_shows_the_card_of_the_session_or_what_is_free() {
     as_session(&["claim", "a", "--sem-checklist", "teste", "--board", "p"]);
     let mine = as_session(&["where"]);
     assert!(mine.contains("Card a · Tela · ") && mine.contains("In pai · Pacote\nBeside b\nNext a página\n") && mine.contains("show a --board p\n"), "{mine}");
+    as_session(&["release", "a", "--board", "p"]);
+    as_session(&["claim", "b", "--as", "codex-1", "--sem-checklist", "teste", "--board", "p"]);
+    let other = as_session(&["where", "--board", "p"]);
+    assert!(!other.contains("Card b · "), "a card another agent of the session holds is not mine: {other}");
 }
 
 #[test]

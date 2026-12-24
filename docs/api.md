@@ -25,7 +25,7 @@ command line.
 | `search` | Find cards across boards, the most likely first (id, title, then the rest), 10 a page (`page`), each saying where it was found, with similar cards when nothing matches (`for:user is:blocked is:late tag:x p:1 col:doing claimed:<agent> board:<id> due:<YYYY-MM-DD[THH:MM]>`, free text) |
 | `inbox` | Messages people left for the agents on a board |
 | `watch` | Waits up to `timeout` seconds (0 to 300, default 50) for the next comment someone else leaves on the cards `by` holds; each comment is told once. Not over a remote connection |
-| `requests` | Questions agents left for the person (one board, or all) |
+| `requests` | Everything that waits for the person, card by card: the questions agents left and the cards assigned to them (one board, or all) |
 | `today` | How things are going on every board, in at most 2,000 characters: waiting for the person, in progress, behind, finished today, and how many cards others block |
 | `brief` | The briefs to work from: the board's, the parents' and the card's |
 | `columns` · `tags` · `bookmarks` · `column_templates` | The board's columns, tags with their colors, links, and the column templates of every board |
@@ -104,7 +104,7 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | Request | Answer |
 |---|---|
 | `GET /api/boards` | Every board with counts, claims and what waits for the person |
-| `GET /api/today` | Today, across every board that is not archived: `{date, waiting, doing, behind, finished, blocked, due, late}` (`due`: open cards with a due date; `late`: those past it). Each group lists rows, newest update first: `{board, board_title, id, title, more, updated, progress?, next?, who?, agents?, ask?, stale?, finished?, parent?: {id, title}}`; cards under the same top card are one row, standing for `more` others, and `agents` names every agent on them, each once. `blocked` counts the blocked cards that wait for someone else. Dividers, links and the cards of a `later` column stay out |
+| `GET /api/today` | Today, across every board that is not archived: `{date, waiting, doing, behind, finished, blocked, due, late}` (`due`: open cards with a due date; `late`: those past it). Each group lists rows, newest update first: `{board, board_title, id, title, more, updated, progress?, next?, who?, agents?, ask?, stale?, finished?, under?: [{id, title, next?, ask?}], parent?: {id, title}}`; cards under the same top card are one row, standing for the `more` others that `under` lists, and `agents` names every agent on them, each once. `blocked` counts the blocked cards that wait for someone else. Dividers, links and the cards of a `later` column stay out |
 | `GET /api/b/<board>` | `{board, kind, readonly, rev, cards: [...]}` |
 | `GET /api/b/<board>/cards/<card>?events=N` | One card in full (0 = every event) |
 | `GET /api/b/<board>/history?limit=N` | The board's timeline, newest first |

@@ -280,9 +280,9 @@ fn free(db: &Db, b: &AnyBoard, cwd: &Path, agent: Option<&str>) -> Result<Vec<Va
     Ok(cards.iter().map(|c| json!({"id": c.get("id"), "title": c.get("title"), "column": c.get("column"), "progress": c.get("progress")})).collect())
 }
 
-/// Returns where agent session `session` stands, as {board: {id, title}, held, cards, free}: its cards (see `focus` and `around`), only those of `board` when given; without a card, the board (`board`, else the one the session last wrote on, else the one of folder `cwd`) and the cards free to take on it (see `free`). A reader limited to some boards (`db.only`) has no session or folder here, so it always gets the board view. Fails like `pick` when there is no board.
+/// Returns where agent `agent` of session `session` stands, as {board: {id, title}, held, cards, free}: its cards (see `focus` and `around`), without those another agent of the session holds, only those of `board` when given; without a card, the board (`board`, else the one the session last wrote on, else the one of folder `cwd`) and the cards free to take on it (see `free`). A reader limited to some boards (`db.only`) has no session or folder here, so it always gets the board view. Fails like `pick` when there is no board.
 pub fn gather(db: &Db, session: &str, board: Option<&str>, cwd: &Path, agent: Option<&str>) -> Result<Value> {
-    let mut f = if db.only.is_some() { Focus::default() } else { focus(db, session)? };
+    let mut f = if db.only.is_some() { Focus::default() } else { focus(db, session, agent)? };
     if let Some(b) = board {
         f.cards.retain(|c| c.board == b);
     }
