@@ -2,7 +2,7 @@ use crate::cli::fmt::json_out;
 use crate::cli::navigate::{arg, page_line, page_of};
 use crate::error::Result;
 use crate::model::text::{plain, truthy};
-use crate::query::{excerpt_of, fold, id_hit, parse, search, search_deep, Query};
+use crate::query::{candidates, excerpt_of, finish, fold, id_hit, parse, search, search_deep, Query};
 use crate::store::board::Board;
 use crate::store::db::Db;
 use crate::store::read::state_of;
@@ -222,7 +222,7 @@ fn similar(db: &Db, q: &Query) -> Result<(usize, Vec<(String, Card)>)> {
     }
     let mut texts = Texts { db, open: None };
     let mut out = Vec::new();
-    for (bid, c) in search(db, &q.filters())? {
+    for (bid, c) in candidates(db, &q.filters())? {
         let md = texts.md(&bid, text(&c, "id"));
         if let Some(close) = likeness(&c, &md, &words) {
             out.push((close, bid, c));
@@ -232,7 +232,7 @@ fn similar(db: &Db, q: &Query) -> Result<(usize, Vec<(String, Card)>)> {
     Ok((out.len(), out.into_iter().take(SIMILAR).map(|(_, b, c)| (b, c)).collect()))
 }
 
-/// Returns the cards that fit the filters of `q` and answer its free-text words with related ones (see `answers`), with the words they answer by, each once, leaving out those of `but` (found by the words themselves) and, unless the query takes them, the done ones; boards in id order and cards in board order, none when the query has no such words.
+/// Returns the cards that fit the filters of `q` and answer its free-text words with related ones (see `answers`), with the words they answer by, each once, leaving out those of `but` (found by the words themselves) and, unless the query takes them, the done ones; boards in id order and cards in board order, none when the query has no such words. The views have an empty `etag` and no `time` (see `finish`).
 fn related(db: &Db, q: &Query, but: &HashSet<(String, String)>) -> Result<Vec<(String, Card, Vec<String>)>> {
     let words = q.text_words();
     if words.is_empty() {
@@ -241,7 +241,7 @@ fn related(db: &Db, q: &Query, but: &HashSet<(String, String)>) -> Result<Vec<(S
     let families: Vec<(&String, Vec<&str>)> = words.iter().map(|w| (w, family(w))).collect();
     let mut texts = Texts { db, open: None };
     let mut out = Vec::new();
-    for (bid, c) in search(db, &q.filters())? {
+    for (bid, c) in candidates(db, &q.filters())? {
         let cid = text(&c, "id").to_string();
         let md = texts.md(&bid, &cid);
         if let Some(mut by) = answers(&c, &md, &families).filter(|_| !but.contains(&(bid.clone(), cid))) {
@@ -275,7 +275,8 @@ pub fn run(mut db: Db, a: &Ask) -> Result<String> {
     if a.json {
         let row = |(b, c, f): (String, Card, Vec<Value>)| if a.deep { json!({"board": b, "card": c, "found": f}) } else { json!({"board": b, "card": c}) };
         let hits = find(&q)?;
-        let more = related(&db, &q, &keys(&hits))?;
+        let mut more = related(&db, &q, &keys(&hits))?;
+        finish(&db, more.iter_mut().map(|(b, c, _)| (b.as_str(), c)))?;
         let more = more.into_iter().map(|(b, c, by)| json!({"board": b, "card": c, "related": by}));
         return Ok(json_out(&Value::Array(hits.into_iter().map(row).chain(more).collect())));
     }
