@@ -8,6 +8,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use ureq::tls::{RootCerts, TlsConfig};
 
 pub const DEFAULT_CLOUD: &str = "https://anyboard.ocerne.org";
 
@@ -91,9 +92,27 @@ fn fail(e: impl std::fmt::Display) -> BoardError {
     BoardError::Io(format!("cloud: {e}"))
 }
 
+/// Returns whose certificates the HTTP client trusts: those of the operating system, checked by Windows or macOS itself, so an antivirus or a company proxy that inspects TLS works once its certificate is installed there. On Linux they are read from the CA files of the system (or `SSL_CERT_FILE` and `SSL_CERT_DIR`); a machine with none gets the Mozilla list built into the program. A server certificate is always validated.
+fn roots() -> RootCerts {
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    {
+        static NONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| rustls::RootCertStore::empty().add_parsable_certificates(rustls_native_certs::load_native_certs().certs).0 == 0);
+        if *NONE {
+            return RootCerts::WebPki;
+        }
+    }
+    RootCerts::PlatformVerifier
+}
+
+/// Returns the settings every HTTP client of devboard starts from, with the certificates of `roots`; installs the TLS crypto provider first (see `tls`).
+pub(crate) fn client() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    tls();
+    ureq::Agent::config_builder().tls_config(TlsConfig::builder().root_certs(roots()).build())
+}
+
 /// Returns an HTTP client whose every request gives up after 20 seconds.
 fn http() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).build().into()
+    client().timeout_global(Some(Duration::from_secs(20))).build().into()
 }
 
 /// Reads the JSON body of a Cloud answer.
@@ -387,4 +406,20 @@ pub fn access(home: &Path, url: &str, renew: bool) -> Result<String> {
         (_, m) => fail(m),
     })?;
     Ok(tok(&keep(home, url, &client_id, &token, &t)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::http;
+    use ureq::tls::RootCerts;
+
+    #[test]
+    fn the_client_trusts_the_system_and_still_validates() {
+        let agent = http();
+        let tls = agent.config().tls_config();
+        assert!(!tls.disable_verification());
+        if cfg!(any(windows, target_vendor = "apple")) {
+            assert!(matches!(tls.root_certs(), RootCerts::PlatformVerifier));
+        }
+    }
 }

@@ -291,6 +291,11 @@ devboard sync --board site --cloud https://<cloud> --key ab_live_…  # flags in
 devboard sync --board site --status   # events written here that have not gone out yet, no network
 ```
 
+`login` and `sync` trust the certificates of the operating system, so they work behind an antivirus or a company proxy
+that inspects TLS once its certificate is installed there; the Cloud's certificate is always validated. On Linux,
+`SSL_CERT_FILE` and `SSL_CERT_DIR` are honoured, and a machine without CA files uses the Mozilla list built into
+devboard.
+
 Instead of an agent key, the sync can sign as you, with your AnyBoard Cloud account:
 
 ```bash

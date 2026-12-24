@@ -65,9 +65,8 @@ fn account(home: &Path, url: &str, key: Option<&str>, signed: bool) -> Value {
     if let Some((_, _, v)) = ACCOUNT.lock().ok().and_then(|a| a.clone()).filter(|(at, i, _)| *i == id && at.elapsed() < ACCOUNT_TTL) {
         return v;
     }
-    crate::login::tls();
     let me = format!("{}/api/me", url.trim_end_matches('/'));
-    let http: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(5))).timeout_global(Some(Duration::from_secs(10))).build().into();
+    let http: ureq::Agent = crate::login::client().timeout_connect(Some(Duration::from_secs(5))).timeout_global(Some(Duration::from_secs(10))).build().into();
     let read = |tok: &str| -> Result<Value> {
         let mut r = http.get(&me).header("Authorization", &format!("Bearer {tok}")).call().map_err(|e| match e {
             ureq::Error::StatusCode(401) => BoardError::Io(crate::sync::REFUSED.into()),

@@ -221,7 +221,7 @@ static OLD: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet:
 
 /// Returns the HTTP client of the sync: 5 seconds to connect, 60 for the whole request.
 fn http() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_connect(Some(std::time::Duration::from_secs(5))).timeout_global(Some(std::time::Duration::from_secs(60))).build().into()
+    crate::login::client().timeout_connect(Some(std::time::Duration::from_secs(5))).timeout_global(Some(std::time::Duration::from_secs(60))).build().into()
 }
 
 /// Returns (the local position board `bid` synced up to, the newest event number now, the push for the Cloud: what changed here since that position, in the shape `changes` returns, with `since` set to the Cloud position synced up to).
@@ -250,7 +250,6 @@ fn settle(db: &mut Db, bid: &str, url: &str, back: &Value, since: i64, local: i6
 
 /// Syncs board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request to `/api/sync/<board>`: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it and remembers where both sides are (see `settle`). A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received). Fails with `cloud: …` when the Cloud cannot be reached or refuses (a refused key, HTTP 401, gives exactly `REFUSED`), leaving everything to send for the next try.
 pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usize)> {
-    crate::login::tls();
     let mut db = Db::open_rw(home)?;
     let (since, local, out) = outgoing(&db, bid)?;
     let sent = out["cards"].as_array().map_or(0, Vec::len);
@@ -273,7 +272,6 @@ pub fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usiz
 
 /// Syncs `boards` of `home` with the Cloud at `url` in one request to `/api/sync` signed with `key`: each board sends what changed here and gets what changed there, like `once`, and a board the Cloud refuses ({error, status} in the answer) gets that error while the others go on. Returns None when the Cloud has no such route (403, 404 or 405), else one result per board in order: (cards sent, events received). Fails like `once` when the request does not get through.
 fn post_batch(home: &Path, boards: &[&String], url: &str, key: &str) -> Result<Option<Vec<(String, Result<(usize, usize)>)>>> {
-    crate::login::tls();
     let mut db = Db::open_rw(home)?;
     let (mut body, mut plan, mut seqs) = (Map::new(), Vec::new(), BTreeSet::new());
     for b in boards {
@@ -455,9 +453,8 @@ fn pull_every() -> Duration {
 
 /// Follows the event stream of the Cloud at `url` (`GET /api/sync/events`, signed as `signed` does) for data root `home`: while it is open `live` is set, and `wake` gets a message when it opens and for each `data:` line {board, seq} whose board is in the automatic sync (see `settings`); `: ping` comments only keep it open. The stream has no overall time limit, but `SILENT` with nothing read drops it, and so does a line longer than `LINE` bytes, which is never kept whole. Returns Ok(true) once an open stream ends, Ok(false) when the Cloud has no stream (it answers 404 or 405, or anything but `text/event-stream`), and fails when it cannot be reached or refuses.
 fn follow(home: &Path, url: &str, key: Option<&str>, wake: &Sender<()>, live: &AtomicBool) -> Result<bool> {
-    crate::login::tls();
     let at = format!("{}/api/sync/events", url.trim_end_matches('/'));
-    let http: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(5))).timeout_per_read(Some(SILENT)).build().into();
+    let http: ureq::Agent = crate::login::client().timeout_connect(Some(Duration::from_secs(5))).timeout_per_read(Some(SILENT)).build().into();
     let open = signed(home, url, key, |k| match http.get(&at).header("Authorization", &format!("Bearer {k}")).header("Accept", "text/event-stream").call() {
         Ok(r) => Ok(Some(r)),
         Err(ureq::Error::StatusCode(404 | 405)) => Ok(None),
