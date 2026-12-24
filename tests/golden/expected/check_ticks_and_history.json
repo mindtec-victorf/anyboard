@@ -1,5 +1,5 @@
 {
-  "stdout": "   1 doing    33% -   A\n  updated: <TS>\n  etag: <ETAG>\n---\n# A\n- [x] one\n- [ ] two\n- [ ] three\n--- events\n  <TSM> agent create title: — → A\n  <TSM> agent check [x] two\n  <TSM> agent check [ ] two\n  <TSM> agent check [x] one\n",
+  "stdout": "   1 doing    33% -   A\n  updated: <TS>\n  etag: <ETAG>\n---\n# A\n- [x] #1 one\n- [ ] #2 two\n- [ ] #3 three\n--- events\n  <TSM> agent create title: — → A\n  <TSM> agent check [x] two\n  <TSM> agent check [ ] two\n  <TSM> agent check [x] one\n",
   "stderr": "",
   "code": 0
 }

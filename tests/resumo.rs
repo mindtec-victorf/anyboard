@@ -87,3 +87,38 @@ fn a_divergence_waits_for_the_person_before_done() {
     let (_, err, code) = dev(h, &["move", "1", "done"]);
     assert_eq!(code, 0, "{err}");
 }
+
+#[test]
+fn one_read_takes_up_a_card_and_the_open_ones_under_it() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["set", "1", "--brief", "Pai: login por passkey"]).2, 0);
+    let (out, _, _) = dev(h, &["text", "1"]);
+    assert!(out.starts_with("brief: Pai: login por passkey") && !out.contains("## "), "{out}");
+    for (id, title) in [("3", "Tela"), ("4", "Fechado")] {
+        assert_eq!(dev(h, &["add", id, "--title", title, "--parent", "1", "--brief", &format!("resumo de {title}")]).2, 0);
+    }
+    assert_eq!(dev(h, &["set", "3", "--item", "abre", "--item", "fecha"]).2, 0);
+    assert_eq!(dev(h, &["move", "4", "done"]).2, 0);
+    let (out, err, code) = dev(h, &["text", "1", "--tree"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("Pai: login") && out.contains("resumo de Tela") && out.contains("- [ ] #2 fecha"), "{out}");
+    assert!(!out.contains("resumo de Fechado"), "{out}");
+    let (out, _, _) = dev(h, &["show", "3"]);
+    assert!(out.contains("- [ ] #2 fecha") && !out.contains("items here") && !out.contains("## Goal"), "{out}");
+    assert!(dev(h, &["set", "3", "--item-text", "2", "fecha com Esc"]).0.contains("item 2: fecha → fecha com Esc"));
+    assert_ne!(dev(h, &["text", "3", "--next", "x"]).2, 0);
+}
+
+#[test]
+fn an_agent_corrects_its_open_question() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["ask", "1", "Azul?"]).2, 0);
+    assert_ne!(dev(h, &["ask", "1", "Verde?", "--instead", "1", "--as", "codex-2"]).2, 0, "another agent's question");
+    let (_, err, code) = dev(h, &["ask", "1", "Azul escuro ou claro?", "--instead", "1"]);
+    assert_eq!(code, 0, "{err}");
+    let (out, _, _) = dev(h, &["requests"]);
+    assert!(out.contains("Azul escuro ou claro?") && !out.contains("Azul?"), "{out}");
+    assert_ne!(dev(h, &["ask", "1", "De novo?", "--instead", "1"]).2, 0, "already taken back");
+}

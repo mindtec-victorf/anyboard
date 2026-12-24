@@ -206,14 +206,16 @@ pub enum Cmd {
         #[arg(long, requires = "with")] replace: Option<String>,
         #[arg(long, requires = "replace")] with: Option<String>,
     },
-    #[command(about = "the card's text, its handoff: print it whole, or write it: --set all of it (- reads stdin), --section only what is under one heading, --replace a part --with its new text")]
+    #[command(about = "the card's text, its handoff: print it whole, or write it: --set all of it (- reads stdin), --section only what is under one heading, --replace a part --with its new text; --tree prints the open cards under it too, to take up a whole package in one read")]
     Text {
         #[command(flatten)] c: Common,
         card: String,
         #[arg(long, allow_hyphen_values = true, conflicts_with = "replace", help = "the new text; - reads it from stdin")] set: Option<String>,
         #[arg(long, conflicts_with = "replace", help = "read or write only what is under the heading ## NAME, created when missing")] section: Option<String>,
-        #[arg(long, allow_hyphen_values = true, requires = "with")] replace: Option<String>,
-        #[arg(long, allow_hyphen_values = true, requires = "replace")] with: Option<String>,
+        #[arg(long, allow_hyphen_values = true, requires = "with", help = "a part of the text, exactly as it is and found only once, to change for the text of --with")] replace: Option<String>,
+        #[arg(long, allow_hyphen_values = true, requires = "replace", help = "what takes the place of the --replace part; empty removes it")] with: Option<String>,
+        #[arg(long, allow_hyphen_values = true, help = "with a new text, set the card's next step in the same call")] next: Option<String>,
+        #[arg(long, conflicts_with_all = ["set", "section", "replace", "next"], help = "also the brief and text of every open card under it, with the items numbered")] tree: bool,
     },
     #[command(about = "declare where the delivery differs from the brief or a reference (\"<item>: <why>\"); it asks the person, and the card cannot enter Final or Done until they answer")]
     Diverge { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, help = "the checklist item (1-based) the delivery leaves open; Final and Done then accept it open")] item: Option<i64> },
@@ -359,7 +361,7 @@ pub enum Cmd {
         #[arg(long, default_value_t = 1, help = "page of the list (--json has every card)")] page: usize,
     },
     #[command(about = "ask the user for something; the card is for the user until they answer")]
-    Ask { #[command(flatten)] c: Common, card: String, text: String },
+    Ask { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, value_name = "N", help = "take back your open question N, which this one corrects")] instead: Option<i64> },
     #[command(about = "what waits for the user: the requests the agents left and the cards assigned to them (--all: every board)")]
     Requests { #[command(flatten)] c: Common, #[arg(long, help = "across all boards (the automatic 'user' board)")] all: bool },
     #[command(about = "today across every board, or on one with --board: what waits for the user, is in progress, fell behind and was finished today (at most 2,000 characters; --json has every card)")]
