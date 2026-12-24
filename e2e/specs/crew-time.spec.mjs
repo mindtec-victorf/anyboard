@@ -26,11 +26,11 @@ function divide(home, id, agents) {
 }
 
 /**
- * Returns the {x, y, width, height} of every card of the column In progress, by card id.
+ * Returns the place and size in the layout, [left, top, width, height], of every card of the column In progress, by card id; the small lift of the card under the pointer does not count.
  * @param {import('@playwright/test').Page} page
  * @returns {Promise<Record<string, unknown>>}
  */
-const places = (page) => page.locator('.col[data-col="doing"] .c').evaluateAll((l) => Object.fromEntries(l.map((e) => [e.dataset.id, e.getBoundingClientRect().toJSON()])));
+const places = (page) => page.locator('.col[data-col="doing"] .c').evaluateAll((l) => Object.fromEntries(l.map((e) => [e.dataset.id, [e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight]])));
 
 test('opening and closing the time tip and the agents tip moves no card, and each tip floats over them', async ({ open, page, home }) => {
   for (const id of ['90', '91']) shared(home, id);

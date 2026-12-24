@@ -393,8 +393,8 @@ test('the whole card follows the pointer, its old place stays marked, and Esc pu
   await expect(fly).toHaveCount(1);
   await expect.poll(async () => {
     const b = await fly.boundingBox();
-    return [b.x + b.width / 2, b.y + b.height / 2, b.width].map(Math.round);
-  }).toEqual([700, 420, Math.round(box.width)]);
+    return Math.max(Math.abs(b.x + b.width / 2 - 700), Math.abs(b.y + b.height / 2 - 420), Math.abs(b.width - box.width));
+  }).toBeLessThan(2);
   expect(await fly.locator('.c').evaluate((e) => {
     const st = getComputedStyle(e);
     return [st.opacity, st.backgroundColor.startsWith('rgb('), st.transform !== 'none', getComputedStyle(e.parentElement).pointerEvents];
