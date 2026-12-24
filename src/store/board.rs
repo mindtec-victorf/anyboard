@@ -544,6 +544,18 @@ impl Board {
         Ok(refs.into_iter().filter(|r| !proven.contains(r)).collect())
     }
 
+    /// Checks card `cid` like `require_proof` after a write that ticked its checklist, `had_open` being whether it had open items (see `open_items`) before the write. An agent's tick that leaves items open passes even when the progress alone (90 or more) takes the card to Final, and the tick that closes the last one is checked as an entry into Final although the card was already there.
+    pub(super) fn require_tick(&self, ctx: &mut WriteCtx, cid: &str, before: Option<&str>, had_open: bool) -> Result<()> {
+        if ctx.person {
+            return self.require_proof(ctx, cid, before);
+        }
+        let in_final = self.state(&ctx.tx, cid)?.as_deref() == Some("final");
+        if in_final && !self.open_items(&ctx.tx, cid)?.is_empty() {
+            return Ok(());
+        }
+        self.require_proof(ctx, cid, before.filter(|b| !had_open || *b != "final"))
+    }
+
     /// Checks card `cid`, read in the open transaction after a write, when it has entered Final or Done from state `before`: fails with `card <cid> has a divergence waiting for the person: #<n> (they accept or refuse it on the card)` while one of its divergences is unanswered; then, in Done, with the open questions to the person (a person who moves it gets a warning instead); then, for open checklist items no divergence names (see `open_items`), fails with `card <cid> has open checklist items before <state>: #<n> <item>; ... (tick each with devboard check <cid> <n>, or declare the gap with devboard diverge <cid> --item <n> "<why>")`, or, when a person writes (`WriteCtx::person`), passes and adds the notice `card <cid> is in <state> with open checklist items: #<n> <item>; ...` to the context's warnings; last, fails with `card <cid> needs proof before <state>: <refs> (run devboard verify <cid>)` while one of its references is unproven (see `unproven`). Any other write, and a card with none of these, passes.
     pub(super) fn require_proof(&self, ctx: &mut WriteCtx, cid: &str, before: Option<&str>) -> Result<()> {
         let conn = &ctx.tx;
@@ -752,11 +764,12 @@ impl Board {
                 return Ok(());
             }
             let was = self.state(&ctx.tx, cid)?;
+            let had_open = !self.open_items(&ctx.tx, cid)?.is_empty();
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
             self.write_card_md(ctx, cid, &new_md)?;
             let pin = self.hold_final(ctx, cid, was.as_deref())?;
-            self.require_proof(ctx, cid, was.as_deref())?;
+            self.require_tick(ctx, cid, was.as_deref(), had_open)?;
             self.log_ticks(ctx, cid, ticks, done, &by, src)?;
             self.log_pin(ctx, cid, pin, &by, src)?;
             self.carry_next(ctx, cid, was.as_deref(), &by, src)?;

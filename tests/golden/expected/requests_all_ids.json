@@ -1,5 +1,5 @@
 {
-  "stdout": "p:2#1 <TSM> codex: Which domain?  (Deploy)\n    last news <DAY>: Which domain?\nsrc:a1#1 <TSM> claude-x: Budget?  (Alpha)\n    last news <DAY>: Budget?\n2 card(s) waiting for the user\nthis is enough to tell the user what waits; ask them about one whose news say it is settled, and open a card only to work on it\n",
+  "stdout": "p:2#1 <TSM> codex: Which domain?  (Deploy)\nsrc:a1#1 <TSM> claude-x: Budget?  (Alpha)\n2 card(s) waiting for the user\n",
   "stderr": "",
   "code": 0
 }

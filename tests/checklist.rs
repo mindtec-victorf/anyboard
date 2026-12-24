@@ -249,3 +249,30 @@ fn a_new_title_changes_the_heading_that_was_the_old_title() {
     assert_eq!(dev(h, &["apply", &ops.to_string_lossy()]).2, 0);
     assert!(dev(h, &["show", "1", "--json"]).0.contains("\"md\": \"# Meu texto\\n"), "a heading of its own stays");
 }
+
+#[test]
+fn a_tick_past_ninety_percent_leaves_the_last_item_open() {
+    let t = board();
+    let h = t.path();
+    let items: Vec<String> = (1..=12).map(|n| format!("item {n}")).collect();
+    assert_eq!(dev(h, &items.iter().fold(vec!["set", "1"], |mut a, i| { a.extend(["--item", i]); a })).2, 0);
+    let first: Vec<String> = (1..=10).map(|n| n.to_string()).collect();
+    assert_eq!(dev(h, &[vec!["check", "1"], first.iter().map(String::as_str).collect()].concat()).2, 0);
+    let (out, err, code) = dev(h, &["check", "1", "11"]);
+    assert!(code == 0 && out.contains("ticked 11"), "{out}{err}");
+    assert!(dev(h, &["move", "1", "done"]).1.contains("open checklist items before done: #12"));
+    assert_eq!(dev(h, &["diverge", "1", "cor: outra"]).2, 0);
+    let (_, err, code) = dev(h, &["check", "1", "12"]);
+    assert!(code != 0 && err.contains("divergence"), "the last tick is still checked: {err}");
+}
+
+#[test]
+fn releasing_a_free_card_is_no_error() {
+    let t = board();
+    let h = t.path();
+    let (out, err, code) = dev(h, &["release", "1", "--note", "done: X"]);
+    assert!(code == 0 && out.contains("already free; note saved"), "{out}{err}");
+    assert!(dev(h, &["history"]).0.contains("note done: X"));
+    assert_eq!(dev(h, &["claim", "1", "--sem-checklist", "test", "--as", "codex-1"]).2, 0);
+    assert_ne!(dev(h, &["release", "1", "--as", "codex-2"]).2, 0, "someone else's claim is not dropped");
+}

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.13.3
+What the same three sessions said after a first use of 1.13.2.
+- **`where` leads to the whole package.** When the parent of your card has a handoff text, it gives `text <parent> --tree`.
+- **`text --tree` has the open questions** to the person and the messages for you, in full.
+- **`requests` shows the last real news** beside a question, not the question again.
+- **A tick at 90% is accepted.** On a long checklist, `check` refused an item while another one was still open.
+- **`release` on a free card is no error.** It says so, saves the note and exits 0, so scripts go on.
+
 ## 1.13.2
 What three agent sessions asked for after using 1.13.1 in place of a Markdown handoff file.
 - **A session starts with the handoff text of its card,** up to 1,200 characters, not only the notice that there is one.

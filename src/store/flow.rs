@@ -32,6 +32,7 @@ impl Board {
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
             let last = self.held_with(&ctx.tx, cid, &agent)?.len() == 1;
             let before = self.state(&ctx.tx, cid)?;
+            let had_open = !self.open_items(&ctx.tx, cid)?.is_empty();
             let (text, ticks) = tick(&card, &md, did, true)?;
             if !ticks.is_empty() {
                 card.insert("updated".into(), json!(now()));
@@ -47,7 +48,7 @@ impl Board {
                 self.store_card(ctx, &card)?;
             }
             if !ticks.is_empty() || pin.is_some() {
-                self.require_proof(ctx, cid, before.as_deref())?;
+                self.require_tick(ctx, cid, before.as_deref(), had_open)?;
                 self.log_ticks(ctx, cid, ticks, true, &agent, src)?;
                 if let Some(pin) = pin {
                     self.append_event(ctx, cid, &agent, "set", Some(Map::from_iter([("status".to_string(), pin)])), None, vec![], src)?;

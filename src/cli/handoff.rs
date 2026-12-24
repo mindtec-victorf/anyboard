@@ -90,10 +90,11 @@ pub fn numbered(md: &str) -> String {
     rows.join("\n")
 }
 
-/// Returns what one reads to take up card `cid`, for `text --tree`: the card and then every card under it that is neither done nor archived, depth first, each as its line with column, progress and next step, its brief and its text without what nobody wrote (see `tidy`), with its items numbered (see `numbered`).
+/// Returns what one reads to take up card `cid`, for `text --tree`: the card and then every card under it that is neither done nor archived, depth first, each as its line with column, progress and next step, its brief, its open messages and questions to the person, and its text without what nobody wrote (see `tidy`), with its items numbered (see `numbered`).
 fn tree(db: &Db, b: &Board, cid: &str) -> Result<String> {
     let cards = b.cards_with(&db.conn, false)?;
     let get = |c: &Map<String, Value>, k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let said: Vec<Map<String, Value>> = [b.inbox(&db.conn, "user")?, b.inbox(&db.conn, "agent")?].concat();
     let (mut todo, mut met, mut out) = (vec![cid.to_string()], HashSet::new(), Vec::new());
     while let Some(id) = todo.pop() {
         if !met.insert(id.clone()) {
@@ -111,6 +112,10 @@ fn tree(db: &Db, b: &Board, cid: &str) -> Result<String> {
         let mut part = format!("=== {}\n", card_line(&view).trim());
         if !get(&view, "brief").is_empty() {
             part.push_str(&format!("brief: {}\n", get(&view, "brief")));
+        }
+        for m in said.iter().filter(|m| get(m, "card") == id) {
+            let what = if get(m, "to") == "user" { "question to the person" } else { "message for you" };
+            part.push_str(&format!("{what} #{} from {}: {}\n", m.get("n").and_then(Value::as_i64).unwrap_or(0), get(m, "by"), get(m, "text")));
         }
         out.push(part + &numbered(&tidy(&md, &b.render_template(&get(&view, "title")))));
     }

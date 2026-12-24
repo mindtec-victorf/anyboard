@@ -1,5 +1,5 @@
 {
-  "stdout": "",
-  "stderr": "error: card \"1\" is not claimed\n",
-  "code": 2
+  "stdout": "card 1 was already free\n",
+  "stderr": "",
+  "code": 0
 }

@@ -244,7 +244,7 @@ fn auto_claim(tb: &Board, db: &mut Db, cid: &str, by: &str, work: bool) {
     }
 }
 
-/// Returns what the person must know to judge a waiting card without opening it, as one indented line, or nothing when the card has none of it: since when it waits (only when `since`, from its last change), its first two open checklist items with how many there are, and the last note written on it with its day (the one a closing session leaves does not count). Items are cut to 70 characters and the note to 200.
+/// Returns what the person must know to judge a waiting card without opening it, as one indented line, or nothing when the card has none of it: since when it waits (only when `since`, from its last change), its first two open checklist items with how many there are, and the last note written on it with its day (neither the one a closing session leaves nor a question to the person counts). Items are cut to 70 characters and the note to 200.
 fn waiting_detail(db: &Db, bid: &str, c: &Map<String, Value>, since: bool) -> Result<String> {
     let cid = c.get("id").and_then(Value::as_str).unwrap_or("");
     let b = Board::open(&db.conn, &db.home, bid)?;
@@ -261,7 +261,7 @@ fn waiting_detail(db: &Db, bid: &str, c: &Map<String, Value>, since: bool) -> Re
         parts.push(format!("{} open: {}", open.len(), first.join("; ")));
     }
     let evs = d.get("events").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    if let Some(e) = evs.iter().rev().find(|e| e["note"].as_str().is_some_and(|n| !matches!(n.trim(), "" | "session ended"))) {
+    if let Some(e) = evs.iter().rev().filter(|e| e["to"] != "user").find(|e| e["note"].as_str().is_some_and(|n| !matches!(n.trim(), "" | "session ended"))) {
         parts.push(format!("last news {}: {}", day(&e["ts"]), crate::cli::today::clip(e["note"].as_str().unwrap_or(""), 200)));
     }
     Ok(if parts.is_empty() { String::new() } else { format!("    {}\n", parts.join(" · ")) })
@@ -833,7 +833,16 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, linked) = b.target(&db, &card)?;
-            let view = shown(&tb, linked, tb.release(&mut db, &tc, &agent_name(as_.as_deref())?, note.as_deref(), None)?);
+            let me = agent_name(as_.as_deref())?;
+            if agents_on(&tb.view(&db.conn, &tc)?).is_empty() {
+                let note = note.as_deref().filter(|n| !n.trim().is_empty());
+                if let Some(n) = note {
+                    tb.note(&mut db, &tc, n, &me, None)?;
+                }
+                out(&format!("card {card} was already free{}\n", if note.is_some() { "; note saved" } else { "" }));
+                return Ok(());
+            }
+            let view = shown(&tb, linked, tb.release(&mut db, &tc, &me, note.as_deref(), None)?);
             out(&format!("{}\n", line(&view)));
         }
         Cmd::Who { c } => {

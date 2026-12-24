@@ -1,5 +1,5 @@
 {
-  "stdout": "1#1 <TSM> codex: first?  (Login)\n    last news <DAY>: first?\n2#1 <TSM> claude-x: second?  (Deploy)\n    last news <DAY>: second?\n2 card(s) waiting for the user\nthis is enough to tell the user what waits; ask them about one whose news say it is settled, and open a card only to work on it\n",
+  "stdout": "1#1 <TSM> codex: first?  (Login)\n2#1 <TSM> claude-x: second?  (Deploy)\n2 card(s) waiting for the user\n",
   "stderr": "",
   "code": 0
 }
