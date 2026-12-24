@@ -41,12 +41,13 @@ pub fn canonical(card: &Map<String, Value>) -> String {
     s
 }
 
-/// Returns true when `s` is a delivery reference: `anyfeedback:<canvas>/<artboard>@<url>`, an approved screen and the real page to compare with it, with all three parts. Anything else stored on a card, such as a `check:<command>` of an earlier version, is no reference: it is never run and asks for no proof.
+/// Returns true when `s` is a delivery reference: `<kind>:<approved screen>@<url>`, an approved screen and the real page to compare with it, with all three parts. The kind is a word of lowercase letters, digits, `+`, `-` and `.` that begins with a letter and tells people and agents where the screen is; no kind has a meaning here, and nothing is run or opened. `check:`, the command of an earlier version, is no reference, like anything else stored on a card: it asks for no proof.
 pub fn is_ref(s: &str) -> bool {
-    s.strip_prefix("anyfeedback:")
-        .and_then(|r| r.split_once('@'))
-        .and_then(|(ab, url)| ab.split_once('/').map(|(c, a)| !c.is_empty() && !a.is_empty() && !url.trim().is_empty()))
-        .unwrap_or(false)
+    let word = |k: &str| k.starts_with(|c: char| c.is_ascii_lowercase()) && k.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+-.".contains(c));
+    s.split_once(':')
+        .filter(|(kind, _)| word(kind) && *kind != "check")
+        .and_then(|(_, rest)| rest.split_once('@'))
+        .is_some_and(|(screen, url)| !screen.trim().is_empty() && !url.trim().is_empty())
 }
 
 /// Returns a color as `#rrggbb` in lowercase, or fails with `<what> must be a color #rrggbb (empty clears)` when `v` is not six hex digits after `#`.
@@ -167,7 +168,7 @@ pub fn validate_changes(changes: Map<String, Value>) -> Result<Map<String, Value
                     Value::Array(seen.into_iter().map(Value::String).collect())
                 }
                 "refs" => {
-                    let bad = || BoardError::Usage("a reference is an approved screen and its real page: anyfeedback:<canvas>/<artboard>@<url>".into());
+                    let bad = || BoardError::Usage("a reference is an approved screen and its real page: <kind>:<approved screen>@<url>".into());
                     let list = v.as_array().ok_or_else(bad)?;
                     let mut seen: Vec<String> = Vec::new();
                     for r in list {

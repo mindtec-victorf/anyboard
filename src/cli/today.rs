@@ -1,4 +1,5 @@
 use crate::cli::fmt::plain;
+use crate::cli::navigate::arg;
 use crate::model::time::short_time;
 use serde_json::Value;
 
@@ -48,9 +49,9 @@ fn line(g: &str, r: &Value) -> String {
     parts.join(" · ") + "\n"
 }
 
-/// Returns Today with at most `per` rows in each group: per group that has rows, its heading with how many cards there are (and in how many fronts, when a row stands for more than one card), the rows, and `  +N more` for those left out; then `every card: today --json` when some were, `<n> blocked by others` when there are any.
-fn build(day: &Value, per: usize) -> String {
-    let (mut s, mut cut) = (String::new(), false);
+/// Returns Today with at most `per` rows in each group: per group that has rows, its heading with how many cards there are (and in how many fronts, when a row stands for more than one card), the rows, and `  +N more` for those left out; when the cards that wait for the person are not all on a row of their own, how many they are and the command that lists each one (`requests`, run as `cli`); then `every card: today --json` when some card of any group is not on a row, `<n> blocked by others` when there are any.
+fn build(day: &Value, per: usize, cli: &str) -> String {
+    let (mut s, mut hidden) = (String::new(), false);
     for (g, heading) in crate::special::today::GROUPS.into_iter().zip(HEADINGS) {
         let rows = day[g].as_array().map(Vec::as_slice).unwrap_or_default();
         if rows.is_empty() {
@@ -63,11 +64,17 @@ fn build(day: &Value, per: usize) -> String {
         s.extend(rows.iter().take(per).map(|r| line(g, r)));
         if rows.len() > per {
             s.push_str(&format!("  +{} more\n", cards(&rows[per..])));
-            cut = true;
+        }
+        if all > rows.len().min(per) as u64 {
+            hidden = true;
+            if g == "waiting" {
+                let scope = day["only"].as_str().map_or("--all".to_string(), |id| format!("--board {}", arg(id)));
+                s.push_str(&format!("  all {all}, one by one with the last news: {cli} requests {scope}\n"));
+            }
         }
     }
-    if cut {
-        s.push_str("what waits for you, with the last news: requests · every card: today --json\n");
+    if hidden {
+        s.push_str("every card: today --json\n");
     }
     if let Some(n) = day["blocked"].as_u64().filter(|n| *n > 0) {
         s.push_str(&format!("{n} blocked by others\n"));
@@ -75,13 +82,13 @@ fn build(day: &Value, per: usize) -> String {
     s
 }
 
-/// Returns the text of Today (see `special::today::gather`), at most `LIMIT` characters: a line saying whether it covers every board or one (and that nothing was finished today, when so), then every group shows as many rows as fit, the same maximum for all, and counts the rest; a day with no rows reads `nothing waiting, in progress, behind or finished today`.
-pub fn text(day: &Value) -> String {
+/// Returns the text of Today (see `special::today::gather`), at most `LIMIT` characters: a line saying whether it covers every board or one (and that nothing was finished today, when so), then every group shows as many rows as fit, the same maximum for all, and counts the rest, with the commands that show it, `cli` being how to run devboard; a day with no rows reads `nothing waiting, in progress, behind or finished today`.
+pub fn text(day: &Value, cli: &str) -> String {
     let none = day["finished"].as_array().is_none_or(Vec::is_empty);
     let scope = day["only"].as_str().map_or("Every board".to_string(), |id| format!("Board {id}"));
     let head = format!("{scope}{}\n", if none { " · nothing finished today yet" } else { "" });
     let room = LIMIT - head.chars().count();
-    let s = (1..=40).rev().map(|per| build(day, per)).find(|s| s.chars().count() <= room).unwrap_or_else(|| build(day, 0));
+    let s = (1..=40).rev().map(|per| build(day, per, cli)).find(|s| s.chars().count() <= room).unwrap_or_else(|| build(day, 0, cli));
     if s.is_empty() { "nothing waiting, in progress, behind or finished today\n".into() } else { format!("{head}{s}") }
 }
 
@@ -101,8 +108,8 @@ mod tests {
             "blocked": 73,
         });
         assert_eq!(
-            text(&day),
-            "Every board · nothing finished today yet\nWaiting for you (3 cards in 1 front)\n- Pick a name [a:1] · Which one? · +2 under it\nIn progress (3 cards in 2 fronts)\n- Import [a:2] · claude · 40% · next: the page\n- Memory [a:4] · 2 agents: ana, bia · +1 under it\nBehind (1)\n- Sync [b:3] · 6 commit(s) since the last note\n73 blocked by others\n"
+            text(&day, "devboard"),
+            "Every board · nothing finished today yet\nWaiting for you (3 cards in 1 front)\n- Pick a name [a:1] · Which one? · +2 under it\n  all 3, one by one with the last news: devboard requests --all\nIn progress (3 cards in 2 fronts)\n- Import [a:2] · claude · 40% · next: the page\n- Memory [a:4] · 2 agents: ana, bia · +1 under it\nBehind (1)\n- Sync [b:3] · 6 commit(s) since the last note\nevery card: today --json\n73 blocked by others\n"
         );
     }
 
@@ -110,15 +117,23 @@ mod tests {
     fn text_stays_under_the_limit_and_counts_what_was_cut() {
         let rows: Vec<Value> = (0..150).map(|i| json!({"board": "quadro", "id": i.to_string(), "title": "ação ".repeat(40), "ask": "é".repeat(300), "next": "ç".repeat(300), "stale": {"why": "silent", "since": "2026-12-20T10:00:00-03:00"}, "more": 0})).collect();
         let day = json!({"date": "2026-12-23", "waiting": rows, "doing": rows, "behind": rows, "finished": rows});
-        let s = text(&day);
+        let s = text(&day, "devboard");
         assert!(s.chars().count() <= LIMIT, "{}", s.chars().count());
         assert!(HEADINGS.iter().all(|h| s.contains(&format!("{h} (150)\n"))) && s.matches(" more\n").count() == 4 && s.contains("every card: today --json\n"), "{s}");
+        assert!(s.contains("  all 150, one by one with the last news: devboard requests --all\n"), "{s}");
+    }
+
+    #[test]
+    fn the_command_that_lists_what_waits_shows_only_when_a_card_is_hidden() {
+        let day = |more: u64| json!({"only": "a", "waiting": [{"board": "a", "id": "1", "title": "Pick", "more": more}]});
+        assert!(text(&day(1), "devboard").ends_with("  all 2, one by one with the last news: devboard requests --board a\nevery card: today --json\n"));
+        assert!(text(&day(0), "devboard").ends_with("- Pick [a:1]\n"));
     }
 
     #[test]
     fn an_empty_day_says_so() {
         let one = json!({"only": "a", "waiting": [], "doing": [], "behind": [], "finished": [{"board": "a", "id": "1", "title": "Done"}]});
-        assert!(text(&one).starts_with("Board a\nFinished today (1)\n"), "{}", text(&one));
-        assert_eq!(text(&json!({"date": "2026-12-23"})), "nothing waiting, in progress, behind or finished today\n");
+        assert!(text(&one, "devboard").starts_with("Board a\nFinished today (1)\n"), "{}", text(&one, "devboard"));
+        assert_eq!(text(&json!({"date": "2026-12-23"}), "devboard"), "nothing waiting, in progress, behind or finished today\n");
     }
 }

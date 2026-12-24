@@ -291,3 +291,26 @@ fn wsl_keeps_the_data_named_by_devboard_home_or_binary() {
     let wslenv = out.split(' ').find_map(|p| p.strip_prefix("WSLENV=")).unwrap_or_default();
     assert!(wslenv.split(':').any(|v| v == "DEVBOARD_HOME/p"), "{wslenv}");
 }
+
+/// Checks which binary the launcher runs, under plain `sh`, for each DEVBOARD_BINARY: the version of the launcher when the variable names another version the plugin downloaded, with or without CLAUDE_PLUGIN_DATA; the one of the variable when it names the launcher's own version or a path outside the plugin's data folder. The variable of an older version does not reach the binary, so the hook writes the right one.
+#[test]
+fn a_binary_of_an_older_plugin_gives_way_to_the_launcher_version() {
+    let w = tempfile::tempdir().unwrap();
+    let data = w.path().join("plugins/data/devboard-market");
+    let say = "echo \"$0 ${DEVBOARD_BINARY:-none}\"";
+    let (old, own, chosen) = (data.join("devboard-1.0.0"), data.join(format!("devboard-{}", pinned())), w.path().join("bin/devboard-1.0.0"));
+    for p in [&old, &own, &chosen] {
+        script(p, say);
+    }
+    let launcher = root().join("scripts/devboard");
+    let runs = |binary: &Path, envs: &[(&str, &str)]| {
+        let mut all = vec![("DEVBOARD_BINARY", binary.to_str().unwrap())];
+        all.extend(envs);
+        run("sh", &[launcher.to_str().unwrap(), "version"], &all, "").0
+    };
+    let fresh = format!("{} none", own.display());
+    assert_eq!(runs(&old, &[]), fresh);
+    assert_eq!(runs(&old, &[("CLAUDE_PLUGIN_DATA", data.to_str().unwrap())]), fresh);
+    assert_eq!(runs(&own, &[]), format!("{0} {0}", own.display()));
+    assert_eq!(runs(&chosen, &[]), format!("{0} {0}", chosen.display()));
+}

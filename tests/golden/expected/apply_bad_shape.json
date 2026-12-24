@@ -1,5 +1,5 @@
 {
   "stdout": "",
-  "stderr": "error: <TMP>/ops.json: expected {\"board\": \"<id>\", \"ops\": [...]}\n",
+  "stderr": "error: <TMP>/ops.json: expected {\"board\": \"<id>\", \"ops\": [...]} or a list of ops\n",
   "code": 2
 }

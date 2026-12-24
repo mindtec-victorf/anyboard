@@ -11,6 +11,7 @@ const HELP: &str = "devboard — local project board (cards + checklist + histor
 
 Start here
   today --board <board>     how things stand, and what waits for the user
+  requests --all            everything that waits for the user, card by card
   where                     your card and its next step; without one, what is free
   next --claim              take the next card that is ready
 Find and read
@@ -86,7 +87,7 @@ pub struct Fields {
     pub untag: Vec<String>,
     #[arg(long, help = "the card's brief: what delivery means and the points that matter (agents read it when they take the card; about 800 characters)")]
     pub brief: Option<String>,
-    #[arg(long = "ref", value_name = "REF", help = "add an approved screen the real page must match before Final or Done: anyfeedback:<canvas>/<artboard>@<url> (repeatable)")]
+    #[arg(long = "ref", value_name = "REF", help = "add an approved screen the real page must match before Final or Done: <kind>:<approved screen>@<url> (repeatable)")]
     pub add_ref: Vec<String>,
     #[arg(long = "unref", value_name = "REF", help = "remove a delivery reference (repeatable)")]
     pub unref: Vec<String>,
@@ -206,7 +207,7 @@ pub enum Cmd {
     Validate { #[command(flatten)] c: Common },
     #[command(about = "replay history vs files (exit 1 on drift)")]
     Audit { #[command(flatten)] c: Common },
-    #[command(about = "run a batch of ops from a JSON file")]
+    #[command(about = "run a batch of ops from a JSON file: all of them or none", after_help = "The file is {\"board\": \"<id>\", \"ops\": [...]}, or only the list of ops when --board or the current folder gives the board:\n  [{\"op\": \"add\", \"card\": \"login\", \"title\": \"Login page\"},\n   {\"op\": \"set\", \"card\": \"login\", \"changes\": {\"next\": \"draw the form\"}, \"note\": \"scope agreed\"}]\nOps: add, set, note, check, ask, relate, unrelate, text.")]
     Apply { #[command(flatten)] c: Common, file: String, #[arg(long)] dry_run: bool },
     #[command(about = "import columns and cards (content, due date, tags, nested subcards, comments) from a JSON file {columns, cards} into the board, all checked before anything is written")]
     Import { #[command(flatten)] c: Common, file: String },
@@ -423,7 +424,7 @@ pub enum Cmd {
     #[command(about = "MCP server on stdin/stdout: the board commands as tools for agents and apps")]
     Mcp { #[command(flatten)] c: Common },
     #[command(about = "SessionStart hook entry point (reads the hook JSON on stdin)")]
-    Hook { #[command(flatten)] c: Common },
+    Hook { #[command(flatten)] c: Common, #[arg(long, help = "for the Stop hook in the background: wait for a comment on a card the session holds and print it")] wait: bool },
     #[command(about = "one line about the board of this folder (prints nothing when there is none)")]
     Hint { #[command(flatten)] c: Common, #[arg(long, help = "folder to check (default: the current one)")] cwd: Option<String> },
     #[command(name = "setup-agent", about = "write devboard instructions for another agent (idempotent)")]

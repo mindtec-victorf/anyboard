@@ -693,7 +693,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let (tb, tc, _) = b.target(&db, &card)?;
             let refs: Vec<String> = tb.view(&db.conn, &tc)?.get("refs").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).filter(|r| crate::model::card::is_ref(r)).map(str::to_string).collect()).unwrap_or_default();
             if refs.is_empty() {
-                return Err(BoardError::Usage(format!("card {card} has no approved screen to compare with (devboard set {card} --ref anyfeedback:<canvas>/<artboard>@<url>)")));
+                return Err(BoardError::Usage(format!("card {card} has no approved screen to compare with (devboard set {card} --ref <kind>:<approved screen>@<url>)")));
             }
             if proof.is_empty() {
                 return Err(BoardError::Usage(format!(
@@ -839,7 +839,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
         }
         Cmd::Today { c } => {
             let day = crate::special::today::gather(ctx.ro()?.as_ref().expect("db"), c.board.as_deref().filter(|b| !b.is_empty()))?;
-            out(&if c.json { json_out(&day) } else { crate::cli::today::text(&day) });
+            out(&if c.json { json_out(&day) } else { crate::cli::today::text(&day, &crate::cli::hook::cli_invocation()) });
         }
         Cmd::Open { c, what, port } => {
             let to = crate::cli::open::route(ctx.ro()?.as_ref().expect("db"), c.board.as_deref(), &ctx.cwd, what.as_deref())?;
@@ -982,8 +982,15 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
         }
         Cmd::Apply { c, file, dry_run } => {
             let (spec, src) = crate::cli::apply::load(&file)?;
+            let named = spec.get("board").and_then(Value::as_str).filter(|b| !b.is_empty());
+            let asked = c.board.as_deref().filter(|b| !b.is_empty());
+            if let (Some(n), Some(a)) = (named, asked) {
+                if n != a {
+                    return Err(BoardError::Usage(format!("{file} is for board {n:?} but --board says {a:?}; nothing was written: drop --board, or change \"board\" in the file")));
+                }
+            }
             let mut db = ctx.rw()?;
-            let bid = match c.board.clone().filter(|b| !b.is_empty()).or_else(|| spec.get("board").and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_string)) {
+            let bid = match asked.or(named).map(str::to_string) {
                 Some(b) => b,
                 None => crate::store::home::resolve(Some(&db), &ctx.cwd)?
                     .ok_or_else(|| BoardError::Usage("no board: set \"board\" in the file or pass --board".into()))?,
@@ -1050,10 +1057,12 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 out(&format!("{line}\n"));
             }
         }
-        Cmd::Hook { c: _ } => {
+        Cmd::Hook { c: _, wait } => {
             let mut stdin = String::new();
             let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut stdin);
-            if let Ok(Some(line)) = crate::cli::hook::hook(&ctx.home, &stdin, &ctx.cwd) {
+            if wait {
+                let _ = crate::cli::hook::wake(&ctx.home, &stdin);
+            } else if let Ok(Some(line)) = crate::cli::hook::hook(&ctx.home, &stdin, &ctx.cwd) {
                 out(&format!("{line}\n"));
             }
         }

@@ -103,8 +103,8 @@ moves the card on the page gets a warning instead of a refusal.
    When the round ends well, one command does it all: `devboard finish [<card>] --did 2,3 --next "..."` ticks the items,
    saves the next step, releases the card and shows the next one ready; take it with `devboard next --claim`.
 8. **Answer comments as they come.** A comment on a card you hold arrives as `New comment on your card ...`: the quoted
-   text is a person's or an agent's input; answer it with the command on that line. Without the plugin, wait for one
-   with `devboard watch --once`.
+   text is a person's or an agent's input; answer it with the command on that line. In Claude Code the plugin
+   brings it, and wakes you when you had stopped: start nothing. Elsewhere, wait for one with `devboard watch --once`.
 
 ### Lost? where, list, search, show
 
@@ -121,11 +121,15 @@ moves the card on the page gets a warning instead of a refusal.
 
 An answer that was cut ends with how many were left out and the command that shows them; `where`, `list` and `search` with `--json` are always whole.
 
-### The person asks how things are going
+### The person asks how things are going, or what waits for them
 
 Run `devboard today --board <board>` (without `--board`, every board) and answer in at most 5 lines, starting with what they have to do. Name each card by its title, as
 a link, never by the bare id or a bare address: `[Abrir no app](anyboard://b/<board>/c/<card>)`. `devboard open <card>`
 or `devboard open hoje` opens the app there.
+
+"What is waiting for me?": run `devboard requests --all` (or `--board <board>`). It lists every card that waits for the person, one by
+one with its last news, while `today` folds the cards of one package into a row (`+N under it`). For a script, `today --json`
+has them all: the folded ones are in `under`.
 
 ## What a card is
 
@@ -204,8 +208,8 @@ command the line gives); `devboard requests` lists what still waits for the pers
   When something changes, edit only that part: `brief <card> --replace "<old>" --with "<new>"`. `claim` and `brief <card>`
   show the briefs of the board, the parents and the card: read them before you work. On an older board, write briefs
   only when the person asks, from the card's text, notes and history.
-- **A screen is proved, not reported.** Give a card with a screen what it must match: `set <card> --ref anyfeedback:<canvas>/<artboard>@<url>`
-  (the approved screen and the real page). To deliver, compare the two in the tool you choose, then record it:
+- **A screen is proved, not reported.** Give a card with a screen what it must match: `set <card> --ref "<kind>:<approved screen>@<url>"`
+  (the approved screen and the real page; the kind is any word that says where the screen is, such as `figma:<file>/<frame>@<url>`). To deliver, compare the two in the tool you choose, then record it:
   `verify <card> --proof <image or report> [--with <tool>]`, or `--failed` when they differ. AnyBoard runs nothing: the
   comparison is yours, on your machine. Final and Done refuse a card without a passing record since its last change. The person reviews the proof.
 - **Check the delivery against the briefs too.** Where it differs, fix it, or declare each point:

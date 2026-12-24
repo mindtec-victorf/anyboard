@@ -411,4 +411,21 @@ fn a_claim_says_how_to_hear_comments_until_a_watch_runs() {
     assert!(!claim().contains("watch`"));
     context(&home, &repo, "SessionEnd");
     assert!(!home.join(".seen/s1.watch").exists());
+    assert!(!run(&home, &other, &["claim", "7"], &[SESSION[0], SESSION[1], ("CLAUDE_CODE_SESSION_ID", "s1")], "").0.contains("watch`"));
+}
+
+/// Checks the plugin's background Stop command from hooks/hooks.json, run through a POSIX shell with a launcher that ends with `code` after printing `text`: it exits 2, with the text on both outputs, only for a launcher that ends well and prints something, so a failing launcher never wakes the session.
+#[test]
+fn only_a_comment_wakes_the_session() {
+    let hooks: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("hooks/hooks.json")).unwrap()).unwrap();
+    let hook = &hooks["hooks"]["Stop"][0]["hooks"][1];
+    assert!(hook["asyncRewake"] == true && hook["timeout"].as_u64().unwrap() > 24 * 3600, "the hook outlives its own wait: {hook}");
+    let t = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(t.path().join("scripts")).unwrap();
+    for (text, code, want) in [("a comment", 0, 2), ("", 0, 0), ("", 2, 0), ("usage", 2, 0)] {
+        std::fs::write(t.path().join("scripts/devboard"), format!("printf '%s' '{text}'; echo warning >&2; exit {code}\n")).unwrap();
+        let o = Command::new("sh").args(["-c", hook["command"].as_str().unwrap()]).env("CLAUDE_PLUGIN_ROOT", t.path().to_string_lossy().replace('\\', "/")).output().unwrap();
+        let shown = if want == 2 { format!("{text}\n") } else { String::new() };
+        assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref(), String::from_utf8_lossy(&o.stderr).as_ref()), (Some(want), shown.as_str(), shown.as_str()), "{text:?} {code}");
+    }
 }

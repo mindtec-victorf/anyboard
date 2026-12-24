@@ -226,7 +226,7 @@ Scripts and services use the HTTP API: `GET /api/boards`, `GET /api/b/<board>`, 
 | `claim <card>` · `release <card>` · `who` | Claim a card, release it, list claims |
 | `finish [<card>] --did 2,3 --next "text"` | End your work in one step: tick items, save the next step, release the card; shows what is open and the next ready card |
 | `next` | Show the next card ready to start (`--claim` takes it) |
-| `watch` | Print each new comment on the cards you hold until your session ends (`--once` waits for one); the Claude Code plugin starts it |
+| `watch` | Print each new comment on the cards you hold until your session ends (`--once` waits for one). In Claude Code the plugin does it for you: a comment wakes a session that stopped with the card |
 | `inbox` · `reply <card> <n> "text"` | Read messages · answer one (`inbox --watch` keeps printing as messages arrive) |
 | `ask <card> "text"` · `requests` | Ask the person for something · list what waits for them (`--all`: every board) |
 | `attach <card> <file>` · `files <card>` · `detach <card> <name>` | Attachments (`--link` keeps the file where it is) |
