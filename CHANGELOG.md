@@ -7,6 +7,7 @@
   the right, information and settings: sync, links, archived and background. Narrow windows show the settings as icons.
 - **New board in every folder.** Hovering a folder shows an empty tile after its boards, like the one in Other.
 - **One dot, one tooltip.** Each signal dot of a card says only what it means.
+- **The version in the window title.** The app window shows its name and version, such as "AnyBoard 1.12.1".
 - **A smaller due date.** The date and time of the card form take only the room they need.
 
 ## 1.12.1

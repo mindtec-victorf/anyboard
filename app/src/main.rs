@@ -12,7 +12,7 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 /// Requests from agents waiting for the person, as last counted by `watch`.
 static WAITING: AtomicUsize = AtomicUsize::new(0);
 
-/// Starts AnyBoard (devboard) as a desktop app: serves the board of the data root the CLI uses (`DEVBOARD_HOME`, else `~/.devboard`) on a free localhost port, opens it in a window (hidden when started with `--hidden`, as the system does at login), and adds a tray icon that counts the requests waiting for the person (see `watch`). Closing the window hides it to the tray; starting the app again brings the open window forward, on the place it asks for with `--open <route>` or an `anyboard://<route>` link (see `cli::open::asked`; a first start opens there too), or, with `--notice <route> <title> <body>`, shows that notice instead (see `toast`); the page handles drag and drop itself (cards between columns, files onto a card), which on Windows needs the window to leave drops alone; links to other sites, and every page the board asks to open in a new window or tab (My account and the other Cloud entries of the avatar menu, card links, files), open in the default browser instead, while the window stays on the board; a new window asked for any address that is not http or https (such as about:blank) opens nothing. Exits with a message when the server cannot start.
+/// Starts AnyBoard (devboard) as a desktop app: serves the board of the data root the CLI uses (`DEVBOARD_HOME`, else `~/.devboard`) on a free localhost port, opens it in a window titled with the app's name and version (hidden when started with `--hidden`, as the system does at login), and adds a tray icon that counts the requests waiting for the person (see `watch`). Closing the window hides it to the tray; starting the app again brings the open window forward, on the place it asks for with `--open <route>` or an `anyboard://<route>` link (see `cli::open::asked`; a first start opens there too), or, with `--notice <route> <title> <body>`, shows that notice instead (see `toast`); the page handles drag and drop itself (cards between columns, files onto a card), which on Windows needs the window to leave drops alone; links to other sites, and every page the board asks to open in a new window or tab (My account and the other Cloud entries of the avatar menu, card links, files), open in the default browser instead, while the window stays on the board; a new window asked for any address that is not http or https (such as about:blank) opens nothing. Exits with a message when the server cannot start.
 fn main() {
     if std::env::var("DEVBOARD_LANG").map_or(true, |l| l.trim().is_empty()) {
         if let Some(l) = system_lang() {
@@ -40,7 +40,7 @@ fn main() {
             let place = asked(&args);
             let url = format!("http://127.0.0.1:{port}/{}", place.and_then(hash_of).unwrap_or_default()).parse()?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title("AnyBoard")
+                .title(format!("{} {}", app.package_info().name, app.package_info().version))
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(800.0, 560.0)
                 .disable_drag_drop_handler()
