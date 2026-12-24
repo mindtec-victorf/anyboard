@@ -3,7 +3,7 @@ use crate::cli::notice;
 use crate::model::ids::assignee_for;
 use crate::store::board::Board;
 use crate::store::db::Db;
-use crate::store::home::resolve;
+use crate::store::home::{idle, resolve};
 use crate::store::read::messages_of;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -210,17 +210,22 @@ fn name_session(session: &str) {
     }
 }
 
-/// Renews (see `Board::hold`) or, with `end`, drops every active claim made from agent session `session`, on any board; the database is opened for writing only when the session holds a claim.
+const RENEW_WITHIN: f64 = 2.0 * 3600.0;
+
+/// Renews (see `Board::hold`) the active claims agent session `session` made, on any board, or, with `end`, drops them. A claim is renewed only when the session worked on the card, or claimed it, in the last `RENEW_WITHIN` seconds (see `home::idle`); the others run out on their own. The database is opened for writing only when there is a claim to renew or drop.
 fn tend(home: &Path, session: &str, end: bool) -> crate::error::Result<()> {
     let Some(ro) = Db::open_ro(home)? else { return Ok(()) };
     ro.conn.busy_timeout(std::time::Duration::from_millis(150)).map_err(crate::store::db::sql_err)?;
     let mut st = ro.conn.prepare("SELECT board, card, agent FROM holds WHERE session = ?1 AND until_ts > ?2").map_err(crate::store::db::sql_err)?;
-    let mine: Vec<(String, String, String)> = st
+    let mut mine: Vec<(String, String, String)> = st
         .query_map(rusqlite::params![session, crate::model::time::now_ts()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .map_err(crate::store::db::sql_err)?
         .flatten()
         .collect();
     drop(st);
+    if !end {
+        mine.retain(|(bid, cid, _)| !idle(&ro, bid, cid, session, RENEW_WITHIN).unwrap_or(false));
+    }
     drop(ro);
     if mine.is_empty() {
         return Ok(());
@@ -392,7 +397,7 @@ pub fn wake(home: &Path, stdin: &str) -> crate::error::Result<bool> {
     })
 }
 
-/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the session's claims and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet (see `notice::on_stop`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.
+/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the claims the session still works on and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet (see `notice::on_stop`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.
 pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Result<Option<String>> {
     let payload: Value = if stdin.trim().is_empty() { json!({}) } else { serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))? };
     let event = payload.get("hook_event_name").and_then(Value::as_str).filter(|e| !e.is_empty()).unwrap_or("SessionStart").to_string();

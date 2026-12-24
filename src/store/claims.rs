@@ -262,11 +262,11 @@ impl Board {
     #[allow(clippy::too_many_arguments)]
     fn claim_want(&self, db: &mut Db, cid: &str, agent: &str, ttl: &str, note: Option<&str>, want: Want, force: bool, src: Option<&str>) -> Result<Map<String, Value>> {
         let session = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty());
-        db.write(|ctx| self.claim_on(ctx, cid, agent, ttl, note, want, force, src, session.as_deref()))?;
+        db.write(|ctx| self.claim_on(ctx, cid, agent, ttl, note, want, false, force, src, session.as_deref()))?;
         self.view(&db.conn, cid)
     }
 
-    /// Keeps `agent` of agent session `session` on a card: marks it as present for 2h when nobody is on the card, renews its claim as it is with less than an hour left, and leaves the card alone when only others are on it or the claim has an hour or more left. Returns whether a claim was written.
+    /// Keeps `agent` of agent session `session` on a card: marks it as present for 2h when nobody is on the card, renews its claim as it is with less than an hour left, and leaves the card alone when only others are on it or the claim has an hour or more left. The event carries `auto: true`, so it does not pass for a claim the agent asked for (see `home::idle`). Returns whether a claim was written.
     pub fn hold(&self, db: &mut Db, cid: &str, agent: &str, session: &str) -> Result<bool> {
         let list = claims_of(&self.events(&db.conn, cid)?);
         let due = match list.iter().find(|c| c.agent == agent) {
@@ -274,14 +274,14 @@ impl Board {
             None => list.is_empty(),
         };
         if due {
-            db.write(|ctx| self.claim_on(ctx, cid, agent, "2h", None, Want::Presence, false, None, Some(session)))?;
+            db.write(|ctx| self.claim_on(ctx, cid, agent, "2h", None, Want::Presence, true, false, None, Some(session)))?;
         }
         Ok(due)
     }
 
-    /// Writes a claim of what `want` says in the open transaction. The event carries agent, ttl, until (ISO), until_ts (epoch seconds), `item` (the text of the item) or `presence` when the claim has them and, when `session` is given, that agent session and, when the app running it names it (see `host_session`), that name as `host`.
+    /// Writes a claim of what `want` says in the open transaction. The event carries agent, ttl, until (ISO), until_ts (epoch seconds), `item` (the text of the item) or `presence` when the claim has them, `auto: true` when `auto` says nobody asked for it, and, when `session` is given, that agent session and, when the app running it names it (see `host_session`), that name as `host`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn claim_on(&self, ctx: &WriteCtx, cid: &str, agent: &str, ttl: &str, note: Option<&str>, want: Want, force: bool, src: Option<&str>, session: Option<&str>) -> Result<()> {
+    pub(super) fn claim_on(&self, ctx: &WriteCtx, cid: &str, agent: &str, ttl: &str, note: Option<&str>, want: Want, auto: bool, force: bool, src: Option<&str>, session: Option<&str>) -> Result<()> {
         let agent = check_agent(agent)?;
         let seconds = parse_ttl(ttl)?;
         let note = note.map(str::trim).filter(|n| !n.is_empty());
@@ -319,6 +319,9 @@ impl Board {
             all.push(("item", json!(t)));
         } else if want == Want::Presence && !mine.first().is_some_and(Claim::whole) {
             all.push(("presence", json!(true)));
+        }
+        if auto {
+            all.push(("auto", json!(true)));
         }
         if let Some(s) = session {
             all.push(("session", json!(s)));

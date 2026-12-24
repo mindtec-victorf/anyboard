@@ -6,7 +6,7 @@ use crate::model::time::{iso, now_ts, parse_ts};
 use crate::special::AnyBoard;
 use crate::store::board::Board;
 use crate::store::db::{sql_err, Db, WriteCtx};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -131,6 +131,22 @@ pub fn held_by(db: &Db, session: &str) -> Result<Vec<(String, String)>> {
     let rows: Vec<(String, String)> =
         st.query_map(params![session, session_mark(session), now_ts()], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.flatten().collect();
     Ok(rows)
+}
+
+/// Returns whether agent session `session` left card `cid` of board `board` alone for more than `seconds`: it wrote nothing on it since then, not even a claim it asked for (a renewal by `Board::hold`, marked `auto`, does not count).
+pub fn idle(db: &Db, board: &str, cid: &str, session: &str, seconds: f64) -> Result<bool> {
+    let last: Option<String> = db
+        .conn
+        .query_row(
+            "SELECT ts FROM events WHERE board = ?1 AND card = ?2 AND instr(line, ?3) > 0 \
+             AND NOT (kind = 'claim' AND instr(line, '\"auto\":true') > 0) ORDER BY seq DESC LIMIT 1",
+            params![board, cid, session_mark(session)],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql_err)?
+        .flatten();
+    Ok(last.as_deref().and_then(parse_ts).is_none_or(|t| now_ts() - t > seconds))
 }
 
 /// Returns the (board, card, claimed) triples agent session `session` wrote to among the newest `SESSION_WINDOW` events of all boards, each card once, the latest written first: `claimed` says whether the session claimed the card in that window, and the card is empty for an event of the board itself. A session whose events are all older counts as one that never wrote.

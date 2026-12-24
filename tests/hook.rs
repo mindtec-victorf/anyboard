@@ -203,6 +203,26 @@ fn prompts_renew_and_session_end_releases_the_sessions_claims() {
     assert!(claim(&home, &repo, "1").is_null());
 }
 
+/// Checks that a prompt renews only a card the session wrote on or claimed in the last 2 hours, its own renewals not counting.
+#[test]
+fn a_card_left_alone_is_not_renewed() {
+    let (_t, home, repo) = board("x", &[]);
+    let at = |time: &str, args: &[&str], stdin: &str| {
+        let now = format!("2026-12-20T{time}:00-03:00");
+        assert_eq!(run(&home, &repo, args, &[SESSION[0], SESSION[1], ("DEVBOARD_NOW", &now)], stdin).2, 0, "{args:?}");
+    };
+    let prompt = payload("UserPromptSubmit", &repo);
+    let claims = || run(&home, &repo, &["history", "--json"], &[], "").0.matches("\"claim\"").count();
+    at("10:00", &["claim", "1", "--sem-checklist", "test"], "");
+    at("11:30", &["hook"], &prompt);
+    assert_eq!(claims(), 2, "claimed 90 minutes before");
+    at("12:45", &["hook"], &prompt);
+    assert_eq!(claims(), 2, "nothing written for 2 h 45: it runs out");
+    at("12:50", &["note", "1", "tela pronta"], "");
+    at("12:51", &["hook"], &prompt);
+    assert_eq!(claims(), 3, "written on again");
+}
+
 /// Checks the plugin's SessionStart command from hooks/hooks.json as Claude Code runs it (through a POSIX shell, with CLAUDE_PLUGIN_ROOT set): it reaches the binary through the launcher and prints the board summary as the session's context.
 #[test]
 fn plugin_session_start_command_prints_the_board() {

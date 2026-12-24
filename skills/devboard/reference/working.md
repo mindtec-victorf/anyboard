@@ -17,7 +17,8 @@ you exported a name) and `DEVBOARD_SESSION`. It speaks about the board you work 
 you last wrote to, else the board of the folder. When a session opens, resumes or is compacted with a card, it gets
 the card back: brief, next, situation, what blocks it and the open checklist items. Then work on a card (`check`,
 or `set` with `--start`, `--progress`, `--block` or `--wait`) claims it for you when nobody holds it, and says so. A
-note, an attachment, a new checklist item and planning (`set --next`, `--title`, `--priority`, `move`) leave it free. Each prompt renews your claims, moving a card to Done releases it, and closing
+note, an attachment, a new checklist item and planning (`set --next`, `--title`, `--priority`, `move`) leave it free. Each prompt renews your claims on the cards you
+wrote on or claimed in the last 2 h; the others run out, moving a card to Done releases it, and closing
 the session releases the rest. Claim explicitly anyway when you start a card without writing to it yet. Every event
 you write from the session records it, so people can go back to it from the card: the page opens the session from
 your avatar, a message, a question or a history line, and `show` prints `(back: <link>)`.
