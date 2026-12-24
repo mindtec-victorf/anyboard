@@ -386,7 +386,7 @@ fn prompts_tell_a_card_behind_once_until_it_is_updated() {
     };
     let behind = |event: &str| context(&home, &repo, event).matches("card p:1 is out of date").count();
     context(&home, &repo, "SessionStart");
-    ["1111111", "2222222"].map(commit);
+    ["1111111", "2222222"].iter().for_each(|sha| commit(sha));
     assert_eq!(behind("UserPromptSubmit"), 0, "two commits are not a delay");
     commit("3333333");
     assert_eq!(behind("UserPromptSubmit"), 1);
@@ -398,7 +398,7 @@ fn prompts_tell_a_card_behind_once_until_it_is_updated() {
     std::thread::sleep(Duration::from_millis(1100));
     assert_eq!(run(&home, &repo, &["note", "1", "where it stands"], &SESSION, "").2, 0);
     assert_eq!(behind("UserPromptSubmit"), 0);
-    ["5555555", "6666666", "7777777"].map(commit);
+    ["5555555", "6666666", "7777777"].iter().for_each(|sha| commit(sha));
     assert_eq!(behind("UserPromptSubmit"), 1, "a new delay is told");
 }
 
