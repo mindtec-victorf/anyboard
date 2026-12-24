@@ -1063,3 +1063,87 @@ fn shows_on(home: &Path, board: &str, text: &str) -> bool {
     let o = Command::new(env!("CARGO_BIN_EXE_devboard")).args(["summary", "--board", board]).env_remove("DEVBOARD_CLOUD_URL").env("DEVBOARD_HOME", home).output().unwrap();
     String::from_utf8_lossy(&o.stdout).contains(text)
 }
+
+/// Returns whether data root `home` has board `board` archived, as `devboard boards --all` shows it.
+fn is_archived(home: &Path, board: &str) -> bool {
+    bare(home, &["boards", "--all"]).lines().any(|l| l.starts_with(&format!("{board} ")) && l.contains("archived"))
+}
+
+#[test]
+fn archiving_and_restoring_a_board_travel_both_ways() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+
+    at(&a, &url, "2030-01-01T10:00:00+00:00", &["archive", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert!(is_archived(&cloud, "s"));
+    ok(&b, &url, &["sync", "--board", "s"]);
+    assert!(is_archived(&b, "s"));
+
+    ok(&b, &url, &["add", "1", "--title", "Depois", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert!(is_archived(&a, "s") && is_archived(&cloud, "s"), "a card change does not bring the board back");
+
+    at(&cloud, &url, "2030-01-01T11:00:00+00:00", &["unarchive", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    assert!(!is_archived(&a, "s") && !is_archived(&b, "s"));
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("got 0 events"), "applying it writes nothing to send back");
+}
+
+#[test]
+fn the_newest_archiving_rules_whatever_arrives_last() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    at(&b, &url, "2030-01-01T10:00:00+00:00", &["unarchive", "s"]);
+    at(&a, &url, "2030-01-01T08:00:00-03:00", &["archive", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert!([&cloud, &a, &b].iter().all(|h| is_archived(h, "s")), "an older restore that arrives later changes nothing");
+
+    at(&a, &url, "2030-01-01T11:00:00+00:00", &["unarchive", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    assert!([&cloud, &a, &b].iter().all(|h| !is_archived(h, "s")), "undone in the same second, the last action still rules");
+}
+
+#[test]
+fn an_archiving_an_older_version_received_applies_on_the_next_sync() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&a, &url, &["archive", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    rusqlite::Connection::open(cloud.join("devboard.db")).unwrap().execute("DELETE FROM archive_log", []).unwrap();
+    assert!(!is_archived(&cloud, "s"));
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert!(is_archived(&cloud, "s") && is_archived(&a, "s"));
+}
+
+#[test]
+fn an_archived_board_the_cloud_does_not_have_waits_for_a_yes() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    two_boards(&a);
+    bare(&a, &["archive", "t"]);
+    round_on(&a, &url, "s,t");
+    assert!(ok(&a, &url, &["sync", "--board", "t"]).contains("t: archived and not on the Cloud yet, skipped"));
+    let there = bare(&cloud, &["boards", "--all"]);
+    assert!(there.contains("s ") && !there.lines().any(|l| l.starts_with("t ")), "{there}");
+    ok(&a, &url, &["sync", "--board", "t", "--include-archived"]);
+    assert!(is_archived(&cloud, "t"));
+}

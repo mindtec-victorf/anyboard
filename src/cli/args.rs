@@ -419,6 +419,8 @@ pub enum Cmd {
         every: Option<u64>,
         #[arg(long, help = "send what waits on the synced boards once, as the one sender of this data folder, then exit (does nothing while the app, the page server or the MCP server sends)")]
         drain: bool,
+        #[arg(long = "include-archived", help = "with --board, send an archived board the Cloud does not have yet (skipped otherwise)")]
+        include_archived: bool,
     },
     #[command(about = "MCP server on stdin/stdout: the board commands as tools for agents and apps")]
     Mcp { #[command(flatten)] c: Common },

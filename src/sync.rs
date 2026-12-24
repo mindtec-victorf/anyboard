@@ -4,7 +4,7 @@ use crate::store::board::{insert_event, same_value, Board};
 use crate::store::db::{sql_err, Db};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -94,7 +94,7 @@ fn updated(card: &Map<String, Value>) -> f64 {
     card.get("updated").and_then(Value::as_str).and_then(crate::model::time::parse_ts).unwrap_or(0.0)
 }
 
-/// Merges changes from another copy of board `bid` (in the shape `changes` returns) in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), takes the board metadata when a new board event came with it, and merges each card field by field: the copy with the newer `updated` wins, the local copy on a tie, and the card text (with its checklist) comes whole from the winner, a field only the older copy changed (by the `changes` of its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change, and a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
+/// Merges changes from another copy of board `bid` (in the shape `changes` returns) in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), takes the board metadata when a new board event came with it, archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: the copy with the newer `updated` wins, the local copy on a tie, and the card text (with its checklist) comes whole from the winner, a field only the older copy changed (by the `changes` of its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change, and a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
 pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i64, i64)> {
     crate::model::ids::check_id("board", bid)?;
     let home = db.home.clone();
@@ -131,6 +131,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                 ctx.tx.execute("UPDATE boards SET meta_json = ?2 WHERE id = ?1", params![bid, m]).map_err(sql_err)?;
             }
         }
+        crate::store::home::settle_archive(ctx, bid)?;
         let board = Board::open(&ctx.tx, &home, bid)?;
         for c in list(p.get("cards")) {
             let cid = c.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -337,15 +338,29 @@ pub fn signed<T>(home: &Path, url: &str, key: Option<&str>, call: impl Fn(&str) 
     }
 }
 
-/// Returns the Cloud settings of data root `home`: (the address of `DEVBOARD_CLOUD_URL`, else of the `devboard login`; the agent key of `DEVBOARD_CLOUD_KEY` when set, else None to sign with the login; the boards of `DEVBOARD_CLOUD_BOARDS` split on commas, else the boards `synced` names). None without boards or an address.
+/// Returns the Cloud settings of data root `home`: (the address of `DEVBOARD_CLOUD_URL`, else of the `devboard login`; the agent key of `DEVBOARD_CLOUD_KEY` when set, else None to sign with the login; the boards of `DEVBOARD_CLOUD_BOARDS` split on commas, else the boards `synced` names; without those of `held_back`). None without boards or an address.
 pub fn settings(home: &Path) -> Option<(String, Option<String>, Vec<String>)> {
     let get = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     let url = get("DEVBOARD_CLOUD_URL").or_else(|| crate::login::saved(home).ok().flatten().and_then(|v| v["url"].as_str().map(str::to_string)))?;
-    let boards: Vec<String> = match get("DEVBOARD_CLOUD_BOARDS") {
+    let mut boards: Vec<String> = match get("DEVBOARD_CLOUD_BOARDS") {
         Some(list) => list.split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).collect(),
         None => synced(home, &url).unwrap_or_default(),
     };
+    if !boards.is_empty() {
+        let held = Db::open_ro(home).ok().flatten().and_then(|db| held_back(&db).ok()).unwrap_or_default();
+        boards.retain(|b| !held.contains(b));
+    }
     Some((url, get("DEVBOARD_CLOUD_KEY"), boards)).filter(|s| !s.2.is_empty())
+}
+
+/// Returns the archived boards that never synced: the Cloud does not know them, so the sync does not create them there on its own. One already synced is not among them, so its archiving still goes out.
+pub fn held_back(db: &Db) -> Result<HashSet<String>> {
+    let mut held = crate::store::home::archived(Some(db))?;
+    let mut st = db.conn.prepare("SELECT substr(key, 6, length(key) - 12) FROM meta WHERE key LIKE 'sync.%.remote'").map_err(sql_err)?;
+    for b in st.query_map([], |r| r.get::<_, String>(0)).map_err(sql_err)? {
+        held.remove(&b.map_err(sql_err)?);
+    }
+    Ok(held)
 }
 
 /// Returns the boards of data root `home` in the automatic sync with the Cloud at `url`: every board whose last sync was with that address; and, while `sync.all` holds that address (see `set_all`), every board of the data root but the personal one (`user`), the ones created later included, except those switched off (`sync.<board>.off`, see `forget`).
