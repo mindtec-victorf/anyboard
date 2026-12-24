@@ -164,6 +164,23 @@ fn search_ranks_pages_and_counts_what_it_leaves_out() {
     assert!(dev(&home, &["search", "1", "--board", "p"]).0.starts_with(" 1 1 · Card 1\n    p · todo\n    in id\n"));
 }
 
+/// Checks that, among cards that answer a search equally well, those in progress come first and the final and done ones last, and that a better answer still wins.
+#[test]
+fn search_puts_cards_in_progress_before_final_and_done_ones() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    dev(&home, &["init", "p", "--title", "P"]);
+    for (id, title, column) in [("a", "Limite", "done"), ("b", "Limite", "final"), ("c", "Limite", "todo"), ("d", "Limite", "doing"), ("e", "Outro", "doing")] {
+        dev(&home, &["add", id, "--title", title, "--next", "ver o limite", "--status", column, "--board", "p"]);
+    }
+    let order = |q: &str| {
+        let (out, _, _) = dev(&home, &["search", q, "--board", "p"]);
+        out.lines().filter(|l| l.contains(" · Limite") || l.contains(" · Outro")).filter_map(|l| l.split(" · ").next()?.split_whitespace().last().map(str::to_string)).collect::<Vec<_>>()
+    };
+    assert_eq!(order("limite")[..4], ["d", "c", "b", "e"]);
+    assert_eq!(order("limite is:done")[0], "a");
+}
+
 /// Checks that `list` shows the cards of a column and the subcards of a card, and says how to choose when the name is both.
 #[test]
 fn list_shows_a_column_or_the_subcards_of_a_card() {
