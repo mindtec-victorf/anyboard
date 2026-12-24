@@ -165,7 +165,14 @@ pub fn seen_file(home: &Path, session: &str) -> Option<PathBuf> {
     (!name.is_empty()).then(|| home.join(".seen").join(format!("{name}.json")))
 }
 
-/// Appends `export DEVBOARD_SESSION=<session>` and, when DEVBOARD_AGENT is unset, `export DEVBOARD_AGENT=claude-<first 8 characters of the session>` to the file named by CLAUDE_ENV_FILE, and, when DEVBOARD_BINARY is unset, `export DEVBOARD_BINARY='<this binary, with forward slashes>'` so the launcher runs it without looking it up, so the session's commands sign as its agent and hold the cards they write; does nothing without that variable.
+/// Returns whether `path` is a binary the plugin launcher downloaded: `devboard-<version>` in the plugin's data folder, `.../plugins/data/devboard*/`. Any other path was chosen by someone. scripts/devboard and skills/devboard/scripts/devboard.py follow the same rule.
+fn downloaded(path: &str) -> bool {
+    let parts: Vec<&str> = path.rsplitn(5, '/').collect();
+    let [name, folder, "data", "plugins", _] = parts[..] else { return false };
+    folder.starts_with("devboard") && name.strip_prefix("devboard-").is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Appends `export DEVBOARD_SESSION=<session>` and, when DEVBOARD_AGENT is unset, `export DEVBOARD_AGENT=claude-<first 8 characters of the session>` to the file named by CLAUDE_ENV_FILE, and, when DEVBOARD_BINARY is unset or names another binary the plugin downloaded (see `downloaded`), which an earlier version of this hook wrote, `export DEVBOARD_BINARY='<this binary, with forward slashes>'` so the launcher runs it without looking it up, so the session's commands sign as its agent and hold the cards they write; does nothing without that variable.
 fn name_session(session: &str) {
     let Some(file) = std::env::var_os("CLAUDE_ENV_FILE").filter(|f| !f.is_empty()) else { return };
     let mut lines = format!("export DEVBOARD_SESSION={session}
@@ -174,11 +181,13 @@ fn name_session(session: &str) {
         lines.push_str(&format!("export DEVBOARD_AGENT=claude-{}
 ", session.chars().take(8).collect::<String>()));
     }
-    if std::env::var("DEVBOARD_BINARY").map_or(true, |b| b.is_empty()) {
-        if let Some(exe) = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()) {
-            let exe = exe.to_string_lossy().replace('\\', "/");
-            lines.push_str(&format!("export DEVBOARD_BINARY='{}'
-", exe.trim_start_matches("//?/")));
+    if let Some(exe) = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()) {
+        let exe = exe.to_string_lossy().replace('\\', "/");
+        let exe = exe.trim_start_matches("//?/");
+        let set = std::env::var("DEVBOARD_BINARY").unwrap_or_default();
+        if set.is_empty() || (set != exe && downloaded(&set)) {
+            lines.push_str(&format!("export DEVBOARD_BINARY='{exe}'
+"));
         }
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
@@ -319,6 +328,15 @@ fn wrapped(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_binary_in_the_plugin_data_was_downloaded() {
+        let own = "C:/Users/a/.claude/plugins/data/devboard-market/devboard-1.11.0.exe";
+        assert!(downloaded(own) && downloaded("/home/a/.claude/plugins/data/devboard-x/devboard-1.9.1"));
+        for chosen in ["", "/opt/devboard-1.11.0", "C:/p/target/debug/devboard.exe", "/home/a/.claude/plugins/data/devboard-x/devboard", "/home/a/.claude/plugins/data/other/devboard-1.9.1"] {
+            assert!(!downloaded(chosen), "{chosen}");
+        }
+    }
 
     #[test]
     fn a_card_text_cannot_end_the_block() {
