@@ -140,9 +140,10 @@ mod tests {
 
     #[test]
     fn the_subagent_line_is_one_line_of_at_most_200_characters() {
-        assert_eq!(subagent_line(&json!({"agent_type": "Explore", "last_assistant_message": "\n  Found it.\nMore"})), "subagent Explore: Found it.");
-        assert_eq!(subagent_line(&json!({"agent_type": "Explore"})), "subagent Explore");
-        let long = subagent_line(&json!({"agent_type": "Explore", "last_assistant_message": "ç".repeat(500)}));
+        assert_eq!(subagent_line(&json!({"agent_type": "Explore", "last_assistant_message": "\n  Found it.\nMore"})).as_deref(), Some("subagent Explore: Found it."));
+        assert_eq!(subagent_line(&json!({"agent_type": "Explore"})).as_deref(), Some("subagent Explore"));
+        assert_eq!(subagent_line(&json!({"last_assistant_message": "ship it"})), None);
+        let long = subagent_line(&json!({"agent_type": "Explore", "last_assistant_message": "ç".repeat(500)})).unwrap();
         assert_eq!(long.chars().count(), 200);
         assert!(long.ends_with('…'));
     }
