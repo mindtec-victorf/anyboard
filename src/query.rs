@@ -248,6 +248,28 @@ pub fn matches(q: &Query, board: &str, c: &Map<String, Value>, md: &str) -> bool
 
 /// Returns (board id, card view) of every card matching the query across the regular boards (only those of `db.only` when set), boards in id order and cards in board order; archived boards are searched only when a `board:` term names them, and archived cards only when the query has `is:archived`.
 pub fn search(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>)>> {
+    let mut found = candidates(db, q)?;
+    finish(db, found.iter_mut().map(|(b, c)| (b.as_str(), c)))?;
+    Ok(found)
+}
+
+/// Adds to each found card (board id, view without them) its `etag` and, when it has some, its `time` (see `Board::mark_time`); cards of one board must come together.
+fn finish<'a>(db: &crate::store::db::Db, found: impl Iterator<Item = (&'a str, &'a mut Map<String, Value>)>) -> Result<()> {
+    let mut open: Option<crate::store::board::Board> = None;
+    for (bid, c) in found {
+        if open.as_ref().is_none_or(|b| b.id != bid) {
+            open = Some(crate::store::board::Board::open(&db.conn, &db.home, bid)?);
+        }
+        let b = open.as_ref().expect("board");
+        let cid = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        c.insert("etag".into(), Value::String(b.read_card(&db.conn, &cid)?.2));
+        b.mark_time(&db.conn, std::slice::from_mut(c))?;
+    }
+    Ok(())
+}
+
+/// Returns the cards `search` finds, with an empty `etag` and no `time` (see `finish`).
+fn candidates(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>)>> {
     let hidden = crate::store::home::archived(Some(db))?;
     let mut ids: Vec<String> = crate::store::home::list_boards(Some(db))?.into_iter().filter(|(_, k)| k == "board").map(|(b, _)| b).collect();
     ids.sort();
@@ -258,20 +280,13 @@ pub fn search(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<S
         }
         let Ok(b) = crate::store::board::Board::open(&db.conn, &db.home, &bid) else { continue };
         let cards = if q.wants_archived() { b.all_cards(&db.conn, false)? } else { b.cards_with(&db.conn, false)? };
-        let mut found = Vec::new();
         for c in cards {
             let cid = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
             let md = String::from_utf8_lossy(&b.read_md(&db.conn, &cid)).into_owned();
             if matches(q, &bid, &c, &md) {
-                found.push(c);
+                out.push((bid.clone(), c));
             }
         }
-        for c in &mut found {
-            let cid = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-            c.insert("etag".into(), Value::String(b.read_card(&db.conn, &cid)?.2));
-        }
-        b.mark_time(&db.conn, &mut found)?;
-        out.extend(found.into_iter().map(|c| (bid.clone(), c)));
     }
     Ok(out)
 }
@@ -330,7 +345,7 @@ pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, 
     let words = q.text_words();
     let mut open: Option<crate::store::board::Board> = None;
     let mut out = Vec::new();
-    for (bid, c) in search(db, &q.filters())? {
+    for (bid, c) in candidates(db, &q.filters())? {
         let cid = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         if open.as_ref().is_none_or(|b| b.id != bid) {
             open = crate::store::board::Board::open(&db.conn, &db.home, &bid).ok();
@@ -358,5 +373,6 @@ pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, 
         }
         out.push((bid, c, found));
     }
+    finish(db, out.iter_mut().map(|(b, c, _)| (b.as_str(), c)))?;
     Ok(out)
 }
