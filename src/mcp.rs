@@ -21,6 +21,20 @@ pub struct Remote {
     pub talk: bool,
 }
 
+/// Returns the ids of the boards of this server that remote caller `r` may open, in name order, without For you; empty when the data root cannot be read.
+fn open_boards(r: &Remote) -> Vec<String> {
+    let db = crate::store::db::Db::open_ro(&crate::store::db::home()).ok().flatten();
+    let all = crate::store::home::list_boards(db.as_ref()).unwrap_or_default();
+    all.into_iter().map(|(b, _)| b).filter(|b| r.boards.contains(b)).collect()
+}
+
+/// Returns the refusal for board `b`, which the caller cannot open here: the first 10 of `open`, the boards it can, how many more there are, and where a board that exists only on a computer is reached. It says the same for a board that does not exist and for one the caller may not see.
+fn unknown_board(b: &str, open: &[String]) -> String {
+    let more = if open.len() > 10 { format!(" and {} more (`boards` lists them)", open.len() - 10) } else { String::new() };
+    let names = if open.is_empty() { "none".to_string() } else { open.iter().take(10).cloned().collect::<Vec<_>>().join(", ") };
+    format!("unknown board {b}; the boards you can open on this server: {names}{more}. A board kept only on a computer is not here: use the devboard command line on that computer")
+}
+
 /// Checks that a remote caller may run tool `name` with arguments `a`: no `watch` (it follows the agents of the machine that serves the board), `create_board` only for an editor whose board list already names the new id and without `repo` (a folder of the caller's machine), no `verify` (it attaches files of the caller's machine), a board it may open (named in the `board` argument; `search`, `requests`, `where` and `run` need one and a search query may not name boards; For you, `user`, only when it may open every board For you reads, see `whole`), and the role the tool needs. Returns the refusal message otherwise.
 fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String> {
     if name == "create_board" {
@@ -41,12 +55,12 @@ fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String>
         return Err("name the board with the board argument".into());
     }
     match text(a, "board") {
-        Some(b) if !r.boards.contains(&b) || (b == crate::store::board::USER_BOARD && !whole(r)) => return Err(format!("unknown board {b}")),
+        Some(b) if !r.boards.contains(&b) || (b == crate::store::board::USER_BOARD && !whole(r)) => return Err(unknown_board(&b, &open_boards(r))),
         None if matches!(name, "search" | "requests" | "where" | "run") => return Err("missing argument board".into()),
         _ => {}
     }
     if text(a, "from").is_some_and(|b| !r.boards.contains(&b)) {
-        return Err(format!("unknown board {}", text(a, "from").unwrap_or_default()));
+        return Err(unknown_board(&text(a, "from").unwrap_or_default(), &open_boards(r)));
     }
     let writes_brief = name == "brief" && (a.contains_key("set") || a.contains_key("replace"));
     let edit = writes_brief || (name == "bookmarks" && a.contains_key("add")) || matches!(name, "update" | "claim" | "release" | "column" | "tag" | "advance" | "archive" | "restore" | "import" | "column_template");
@@ -572,4 +586,17 @@ pub fn stdio() -> crate::error::Result<()> {
     }
     crate::sync::nudge(&crate::store::db::home());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_board_comes_with_the_ones_to_choose_from() {
+        let ids: Vec<String> = (10..22).map(|i| format!("b{i}")).collect();
+        let s = unknown_board("local", &ids);
+        assert!(s.starts_with("unknown board local; ") && s.contains(": b10, b11,") && s.contains("b19 and 2 more (`boards` lists them)") && !s.contains("b20"), "{s}");
+        assert!(s.contains("devboard command line on that computer") && unknown_board("local", &[]).contains("this server: none."), "{s}");
+    }
 }
