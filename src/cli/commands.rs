@@ -1,5 +1,5 @@
 use crate::cli::args::{default_by, Cli, Cmd, Common, Fields};
-use crate::cli::fmt::{ev_line, fmt_value, json_out, line, out, plain, warn};
+use crate::cli::fmt::{ev_line, ev_short, fmt_value, json_out, line, out, plain, warn};
 use crate::cli::navigate;
 use crate::error::{BoardError, Result};
 use crate::model::derive::round_half_even;
@@ -1379,7 +1379,7 @@ fn settled(k: &Value) -> bool {
     k["column"] == "done" || k["progress"].as_i64() == Some(100)
 }
 
-/// Returns the `show` text (of more than `SUBTASKS_LISTED` subtasks, the settled ones are only counted, with the command that lists them, `at` being its ` --board <id>` or nothing): the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/related/color/kind/url/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`, given once for events in a row from the same session.
+/// Returns the `show` text (of more than `SUBTASKS_LISTED` subtasks, the settled ones are only counted, with the command that lists them, `at` being its ` --board <id>` or nothing): the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/related/color/kind/url/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`, each on one line of at most 160 characters (see `fmt::ev_short`), with the command that shows them whole when one was cut; a message or event an agent session wrote ends with `(back: <way back to it>)`, given once for events in a row from the same session.
 pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
     let mut s = line(d) + "\n";
     if crate::model::text::truthy(d.get("source_board")) {
@@ -1436,6 +1436,7 @@ pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
     if !evs.is_empty() {
         s.push_str("--- events\n");
         let mut last = Value::Null;
+        let mut cut = false;
         for mut e in evs {
             if let Some(o) = e.as_object_mut() {
                 let back = o.get("back").cloned().unwrap_or(Value::Null);
@@ -1443,8 +1444,13 @@ pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
                     o.remove("back");
                 }
                 last = back;
-                s.push_str(&format!("  {}\n", ev_line(o)));
+                let (text, short) = ev_short(o, 158);
+                cut |= short;
+                s.push_str(&format!("  {text}\n"));
             }
+        }
+        if cut {
+            s.push_str(&format!("  events cut to one line; whole: show {} --json{at}\n", navigate::arg(&d.get("id").map(plain).unwrap_or_default())));
         }
     }
     s
