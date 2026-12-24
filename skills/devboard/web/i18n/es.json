@@ -18,7 +18,6 @@
  "col.later_hint": "queda fuera de la pantalla Hoy",
  "confirm.remove": "¿Quitar el adjunto {name}?",
  "drawer.reply_thread": "Responder en el hilo",
- "drawer.worked_tip": "{typed} anotado + {agents} de los agentes en sus sesiones",
  "drawer.delete": "Borrar",
  "drawer.delete_confirm": "¿Borrar este mensaje y sus respuestas? El historial guarda que se borró.",
  "ev.attach": "Adjuntó {name}",

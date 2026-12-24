@@ -18,7 +18,6 @@
  "col.later_hint": "reste hors de l’écran Aujourd’hui",
  "confirm.remove": "Supprimer la pièce jointe {name} ?",
  "drawer.reply_thread": "Répondre dans le fil",
- "drawer.worked_tip": "{typed} saisi + {agents} des agents dans leurs sessions",
  "drawer.delete": "Supprimer",
  "drawer.delete_confirm": "Supprimer ce message et ses réponses ? L'historique garde la trace de la suppression.",
  "ev.attach": "{name} joint",

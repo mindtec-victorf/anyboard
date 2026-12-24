@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const CHIPS: [&str; 6] = ["priority", "due", "estimate", "spent", "blocked", "waiting"];
+pub(super) const CHIPS: [&str; 4] = ["priority", "due", "blocked", "waiting"];
 
 pub(super) const MORE: [(&str, &str); 6] = [("next", "arrow"), ("situation", "text"), ("estimate", "cal"), ("spent", "play"), ("blocked", "lock"), ("waiting", "pause")];
 
@@ -13,17 +13,7 @@ fn priority_chip(d: &Value, ro: bool) -> El {
     crate::ui::priority_dropdown(&format!("+ {}", t("f.priority")), &cur, |v| save("priority", v.parse::<f64>().map(crate::val::num).unwrap_or(Value::Null))).cls(if cur.is_empty() { "ghost" } else { "hasp" })
 }
 
-/// Returns `secs` seconds as hours and minutes ("2h 05min", "1h", "40min").
-pub(super) fn span_text(secs: f64) -> String {
-    let m = (secs / 60.0).round() as i64;
-    match (m / 60, m % 60) {
-        (0, m) => format!("{m}min"),
-        (h, 0) => format!("{h}h"),
-        (h, m) => format!("{h}h {m:02}min"),
-    }
-}
-
-/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: why the card is behind when it is (see `today::stale_text`, with when its last note was), the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agent holding the card followed, when its claim leads back to the agent session, by a "Back to the session" button that opens that menu (see `session::open_menu`), one chip per filled field (click to edit; the card color is in the bar's ··· menu, see `bar_actions`), Spent as the typed time plus the time agents spent on the card in their sessions once that is a minute or more (the tooltip splits the two; a click edits the typed part), `+ Priority` and `+ Due` when empty, one chip per tag in its color with × to take it off, `+ Tags` that opens the tag field (see `tags_editor`), and a More menu for the other fields; the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
+/// Returns the chip row under the title, each chip on one line with text too long for it cut with an ellipsis and shown whole on hover: why the card is behind when it is (see `today::stale_text`, with when its last note was), the source board (For you and linked cards; opens the card there), the column and who the card is for (each a one-click select), the parent card of a subtask, open requests, the agents on the card (see `pop::crew_chip`) followed, when there is a single one whose claim leads back to its session, by a "Back to the session" button that opens that menu (see `session::open_menu`), one chip per filled field (click to edit; the card color is in the bar's ··· menu, see `bar_actions`), the time spent against the estimate (see `pop::time_chip`), `+ Priority` and `+ Due` when empty, one chip per tag in its color with × to take it off, `+ Tags` that opens the tag field (see `tags_editor`), and a More menu for the other fields; the field being edited shows as an input that saves on Enter or change and cancels on Escape or leaving it.
 pub(super) fn chips() -> El {
     let x = st();
     let d = x.d.clone();
@@ -63,11 +53,8 @@ pub(super) fn chips() -> El {
     }
     if has(&d, "claimed_by") {
         let cb = field(&d, "claimed_by");
-        let agent = s(cb, "agent");
-        let until = s(cb, "until");
-        let tail = if until.is_empty() { String::new() } else { format!(" · {}", tf("drawer.until", &[("time", &until.chars().skip(11).take(5).collect::<String>())])) };
-        out = out.c(el("span.chip").c(avatar(Some(&agent), None)).c(&agent).c(tail));
-        if crate::session::ways(cb).is_some() {
+        out = out.c(crew_chip(&d, ro));
+        if crate::crew::agents(&d).len() == 1 && crate::session::ways(cb).is_some() {
             let claim = cb.clone();
             out = out.c(el("button.chip.back").a("type", "button").a("aria-haspopup", "menu").on("click", move |e| {
                 e.stop_propagation();
@@ -77,24 +64,16 @@ pub(super) fn chips() -> El {
             }).c(crate::dom::icon("back")).c(t("back.title")).c(crate::dom::icon("chev")));
         }
     }
-    let worked = n(&d, "worked").unwrap_or(0.0);
-    let agents = worked >= 60.0;
     for k in CHIPS {
+        if k == "blocked" {
+            out = out.c(time_chip(&d, ro));
+        }
         if k == "priority" {
             if !ro || has(&d, k) {
                 out = out.c(priority_chip(&d, ro));
             }
         } else if x.edit.as_deref() == Some(k) {
             out = out.c(editor(k));
-        } else if k == "spent" && agents {
-            let typed = s(&d, k);
-            let v = match crate::card::hours(&typed) {
-                Some(h) => span_text(h * 3600.0 + worked),
-                None if typed.is_empty() => span_text(worked),
-                None => format!("{typed} + {}", span_text(worked)),
-            };
-            let tip = tf("drawer.worked_tip", &[("typed", &if typed.is_empty() { "0".to_string() } else { typed }), ("agents", &span_text(worked))]);
-            out = out.c(el("button.chip").flag("disabled", ro).a("title", tip).on("click", move |_| edit_field(k)).c(el("span.cv").c(format!("{}: {v}", t("f.spent")))));
         } else if has(&d, k) {
             let v = if k == "due" { s(&d, k).replacen('T', " ", 1) } else { s(&d, k) };
             let full = format!("{}: {v}", t(&format!("f.{k}")));
@@ -120,7 +99,11 @@ pub(super) fn chips() -> El {
     if !ro {
         out = out.c(el("button.chip.ghost#more").a("type", "button").a("aria-haspopup", "menu").on("click", |e| {
             let Some(b) = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
-            let items = MORE.iter().map(|&(k, ic)| crate::menu::hint_act(ic, t(&format!("f.{k}")), t(&format!("more.{k}")), move || edit_field(k))).collect();
+            let items = MORE.iter().map(|&(k, ic)| crate::menu::hint_act(ic, t(&format!("f.{k}")), t(&format!("more.{k}")), move || match k {
+                "estimate" => open_form(Of::Estimate),
+                "spent" => open_form(Of::New),
+                _ => edit_field(k),
+            })).collect();
             crate::menu::open_under(&b, items);
             if let Some(m) = crate::menu::current() {
                 let _ = m.class_list().add_1("ddm");

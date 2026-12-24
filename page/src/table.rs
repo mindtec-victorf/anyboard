@@ -60,10 +60,10 @@ fn columns(kind: &str) -> Vec<Col> {
             let hm = due_time(&due).map(|x| format!(" {x}")).unwrap_or_default();
             if has(c, "due") { el("span").a("title", &due).c(format!("{}{hm}", day_month(&due))).into() } else { "—".into() }
         }),
-        ("held", t("f.held_by"), |c| Sv::S(s(get(c, "claimed_by"), "agent")), |c| {
+        ("held", t("f.held_by"), |c| Sv::S(crate::crew::names(c)), |c| {
             if has(c, "claimed_by") {
                 let a = s(get(c, "claimed_by"), "agent");
-                el("span.agent").c(agent_icon(&a)).c(a).into()
+                el("span.agent").c(agent_icon(&a)).c(crate::crew::names(c)).into()
             } else {
                 "—".into()
             }

@@ -28,6 +28,10 @@ pub enum Op {
     MoveBoard { card: String, to: String },
     Message { card: String, text: String },
     Reply { card: String, n: i64, text: String },
+    TypeTime { card: String, id: Option<String>, day: String, seconds: i64, note: Option<String> },
+    FixTime { card: String, source: String, id: String, seconds: Option<i64>, note: Option<String> },
+    UseTime { card: String, day: String, source: String },
+    Free { card: String, agent: String },
     Unsay { card: String, n: i64 },
     Resay { card: String, n: i64 },
     React { card: String, n: i64, reply: Option<(String, String)>, emoji: String },
@@ -51,6 +55,7 @@ impl Op {
         match self {
             Op::Add { card, .. } | Op::Set { card, .. } | Op::Note { card, .. } | Op::Ask { card, .. } | Op::Check { card, .. } | Op::Relate { card, .. } | Op::Text { card, .. } => Some(card),
             Op::Move { card, .. } | Op::MoveBoard { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Resay { card, .. } | Op::React { card, .. } | Op::Detach { card, .. } | Op::Reattach { card, .. } => Some(card),
+            Op::TypeTime { card, .. } | Op::FixTime { card, .. } | Op::UseTime { card, .. } | Op::Free { card, .. } => Some(card),
             Op::Archive { .. } | Op::Background { .. } | Op::Column { .. } | Op::TagColor { .. } | Op::UserOrder { .. } | Op::Bookmark { .. } | Op::Unbookmark { .. } => None,
             Op::NewColumn { .. } | Op::SaveTemplate { .. } | Op::SaveBoardTemplate { .. } => None,
         }
@@ -91,13 +96,35 @@ fn guard_page(db: &Db, tb: &Board, tc: &str, o: &Map<String, Value>) -> Result<(
     let force = o.get("force").and_then(Value::as_bool).unwrap_or(false);
     let to_done = o.get("op").and_then(Value::as_str) == Some("move") && o.get("status").and_then(Value::as_str) == Some("done");
     if to_done && !force {
-        if let Some(c) = crate::store::read::claim_of(&tb.events(&db.conn, tc)?) {
-            let agent = c.get("agent").and_then(Value::as_str).unwrap_or("");
+        let held = crate::store::claims::claims_of(&tb.events(&db.conn, tc)?);
+        if !held.is_empty() {
+            let agent = held.iter().map(|c| c.agent.as_str()).collect::<Vec<_>>().join(", ");
             let msg = format!("card {} is claimed by {agent}; send force to deliver it anyway", crate::model::text::quoted(tc));
             return Err(BoardError::Conflict(msg, Value::Object(tb.view(&db.conn, tc)?)));
         }
     }
     Ok(())
+}
+
+/// Validates a page op about the time or the agents of an existing card: type_time {day, seconds, id? of the typed entry to change, note?}, fix_time {source, id, seconds or null to undo, note?}, use_time {day, source} or free {agent}, which ends that agent's claim.
+fn plan_time(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op> {
+    use crate::store::worktime::{check_day, check_seconds};
+    let note = o.get("note").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    Ok(match kind {
+        "type_time" => {
+            let id = o.get("id").and_then(Value::as_str).filter(|i| !i.is_empty()).map(str::to_string);
+            Op::TypeTime { card: cid, id, day: check_day(&need_text(o, kind, "day")?)?, seconds: check_seconds(o.get("seconds"))?, note }
+        }
+        "fix_time" => {
+            let seconds = match o.get("seconds") {
+                None | Some(Value::Null) => None,
+                v => Some(check_seconds(v)?),
+            };
+            Op::FixTime { card: cid, source: need_text(o, kind, "source")?, id: need_text(o, kind, "id")?, seconds, note }
+        }
+        "use_time" => Op::UseTime { card: cid, day: check_day(&need_text(o, kind, "day")?)?, source: need_text(o, kind, "source")? },
+        _ => Op::Free { card: cid, agent: need_text(o, kind, "agent")? },
+    })
 }
 
 /// Validates one page-only op on an existing card: move (status a base status or a column id, which the board checks; optional numeric rank, optional force), message (text), reply (integer n, text), unsay (integer n), resay (integer n), react (integer n, emoji, and reply_by with reply_ts to aim at an answer), detach (name) or reattach (name).
@@ -326,6 +353,12 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
         Board::open(&db.conn, &db.home, &to)?;
         return Ok(Op::MoveBoard { card: cid, to });
     }
+    if let Some(k @ ("type_time" | "fix_time" | "use_time" | "free")) = kind.as_str().filter(|_| set == OpSet::Page) {
+        if !known.contains_key(&cid) {
+            return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
+        }
+        return plan_time(k, cid, o);
+    }
     if let Some(k @ ("move" | "message" | "reply" | "unsay" | "resay" | "react" | "detach" | "reattach")) = kind.as_str().filter(|_| set == OpSet::Page) {
         if !known.contains_key(&cid) {
             return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
@@ -414,7 +447,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             }
         }
         _ if set == OpSet::Page => Err(BoardError::Usage(format!(
-            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, move_board, message, reply, unsay, resay, react, detach, reattach, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template, save_board_template)",
+            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, move_board, message, reply, unsay, resay, react, detach, reattach, type_time, fix_time, use_time, free, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template, save_board_template)",
             json_text(&kind)
         ))),
         _ => Err(BoardError::Usage(format!("unknown op {} (add, set, note, check, ask)", json_text(&kind)))),
@@ -446,7 +479,7 @@ pub fn plan(db: &Db, board: &AnyBoard, ops: &[Value], set: OpSet) -> Result<Vec<
     Ok(out)
 }
 
-/// Runs validated ops in order through the normal writes (notices, unpinning and hand-back included), every card event carrying `src` when given. Ops on linked ids and on `<board>:<card>` ids of the `user` board write on the source card and drop `rank`; a forced `move` first releases the holder's claim with `forced_from`. Returns how many ran.
+/// Runs validated ops in order through the normal writes (notices, unpinning and hand-back included), every card event carrying `src` when given. Ops on linked ids and on `<board>:<card>` ids of the `user` board write on the source card and drop `rank`; a forced `move` first releases every agent's claim with `forced_from`. Returns how many ran.
 pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &str) -> Result<usize> {
     let n = ops.len();
     for op in ops {
@@ -492,7 +525,7 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             }
             (Op::Move { status, rank, force, .. }, Some((tb, tc))) => {
                 if force {
-                    tb.force_release(db, &tc, by, src)?;
+                    tb.force_release(db, &tc, None, by, src)?;
                 }
                 tb.move_(db, &tc, &status, by, None, src, if own { rank } else { None })?;
             }
@@ -504,6 +537,18 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             }
             (Op::Reply { n, text, .. }, Some((tb, tc))) => {
                 tb.reply(db, &tc, n, &text, by, src)?;
+            }
+            (Op::TypeTime { id, day, seconds, note, .. }, Some((tb, tc))) => {
+                tb.type_time(db, &tc, id.as_deref(), &day, seconds, note.as_deref(), by, src)?;
+            }
+            (Op::FixTime { source, id, seconds, note, .. }, Some((tb, tc))) => {
+                tb.fix_time(db, &tc, &source, &id, seconds, note.as_deref(), by, src)?;
+            }
+            (Op::UseTime { day, source, .. }, Some((tb, tc))) => {
+                tb.use_time(db, &tc, &day, &source, by, src)?;
+            }
+            (Op::Free { agent, .. }, Some((tb, tc))) => {
+                tb.force_release(db, &tc, Some(&agent), by, src)?;
             }
             (Op::Unsay { n, .. }, Some((tb, tc))) => {
                 tb.unsay(db, &tc, n, by, src)?;

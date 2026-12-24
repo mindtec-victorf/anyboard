@@ -18,7 +18,6 @@
  "col.later_hint": "resta fuori dalla schermata Oggi",
  "confirm.remove": "Rimuovere l'allegato {name}?",
  "drawer.reply_thread": "Rispondi nel thread",
- "drawer.worked_tip": "{typed} inserito + {agents} degli agenti nelle loro sessioni",
  "drawer.delete": "Elimina",
  "drawer.delete_confirm": "Eliminare questo messaggio e le risposte? La cronologia registra che è stato eliminato.",
  "ev.attach": "Allegato {name}",
