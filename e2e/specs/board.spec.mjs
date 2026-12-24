@@ -313,15 +313,15 @@ test('a live update redraws the board without moving its sideways scroll', async
 
 test("the claimed card 3 shows claude-main's avatar with the Claude logo and the working ring, its overdue date in red and, at 33h of ~30h, a red time bar; card 4 stacks the asking agent and you", async ({ open, page, base }) => {
   await open('#/b/checkout');
-  expect(await page.getAttribute('.c[data-id="3"] .avs > :first-child .av', 'title')).toBe('claude-main · Working');
+  expect(await page.getAttribute('.c[data-id="3"] .avs > :first-child .av', 'aria-label')).toBe('claude-main · Working');
   await expect(page.locator('.c[data-id="3"] .avs > :first-child .av.brand svg path')).toHaveCount(1);
   await expect(page.locator('.c[data-id="3"] .avs > .held')).toHaveCount(1);
   expect(await page.innerText('.c[data-id="3"] .rdue.r')).toContain('d late');
-  expect(await page.locator('.c[data-id="4"] .avs .av').evaluateAll((es) => es.map((e) => e.title))).toEqual(['claude-main', 'you']);
+  expect(await page.locator('.c[data-id="4"] .avs .av').evaluateAll((es) => es.map((e) => e.getAttribute('aria-label')))).toEqual(['claude-main', 'you']);
   const n = await draws(page);
   await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '3', changes: { spent: '33h' } }] });
   await page.waitForFunction(`Number(document.getElementById('view').dataset.draws) > ${n}`);
-  expect(await page.getAttribute('.c[data-id="3"] .tbar.over', 'title')).toBe('Spent 33h of ~30h estimated · 110%');
+  expect(await page.getAttribute('.c[data-id="3"] .tline.over', 'aria-label')).toBe('Spent 33h of ~30h estimated · 110%');
 });
 
 test('a board with more than 150 cards gets the big class, its cards use content-visibility auto, and a card far down still opens; the demo board stays without it', async ({ open, page, base, home }) => {
@@ -422,7 +422,7 @@ test('My deadlines rows come in with the cascade', async ({ home, open, page }) 
 test('the avatar of an agent that claimed a card from a session leads back to it: a click opens the session menu instead of the card', async ({ open, page, home }) => {
   cli({ ...home.env, DEVBOARD_SESSION: 'e2e-session', CLAUDE_CODE_HOST_SESSION_ID: 'local_e2e' }, 'claim', '7', '--board', 'checkout', '--as', 'claude-e2e', '--sem-checklist', 'demo');
   await open('#/b/checkout');
-  expect(await page.getAttribute('.c[data-id="7"] .held.back .av', 'title')).toContain('Back to the session');
+  expect(await page.getAttribute('.c[data-id="7"] .held.back', 'data-tip')).toContain('Back to the session');
   await page.locator('.c[data-id="7"] .held.back').click();
   await page.waitForSelector('.menu.sess');
   expect(await page.innerText('.menu.sess')).toContain('Open in the Claude app');
