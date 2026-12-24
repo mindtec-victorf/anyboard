@@ -366,9 +366,14 @@ fn cascade(t: &Element) {
     }
 }
 
-/// Closes the open menu unless the person is working in it (see `menu::close_idle`) and renders the current view into `#view` at once, keeping the focused field and its caret and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still). While the data of the current route has not arrived (the route changed during a load), it draws nothing: the load of that route draws it.
+/// Closes the open menu unless the person is working in it (see `menu::close_idle`) and renders the current view (see `paint`).
 fn draw(enter: bool) {
     menu::close_idle();
+    paint(enter);
+}
+
+/// Renders the current view into `#view` at once, leaving an open menu as it is, keeping the focused field and its caret and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still). While the data of the current route has not arrived (the route changed during a load), it draws nothing: the load of that route draws it.
+fn paint(enter: bool) {
     render_top();
     let active = doc().active_element();
     let focus_id = active.as_ref().map(Element::id).filter(|i| !i.is_empty());
@@ -843,7 +848,7 @@ fn track_holding() {
     listen(&window(), "dragend", true, release);
 }
 
-/// Reloads the current route's data and redraws in place (no animation) when it changed (see `fetch_route`), at most every 250 ms, after the entrance of the view ends (so it is not cut) and never while the person holds a card (it runs once they let go); an open drawer reloads its card.
+/// Reloads the current route's data and redraws in place (no animation) when it changed (see `fetch_route`), at most every 250 ms, after the entrance of the view ends (so it is not cut) and never while the person holds a card (it runs once they let go); an open drawer reloads its card, and an open menu stays, so the answer to a write never closes the menu the person opened after it.
 pub(crate) fn refresh() {
     clear_timeout(with(|s| s.refresh_timer));
     let wait = with(|s| s.entering - dom::now()).clamp(250.0, ENTRANCE);
@@ -868,7 +873,7 @@ pub(crate) fn refresh() {
                 });
             }
             if changed || upd(|s| std::mem::take(&mut s.undrawn)) {
-                draw(false);
+                paint(false);
             }
             if let Some(card) = with(|s| s.route.card.clone()).filter(|_| drawer_open()) {
                 let _ = open_drawer(&board(), &card, drawer_opts(None, false)).await;

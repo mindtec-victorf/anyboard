@@ -145,7 +145,7 @@ pub fn close_id(id: &str) {
     dismiss(id);
 }
 
-/// Closes the open menu unless the person has clicked or typed inside it since it opened (a flyout being worked in, like Import); popovers stay. The page calls it before it redraws, so an untouched menu never outlives the view it was opened on.
+/// Closes the open menu unless the person has clicked or typed inside it since it opened (a flyout being worked in, like Import); popovers stay. The page calls it before it draws a view or an act of the person, never when it only brings the same view up to date.
 pub fn close_idle() {
     if current().is_some_and(|m| !m.has_attribute("data-busy")) {
         close();
