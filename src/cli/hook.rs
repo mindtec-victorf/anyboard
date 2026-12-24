@@ -249,7 +249,7 @@ pub fn hint(home: &Path, cwd: &Path) -> crate::error::Result<Option<String>> {
 
 /// Returns the boards a hook call speaks about and the cards of the session: where the session works (see `context::focus`), else, for a session that wrote nowhere or whose work cannot be read, the board named by `folder`; both empty when there is neither.
 fn place(db: &Db, session: &str, folder: Option<&str>) -> Focus {
-    let mut f = context::focus(db, session, None, context::MAX_CARDS).unwrap_or_default();
+    let mut f = context::focus(db, session, context::MAX_CARDS).unwrap_or_default();
     if f.boards.is_empty() {
         f.boards.extend(folder.and_then(|bid| Board::open(&db.conn, &db.home, bid).ok()));
     }

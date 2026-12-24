@@ -828,9 +828,9 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let board = c.board.as_deref().filter(|b| !b.is_empty());
             out(&crate::cli::find::run(ctx.ro()?.expect("ro always opens"), &crate::cli::find::Ask { query: &query, board, deep, page, json: c.json })?);
         }
-        Cmd::Where { c } => {
+        Cmd::Where { c, as_ } => {
             let board = c.board.as_deref().filter(|b| !b.is_empty());
-            out(&navigate::whereabouts(ctx.ro()?.as_ref().expect("db"), board, &ctx.cwd, c.json)?);
+            out(&navigate::whereabouts(ctx.ro()?.as_ref().expect("db"), board, &ctx.cwd, c.json, as_.as_deref())?);
         }
         Cmd::List { c, what, column, card, page } => {
             let db = ctx.ro()?;

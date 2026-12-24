@@ -319,7 +319,10 @@ pub enum Cmd {
         #[arg(long, default_value_t = 1, help = "page of the results (--json has them all)")] page: usize,
     },
     #[command(about = "where you are: your board and card, its parent and siblings, the next step and the commands to go on; without a card, what is free to take")]
-    Where { #[command(flatten)] c: Common },
+    Where {
+        #[command(flatten)] c: Common,
+        #[arg(long = "as", help = "the cards this agent name holds, in any session (default: those of this session)")] as_: Option<String>,
+    },
     #[command(about = "the whole board at a glance, column by column; with a name, the cards of a column or the subcards of a card, 20 a page")]
     List {
         #[command(flatten)] c: Common,

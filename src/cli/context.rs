@@ -1,4 +1,5 @@
 use crate::cli::hook::cli_invocation;
+use crate::cli::notice::{held, Who};
 use crate::model::text::{plain, truthy};
 use crate::model::time::short_time;
 use crate::store::board::Board;
@@ -43,13 +44,12 @@ impl Focus {
     }
 }
 
-/// Returns a card that session `session` can go on with and its board, or None when the board or card cannot be read, the card is done or archived, or someone else holds it: another session or, when `agent` is given, another agent of the same session.
-fn open_card(db: &Db, session: &str, agent: Option<&str>, bid: &str, cid: &str) -> Option<(Board, OwnCard)> {
+/// Returns a card one can go on with and its board, or None when the board or card cannot be read, the card is done or archived, or its claim is of someone else: the field `key` of the claim (`session` or `agent`) is not `who`.
+fn open_card(db: &Db, key: &str, who: &str, bid: &str, cid: &str) -> Option<(Board, OwnCard)> {
     let b = Board::open(&db.conn, &db.home, bid).ok()?;
     let view = b.view(&db.conn, cid).ok()?;
     let holder = view.get("claimed_by").filter(|c| !c.is_null());
-    let is = |c: &Value, k: &str, v: &str| c.get(k).and_then(Value::as_str) == Some(v);
-    let taken = holder.is_some_and(|c| !is(c, "session", session) || agent.is_some_and(|a| !is(c, "agent", a)));
+    let taken = holder.is_some_and(|c| c.get(key).and_then(Value::as_str) != Some(who));
     if taken || truthy(view.get("archived")) || state_of(&view) == Some("done") {
         return None;
     }
@@ -57,8 +57,21 @@ fn open_card(db: &Db, session: &str, agent: Option<&str>, bid: &str, cid: &str) 
     Some((b, OwnCard { board: bid.to_string(), view, items }))
 }
 
-/// Returns where agent session `session` works, or, when `agent` is given, that agent of the session: a card another agent holds is then not one of its cards. When it holds cards: up to `max` of them, the most recently written first, with their boards. Else: the board of its latest event and, among the last `LAST_CARDS` cards it claimed, the latest one it can go on with (see `open_card`), whose board comes second when it is another one. Archived boards are left out. Empty for an empty session id and for a session with no recent event (see `touched_by`).
-pub fn focus(db: &Db, session: &str, agent: Option<&str>, max: usize) -> crate::error::Result<Focus> {
+/// Returns the cards agent `agent` holds now, from any session, with their boards, by board and card (see `notice::held` and `open_card`). Archived boards are left out.
+pub fn held_as(db: &Db, agent: &str) -> crate::error::Result<Focus> {
+    let mut f = Focus::default();
+    let hidden = archived(Some(db))?;
+    for h in held(db, &Who::Agent(agent.to_string()))?.into_iter().filter(|h| !hidden.contains(&h.board)) {
+        if let Some((b, card)) = open_card(db, "agent", agent, &h.board, &h.card) {
+            f.add(b, card);
+        }
+    }
+    f.held = !f.cards.is_empty();
+    Ok(f)
+}
+
+/// Returns where agent session `session` works, whatever the names its agents claimed with. When it holds cards: up to `max` of them, the most recently written first, with their boards. Else: the board of its latest event and, among the last `LAST_CARDS` cards it claimed, the latest one it can go on with (see `open_card`), whose board comes second when it is another one. Archived boards are left out. Empty for an empty session id and for a session with no recent event (see `touched_by`).
+pub fn focus(db: &Db, session: &str, max: usize) -> crate::error::Result<Focus> {
     let mut f = Focus::default();
     if session.is_empty() {
         return Ok(f);
@@ -68,7 +81,7 @@ pub fn focus(db: &Db, session: &str, agent: Option<&str>, max: usize) -> crate::
         if f.cards.len() == max {
             break;
         }
-        if let Some((b, card)) = open_card(db, session, agent, &bid, &cid) {
+        if let Some((b, card)) = open_card(db, "session", session, &bid, &cid) {
             f.add(b, card);
         }
     }
@@ -79,7 +92,7 @@ pub fn focus(db: &Db, session: &str, agent: Option<&str>, max: usize) -> crate::
     let mut touched = touched_by(db, session)?;
     touched.retain(|t| !hidden.contains(&t.0));
     f.boards.extend(touched.iter().find_map(|t| Board::open(&db.conn, &db.home, &t.0).ok()));
-    if let Some((b, card)) = touched.iter().filter(|t| t.2).take(LAST_CARDS).find_map(|t| open_card(db, session, agent, &t.0, &t.1)) {
+    if let Some((b, card)) = touched.iter().filter(|t| t.2).take(LAST_CARDS).find_map(|t| open_card(db, "session", session, &t.0, &t.1)) {
         f.add(b, card);
     }
     Ok(f)
