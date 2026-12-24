@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
-const SCREEN: &str = "anyfeedback:c/a@http://127.0.0.1:1/x";
+const SCREEN: &str = "figma:file/frame@http://127.0.0.1:1/x";
 
 /// Runs the devboard binary with DEVBOARD_HOME = `home` and board `p`, notices off; returns (stdout, stderr, exit code).
 fn dev(home: &Path, args: &[&str]) -> (String, String, i32) {
@@ -47,7 +47,7 @@ fn done_waits_for_a_passing_verification_newer_than_the_last_change() {
     let (_, err, code) = dev(h, &["move", "1", "done"]);
     assert_ne!(code, 0);
     assert!(err.contains(SCREEN) && err.contains("devboard verify 1"), "{err}");
-    let (out, err, code) = dev(h, &["verify", "1", "--proof", &proof, "--with", "anyfeedback"]);
+    let (out, err, code) = dev(h, &["verify", "1", "--proof", &proof, "--with", "a-tool"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains(&format!("ok  {SCREEN}")), "{out}");
     assert_eq!(dev(h, &["set", "1", "--next", "ship it"]).2, 0);

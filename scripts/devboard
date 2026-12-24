@@ -12,6 +12,17 @@ self=$(readlink -f "$0" 2>/dev/null || echo "$0")
 DEVBOARD_LAUNCHER="$self"
 export DEVBOARD_LAUNCHER
 
+case "${DEVBOARD_BINARY:-}" in
+  */plugins/data/devboard*/devboard-[0-9]*)
+    data="${DEVBOARD_BINARY%/*}"
+    case "$DEVBOARD_BINARY" in *.exe) own="$data/devboard-$VERSION.exe" ;; *) own="$data/devboard-$VERSION" ;; esac
+    if [ "$DEVBOARD_BINARY" != "$own" ]; then
+      unset DEVBOARD_BINARY
+      if [ -x "$own" ]; then exec "$own" "$@"; fi
+      CLAUDE_PLUGIN_DATA="${CLAUDE_PLUGIN_DATA:-$data}"
+      export CLAUDE_PLUGIN_DATA
+    fi ;;
+esac
 if [ -n "${DEVBOARD_BINARY:-}" ]; then
   exec "$DEVBOARD_BINARY" "$@"
 fi

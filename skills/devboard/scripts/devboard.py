@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,12 @@ def installed_binary(launcher: Path) -> str | None:
         return found
     on_path = shutil.which("devboard.exe") if os.name == "nt" else None
     return on_path
+
+
+def chosen_binary() -> str | None:
+    """Return DEVBOARD_BINARY when someone chose it; None when it is unset or names a binary the plugin downloaded (`devboard-<version>` in `.../plugins/data/devboard*/`), which may be of an older version: the launcher then picks its own version."""
+    binary = os.environ.get("DEVBOARD_BINARY")
+    return None if not binary or re.search(r"/plugins/data/devboard[^/]*/devboard-[0-9][^/]*$", binary) else binary
 
 
 def on_wsl() -> bool:
@@ -41,10 +48,10 @@ def usable_bash() -> str | None:
 
 
 def main() -> int:
-    """Run devboard 1.x with this process's arguments, stdin and exit code, for agents whose instructions still call `python3 .../devboard.py`: DEVBOARD_BINARY when set, else (outside WSL, see on_wsl) a binary already installed on this machine, else the launcher scripts/devboard through bash (which downloads the binary); without any of them print how to install and return 2."""
+    """Run devboard 1.x with this process's arguments, stdin and exit code, for agents whose instructions still call `python3 .../devboard.py`: DEVBOARD_BINARY when someone chose it (see chosen_binary), else (outside WSL, see on_wsl) a binary already installed on this machine, else the launcher scripts/devboard through bash (which downloads the binary); without any of them print how to install and return 2."""
     launcher = Path(__file__).resolve().parents[3] / "scripts" / "devboard"
     env = dict(os.environ, DEVBOARD_LAUNCHER=str(launcher))
-    binary = os.environ.get("DEVBOARD_BINARY") or (None if on_wsl() else installed_binary(launcher))
+    binary = chosen_binary() or (None if on_wsl() else installed_binary(launcher))
     if binary:
         return subprocess.call([binary, *sys.argv[1:]], env=env)
     bash = usable_bash()

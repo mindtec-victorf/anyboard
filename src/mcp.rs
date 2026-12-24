@@ -2,10 +2,26 @@ use crate::cli::{args, commands, fmt};
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
 
-const GUIDE: &str = include_str!("../skills/devboard/SKILL.md");
+const GUIDE: &str = concat!(
+    include_str!("../skills/devboard/SKILL.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/working.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/agents.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/organizing.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/commands.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/cloud.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/wsl.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/import.md"),
+);
 const PROTOCOL: &str = "2025-06-18";
 const READS: &[&str] = &["boards", "summary", "show", "where", "list", "search", "inbox", "requests", "today", "brief", "columns", "tags", "bookmarks", "column_templates"];
-const INSTRUCTIONS: &str = "AnyBoard keeps one Kanban board per project for agents and people. The tools read, one call each: start a round with `where` (your card, or the cards free to take) and `inbox` (messages people left you); `today` answers how things stand. To find a card: `search`, `list` (the whole board, a column or the subcards of a card), `show`. Every write goes through `run`, in one call: steps in order, such as `claim` (say you are on a card), `update` (ops: add, set, note, check, ask, ...), `ask` (ask the person); a step can use what an earlier step returned with {\"$ref\": n, \"path\": \"/json/pointer\"}. A typical round is two calls: `where`, then `run` [claim, update note, update set status done]. The full guide is the resource anyboard://guide.";
+const INSTRUCTIONS: &str = "AnyBoard keeps one Kanban board per project for agents and people. The tools read, one call each: start a round with `where` (your card, or the cards free to take) and `inbox` (messages people left you); `today` answers how things stand and `requests` lists, card by card, everything that waits for the person. To find a card: `search`, `list` (the whole board, a column or the subcards of a card), `show`. Every write goes through `run`, in one call: steps in order, such as `next` (the next card ready; with claim, takes it), `claim` (say you are on a card), `update` (ops: add, set, note, check, ask, ...), `ask` (ask the person), `finish` (tick the items done, save the next step and let the card go); a step can use what an earlier step returned with {\"$ref\": n, \"path\": \"/json/pointer\"}. A typical round is two calls: `where`, then `run` [claim, update note, finish]. The full guide is the resource anyboard://guide.";
 
 #[derive(Default)]
 pub struct Session {
@@ -13,12 +29,25 @@ pub struct Session {
     pub remote: Option<Remote>,
 }
 
-/// Who an MCP call comes from when the server runs behind AnyBoard Cloud: the author of its writes, the boards it may open, and whether its role on the board of the call lets it edit (`update`, `claim`, `release`, `column`, `advance`) and talk (`ask`, `reply`).
 pub struct Remote {
     pub by: String,
     pub boards: Vec<String>,
     pub edit: bool,
     pub talk: bool,
+}
+
+/// Returns the ids of the boards of this server that remote caller `r` may open, in name order, without For you; empty when the data root cannot be read.
+fn open_boards(r: &Remote) -> Vec<String> {
+    let db = crate::store::db::Db::open_ro(&crate::store::db::home()).ok().flatten();
+    let all = crate::store::home::list_boards(db.as_ref()).unwrap_or_default();
+    all.into_iter().map(|(b, _)| b).filter(|b| r.boards.contains(b)).collect()
+}
+
+/// Returns the refusal for board `b`, which the caller cannot open here: the first 10 of `open`, the boards it can, how many more there are, and where a board that exists only on a computer is reached. It says the same for a board that does not exist and for one the caller may not see.
+fn unknown_board(b: &str, open: &[String]) -> String {
+    let more = if open.len() > 10 { format!(" and {} more (`boards` lists them)", open.len() - 10) } else { String::new() };
+    let names = if open.is_empty() { "none".to_string() } else { open.iter().take(10).cloned().collect::<Vec<_>>().join(", ") };
+    format!("unknown board {b}; the boards you can open on this server: {names}{more}. A board kept only on a computer is not here: use the devboard command line on that computer")
 }
 
 /// Checks that a remote caller may run tool `name` with arguments `a`: no `watch` (it follows the agents of the machine that serves the board), `create_board` only for an editor whose board list already names the new id and without `repo` (a folder of the caller's machine), no `verify` (it attaches files of the caller's machine), a board it may open (named in the `board` argument; `search`, `requests`, `where` and `run` need one and a search query may not name boards; For you, `user`, only when it may open every board For you reads, see `whole`), and the role the tool needs. Returns the refusal message otherwise.
@@ -41,15 +70,16 @@ fn allowed(name: &str, a: &Map<String, Value>, r: &Remote) -> Result<(), String>
         return Err("name the board with the board argument".into());
     }
     match text(a, "board") {
-        Some(b) if !r.boards.contains(&b) || (b == crate::store::board::USER_BOARD && !whole(r)) => return Err(format!("unknown board {b}")),
+        Some(b) if !r.boards.contains(&b) || (b == crate::store::board::USER_BOARD && !whole(r)) => return Err(unknown_board(&b, &open_boards(r))),
         None if matches!(name, "search" | "requests" | "where" | "run") => return Err("missing argument board".into()),
         _ => {}
     }
     if text(a, "from").is_some_and(|b| !r.boards.contains(&b)) {
-        return Err(format!("unknown board {}", text(a, "from").unwrap_or_default()));
+        return Err(unknown_board(&text(a, "from").unwrap_or_default(), &open_boards(r)));
     }
     let writes_brief = name == "brief" && (a.contains_key("set") || a.contains_key("replace"));
-    let edit = writes_brief || (name == "bookmarks" && a.contains_key("add")) || matches!(name, "update" | "claim" | "release" | "column" | "tag" | "advance" | "archive" | "restore" | "import" | "column_template");
+    let takes = name == "next" && a.get("claim") == Some(&json!(true));
+    let edit = writes_brief || takes || (name == "bookmarks" && a.contains_key("add")) || matches!(name, "update" | "claim" | "release" | "finish" | "column" | "tag" | "advance" | "archive" | "restore" | "import" | "column_template");
     let talk = matches!(name, "ask" | "reply" | "diverge");
     if (edit && !r.edit) || (talk && !r.talk) {
         return Err("your role cannot do this on this board".into());
@@ -87,9 +117,11 @@ fn writes() -> Vec<Value> {
     let by = json!({"type": "string", "description": "who writes (default: DEVBOARD_AGENT, else the MCP client's name)"});
     let tool = |name: &str, desc: &str, props: Value, req: &[&str]| json!({"name": name, "description": desc, "inputSchema": {"type": "object", "properties": props, "required": req.iter().filter(|k| **k != "board").collect::<Vec<_>>()}});
     vec![
-        tool("update", "Write to a board in one batch: all ops apply or none do. Ops: {op:add, card, title, fields, md?, no_checklist?}, {op:set, card, changes, note?, items?, no_checklist?}, {op:note, card, text}, {op:check, card, item (1-based)}, {op:ask, card, text}, {op:relate, card, to: <board>/<card>} and {op:unrelate, card, to} (relate the card to a card of any board, or undo it), {op:text, card, md} (replace the card text; the history keeps the old one). Fields (in add, and as changes in set): status (todo, blocked, doing, final, done or a column of the board; moves the card), progress, priority (1-4), next, situation, due (YYYY-MM-DD), estimate, spent, tags, started, block, wait, for, color (#rrggbb stripe of the card on the board; empty clears), kind (divider: a title that splits the column into sections, no text; link: a card that opens url; empty: a regular card; neither counts in the column or the progress), url (where a link card points: http(s)://... or #/b/<board> or #/b/<board>/c/<card>), parent (makes the card a subtask of that card; a subtask can have subtasks of its own, at any depth, but never one of its ancestors; progress climbs the tree), brief (what delivery means and the points that matter, about 800 characters; give every new card one). items (in set) adds checklist items, each saying what delivery means and how to check it; starting a card (started, in add or set) with no checklist is refused (in add, give md with - [ ] items; no_checklist gives the reason a card needs none), and Final or Done is refused while an item is open unless diverge names it. refs (list of anyfeedback:<canvas>/<artboard>@<url>, the approved screens the real pages must match before Final or Done).", json!({"board": board, "ops": {"type": "array", "items": {"type": "object", "properties": {"fields": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}, "kind": {"type": "string", "enum": ["divider", "link", ""], "description": "divider or link; empty = a regular card"}, "url": {"type": "string", "description": "where a link card points: http(s)://... or #/b/<board>[/c/<card>]"}}}, "changes": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}}}}}}, "by": by}), &["board", "ops"]),
-        tool("claim", "Tell the other agents you are working on a card for the next 2 hours; claim again to renew. Refused on a card with no checklist: first write what delivery means as items (update, op set with items), or pass no_checklist with why the card needs none. Returns the briefs of the board, the parents and the card, and its checklist: read them before you work.", json!({"board": board, "card": card, "note": {"type": "string"}, "no_checklist": {"type": "string", "description": "why this card needs no checklist (logged)"}, "by": by}), &["board", "card"]),
+        tool("update", "Write to a board in one batch: all ops apply or none do. Ops: {op:add, card, title, fields, md?, no_checklist?}, {op:set, card, changes, note?, items?, no_checklist?}, {op:note, card, text}, {op:check, card, item (1-based)}, {op:ask, card, text}, {op:relate, card, to: <board>/<card>} and {op:unrelate, card, to} (relate the card to a card of any board, or undo it), {op:text, card, md} (replace the card text; the history keeps the old one). Fields (in add, and as changes in set): status (todo, blocked, doing, final, done or a column of the board; moves the card), progress, priority (1-4), next, situation, due (YYYY-MM-DD), estimate, spent, tags, started, block, wait, for, color (#rrggbb stripe of the card on the board; empty clears), kind (divider: a title that splits the column into sections, no text; link: a card that opens url; empty: a regular card; neither counts in the column or the progress), url (where a link card points: http(s)://... or #/b/<board> or #/b/<board>/c/<card>), parent (makes the card a subtask of that card; a subtask can have subtasks of its own, at any depth, but never one of its ancestors; progress climbs the tree), brief (what delivery means and the points that matter, about 800 characters; give every new card one). items (in set) adds checklist items, each saying what delivery means and how to check it; starting a card (started, in add or set) with no checklist is refused (in add, give md with - [ ] items; no_checklist gives the reason a card needs none), and Final or Done is refused while an item is open unless diverge names it. refs (list of <kind>:<approved screen>@<url>, the approved screens the real pages must match before Final or Done).", json!({"board": board, "ops": {"type": "array", "items": {"type": "object", "properties": {"fields": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}, "kind": {"type": "string", "enum": ["divider", "link", ""], "description": "divider or link; empty = a regular card"}, "url": {"type": "string", "description": "where a link card points: http(s)://... or #/b/<board>[/c/<card>]"}}}, "changes": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}}}}}}, "by": by}), &["board", "ops"]),
+        tool("claim", "Tell the other agents you are working on a card for the next 2 hours; claim again to renew. Refused on a card that is done (to reopen it: update, op set with status doing) and on one with no checklist: first write what delivery means as items (update, op set with items), or pass no_checklist with why the card needs none. Returns the briefs of the board, the parents and the card, and its checklist: read them before you work.", json!({"board": board, "card": card, "note": {"type": "string"}, "no_checklist": {"type": "string", "description": "why this card needs no checklist (logged)"}, "by": by}), &["board", "card"]),
         tool("release", "Drop your claim on a card, with a note on what is done and what is next.", json!({"board": board, "card": card, "note": {"type": "string"}, "by": by}), &["board", "card"]),
+        tool("finish", "End your work on a card in one step, all or nothing: tick the checklist items done, save the next step and drop your claim. Give did, next or both. Returns what is still open and the next card ready.", json!({"board": board, "card": card, "did": {"type": "array", "items": {"type": "integer"}, "description": "checklist items done (1-based)"}, "next": {"type": "string", "description": "the next step of the card"}, "note": {"type": "string", "description": "handoff note for whoever picks it up"}, "by": by}), &["board", "card"]),
+        tool("next", "The next card ready to start: in to do with a checklist, free, not blocked and not for the person. With claim, takes it for 2 hours, and two agents never get the same card.", json!({"board": board, "claim": {"type": "boolean", "description": "take it"}, "by": by}), &["board"]),
         tool("ask", "Ask the person something on a card; the card waits for them until they answer. The result ends with 'Repita no chat: <question>': end your chat answer with that question too, because a question only on the card does not reach the person.", json!({"board": board, "card": card, "text": {"type": "string"}, "by": by}), &["board", "card", "text"]),
         tool("reply", "Answer message number n of a card: the first answer closes it, later answers continue its thread.", json!({"board": board, "card": card, "n": {"type": "integer"}, "text": {"type": "string"}, "by": by}), &["board", "card", "n", "text"]),
         tool("diverge", "Declare one point where the delivery differs from the brief or a reference, as '<item>: <why>'. It asks the person to accept or refuse it, and the card cannot enter Final or Done until they answer. With item, the checklist item it leaves open: Final and Done then accept that item open.", json!({"board": board, "card": card, "text": {"type": "string"}, "item": {"type": "integer", "description": "checklist item (1-based) the delivery leaves open"}, "by": by}), &["board", "card", "text"]),
@@ -128,20 +160,20 @@ fn tools() -> Value {
     json!([
         tool("boards", "List the boards: id, title, card counts and who is working where.", json!({"all": {"type": "boolean", "description": "include archived boards"}}), &[]),
         tool("summary", "One line per card of a board: id, column, priority, title and next action.", json!({"board": board, "column": {"type": "string", "description": "only this column: one of the board's columns, or a status (todo, blocked, doing, final, done) for every column that stands for it"}}), &["board"]),
-        tool("show", "A card in full: fields, its markdown text (goal, checklist, decisions), messages and its latest events; what an agent session wrote ends with (back: <link or command>), the way back to that session.", json!({"board": board, "card": card, "events": {"type": "integer", "description": "how many events (0 = all, default 5)"}}), &["board", "card"]),
+        tool("show", "A card in full: fields, its markdown text (goal, checklist, decisions), messages and its latest events; what an agent session wrote ends with (back: <link or command>), the way back to that session.", json!({"board": board, "card": card, "events": {"type": "integer", "description": "how many events, 0 = all (default 5; all as a step of run)"}}), &["board", "card"]),
         tool("where", "Where you are: your board and card, its parent and siblings, the next step and the commands to go on. Without a card of yours, the board and the cards free to take.", json!({"board": {"type": "string", "description": "board id (default: the board of your card, else the one of the folder; required over a remote connection)"}}), &[]),
         tool("list", "The whole board at a glance, column by column, as a person sees it; with `what`, the cards of a column or the subcards of a card, 20 a page with the total. Archived cards are left out.", json!({"board": board, "what": {"type": ["string", "integer"], "description": "column key, column title or card id"}, "as": {"type": "string", "enum": ["column", "card"], "description": "which one, when a column and a card have the same name"}, "page": {"type": "integer", "description": "from 1"}}), &["board"]),
         tool("search", "Find cards across boards, the most likely first (id, title, then the rest), 10 a page, each saying where it was found; when nothing matches, similar cards. Query words: for:user is:blocked is:archived is:late due:<YYYY-MM-DD[THH:MM] tag:x p:1 col:doing claimed:<agent> board:<id> has:files has:due re:<regex> (case-insensitive, at most 200 characters), plus free text. With deep, free text is also looked up in messages and replies, events and attachment names, and each card says where it was found (title, content, message, event or file).", json!({"query": {"type": "string"}, "board": board, "deep": {"type": "boolean", "description": "also search messages, events and attachment names"}, "page": {"type": "integer", "description": "from 1"}}), &["query"]),
         tool("inbox", "Messages people left for the agents on a board, unanswered first. Read it at the start of a round.", json!({"board": board}), &["board"]),
         tool("watch", "Wait for the next comment another person or agent leaves on the cards you hold, and return it with the command that answers it (or answer with the reply step of run); each comment is told once. Returns 'no new comment on your cards' when the time runs out: call it again to keep waiting. Other calls wait while it runs.", json!({"timeout": {"type": "integer", "description": "seconds to wait, 0 to 300 (default 50)"}, "by": by}), &[]),
-        tool("requests", "Questions agents left for the person, on one board or on every board.", json!({"board": board}), &[]),
+        tool("requests", "Everything that waits for the person, card by card, on one board or on every board: the questions agents left and the cards assigned to them, with the last news of each.", json!({"board": board}), &[]),
         tool("today", "Today across every board, or on `board` alone, in at most 2,000 characters: what waits for the person, what is in progress, what fell behind and what was finished today. Read it to answer how things are going.", json!({"board": board}), &[]),
         tool("columns", "The board's columns in order: the status each stands for (or free), which one is the default of its status, where advance takes a card and the condition to advance.", json!({"board": board}), &["board"]),
         tool("brief", "Read the briefs to work from: the board's, the parents' and the card's. No card = the board's brief. Write one with the brief step of run.", json!({"board": board, "card": card}), &["board"]),
         tool("tags", "The board's tags in name order, each with its color (#rrggbb: the one chosen for the board, or auto, derived from the name) and how many cards carry it.", json!({"board": board}), &["board"]),
         tool("bookmarks", "The board's links: addresses the team keeps on the board (a folder, a design file, a chat group), favorites first on the page. Add one with the bookmarks step of run.", json!({"board": board}), &["board"]),
         tool("column_templates", "The column templates of every board: a column with its cards, saved on one board and offered on all. Each shows its name, the board that keeps it and its card titles.", json!({}), &[]),
-        tool("run", "Every write, in one call: steps run in order, each {tool, arguments}, with tool one of update, claim, release, ask, reply, diverge, brief (set or replace), bookmarks (add), column, advance, tag, archive, restore, column_template, import, verify, or a read of this list. The steps schema says what each one takes and does. A step argument written {\"$ref\": n, \"path\": \"/json/pointer\"} takes the value step n (0-based) returned: reads answer in JSON inside run (whole lists, never a page: summary {board, cards: [...]}, list {board, column or card, cards: [...]}, show the card, search [{board, card}], with deep also found), writes answer with their text. It stops at the first step that fails, says which and how many did not run; the steps before stay done. board, when given, is the board of every step (required over a remote connection). A typical round: summary, then run [claim, update note, update set status done].", json!({"board": board, "steps": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"anyOf": steps}}, "by": by}), &["steps"]),
+        tool("run", "Every write, in one call: steps run in order, each {tool, arguments}, with tool one of update, claim, release, finish, next, ask, reply, diverge, brief (set or replace), bookmarks (add), column, advance, tag, archive, restore, column_template, import, verify, or a read of this list. The steps schema says what each one takes and does. A step argument written {\"$ref\": n, \"path\": \"/json/pointer\"} takes the value step n (0-based) returned: reads answer in JSON inside run (whole lists, never a page: summary {board, cards: [...]}, list {board, column or card, cards: [...]}, show the card with every event, search [{board, card}], with deep also found), writes answer with their text. It stops at the first step that fails, says which and how many did not run; the steps before stay done. board, when given, is the board of every step (required over a remote connection). A typical round: summary, then run [claim, update note, update set status done].", json!({"board": board, "steps": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"anyOf": steps}}, "by": by}), &["steps"]),
         tool("create_board", "Create a board.", json!({"board": {"type": "string", "description": "new board id (letters, digits, - and _)"}, "title": {"type": "string"}, "repo": {"type": "array", "items": {"type": "string"}, "description": "folders linked to the board"}, "template": {"type": "string", "description": "board template (default: stages)"}, "by": by}), &["board", "title"]),
     ])
 }
@@ -160,7 +192,7 @@ fn need(a: &Map<String, Value>, k: &str) -> Result<String, String> {
     text(a, k).filter(|s| !s.is_empty()).ok_or_else(|| format!("missing argument {k}"))
 }
 
-/// Returns the CLI command line of tool `name` with arguments `a`, writing as `by` (who also claims and releases when it is a valid agent name), with `--json` when `json` and the tool is one of `READS`; `update` and `import` also return the file they wrote, which the caller removes. Fails with a message for an unknown tool or a missing argument.
+/// Returns the CLI command line of tool `name` with arguments `a`, writing as `by` (who also claims, finishes and releases when it is a valid agent name), with `--json` when `json` and the tool is one of `READS`; `update` and `import` also return the file they wrote, which the caller removes. Fails with a message for an unknown tool or a missing argument.
 fn command(name: &str, a: &Map<String, Value>, by: &str, json: bool) -> Result<(Vec<String>, Option<std::path::PathBuf>), String> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let mut file = None;
@@ -173,7 +205,13 @@ fn command(name: &str, a: &Map<String, Value>, by: &str, json: bool) -> Result<(
             }
             v
         }
-        "show" => s(&["show", &need(a, "card")?, "--board", &need(a, "board")?, "--full", "--events", &text(a, "events").unwrap_or_else(|| "5".into())]),
+        "show" => {
+            let mut v = s(&["show", &need(a, "card")?, "--board", &need(a, "board")?, "--full"]);
+            if let Some(n) = text(a, "events") {
+                v.extend(["--events".into(), n]);
+            }
+            v
+        }
         "search" => {
             let mut v = s(&["search", &need(a, "query")?]);
             if a.get("deep").and_then(Value::as_bool) == Some(true) {
@@ -251,6 +289,35 @@ fn command(name: &str, a: &Map<String, Value>, by: &str, json: bool) -> Result<(
             }
             if let Some(r) = text(a, "no_checklist").filter(|_| name == "claim") {
                 v.extend(["--sem-checklist".into(), r]);
+            }
+            v
+        }
+        "finish" => {
+            let mut v = s(&["finish", &need(a, "card")?, "--board", &need(a, "board")?]);
+            if let Some(did) = a.get("did").filter(|d| !d.is_null()) {
+                let items: Option<Vec<String>> = did.as_array().and_then(|d| d.iter().map(|n| n.as_i64().map(|n| n.to_string())).collect());
+                let items = items.ok_or("did must be a list of checklist item numbers")?;
+                if !items.is_empty() {
+                    v.extend(["--did".into(), items.join(",")]);
+                }
+            }
+            for k in ["next", "note"] {
+                if let Some(t) = text(a, k) {
+                    v.push(format!("--{k}={t}"));
+                }
+            }
+            if crate::model::ids::is_agent_name(by) {
+                v.extend(["--as".into(), by.into()]);
+            }
+            v
+        }
+        "next" => {
+            let mut v = s(&["next", "--board", &need(a, "board")?]);
+            if a.get("claim") == Some(&json!(true)) {
+                v.push("--claim".into());
+            }
+            if crate::model::ids::is_agent_name(by) {
+                v.extend(["--as".into(), by.into()]);
             }
             v
         }
@@ -572,4 +639,34 @@ pub fn stdio() -> crate::error::Result<()> {
     }
     crate::sync::nudge(&crate::store::db::home());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_board_comes_with_the_ones_to_choose_from() {
+        let ids: Vec<String> = (10..22).map(|i| format!("b{i}")).collect();
+        let s = unknown_board("local", &ids);
+        assert!(s.starts_with("unknown board local; ") && s.contains(": b10, b11,") && s.contains("b19 and 2 more (`boards` lists them)") && !s.contains("b20"), "{s}");
+        assert!(s.contains("devboard command line on that computer") && unknown_board("local", &[]).contains("this server: none."), "{s}");
+    }
+
+    #[test]
+    fn finish_and_next_become_their_commands() {
+        let cmd = |name: &str, a: Value| command(name, a.as_object().unwrap(), "claude-m", false).map(|c| c.0.join(" "));
+        assert_eq!(cmd("finish", json!({"board": "p", "card": 3, "did": [2, 3], "next": "- deploy"})).unwrap(), "finish 3 --board p --did 2,3 --next=- deploy --as claude-m --by claude-m");
+        assert!(cmd("finish", json!({"board": "p", "card": 3, "did": "2"})).unwrap_err().contains("did must be a list"));
+        assert_eq!(cmd("next", json!({"board": "p"})).unwrap(), "next --board p --as claude-m --by claude-m");
+        assert_eq!(cmd("next", json!({"board": "p", "claim": true})).unwrap(), "next --board p --claim --as claude-m --by claude-m");
+    }
+
+    #[test]
+    fn who_only_reads_sees_the_next_card_and_does_not_take_or_finish_one() {
+        let r = Remote { by: "ana".into(), boards: vec!["p".into()], edit: false, talk: true };
+        let may = |name: &str, a: Value| allowed(name, a.as_object().unwrap(), &r).is_ok();
+        assert!(may("next", json!({"board": "p"})));
+        assert!(!may("next", json!({"board": "p", "claim": true})) && !may("finish", json!({"board": "p", "card": "1"})));
+    }
 }

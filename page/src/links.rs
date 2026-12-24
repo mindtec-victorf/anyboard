@@ -57,7 +57,7 @@ pub fn top(board: String, meta: &Value, done: Done) -> Vec<El> {
         if let Some(a) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
             open(&a, board.clone(), l2.clone(), done.clone());
         }
-    }).c(icon("link")).c(t("links.title")).c((n > 0).then(|| el("span.cnt").c(n.to_string())))];
+    }).cls("cfg").a("title", t("links.title")).c(icon("link")).c(el("span.l").c(t("links.title"))).c((n > 0).then(|| el("span.cnt").c(n.to_string())))];
     for b in list.iter().filter(|b| b["pinned"] == true) {
         parts.push(out(&s(b, "url")).cls("pill fav").a("title", s(b, "name")).a("aria-label", s(b, "name")).c(glyph(&s(b, "icon"))));
     }

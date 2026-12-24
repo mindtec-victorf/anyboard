@@ -122,3 +122,32 @@ test('the home background survives a reload', async ({ open, page }) => {
   await expect(page.locator('#home')).toBeVisible();
   await expect.poll(() => page.evaluate(() => [...document.querySelectorAll('#wA, #wB')].some((w) => w.style.backgroundImage.includes('linear-gradient(135deg, rgb(35, 42, 51)')))).toBe(true);
 });
+
+test('the top bar keeps what changes the screen on the left, the search in the middle and settings on the right', async ({ open, page }) => {
+  await open('#/b/checkout');
+  const x = async (sel) => (await page.locator(sel).boundingBox()).x;
+  const order = ['#tb-name', '#tb-board', '#fbtn', '.search', '#links-btn', '#tb-arch', '.foryou-pill', '#profile'];
+  const at = [];
+  for (const sel of order) at.push(await x(sel));
+  expect(at).toEqual([...at].sort((a, b) => a - b));
+  const tops = await page.evaluate(() => ['#tb-name', '#fbtn'].map((s) => document.querySelector(s).closest('#top') !== null));
+  expect(tops).toEqual([true, true]);
+});
+
+test('hovering a folder of the home shows a New board tile after its boards', async ({ open, page }) => {
+  await open('#/');
+  const ghost = page.locator('.tile.nb.hid').first();
+  await expect(ghost).toHaveCSS('opacity', '0');
+  await ghost.locator('xpath=ancestor::div[contains(@class,"fold")]').hover();
+  await expect(ghost).toHaveCSS('opacity', '1');
+  await ghost.click();
+  await expect(page.locator('.tile.nb.hid').first()).toBeAttached();
+  await expect(page.getByText('New board ·').first()).toBeVisible();
+});
+
+test('each signal dot of a card says only its own meaning', async ({ open, page }) => {
+  await open('#/b/checkout');
+  const dot = page.locator('.c[data-id="4"] .dots i').nth(2);
+  await dot.hover();
+  await expect(page.locator('[role=tooltip]')).toHaveText('State: Waiting for you');
+});

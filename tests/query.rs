@@ -124,6 +124,39 @@ fn search_cli_line() {
     assert_eq!(dev(&home, &["search", "is:blocked board:q"]).0.matches("· blocked\n").count(), 1);
 }
 
+/// Checks that a move to the column where the card already is says so, and that a real move and a change of place do not.
+#[test]
+fn a_move_to_the_same_column_says_the_card_did_not_move() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    dev(&home, &["init", "p", "--title", "P"]);
+    dev(&home, &["add", "1", "--title", "Card", "--board", "p"]);
+    let said = |args: &[&str]| dev(&home, &[args, &["--board", "p"]].concat()).1;
+    assert!(!said(&["move", "1", "doing"]).contains("did not move"));
+    assert!(said(&["move", "1", "doing"]).contains("card 1 was already in doing; it did not move"));
+    assert!(!said(&["move", "1", "doing", "--rank", "2"]).contains("did not move"));
+}
+
+/// Checks that `--version`, `-V` and `version` print the version that runs, and that help and usage errors say `devboard` whatever the file is called.
+#[test]
+fn the_version_is_told_and_the_help_says_devboard() {
+    let t = tempfile::tempdir().unwrap();
+    for a in ["--version", "-V", "version"] {
+        let (out, err, code) = dev(t.path(), &[a]);
+        assert_eq!((out.as_str(), code), (concat!("devboard ", env!("CARGO_PKG_VERSION"), "\n"), 0), "{a}: {err}");
+    }
+    let named = t.path().join(format!("devboard-9.9.9{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_devboard"), &named).unwrap();
+    let run = |args: &[&str]| {
+        let o = Command::new(&named).args(args).env("DEVBOARD_HOME", t.path()).output().unwrap();
+        String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).to_string()
+    };
+    for a in [&["show", "--help"][..], &["show", "--nada"], &["--nada"]] {
+        let said = run(a);
+        assert!(said.contains("Usage: devboard") && !said.contains("9.9.9"), "{a:?}: {said}");
+    }
+}
+
 /// Checks that a search in text puts the id and title first, cuts at 10 with the total and the next command, and counts the done cards it leaves out.
 #[test]
 fn search_ranks_pages_and_counts_what_it_leaves_out() {
@@ -142,6 +175,23 @@ fn search_ranks_pages_and_counts_what_it_leaves_out() {
     let (out, _, _) = dev(&home, &["search", "limite", "--board", "p", "--page", "2"]);
     assert!(out.starts_with("11 10 · Card 10\n") && out.contains("11-12 of 12\n"), "{out}");
     assert!(dev(&home, &["search", "1", "--board", "p"]).0.starts_with(" 1 1 · Card 1\n    p · todo\n    in id\n"));
+}
+
+/// Checks that, among cards that answer a search equally well, those in progress come first and the final and done ones last, and that a better answer still wins.
+#[test]
+fn search_puts_cards_in_progress_before_final_and_done_ones() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    dev(&home, &["init", "p", "--title", "P"]);
+    for (id, title, column) in [("a", "Limite", "done"), ("b", "Limite", "final"), ("c", "Limite", "todo"), ("d", "Limite", "doing"), ("e", "Outro", "doing")] {
+        dev(&home, &["add", id, "--title", title, "--next", "ver o limite", "--status", column, "--board", "p"]);
+    }
+    let order = |q: &str| {
+        let (out, _, _) = dev(&home, &["search", q, "--board", "p"]);
+        out.lines().filter(|l| l.contains(" · Limite") || l.contains(" · Outro")).filter_map(|l| l.split(" · ").next()?.split_whitespace().last().map(str::to_string)).collect::<Vec<_>>()
+    };
+    assert_eq!(order("limite")[..4], ["d", "c", "b", "e"]);
+    assert_eq!(order("limite is:done")[0], "a");
 }
 
 /// Checks that `list` shows the cards of a column and the subcards of a card, and says how to choose when the name is both.
@@ -204,6 +254,74 @@ fn where_shows_the_card_of_the_session_or_what_is_free() {
     as_session(&["claim", "a", "--sem-checklist", "teste", "--board", "p"]);
     let mine = as_session(&["where"]);
     assert!(mine.contains("Card a · Tela · ") && mine.contains("In pai · Pacote\nBeside b\nNext a página\n") && mine.contains("show a --board p\n"), "{mine}");
+    as_session(&["release", "a", "--board", "p"]);
+    as_session(&["claim", "b", "--as", "codex-1", "--sem-checklist", "teste", "--board", "p"]);
+    let other = as_session(&["where", "--board", "p"]);
+    assert!(!other.contains("Card b · "), "a card another agent of the session holds is not mine: {other}");
+}
+
+/// Checks that every read that leaves something out says how much and the command that shows it, and that the same read in JSON is whole.
+#[test]
+fn a_cut_read_says_what_is_missing_and_json_is_whole() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    let p = |args: &[&str]| {
+        let (out, err, code) = dev(&home, &[args, &["--board", "p"]].concat());
+        assert_eq!(code, 0, "{args:?}: {err}");
+        out
+    };
+    let json = |args: &[&str]| serde_json::from_str::<Value>(&p(&[args, &["--json"]].concat())).unwrap();
+    dev(&home, &["init", "p", "--title", "P"]);
+    p(&["add", "pai", "--title", "Pacote"]);
+    for i in 1..=9 {
+        p(&["add", &format!("s{i}"), "--title", "Parte", "--parent", "pai"]);
+    }
+    p(&["move", "s1", "done"]);
+    assert!(p(&["show", "pai"]).contains("  +1 subtask(s) done: list pai --board p\n"));
+    assert!(p(&["list"]).contains("· 1: list done --board p\n"));
+
+    for i in 1..=6 {
+        p(&["note", "s2", &format!("n{i}")]);
+    }
+    p(&["claim", "s2", "--as", "codex-1", "--sem-checklist", "teste"]);
+    let all = json(&["show", "s2"])["events"].as_array().unwrap().len();
+    let text = p(&["show", "s2"]);
+    let shown = text.split("--- events\n").nth(1).unwrap().lines().filter(|l| !l.contains("left out")).count();
+    assert!(all > 5 && text.contains(&format!("  {} event(s) left out: show s2 --events 0 --board p\n", all - shown)), "{text}");
+
+    p(&["add", "u", "--title", "Escolher o nome", "--for", "user"]);
+    p(&["ask", "s3", "Pode?", "--by", "codex-1"]);
+    let waits = json(&["requests"]);
+    let waits: Vec<(&str, bool)> = waits.as_array().unwrap().iter().map(|w| (w["card"].as_str().unwrap(), w["assigned"] == true)).collect();
+    assert_eq!(waits, [("s3", false), ("u", true)]);
+
+    p(&["ask", "s4", "Qual cor?", "--by", "codex-1"]);
+    p(&["reply", "s4", "1", "azul", "--by", "human"]);
+    p(&["reply", "s4", "1", "ou verde", "--by", "human"]);
+    let inbox = p(&["inbox"]);
+    assert!(inbox.contains("ou verde  (Parte)  +2 before it: show s4 --events 0 --board p\n"), "{inbox}");
+    assert!(!p(&["requests"]).contains("before it"), "a question without answers has nothing before it");
+}
+
+/// Checks that `where` lists every card the session holds, however many.
+#[test]
+fn where_lists_every_held_card() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    let as_session = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_devboard")).args(args).env("DEVBOARD_HOME", &home).env("DEVBOARD_NOTIFY", "0").env("DEVBOARD_AGENT", "claude-t").env("DEVBOARD_SESSION", "s1").output().unwrap();
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    dev(&home, &["init", "p", "--title", "P"]);
+    for i in 1..=5 {
+        let id = i.to_string();
+        dev(&home, &["add", &id, "--title", "Card", "--board", "p"]);
+        as_session(&["claim", &id, "--sem-checklist", "teste", "--board", "p"]);
+    }
+    let text = as_session(&["where"]);
+    assert!(text.starts_with("5 cards of yours\nBoard p\n") && text.matches(" · Card · ").count() == 5 && text.matches("\nGo to (").count() == 1, "{text}");
+    let whole: Value = serde_json::from_str(&as_session(&["where", "--json"])).unwrap();
+    assert_eq!(whole["cards"].as_array().unwrap().len(), 5);
 }
 
 #[test]

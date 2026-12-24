@@ -17,7 +17,7 @@ const TICK: Duration = Duration::from_secs(2);
 
 const TICKS_PER_CHECK: u64 = 300;
 
-const IDLE: Duration = Duration::from_secs(24 * 3600);
+pub const IDLE: Duration = Duration::from_secs(24 * 3600);
 
 const TEXT: usize = 300;
 
@@ -216,17 +216,76 @@ fn watch_file(home: &Path, who: &Who) -> Option<PathBuf> {
     seen_file(home, &name).map(|p| p.with_extension("watch"))
 }
 
-/// Ends the watch of session `session` within one check, and says from now on that none runs.
+/// Ends the watch and the wait (see `wait`) of session `session` within one check, and says from now on that none runs.
 pub fn end_watch(home: &Path, session: &str) {
     if let Some(f) = watch_file(home, &Who::Session(session.to_string())) {
+        let _ = std::fs::remove_file(f.with_extension("wake"));
         let _ = std::fs::remove_file(f);
     }
 }
 
-/// Returns the line `claim` adds for an agent session (DEVBOARD_SESSION set) with no watch running, with the command that starts one; empty otherwise.
+/// Returns whether `who` holds a card (see `held`); false without a database.
+fn holds(home: &Path, who: &Who) -> Result<bool> {
+    let Some(db) = Db::open_ro(home)? else { return Ok(false) };
+    Ok(!held(&db, who)?.is_empty())
+}
+
+/// Waits, for the background Stop hook, until a comment session `session` was not told about reaches one of its cards, gives `sink` the text that wakes the session with it, and returns true. Looks every 2 s and reads the cards only after a new event.
+///
+/// Returns false at once for a session that holds no card, and later when the session holds none any more, when it ends (see `end_watch`), when a newer wait of the same session starts, or after `limit`. The file `<home>/.seen/<session>.wake` names the newest wait, so a session has one at most. A watch of the session may run beside it: each comment is told by only one of them. A comment counts as told only once `sink` took it (see `tell`); a `sink` that fails, because nobody reads the output any more, ends the wait with false. A look that fails is tried again.
+pub fn wait(home: &Path, session: &str, limit: Duration, sink: &mut dyn FnMut(&str) -> std::io::Result<()>) -> Result<bool> {
+    let who = Who::Session(session.to_string());
+    let Some(file) = watch_file(home, &who).map(|f| f.with_extension("wake")) else { return Ok(false) };
+    if !holds(home, &who)? {
+        return Ok(false);
+    }
+    let start = Instant::now();
+    let token = format!("{} {}", std::process::id(), now_ts());
+    atomic_write(&file, token.as_bytes())?;
+    let (mut last, mut given, mut closed) = (None, Vec::<String>::new(), false);
+    while start.elapsed() < limit {
+        match std::fs::read_to_string(&file) {
+            Ok(t) if t != token => return Ok(!given.is_empty()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(!given.is_empty()),
+            _ => {}
+        }
+        if let Some(seq) = newest(home).ok().filter(|seq| last != Some(*seq)) {
+            if !holds(home, &who).unwrap_or(true) {
+                break;
+            }
+            let told = tell(home, &who, &mut |new| {
+                let fresh: Vec<String> = new.iter().filter(|l| !given.contains(l)).cloned().collect();
+                if fresh.is_empty() {
+                    return Ok(());
+                }
+                let head = if given.is_empty() { "New comments on the AnyBoard cards you hold. Read them and answer:\n" } else { "" };
+                let r = sink(&format!("{head}- {}\n", fresh.join("\n- ")));
+                closed = r.is_err();
+                given.extend(fresh);
+                r
+            });
+            if closed {
+                let _ = std::fs::remove_file(&file);
+                return Ok(false);
+            }
+            if told.is_ok() {
+                if !given.is_empty() {
+                    break;
+                }
+                last = Some(seq);
+            }
+        }
+        std::thread::sleep(TICK.min(limit.saturating_sub(start.elapsed())));
+    }
+    let _ = std::fs::remove_file(&file);
+    Ok(!given.is_empty())
+}
+
+/// Returns the line `claim` adds for an agent session (DEVBOARD_SESSION set) with no watch running, with the command that starts one; empty otherwise, and in Claude Code (CLAUDE_CODE_SESSION_ID set), where the plugin's Stop hook waits for the comments (see `wait`).
 pub fn how_to_watch(home: &Path) -> String {
     let Some(session) = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty()) else { return String::new() };
-    if watch_file(home, &Who::Session(session)).is_some_and(|f| f.exists()) {
+    let hooked = std::env::var_os("CLAUDE_CODE_SESSION_ID").is_some_and(|s| !s.is_empty());
+    if hooked || watch_file(home, &Who::Session(session)).is_some_and(|f| f.exists()) {
         return String::new();
     }
     format!("comments on your cards do not reach you on their own yet: keep `{} watch` running in the background\n", cli_invocation())
@@ -245,11 +304,7 @@ pub fn watch(home: &Path, who: &Who, once: bool, timeout: Duration) -> Result<()
     let start = Instant::now();
     let file = watch_file(home, who).filter(|_| !once);
     let token = format!("{} {}", std::process::id(), now_ts());
-    let holds = || -> Result<bool> {
-        let Some(db) = Db::open_ro(home)? else { return Ok(false) };
-        Ok(!held(&db, who)?.is_empty())
-    };
-    if once && !holds()? {
+    if once && !holds(home, who)? {
         return Err(BoardError::Usage("you hold no card to watch; claim one first (devboard next --claim)".into()));
     }
     if let Some(f) = &file {
@@ -411,6 +466,53 @@ mod tests {
         let out: Value = serde_json::from_str(&on_stop(t.path(), "s1", false).unwrap().unwrap()).unwrap();
         assert!(out["decision"] == "block" && out["reason"].as_str().unwrap().contains("look here"), "{out}");
         assert_eq!(on_stop(t.path(), "s1", false).unwrap(), None);
+    }
+
+    #[test]
+    fn a_wait_wakes_once_and_only_a_session_with_a_card() {
+        let (t, mut db) = root(&[]);
+        let b = Board::open(&db.conn, &db.home, "p").unwrap();
+        let (mut got, home) = (String::new(), t.path().to_path_buf());
+        let mut keep = |s: &str| {
+            got.push_str(s);
+            Ok(())
+        };
+        assert!(!wait(&home, "s1", IDLE, &mut keep).unwrap(), "no card, no wait");
+        b.hold(&mut db, "1", "a1", "s1").unwrap();
+        db.person = true;
+        b.message(&mut db, "1", "look here", "human", None).unwrap();
+        assert!(!wait(&home, "s1", IDLE, &mut |_| Err(std::io::ErrorKind::BrokenPipe.into())).unwrap(), "nobody reads: still untold");
+        assert!(wait(&home, "s1", IDLE, &mut keep).unwrap());
+        assert!(!wait(&home, "s1", Duration::from_millis(50), &mut keep).unwrap(), "told once");
+        assert!(got.starts_with("New comments on") && got.matches("look here").count() == 1, "{got}");
+        assert!(!t.path().join(".seen/s1.wake").exists());
+    }
+
+    #[test]
+    fn a_wait_ends_with_the_session_a_newer_wait_or_the_last_card() {
+        let (t, mut db) = root(&[]);
+        let b = Board::open(&db.conn, &db.home, "p").unwrap();
+        let file = t.path().join(".seen/s1.wake");
+        let start = |db: &mut Db| {
+            b.hold(db, "1", "a1", "s1").unwrap();
+            let home = t.path().to_path_buf();
+            let run = std::thread::spawn(move || wait(&home, "s1", IDLE, &mut |_| Ok(())).unwrap());
+            while !file.exists() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            run
+        };
+        let run = start(&mut db);
+        end_watch(t.path(), "s1");
+        assert!(!run.join().unwrap());
+        let run = start(&mut db);
+        std::fs::write(&file, "newer").unwrap();
+        assert!(!run.join().unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "newer");
+        std::fs::remove_file(&file).unwrap();
+        let run = start(&mut db);
+        b.release(&mut db, "1", "a1", None, None).unwrap();
+        assert!(!run.join().unwrap());
     }
 
     #[test]

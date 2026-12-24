@@ -265,10 +265,10 @@ pub fn bar(data: &Value, q: &str, err: &str, found: Option<usize>, set: Rc<dyn F
             let old = EXTRA.with(|x| x.replace(v.clone()));
             set(retype(&current(), &old, &v))
         });
-    let panel = el("div.fpanel#fpanel").a("role", "group").a("aria-label", t("filter.label")).flag("hidden", !open)
-        .c(rows).c(rx_row).c(el("div.fq").c(query));
     let err = (!err.is_empty()).then(|| el("span.err").a("role", "alert").c(err));
-    el("div.filter").c(btn).c(err).c(panel)
+    let panel = el("div.fpanel#fpanel").a("role", "group").a("aria-label", t("filter.label")).flag("hidden", !open)
+        .c(rows).c(rx_row).c(el("div.fq").c(query)).c(err);
+    el("div.filter").c(btn).c(panel)
 }
 
 #[cfg(test)]

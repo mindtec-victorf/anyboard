@@ -21,6 +21,8 @@ const PAGE: usize = 20;
 
 const FEW: usize = 5;
 
+const MINE: usize = 10;
+
 /// Returns `s` as one argument of a command line: as is when it has only letters, digits and `-_.:/@`, else in double quotes, or, when it has a character the shell reads inside those (a double quote, `$`, a backquote, a backslash or `!`), in single quotes, with its own single quotes as `'\''`.
 pub fn arg(s: &str) -> String {
     if !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "-_.:/@".contains(c)) {
@@ -188,7 +190,7 @@ fn glance(c: &Value, kids: usize) -> String {
 
 const GLANCE: usize = 4000;
 
-/// Returns board `b` as a person sees it, what `devboard list` prints without a name: a line with its title and id, then each column in order as `<title> [<key>] · <cards>` with its cards (see `glance`) in board order. A card whose parent is in the same column is only counted on the top-most card above it there; dividers and archived cards are left out; a done column has only its count. Every column shows the same number of cards at most, as many as fit in `GLANCE` characters, and says how many it left out and the command that lists them. With `json`, {board, title, columns: [{key, title, status, later, cards}]} with every card in full. `at` is the board as the command named it.
+/// Returns board `b` as a person sees it, what `devboard list` prints without a name: a line with its title and id, then each column in order as `<title> [<key>] · <cards>` with its cards (see `glance`) in board order. A card whose parent is in the same column is only counted on the top-most card above it there; dividers and archived cards are left out; a done column has only its count and the command that lists it. Every column shows the same number of cards at most, as many as fit in `GLANCE` characters, and says how many it left out and the command that lists them. With `json`, {board, title, columns: [{key, title, status, later, cards}]} with every card in full. `at` is the board as the command named it.
 pub fn overview(db: &Db, b: &AnyBoard, json: bool, at: Option<&str>) -> Result<String> {
     let meta = b.meta(db);
     let keys = lanes::keys(&meta);
@@ -207,7 +209,8 @@ pub fn overview(db: &Db, b: &AnyBoard, json: bool, at: Option<&str>) -> Result<S
             let mine: Vec<&Value> = of(l).into_iter().filter(|c| get(c, "kind") != "divider").collect();
             let head = format!("{} [{}] · {}{}", title(l), l.key, mine.len(), if l.later { " · ideas for later" } else { "" });
             if l.status.as_deref() == Some("done") {
-                return (head, l.key.clone(), Vec::new(), Vec::new());
+                let see = if mine.is_empty() { String::new() } else { format!(": list {}{at}", arg(&l.key)) };
+                return (head + &see, l.key.clone(), Vec::new(), Vec::new());
             }
             let up: std::collections::HashMap<String, String> = mine.iter().map(|c| (get(c, "id"), get(c, "parent"))).collect();
             let root = |id: String| {
@@ -245,13 +248,15 @@ pub fn overview(db: &Db, b: &AnyBoard, json: bool, at: Option<&str>) -> Result<S
     Ok((2..=30).rev().map(build).find(|s| s.chars().count() <= GLANCE).unwrap_or_else(|| build(1)))
 }
 
-/// Returns a card of the session as `where` answers it: {board, id, title, column, progress, next, parent: {id, title} or null, siblings: the cards beside it, under the same parent}.
+/// Returns a card of the session as `where` answers it: {board, id, title, column, progress, priority, next, item: its first open checklist item as {n, text} or null, parent: {id, title} or null, siblings: the cards beside it, under the same parent}.
 fn around(db: &Db, card: &OwnCard) -> Result<Value> {
     let v = Value::Object(card.view.clone());
     let short = |c: &Value| json!({"id": c["id"], "title": c["title"], "column": c["column"], "progress": c["progress"]});
     let mut out = short(&v);
     out["board"] = json!(card.board);
     out["next"] = v.get("next").cloned().unwrap_or(Value::Null);
+    out["priority"] = v.get("priority").cloned().unwrap_or(Value::Null);
+    out["item"] = card.items.first().map_or(Value::Null, |(n, t)| json!({"n": n, "text": t}));
     out["parent"] = Value::Null;
     out["siblings"] = json!([]);
     if let Some(p) = v.get("parent").and_then(Value::as_str).filter(|p| !p.is_empty()) {
@@ -280,9 +285,9 @@ fn free(db: &Db, b: &AnyBoard, cwd: &Path, agent: Option<&str>) -> Result<Vec<Va
     Ok(cards.iter().map(|c| json!({"id": c.get("id"), "title": c.get("title"), "column": c.get("column"), "progress": c.get("progress")})).collect())
 }
 
-/// Returns where agent session `session` stands, as {board: {id, title}, held, cards, free}: its cards (see `focus` and `around`), only those of `board` when given; without a card, the board (`board`, else the one the session last wrote on, else the one of folder `cwd`) and the cards free to take on it (see `free`). A reader limited to some boards (`db.only`) has no session or folder here, so it always gets the board view. Fails like `pick` when there is no board.
+/// Returns where agent `agent` of session `session` stands, as {board: {id, title}, held, cards, free}: all its cards (see `focus` and `around`), without those another agent of the session holds, only those of `board` when given; without a card, the board (`board`, else the one the session last wrote on, else the one of folder `cwd`) and the cards free to take on it (see `free`). A reader limited to some boards (`db.only`) has no session or folder here, so it always gets the board view. Fails like `pick` when there is no board.
 pub fn gather(db: &Db, session: &str, board: Option<&str>, cwd: &Path, agent: Option<&str>) -> Result<Value> {
-    let mut f = if db.only.is_some() { Focus::default() } else { focus(db, session)? };
+    let mut f = if db.only.is_some() { Focus::default() } else { focus(db, session, agent, usize::MAX)? };
     if let Some(b) = board {
         f.cards.retain(|c| c.board == b);
     }
@@ -298,16 +303,68 @@ pub fn gather(db: &Db, session: &str, board: Option<&str>, cwd: &Path, agent: Op
     Ok(json!({"board": head(&b), "held": false, "cards": [], "free": free(db, &b, cwd, agent)?}))
 }
 
-/// Returns the text of `where` from what `gather` returned: for each card its board, title, column, progress, parent, up to `FEW` siblings, next step and the commands to go on; without a card, the board, up to `FEW` free cards and the commands. What is left out is counted with the command that shows it. `here` is the board commands find on their own, the others get `--board`; `cli` is how to run devboard.
+/// Returns the line with the next step of a card from `around`: its `next`, else its first open checklist item, nothing when it has neither.
+fn next_line(c: &Value) -> String {
+    if truthy(c.get("next")) {
+        return format!("Next {}\n", get(c, "next"));
+    }
+    if c["item"].is_object() { format!("Next, the first open item: #{} {}\n", c["item"]["n"], get(&c["item"], "text")) } else { String::new() }
+}
+
+/// Returns the cards of a session that has several, from `around`, and the first of them: how many they are, then one group per board and parent, its line with how many other cards are beside them and the command that lists those, and one line per card with its title, column, progress and priority. Cards go by priority inside a group (1 first, none last) and groups by their first card, ties in the order given. At most `MINE` cards are shown, then how many are left and the command that has them all. `at` gives the `--board` part of a command.
+fn several<'a>(cards: &'a [Value], at: &dyn Fn(&str) -> String) -> (String, &'a Value) {
+    let urgency = |c: &Value| c["priority"].as_i64().filter(|p| *p > 0).unwrap_or(i64::MAX);
+    let mut mine: Vec<&Value> = cards.iter().collect();
+    mine.sort_by_key(|c| urgency(c));
+    let front = |c: &Value| (get(c, "board"), get(&c["parent"], "id"));
+    let mut fronts: Vec<((String, String), Vec<&Value>)> = Vec::new();
+    for c in mine {
+        match fronts.iter_mut().find(|f| f.0 == front(c)) {
+            Some(f) => f.1.push(c),
+            None => fronts.push((front(c), vec![c])),
+        }
+    }
+    let mut s = format!("{} cards of yours\n", cards.len());
+    let mut room = MINE;
+    for ((bid, parent), group) in &fronts {
+        if room == 0 {
+            break;
+        }
+        s.push_str(&format!("Board {bid}"));
+        if !parent.is_empty() {
+            s.push_str(&format!(" · in {parent} · {}", get(&group[0]["parent"], "title")));
+            let others = (group[0]["siblings"].as_array().map_or(0, Vec::len) + 1).saturating_sub(group.len());
+            if others > 0 {
+                s.push_str(&format!(" · +{others} beside: list {}{}", arg(parent), at(bid)));
+            }
+        }
+        s.push('\n');
+        for c in group.iter().take(room) {
+            let priority = c["priority"].as_i64().filter(|p| *p > 0).map(|p| format!(" · P{p}")).unwrap_or_default();
+            s.push_str(&format!("  {} · {} · {} {}{priority}\n", get(c, "id"), get(c, "title"), get(c, "column"), percent(c)));
+        }
+        room -= group.len().min(room);
+    }
+    if cards.len() > MINE {
+        s.push_str(&format!("  +{} more: where --json\n", cards.len() - MINE));
+    }
+    (s, fronts[0].1[0])
+}
+
+/// Returns the text of `where` from what `gather` returned. With one card: its board, title, column, progress, parent, up to `FEW` siblings, next step (see `next_line`) and the commands to go on. With several: the list of `several`, then the next step and the commands of the first one. Without a card, the board, up to `FEW` free cards and the commands. What is left out is counted with the command that shows it. `here` is the board commands find on their own, the others get `--board`; `cli` is how to run devboard.
 pub fn where_text(w: &Value, here: Option<&str>, cli: &str) -> String {
     let at = |b: &str| if here == Some(b) { String::new() } else { format!(" --board {}", arg(b)) };
+    let cards = w["cards"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if cards.len() > 1 {
+        let (list, c) = several(cards, &at);
+        let (id, parent, at) = (get(c, "id"), get(&c["parent"], "id"), at(&get(c, "board")));
+        let up = if parent.is_empty() { String::new() } else { format!("  its parent  show {}{at}\n", arg(&parent)) };
+        return format!("{list}\nCard {id} · {}\n{}Go to ({cli} ...)\n  the card    show {}{at}\n{up}  the column  list {}{at}\n", get(c, "title"), next_line(c), arg(&id), arg(&get(c, "column")));
+    }
     let mut s = String::new();
-    for c in w["cards"].as_array().into_iter().flatten() {
+    if let Some(c) = cards.first() {
         let (bid, id) = (get(c, "board"), get(c, "id"));
         let (at, column) = (at(&bid), get(c, "column"));
-        if !s.is_empty() {
-            s.push('\n');
-        }
         let lead = if w["held"] == true { "Card" } else { "Last card (not held now)" };
         s.push_str(&format!("Board {bid}\n{lead} {id} · {} · {column} {}\n", get(c, "title"), percent(c)));
         let mut go = format!("  the card    show {}{at}\n", arg(&id));
@@ -321,9 +378,7 @@ pub fn where_text(w: &Value, here: Option<&str>, cli: &str) -> String {
                 s.push_str(&format!("Beside {}{more}\n", beside.iter().take(FEW).cloned().collect::<Vec<_>>().join(", ")));
             }
         }
-        if truthy(c.get("next")) {
-            s.push_str(&format!("Next {}\n", get(c, "next")));
-        }
+        s.push_str(&next_line(c));
         s.push_str(&format!("Go to ({cli} ...)\n{go}  the column  list {}{at}\n", arg(&column)));
     }
     if !s.is_empty() {
@@ -473,7 +528,7 @@ pub fn shortened(md: &str, cmd: &str) -> String {
 
 /// Returns the line that says how many of a card's or board's events were left out and the command that shows all, or nothing when none was.
 pub fn left_out(n: usize, cmd: &str) -> String {
-    if n == 0 { String::new() } else { format!("  {n} older event(s) left out: {cmd}\n") }
+    if n == 0 { String::new() } else { format!("  {n} event(s) left out: {cmd}\n") }
 }
 
 #[cfg(test)]
@@ -531,6 +586,41 @@ mod tests {
             "Board a\nCard hoje · Tela · doing 40%\nIn pai · Pacote\nBeside c1, c2, c3, c4, c5 · +2 more: list pai\nNext a página\nGo to (devboard ...)\n  the card    show hoje\n  its parent  show pai\n  the column  list doing\n"
         );
         assert!(where_text(&w, Some("b"), "devboard").contains("show hoje --board a\n"));
+    }
+
+    #[test]
+    fn where_suggests_the_first_open_item_when_there_is_no_next_step() {
+        let mut w = json!({"board": {"id": "a"}, "held": true, "cards": [{"board": "a", "id": "1", "title": "Tela", "column": "doing", "next": "", "item": {"n": 3, "text": "Medir"}}]});
+        assert!(where_text(&w, Some("a"), "devboard").contains("\nNext, the first open item: #3 Medir\n"));
+        w["cards"][0]["next"] = json!("a página");
+        let s = where_text(&w, Some("a"), "devboard");
+        assert!(s.contains("\nNext a página\n") && !s.contains("Medir"), "{s}");
+    }
+
+    /// Returns `n` cards under the parent `pai` as `gather` gives them, the last one with priority 1.
+    fn held(n: usize) -> Vec<Value> {
+        (1..=n)
+            .map(|i| json!({"board": "a", "id": format!("c{i}"), "title": format!("Card {i}"), "column": "doing", "progress": i, "priority": if i == n { json!(1) } else { Value::Null }, "next": format!("passo {i}"), "parent": {"id": "pai", "title": "Pacote"}, "siblings": cards(n + 1)}))
+            .collect()
+    }
+
+    #[test]
+    fn where_with_several_cards_lists_them_all_by_front_and_priority() {
+        let w = json!({"board": {"id": "a"}, "held": true, "free": [], "cards": held(5)});
+        assert_eq!(
+            where_text(&w, Some("a"), "devboard"),
+            "5 cards of yours\nBoard a · in pai · Pacote · +2 beside: list pai\n  c5 · Card 5 · doing 5% · P1\n  c1 · Card 1 · doing 1%\n  c2 · Card 2 · doing 2%\n  c3 · Card 3 · doing 3%\n  c4 · Card 4 · doing 4%\n\nCard c5 · Card 5\nNext passo 5\nGo to (devboard ...)\n  the card    show c5\n  its parent  show pai\n  the column  list doing\n"
+        );
+        let mut two = held(2);
+        two.push(json!({"board": "b", "id": "x", "title": "Solto", "column": "todo", "priority": 2, "parent": null}));
+        let s = where_text(&json!({"held": true, "cards": two}), Some("a"), "devboard");
+        assert!(s.contains("  c2 · Card 2 · doing 2% · P1\n  c1 · Card 1 · doing 1%\nBoard b\n  x · Solto · todo "), "{s}");
+    }
+
+    #[test]
+    fn where_with_more_than_ten_cards_says_how_many_are_left() {
+        let s = where_text(&json!({"held": true, "cards": held(12)}), Some("a"), "devboard");
+        assert!(s.contains("  c12 · ") && s.contains("\n  +2 more: where --json\n") && s.matches(" · doing ").count() == 10, "{s}");
     }
 
     #[test]

@@ -435,7 +435,7 @@ fn the_page_connects_syncs_a_board_and_disconnects_with_the_login_of_the_cli() {
     let p = page(t.path(), &url);
     let c = cloud(&p);
     assert_eq!((c["cloud"].as_str(), c["signed"].as_bool(), c["connecting"].as_bool()), (Some(url.as_str()), Some(false), Some(false)));
-    assert_eq!(c["boards"], json!([{"id": "s", "title": "Site", "on": false, "pending": 1, "at": 0}]));
+    assert_eq!(c["boards"], json!([{"id": "s", "title": "Site", "on": false, "pending": 1, "at": 0, "error": null}]));
     assert_eq!(c["account"], Value::Null);
     assert_eq!(ask(&p, "POST", "/api/cloud/login", json!({}), false).0, 403);
     let (code, body) = ask(&p, "POST", "/api/cloud/login", json!({}), true);
@@ -585,6 +585,8 @@ fn the_final_page_speaks_the_language_of_the_person() {
     let pt = final_html(Some("pt-BR"), "en-US");
     assert!(pt.contains("AnyBoard") && pt.contains("Pronto, você entrou") && pt.contains("Voltar ao AnyBoard"), "{pt}");
     assert!(!pt.contains("You can close this tab") && pt.contains("window.close()"), "{pt}");
+    assert!(pt.contains("os quadros já podem sincronizar") && pt.contains("prefers-color-scheme:dark"), "{pt}");
+    assert!(pt.contains(r#"history.replaceState(null,"",location.pathname)"#), "the code and the state leave the address bar: {pt}");
     let en = final_html(Some("en"), "pt-BR");
     assert!(en.contains("AnyBoard") && en.contains("You are signed in") && en.contains("Back to AnyBoard"), "{en}");
 }
@@ -627,6 +629,7 @@ fn the_error_page_has_the_title_failed_to_connect_and_escapes_what_the_cloud_sen
     std::thread::sleep(std::time::Duration::from_millis(300));
     let page = html.lock().unwrap().clone();
     assert!(page.contains("Falha ao conectar") && page.contains("AnyBoard") && !page.contains("<b>x</b>") && page.contains("&lt;b&gt;x&lt;/b&gt;"), "{page}");
+    assert!(page.contains("ou rode devboard login") && page.contains("history.replaceState"), "{page}");
 }
 
 #[test]

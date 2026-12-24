@@ -19,13 +19,13 @@ command line.
 |---|---|
 | `boards` | List the boards (`all: true` includes archived ones) |
 | `summary` | One line per card of a board |
-| `show` | A card in full: fields, text, messages, latest events |
+| `show` | A card in full: fields, text, messages, latest events (`events`: how many, 0 = all, default 5) |
 | `where` | Where the session is: its board and card, the parent and siblings, the next step and the commands to go on; without a card, the board and the cards free to take. Over AnyBoard Cloud it needs `board` and always gives the board view |
 | `list` | The cards of a column or the subcards of a card (`what`), 20 a page (`page`); `as: column` or `card` when a name is both |
 | `search` | Find cards across boards, the most likely first (id, title, then the rest), 10 a page (`page`), each saying where it was found, with similar cards when nothing matches (`for:user is:blocked is:late tag:x p:1 col:doing claimed:<agent> board:<id> due:<YYYY-MM-DD[THH:MM]>`, free text) |
 | `inbox` | Messages people left for the agents on a board |
 | `watch` | Waits up to `timeout` seconds (0 to 300, default 50) for the next comment someone else leaves on the cards `by` holds; each comment is told once. Not over a remote connection |
-| `requests` | Questions agents left for the person (one board, or all) |
+| `requests` | Everything that waits for the person, card by card: the questions agents left and the cards assigned to them (one board, or all) |
 | `today` | How things are going on every board, in at most 2,000 characters: waiting for the person, in progress, behind, finished today, and how many cards others block |
 | `brief` | The briefs to work from: the board's, the parents' and the card's |
 | `columns` · `tags` · `bookmarks` · `column_templates` | The board's columns, tags with their colors, links, and the column templates of every board |
@@ -37,12 +37,13 @@ Steps of `run`:
 | Step | What it does |
 |---|---|
 | `update` | Write a batch of ops; all apply or none do |
-| `claim` · `release` | Say you are on a card for 2 h · let it go with a note |
+| `claim` · `release` | Say you are on a card for 2 h (refused on a card that is done) · let it go with a note |
+| `finish` (`card`, with `did`, `next` and `note`) · `next` (`claim: true` takes it) | Tick the items done, save the next step and let the card go, all or nothing · the next card ready to start |
 | `ask` · `reply` · `diverge` | Ask the person on a card · answer message *n* · declare a gap with the brief |
 | `brief` (`set` or `replace`) · `bookmarks` (`add`, with `name`, `icon`, `pin`) | Write a brief · add a link |
 | `column` · `advance` · `tag` | Create or change a column · move a card to the next column · set the color of a tag |
 | `archive` · `restore` · `import` · `column_template` · `verify` | Archive or bring back a card or column · import from another tool · add a column from a template · record a comparison of the card's pages with their approved screens |
-| any read above | `summary`, `show`, `where`, `list`, `search`, `inbox`, `requests`, `today`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`, whole lists and never a page (`search` gives `[{board, card}]`, with `found` when `deep`); `brief` answers with its text |
+| any read above | `summary`, `show`, `where`, `list`, `search`, `inbox`, `requests`, `today`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`, whole lists and never a page (`search` gives `[{board, card}]`, with `found` when `deep`); `show` has every event unless `events` says how many; `requests` ends with the cards assigned to the person with no question, as `{card, title, next, updated, assigned: true}`; `brief` answers with its text |
 
 A step argument `{"$ref": n, "path": "/json/pointer"}` takes the value step *n* (from 0) returned, so a
 read can feed a write in the same call:
@@ -54,8 +55,7 @@ read can feed a write in the same call:
 ]}
 ```
 
-A typical round is two calls: `summary`, then `run` with `claim`, `update` (a note) and `update` (status
-done). A write called as a tool of its own answers `unknown tool <name>: writes go through run`.
+A typical round is two calls: `summary`, then `run` with `claim`, `update` (a note) and `finish`. A write called as a tool of its own answers `unknown tool <name>: writes go through run`.
 `board` of the run is the board of every step; over AnyBoard Cloud it is required.
 
 The agent guide is the resource `anyboard://guide`. Writes are signed with the `by` argument, else
@@ -104,7 +104,7 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | Request | Answer |
 |---|---|
 | `GET /api/boards` | Every board with counts, claims and what waits for the person |
-| `GET /api/today` | Today, across every board that is not archived: `{date, waiting, doing, behind, finished, blocked, due, late}` (`due`: open cards with a due date; `late`: those past it). Each group lists rows, newest update first: `{board, board_title, id, title, more, updated, progress?, next?, who?, agents?, ask?, stale?, finished?, parent?: {id, title}}`; cards under the same top card are one row, standing for `more` others, and `agents` names every agent on them, each once. `blocked` counts the blocked cards that wait for someone else. Dividers, links and the cards of a `later` column stay out |
+| `GET /api/today` | Today, across every board that is not archived: `{date, waiting, doing, behind, finished, blocked, due, late}` (`due`: open cards with a due date; `late`: those past it). Each group lists rows, newest update first: `{board, board_title, id, title, more, updated, progress?, next?, who?, agents?, ask?, stale?, finished?, under?: [{id, title, next?, ask?}], parent?: {id, title}}`; cards under the same top card are one row, standing for the `more` others that `under` lists, and `agents` names every agent on them, each once. `blocked` counts the blocked cards that wait for someone else. Dividers, links and the cards of a `later` column stay out |
 | `GET /api/b/<board>` | `{board, kind, readonly, rev, cards: [...]}` |
 | `GET /api/b/<board>/cards/<card>?events=N` | One card in full (0 = every event) |
 | `GET /api/b/<board>/history?limit=N` | The board's timeline, newest first |
@@ -266,7 +266,8 @@ no link to a board the guest cannot open. In `related_cards`, a card of a board 
 `create_board` works when the gateway grants it, by sending the editor role and listing the new id in
 `X-AnyBoard-Boards` (without `repo`), and `verify`, which attaches files of your machine, is refused: run it on your own
 machine and let the sync carry the result. The role decides the rest, checked on every step of `run`: a viewer only reads, a
-commenter also uses the steps `ask` and `reply`, an editor also uses `update`, `claim`, `release`, `column` and `advance`. A
+commenter also uses the steps `ask` and `reply`, an editor also uses `update`, `claim`,
+`release`, `finish`, `next` with `claim`, `column` and `advance`. A
 refused call is a tool result with `isError` set. On AnyBoard Cloud an agent reaches it with its key:
 
 ```bash
@@ -289,7 +290,16 @@ devboard sync --board site            # once; offline it exits 1 and keeps the w
 devboard sync --board site --every 30 # keeps going, also through the time offline
 devboard sync --board site --cloud https://<cloud> --key ab_live_…  # flags instead of the environment
 devboard sync --board site --status   # events written here that have not gone out yet, no network
+devboard sync --board old --include-archived  # an archived board the Cloud does not have yet; skipped without the flag
 ```
+
+Archiving or restoring a board travels both ways: the newest of the two rules on every machine, and archived rules in
+the same second. Changes to the cards never bring an archived board back.
+
+`login` and `sync` trust the certificates of the operating system, so they work behind an antivirus or a company proxy
+that inspects TLS once its certificate is installed there; the Cloud's certificate is always validated. On Linux,
+`SSL_CERT_FILE` and `SSL_CERT_DIR` are honoured, and a machine without CA files uses the Mozilla list built into
+devboard.
 
 Instead of an agent key, the sync can sign as you, with your AnyBoard Cloud account:
 
@@ -317,7 +327,7 @@ They use these routes of the local server, which never answer behind a gateway a
 
 | Request | Answer |
 |---|---|
-| `GET /api/cloud` | `{cloud, signed, connecting, start, error, failed, boards: [{id, title, on, pending, at}]}` (`failed` and `at` in epoch seconds, 0 for never) |
+| `GET /api/cloud` | `{cloud, signed, connecting, start, error, failed, boards: [{id, title, on, pending, at, error}]}` (`failed` and `at` in epoch seconds, 0 for never; `error` is why the last sync of the board failed: `login`, `access`, `certificate`, `offline`, `server` or `local`, null once it syncs) |
 | `POST /api/cloud/login` | Starts the sign-in in the browser (`DEVBOARD_CLOUD_URL`, else https://anyboard.ocerne.org); 202 with the status, whose `connecting`, `start` and `error` follow it |
 | `POST /api/cloud/logout` | Forgets the login; the status |
 | `POST /api/cloud/sync` | Sends what waits and brings what changed, for every board in the automatic sync; the status |
@@ -338,7 +348,7 @@ changed there since the last answer. History lines are merged without repeats. A
 the newer `updated` wins, with its text; a field only the other copy changed since the last sync keeps that change; a
 field both changed to different values keeps the newer one and leaves a `conflict` event by `sync` with
 `{"fields": {"<field>": {"kept": …, "lost": …}}}`, logged once by the side that merges first. The last synced event
-numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with the time of the last sync (`sync.<board>.at`) and of the last failed round (`sync.failed`). A key that may only read the board brings the changes back without sending any.
+numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with the time of the last sync (`sync.<board>.at`) and why the last one failed (`sync.<board>.error`, gone once it syncs), and that of the last failed round (`sync.failed`). A key that may only read the board brings the changes back without sending any.
 An attachment that links a path (`attach --link`), or whose name is not a plain file name, stays on the machine that
 wrote it.
 

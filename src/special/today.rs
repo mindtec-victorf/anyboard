@@ -107,7 +107,7 @@ fn agents_of(c: &Map<String, Value>, members: &[&Map<String, Value>]) -> Vec<Str
     names
 }
 
-/// Returns the row of card `c`, standing for itself and the other cards of the same top card in `members`: board, board_title, id, title, more and updated (the newest among them), plus the parts it has: progress, next, who (the agent holding the card, else its assignee; for a card with neither, the newest of `members` that has one), agents (see `agents_of`), ask (the open request), stale, finished (when, for a card finished today), and parent {id, title} when the top card is another one.
+/// Returns the row of card `c`, standing for itself and the other cards of the same top card in `members`: board, board_title, id, title, more and updated (the newest among them), plus the parts it has: progress, next, who (the agent holding the card, else its assignee; for a card with neither, the newest of `members` that has one), agents (see `agents_of`), ask (the open request), stale, finished (when, for a card finished today), under (the other cards of `members` in their order, each {id, title} with the next and ask it has), and parent {id, title} when the top card is another one.
 fn row(s: &Source, c: &Map<String, Value>, top: Option<&Map<String, Value>>, members: &[&Map<String, Value>]) -> Value {
     let mut r = Map::new();
     r.insert("board".into(), json!(s.id));
@@ -134,6 +134,23 @@ fn row(s: &Source, c: &Map<String, Value>, top: Option<&Map<String, Value>>, mem
     }
     if let Some(a) = s.asks.get(text(c, "id")) {
         r.insert("ask".into(), json!(a));
+    }
+    let under: Vec<Value> = members
+        .iter()
+        .filter(|m| text(m, "id") != text(c, "id"))
+        .map(|m| {
+            let mut u = json!({"id": text(m, "id"), "title": text(m, "title")});
+            if truthy(m.get("next")) {
+                u["next"] = m["next"].clone();
+            }
+            if let Some(a) = s.asks.get(text(m, "id")) {
+                u["ask"] = json!(a);
+            }
+            u
+        })
+        .collect();
+    if !under.is_empty() {
+        r.insert("under".into(), json!(under));
     }
     if let Some(t) = top {
         r.insert("parent".into(), json!({"id": text(t, "id"), "title": text(t, "title")}));
@@ -319,6 +336,8 @@ mod tests {
         assert_eq!(ids(&day, "doing"), ["a:1", "a:5"]);
         assert_eq!((&day["doing"][0]["more"], &day["doing"][0]["updated"]), (&json!(2), &json!("2026-12-22T09:00:00-03:00")));
         assert!(day["doing"][0].get("parent").is_none());
+        assert_eq!(day["doing"][0]["under"], json!([{"id": "2", "title": "Mid"}, {"id": "3", "title": "Leaf"}]));
+        assert!(day["doing"][1].get("under").is_none(), "{day}");
         assert_eq!((ids(&day, "waiting"), &day["waiting"][0]["parent"]["title"]), (vec!["a:4".to_string()], &json!("Top")));
     }
 
