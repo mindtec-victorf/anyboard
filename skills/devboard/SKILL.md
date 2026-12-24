@@ -5,26 +5,33 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
 
 # AnyBoard (devboard) — the shared board for people and agents
 
-**AnyBoard** is the product: the desktop app (on Windows `%LOCALAPPDATA%\AnyBoard\devboard-app.exe`), the page and
-AnyBoard Cloud. `devboard` is its engine: the CLI, and the data in `~/.devboard` that the app shows. With the default
-data folder, a board made with `devboard` is a board of the AnyBoard app. Don't have it yet? In Claude Code:
+## Start here
 
-```
-/plugin marketplace add mindtec-victorf/anyboard
-/plugin install devboard@devboard
-```
+- **Local boards are used through the command line, `devboard`.** They live on this computer (`~/.devboard`, never in a
+  repo), and the AnyBoard app and the page show the same ones.
+- **The AnyBoard Cloud connector does not see them.** Its MCP tools only reach the boards kept on the Cloud (see
+  AnyBoard Cloud). A board missing there is not lost: run `devboard boards`.
+- **How to run it.** In Claude Code: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/devboard" <command>` (nothing goes on the PATH;
+  the first run downloads the binary). Elsewhere: the `devboard` command of the installer. Below, `devboard` means either.
+- **Which board.** The one of the current folder; `--board <id>` names another.
+- **Who you are.** Outside Claude Code, first run `export DEVBOARD_AGENT=<tool>-<role>`: without a name, `claim` refuses.
 
-Other CLIs (Codex, Gemini, Cursor, Copilot): `curl -fsSL https://raw.githubusercontent.com/mindtec-victorf/anyboard/main/install.sh | sh`
+The commands of a day, in order:
 
-One board per project, one card per stage, unit or deliverable. Every write — yours, another
-agent's, a person's on the page — goes through the same door: lock, validate, compare, atomic write,
-one event with who and when. That is what lets several agents and a person work on the same project
-without stepping on each other and without anyone re-reading everything to catch up.
+| Command | What it gives |
+|---|---|
+| `devboard today` | how things stand and what waits for the person |
+| `devboard where` | your card and its next step; without one, what is free to take |
+| `devboard search <words>` | the card, on every board |
+| `devboard claim <card>` | the card is yours for 2 h, with its brief and checklist; it needs a checklist first (`set <card> --item "..."`), and a done card must be reopened (`move <card> doing`) |
+| `devboard check <card> <n>` | checklist item *n* done |
+| `devboard note <card> "..."` | a milestone in the history |
+| `devboard ask <card> "..."` | a question to the person; repeat it in the chat |
+| `devboard finish <card> --did 2,3 --next "..."` | items ticked, next step saved, card released |
 
-The CLI is one binary started by the launcher `scripts/devboard` at the plugin root. In Claude Code run it as
-`bash "${CLAUDE_PLUGIN_ROOT}/scripts/devboard"` (the plugin puts nothing on the PATH; the first run downloads the
-binary for this machine). `python3 "${CLAUDE_PLUGIN_ROOT}/skills/devboard/scripts/devboard.py"` still works;
-the standalone installer adds a `devboard` command (also as `anyboard`). Below, `devboard` means either.
+The rest of this file says how to do each one well. To install: in Claude Code, `/plugin marketplace add mindtec-victorf/anyboard`,
+then `/plugin install devboard@devboard`; for Codex, Gemini, Cursor or Copilot,
+`curl -fsSL https://raw.githubusercontent.com/mindtec-victorf/anyboard/main/install.sh | sh`.
 
 ## Who you are
 
@@ -77,10 +84,8 @@ moves the card on the page gets a warning instead of a refusal.
 2. **Inbox first.** `devboard inbox`. Handle every message before your own plan: do what it asks, or
    explain why not, then `devboard reply <card> <n> "what you did"`. The first reply closes the message and
    later replies continue its thread; an unanswered message is the one thing a person checks first.
-3. **See where you are.** `devboard where`: your card and its next step, or what is free to take. `devboard today` says
-   how things stand, `list <column>` shows a column and `search <words>` finds a card. `devboard summary` prints every
-   open card: use it only when you need them all.
-   Read `devboard show <card>` only for the card you will work on. Never open the board files.
+3. **See where you are.** `devboard where`, then `devboard show <card>` only for the card you will work on. `summary`
+   prints every open card: use it only when you need them all. Never open the board files.
 4. **Claim before you work.** Choose a card nobody holds, highest priority first, write its checklist (see Before you
    work), then: `devboard claim <card> --note "what you are about to do"`. Default length 2 h (`--ttl 30m|4h|1d`).
    Claim again to renew while you keep working.
@@ -108,8 +113,7 @@ moves the card on the page gets a warning instead of a refusal.
 
 ### Lost? where, list, search, show
 
-- `devboard where`: your board and card, its parent, siblings and next step, with the commands to go on. Without a
-  card, the board and what is free to take.
+- `devboard where`: your board and card, its parent, siblings and next step, with the commands to go on.
 - `devboard list`: the whole board at a glance, column by column, as a person sees it. Archived cards stay out; ask for
   them with `search is:archived`.
 - `devboard list <column or card>`: the cards of a column, or the subcards of a card, 20 a page.
@@ -119,7 +123,8 @@ moves the card on the page gets a warning instead of a refusal.
 - `devboard show <card>`: also finds a card of another board and says which. A write never changes boards: it is refused
   with the command to run.
 
-An answer that was cut ends with how many were left out and the command that shows them; `where`, `list` and `search` with `--json` are always whole.
+An answer that was cut says how much was left out and the command that shows it; with `--json` it is whole. `search` leaves
+done cards out in both: add `is:done`.
 
 ### The person asks how things are going, or what waits for them
 
@@ -216,23 +221,6 @@ command the line gives); `devboard requests` lists what still waits for the pers
   `diverge <card> "<item>: <why>"` (`--item <n>` when it leaves checklist item n open). That asks the person, and the
   card stays out of Final and Done until they answer.
   A divergence is a cost, not a way out: deliver what the brief says.
-
-## A full session
-
-```bash
-export DEVBOARD_AGENT=codex-tests
-devboard hint                       # Board checkout: 7 cards (3 in progress, 1 blocked) · 1 messages for the agent · 1 claimed by agents
-devboard inbox                      # 3#1 human: can you check the hold rate on staging?
-devboard who                        #    3 claude-main until 18:30 — tuning the threshold
-devboard reply 3 1 "hold rate on staging: 4.2% over 2,180 orders (report attached to card 3)"
-devboard attach 3 hold-rate.csv
-devboard summary
-devboard claim 6 --note "load test at 2x Black Friday"
-devboard check 6 1
-devboard note 6 "baseline: p95 410 ms at 300 rps"
-devboard set 6 --next "rerun with the new cache" --situation "baseline done"
-devboard release 6 --note "baseline in the card; next: cache on, same script (scripts/load.js)"
-```
 
 ## AnyBoard Cloud: the person's account
 
