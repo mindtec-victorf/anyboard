@@ -228,7 +228,7 @@ fn holds(t: &Term, board: &str, c: &Map<String, Value>, md: &str) -> bool {
         Term::Prio(cm, n) => c.get("priority").and_then(Value::as_i64).is_some_and(|p| compare(cm, p, *n)),
         Term::Due(cm, d) if d.len() == 10 => c.get("due").and_then(Value::as_str).is_some_and(|due| compare(cm, due.get(..10).unwrap_or(due), d.as_str())),
         Term::Due(cm, d) => c.get("due").and_then(Value::as_str).is_some_and(|due| compare(cm, due_key(due), due_key(d))),
-        Term::Claimed(a) => c.get("claimed_by").and_then(|v| v.get("agent")).and_then(Value::as_str) == Some(a.as_str()),
+        Term::Claimed(a) => crate::store::read::agents_on(c).contains(&a.as_str()),
         Term::Board(b) => board == b,
         Term::Has(h) if h == "files" => num(c, "files_count") > 0,
         Term::Has(h) if h == "due" => !text(c, "due").is_empty(),

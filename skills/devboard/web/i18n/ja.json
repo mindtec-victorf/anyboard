@@ -18,7 +18,6 @@
  "col.later_hint": "「今日」には表示しません",
  "confirm.remove": "添付ファイル {name} を削除しますか？",
  "drawer.reply_thread": "スレッドで返信",
- "drawer.worked_tip": "手入力 {typed} + エージェントのセッション {agents}",
  "drawer.delete": "削除",
  "drawer.delete_confirm": "このメッセージと返信を削除しますか？履歴には削除した記録が残ります。",
  "ev.attach": "{name} を添付しました",

@@ -187,12 +187,20 @@ pub(super) fn files() -> Vec<El> {
     }
 }
 
-/// Describes one history event in words: claims and releases (forced or not), attachments, notes, deleted messages, work started without a checklist and why, moves to a column, and the names of the fields an update changed, with its note.
+/// Describes one history event in words: claims and releases (forced or not), time added, corrected or chosen, attachments, notes, deleted messages, work started without a checklist and why, moves to a column, and the names of the fields an update changed, with its note.
 pub(super) fn describe(e: &Value) -> String {
     let ch = field(e, "changes");
     let hhmm = |k: &str| s(e, k).chars().skip(11).take(5).collect::<String>();
+    let len = || crate::spent::short(n(e, "seconds").unwrap_or(0.0));
     match s(e, "kind").as_str() {
         "claim" if has(e, "forced_from") => tf("ev.claim_forced", &[("agent", &s(e, "agent")), ("from", &s(e, "forced_from")), ("until", &hhmm("until"))]),
+        "claim" if has(e, "item") => tf("ev.claim_item", &[("agent", &s(e, "agent")), ("item", &s(e, "item")), ("until", &hhmm("until"))]),
+        "claim" if has(e, "presence") => tf("ev.claim_presence", &[("agent", &s(e, "agent")), ("until", &hhmm("until"))]),
+        "time" if n(e, "seconds") == Some(0.0) => tf("ev.time_gone", &[("day", &s(e, "day"))]),
+        "time" => tf("ev.time", &[("time", &len()), ("day", &s(e, "day"))]),
+        "time_fix" if e.get("seconds").is_none_or(Value::is_null) => t("ev.time_undo"),
+        "time_fix" => tf("ev.time_fix", &[("time", &len())]),
+        "time_use" => tf("ev.time_use", &[("source", &if s(e, "source") == "agents" { t("time.agents") } else { s(e, "source") }), ("day", &s(e, "day"))]),
         "claim" => tf("ev.claim", &[("agent", &s(e, "agent")), ("until", &hhmm("until"))]),
         "release" if has(e, "forced_from") => tf("ev.release_forced", &[("agent", &s(e, "agent"))]),
         "release" => tf("ev.release", &[("agent", &s(e, "agent"))]),

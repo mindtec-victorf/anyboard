@@ -116,6 +116,20 @@ pub struct Fields {
 }
 
 #[derive(Subcommand, Debug, Clone)]
+pub enum TimeCmd {
+    #[command(about = "add time to a card, such as 1h30, 45m or 2h; it always counts, on top of what was measured")]
+    Add {
+        #[command(flatten)] c: Common,
+        card: String,
+        length: String,
+        #[arg(long, value_name = "YYYY-MM-DD", help = "the day it was spent (default: today)")] day: Option<String>,
+        #[arg(long)] note: Option<String>,
+    },
+    #[command(about = "import time entries from a file with one JSON object per line: {board, card, day, seconds, how: measured or typed, source, id, note?}; the same source and id replaces the entry")]
+    Import { #[command(flatten)] c: Common, file: String },
+}
+
+#[derive(Subcommand, Debug, Clone)]
 pub enum Cmd {
     #[command(about = "list boards, rollouts included (archived ones with --all)")]
     Boards { #[command(flatten)] c: Common, #[arg(long, help = "include archived boards")] all: bool },
@@ -219,8 +233,11 @@ pub enum Cmd {
         #[arg(long, default_value = "2h", help = "how long the claim lasts: 30m, 2h, 1d (default 2h)")] ttl: String,
         #[arg(long, help = "what you are doing, for the others")] note: Option<String>,
         #[arg(long, help = "take over another agent's active claim (logged)")] force: bool,
+        #[arg(long, value_name = "N", help = "take only checklist item N (1-based), so other agents can take the rest of the card")] item: Option<i64>,
         #[arg(long = "sem-checklist", value_name = "REASON", help = "claim a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
     },
+    #[command(about = "time spent on a card besides what claims measure: add what you typed, or import what other programs recorded")]
+    Time { #[command(subcommand)] what: TimeCmd },
     #[command(about = "drop your claim on a card")]
     Release {
         #[command(flatten)] c: Common,

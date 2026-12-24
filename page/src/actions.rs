@@ -40,7 +40,7 @@ pub async fn move_card(board: &str, card: &str, status: &str, rank: Option<f64>)
     match ops(board, vec![op.clone()]).await {
         Ok(v) => Ok(Some(v)),
         Err(e) => {
-            let agent = s(get(get(&e.body, "card"), "claimed_by"), "agent");
+            let agent = crate::crew::names(get(&e.body, "card"));
             if e.status != 409 || status != "done" || agent.is_empty() {
                 return Err(e);
             }

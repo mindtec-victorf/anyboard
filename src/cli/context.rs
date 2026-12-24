@@ -1,3 +1,4 @@
+use crate::cli::crew;
 use crate::cli::hook::cli_invocation;
 use crate::cli::notice::{held, Who};
 use crate::model::text::{plain, truthy};
@@ -18,6 +19,8 @@ pub struct OwnCard {
     pub board: String,
     pub view: Map<String, Value>,
     pub items: Vec<(i64, String)>,
+    pub crew: Vec<String>,
+    pub names: Vec<String>,
 }
 
 impl OwnCard {
@@ -44,17 +47,21 @@ impl Focus {
     }
 }
 
-/// Returns a card one can go on with and its board, or None when the board or card cannot be read, the card is done or archived, or its claim is of someone else: the field `key` of the claim (`session` or `agent`) is not `who`.
+/// Returns a card one can go on with and its board, or None when the board or card cannot be read, the card is done or archived, or others hold it and no claim on it is of `who`, by the field `key` of the claims (`session` or `agent`).
 fn open_card(db: &Db, key: &str, who: &str, bid: &str, cid: &str) -> Option<(Board, OwnCard)> {
     let b = Board::open(&db.conn, &db.home, bid).ok()?;
     let view = b.view(&db.conn, cid).ok()?;
-    let holder = view.get("claimed_by").filter(|c| !c.is_null());
-    let taken = holder.is_some_and(|c| c.get(key).and_then(Value::as_str) != Some(who));
+    let one = view.get("claimed_by").filter(|c| !c.is_null()).map(std::slice::from_ref);
+    let holders = view.get("claims").and_then(Value::as_array).map(Vec::as_slice).or(one).unwrap_or_default();
+    let own: Vec<&Value> = holders.iter().filter(|c| c.get(key).and_then(Value::as_str) == Some(who)).collect();
+    let taken = !holders.is_empty() && own.is_empty();
+    let names = own.iter().filter_map(|c| c.get("agent").and_then(Value::as_str)).map(str::to_string).collect();
     if taken || truthy(view.get("archived")) || state_of(&view) == Some("done") {
         return None;
     }
-    let items = b.open_items(&db.conn, cid).unwrap_or_default();
-    Some((b, OwnCard { board: bid.to_string(), view, items }))
+    let items = b.open_items(&db.conn, cid).unwrap_or_default().into_iter().map(|(n, t)| (n, t + &crew::owner(&view, n))).collect();
+    let crew = crew::standing(&view, key, who);
+    Some((b, OwnCard { board: bid.to_string(), view, items, crew, names }))
 }
 
 /// Returns the cards agent `agent` holds now, from any session, with their boards, by board and card (see `notice::held` and `open_card`). Archived boards are left out.
@@ -135,7 +142,7 @@ pub fn untold(seen: &mut Vec<String>, facts: Vec<(String, String)>) -> Vec<Strin
     out
 }
 
-/// Returns the text that puts a session back on its cards, at most `limit` characters: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, blocked, waiting, next, brief and situation when set, and each open checklist item with its number, and at the end the command that shows a card whole. A title is cut to 120 characters, a brief to 400 and the other fields to 300, these two shared among the cards. Lines enter whole while they fit, in the order: head, cards, stale, blocked, waiting and next, brief, the first 3 open items of each card, situation, the other items; the last line counts the ones left out.
+/// Returns the text that puts a session back on its cards, at most `limit` characters: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, its place on a card agents divided (see `crew::standing`), what is blocked, waiting, next, brief and situation when set, and each open checklist item with its number, and at the end the command that shows a card whole. A title is cut to 120 characters, a brief to 400 and the other fields to 300, these two shared among the cards. Lines enter whole while they fit, in the order: head, cards, stale and place, blocked, waiting and next, brief, the first 3 open items of each card, situation, the other items; the last line counts the ones left out.
 pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> String {
     let share = cards.len().max(1);
     let mut lines: Vec<(u8, String)> = vec![(0, head.to_string())];
@@ -147,6 +154,7 @@ pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> Strin
         if let Some((_, line)) = stale_line(&c.board, &c.view) {
             lines.push((2, format!("  {line}")));
         }
+        lines.extend(c.crew.iter().map(|l| (2, format!("  {}", clip(l, 300)))));
         for (rank, key, max) in [(3, "blocked", 300), (3, "waiting", 300), (3, "next", 300), (4, "brief", 400), (6, "situation", 300)] {
             if truthy(c.view.get(key)) {
                 lines.push((rank, format!("  {key}: {}", clip(&get(key), max / share))));

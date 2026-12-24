@@ -125,7 +125,7 @@ pub fn held_by(db: &Db, session: &str) -> Result<Vec<(String, String)>> {
             "SELECT c.board, c.card, \
              max(COALESCE(julianday(c.since), 0), COALESCE((SELECT julianday(e.ts) FROM events e WHERE e.board = c.board AND e.card = c.card AND e.kind <> 'claim' AND instr(e.line, ?2) > 0 ORDER BY e.seq DESC LIMIT 1), 0)) AS written, \
              (SELECT max(e.seq) FROM events e WHERE e.board = c.board AND e.card = c.card AND instr(e.line, ?2) > 0) AS newest \
-             FROM claims c WHERE c.session = ?1 AND c.until_ts > ?3 ORDER BY written DESC, newest DESC",
+             FROM holds c WHERE c.session = ?1 AND c.until_ts > ?3 ORDER BY written DESC, newest DESC",
         )
         .map_err(sql_err)?;
     let rows: Vec<(String, String)> =

@@ -313,15 +313,15 @@ test('a live update redraws the board without moving its sideways scroll', async
 
 test("the claimed card 3 shows claude-main's avatar with the Claude logo and the working ring, its overdue date in red and, at 33h of ~30h, a red time bar; card 4 stacks the asking agent and you", async ({ open, page, base }) => {
   await open('#/b/checkout');
-  expect(await page.getAttribute('.c[data-id="3"] .avs > :first-child .av', 'title')).toBe('claude-main · Working');
+  expect(await page.getAttribute('.c[data-id="3"] .avs > :first-child .av', 'aria-label')).toBe('claude-main · Working');
   await expect(page.locator('.c[data-id="3"] .avs > :first-child .av.brand svg path')).toHaveCount(1);
   await expect(page.locator('.c[data-id="3"] .avs > .held')).toHaveCount(1);
   expect(await page.innerText('.c[data-id="3"] .rdue.r')).toContain('d late');
-  expect(await page.locator('.c[data-id="4"] .avs .av').evaluateAll((es) => es.map((e) => e.title))).toEqual(['claude-main', 'you']);
+  expect(await page.locator('.c[data-id="4"] .avs .av').evaluateAll((es) => es.map((e) => e.getAttribute('aria-label')))).toEqual(['claude-main', 'you']);
   const n = await draws(page);
   await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '3', changes: { spent: '33h' } }] });
   await page.waitForFunction(`Number(document.getElementById('view').dataset.draws) > ${n}`);
-  expect(await page.getAttribute('.c[data-id="3"] .tbar.over', 'title')).toBe('Spent 33h of ~30h estimated · 110%');
+  expect(await page.getAttribute('.c[data-id="3"] .tline.over', 'aria-label')).toBe('Spent 33h of ~30h estimated · 110%');
 });
 
 test('a board with more than 150 cards gets the big class, its cards use content-visibility auto, and a card far down still opens; the demo board stays without it', async ({ open, page, base, home }) => {
@@ -383,6 +383,42 @@ test('dragging opens a gap where the card will land', async ({ open, page, base 
   await expect(page.locator('#board .slot')).toHaveCount(0);
 });
 
+test('the whole card follows the pointer, its old place stays marked, and Esc puts it back', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  const src = page.locator('#board .c[data-id="6"]');
+  const [box, from] = [await src.boundingBox(), await src.evaluate((e) => e.closest('.col').dataset.col)];
+  await grab(page, '.c[data-id="6"]', '.col[data-col="doing"] .cards');
+  await page.mouse.move(700, 420, { steps: 3 });
+  const fly = page.locator('body > .fly');
+  await expect(fly).toHaveCount(1);
+  await expect.poll(async () => {
+    const b = await fly.boundingBox();
+    return [b.x + b.width / 2, b.y + b.height / 2, b.width].map(Math.round);
+  }).toEqual([700, 420, Math.round(box.width)]);
+  expect(await fly.locator('.c').evaluate((e) => {
+    const st = getComputedStyle(e);
+    return [st.opacity, st.backgroundColor.startsWith('rgb('), st.transform !== 'none', getComputedStyle(e.parentElement).pointerEvents];
+  })).toEqual(['1', true, true, 'none']);
+  await expect(page.locator(`.col[data-col="${from}"] .hole`)).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(fly).toHaveCount(0);
+  await expect(page.locator('#board :is(.slot, .hole)')).toHaveCount(0);
+  await page.mouse.up();
+  await expect(src).toBeVisible();
+  expect((await card(base, '6')).column).toBe(from);
+});
+
+test('with reduced motion the card in hand is not tilted, and a drop takes it off the page', async ({ open, page, base }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open('#/b/checkout');
+  await grab(page, '.c[data-id="6"]', '.col[data-col="doing"] .cards');
+  expect(await page.locator('.fly > .c').evaluate((e) => getComputedStyle(e).transform)).toBe('none');
+  await page.mouse.up();
+  await expect(page.locator('.fly')).toHaveCount(0);
+  await expect(page.locator('#board .hole')).toHaveCount(0);
+  await expect.poll(async () => (await card(base, '6')).column).toBe('doing');
+});
+
 test('reduced motion turns the animations off', async ({ open, page }) => {
   await open('#/b/checkout');
   /** @returns {Promise<{dur: string, step: string, drawer: string[], col: string}>} */
@@ -422,7 +458,7 @@ test('My deadlines rows come in with the cascade', async ({ home, open, page }) 
 test('the avatar of an agent that claimed a card from a session leads back to it: a click opens the session menu instead of the card', async ({ open, page, home }) => {
   cli({ ...home.env, DEVBOARD_SESSION: 'e2e-session', CLAUDE_CODE_HOST_SESSION_ID: 'local_e2e' }, 'claim', '7', '--board', 'checkout', '--as', 'claude-e2e', '--sem-checklist', 'demo');
   await open('#/b/checkout');
-  expect(await page.getAttribute('.c[data-id="7"] .held.back .av', 'title')).toContain('Back to the session');
+  expect(await page.getAttribute('.c[data-id="7"] .held.back', 'data-tip')).toContain('Back to the session');
   await page.locator('.c[data-id="7"] .held.back').click();
   await page.waitForSelector('.menu.sess');
   expect(await page.innerText('.menu.sess')).toContain('Open in the Claude app');

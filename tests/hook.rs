@@ -140,10 +140,10 @@ fn writes_from_a_session_claim_the_card() {
     assert!(claim(&home, &repo, "1").is_null(), "no session, no claim");
     let (_, err, code, _) = run(&home, &repo, &["set", "1", "--progress", "10"], &SESSION, "");
     assert_eq!(code, 0, "{err}");
-    assert!(err.contains("reserved for you") && err.contains("release 1 --board p"), "{err}");
+    assert!(err.contains("show as working on card") && err.contains("release 1 --board p"), "{err}");
     assert_eq!(claim(&home, &repo, "1")["agent"], "claude-s1");
     let (_, err, _, _) = run(&home, &repo, &["set", "1", "--progress", "20"], &SESSION, "");
-    assert!(!err.contains("reserved for you"), "told once: {err}");
+    assert!(!err.contains("show as working on card"), "told once: {err}");
     assert_eq!(run(&home, &repo, &["move", "1", "done"], &SESSION, "").2, 0);
     assert!(claim(&home, &repo, "1").is_null(), "done releases the claim");
 }
