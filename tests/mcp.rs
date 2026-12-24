@@ -113,7 +113,10 @@ fn errors_come_back_as_tool_errors_and_unknown_methods_as_rpc_errors() {
     assert!(text(&a[1]).contains("missing argument card"));
     assert_eq!(a[4]["error"]["code"], -32601);
     assert!(a[5]["result"]["tools"].as_array().unwrap().len() >= 10);
-    assert!(a[6]["result"]["contents"][0]["text"].as_str().unwrap().contains("devboard"));
+    let guide = a[6]["result"]["contents"][0]["text"].as_str().unwrap();
+    for part in ["## Rules that prevent mistakes", "## The round", "## Importing a board", "## Over MCP", "On WSL the launcher"] {
+        assert!(guide.contains(part), "the guide has the skill and its references: {part}");
+    }
 }
 
 #[test]
