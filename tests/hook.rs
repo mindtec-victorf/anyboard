@@ -371,6 +371,37 @@ fn a_stale_card_is_told_once_per_episode() {
     assert!(stale_line("q", serde_json::json!({"id": "7"}).as_object().unwrap()).is_none(), "a current card has no line");
 }
 
+/// Checks through the hook itself that a card three commits behind is told on one prompt only, that neither more commits nor a resumed session tell it again, and that falling behind after an update is told again.
+#[test]
+fn prompts_tell_a_card_behind_once_until_it_is_updated() {
+    let (_t, home, repo) = board("Ship the export", &[]);
+    assert_eq!(run(&home, &repo, &["set", "1", "--item", "opens in Excel", "--start"], &SESSION, "").2, 0);
+    let commit = |sha: &str| {
+        let p = serde_json::json!({
+            "hook_event_name": "PostToolUse", "cwd": repo, "session_id": "s1", "tool_name": "Bash",
+            "tool_input": {"command": "git commit -m x"},
+            "tool_response": {"stdout": format!("[main {sha}] work\n 1 file changed\n"), "stderr": "", "interrupted": false, "isImage": false}
+        });
+        assert_eq!(run(&home, &repo, &["hook"], &[], &p.to_string()).2, 0);
+    };
+    let behind = |event: &str| context(&home, &repo, event).matches("card p:1 is out of date").count();
+    context(&home, &repo, "SessionStart");
+    ["1111111", "2222222"].map(commit);
+    assert_eq!(behind("UserPromptSubmit"), 0, "two commits are not a delay");
+    commit("3333333");
+    assert_eq!(behind("UserPromptSubmit"), 1);
+    assert_eq!(behind("UserPromptSubmit"), 0, "told once");
+    commit("4444444");
+    assert_eq!(behind("UserPromptSubmit"), 0, "the same delay with one more commit");
+    context(&home, &repo, "SessionStart");
+    assert_eq!(behind("UserPromptSubmit"), 0, "a resumed session keeps what it was told");
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(run(&home, &repo, &["note", "1", "where it stands"], &SESSION, "").2, 0);
+    assert_eq!(behind("UserPromptSubmit"), 0);
+    ["5555555", "6666666", "7777777"].map(commit);
+    assert_eq!(behind("UserPromptSubmit"), 1, "a new delay is told");
+}
+
 #[test]
 fn tool_and_subagent_events_print_nothing() {
     let (_t, home, repo) = board("x", &[]);
