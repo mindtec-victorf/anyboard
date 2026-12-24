@@ -730,40 +730,45 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Ticks (or unticks) checklist item `n` (1-based) in the card text; writes nothing when the item already has that state; otherwise updates the text and `updated` and logs a `check` event with note `[x] <item>` or `[ ] <item>`, item, done and progress [before, after]; an agent's tick that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`).
+    /// Ticks (or unticks) checklist item `n` (1-based) of a card: `check_all` with one item.
+    #[allow(clippy::too_many_arguments)]
     pub fn check(&self, db: &mut Db, cid: &str, n: i64, done: bool, by: &str, etag: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
+        self.check_all(db, cid, &[n], done, by, etag, src)
+    }
+
+    /// Ticks (or unticks) the checklist items `ns` (1-based) in the card text, all of them or none: a number out of range writes nothing. Items that already have that state are left out, and nothing is written when all do; otherwise updates the text and `updated` and logs one `check` event per item changed (see `log_ticks`). An agent's tick that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_all(&self, db: &mut Db, cid: &str, ns: &[i64], done: bool, by: &str, etag: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         db.write(|ctx| {
             self.guard(&ctx.tx, cid, etag)?;
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
-            let (new_md, text) = derive::toggle(&md, n, done)?;
-            if new_md == md {
+            let (new_md, ticks) = tick(&card, &md, ns, done)?;
+            if ticks.is_empty() {
                 return Ok(());
             }
-            let before = derive::progress(&card, &md);
             let was = self.state(&ctx.tx, cid)?;
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
             self.write_card_md(ctx, cid, &new_md)?;
             let pin = self.hold_final(ctx, cid, was.as_deref())?;
             self.require_proof(ctx, cid, was.as_deref())?;
-            let after = derive::progress(&card, &new_md);
-            let mark = if done { 'x' } else { ' ' };
-            self.append_event(
-                ctx,
-                cid,
-                &by,
-                "check",
-                None,
-                Some(&format!("[{mark}] {text}")),
-                vec![("item", json!(n)), ("done", json!(done)), ("progress", json!([before, after]))],
-                src,
-            )?;
+            self.log_ticks(ctx, cid, ticks, done, &by, src)?;
             self.log_pin(ctx, cid, pin, &by, src)?;
             self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
             Ok(())
         })?;
         self.view(&db.conn, cid)
+    }
+
+    /// Logs one `check` event by `by` for each of `ticks` (see `tick`), with the note `[x] <item>` or `[ ] <item>`, item, done and progress [before, after].
+    pub(super) fn log_ticks(&self, ctx: &WriteCtx, cid: &str, ticks: Vec<Tick>, done: bool, by: &str, src: Option<&str>) -> Result<()> {
+        let mark = if done { 'x' } else { ' ' };
+        for t in ticks {
+            let extra = vec![("item", json!(t.n)), ("done", json!(done)), ("progress", json!(t.progress))];
+            self.append_event(ctx, cid, by, "check", None, Some(&format!("[{mark}] {}", t.text)), extra, src)?;
+        }
+        Ok(())
     }
 
     /// Pins a card to a column (a drag): with `rank` and the card's current column, only the rank changes so an automatic column stays automatic; leaving a column that stands for blocked for one that does not also clears blocked and waiting in the same event; fails with `status must be one of <column keys>` for a column the board does not have (a base status is always accepted).
@@ -793,6 +798,26 @@ impl Board {
         }
         Ok(self.set(db, cid, changes, None, by, etag, src)?.0)
     }
+}
+
+pub(super) struct Tick {
+    n: i64,
+    text: String,
+    progress: [Option<i64>; 2],
+}
+
+/// Returns card text `md` with the checklist items `ns` (1-based) set to `done`, and each item whose state that changed, in the order given, with its text and the progress of `card` before and after it; fails like `derive::toggle` when a number is out of range.
+pub(super) fn tick(card: &Map<String, Value>, md: &str, ns: &[i64], done: bool) -> Result<(String, Vec<Tick>)> {
+    let mut md = md.to_string();
+    let mut ticks = Vec::new();
+    for n in ns {
+        let (new_md, text) = derive::toggle(&md, *n, done)?;
+        if new_md != md {
+            ticks.push(Tick { n: *n, text, progress: [derive::progress(card, &md), derive::progress(card, &new_md)] });
+            md = new_md;
+        }
+    }
+    Ok((md, ticks))
 }
 
 /// Returns the etag of a card: the first 12 hex digits of sha1(canonical card bytes + NUL + text bytes).

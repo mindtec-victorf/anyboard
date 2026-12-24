@@ -1,11 +1,10 @@
 use crate::error::{BoardError, Result};
 use crate::model::card::validate_changes;
-use crate::model::derive;
 use crate::model::ids::{assignee_for, check_agent};
 use crate::model::lanes::landing;
 use crate::model::text::{quoted, truthy};
 use crate::model::time::now;
-use crate::store::board::Board;
+use crate::store::board::{tick, Board};
 use crate::store::db::Db;
 use crate::store::read::{claim_of, state_of};
 use rusqlite::Connection;
@@ -37,15 +36,7 @@ impl Board {
                 return Err(BoardError::Claimed(format!("card {} is claimed by {holder}, not {agent}", quoted(cid))));
             }
             let before = self.state(&ctx.tx, cid)?;
-            let mut text = md.clone();
-            let mut ticks = Vec::new();
-            for n in did {
-                let (ticked, item) = derive::toggle(&text, *n, true)?;
-                if ticked != text {
-                    ticks.push((*n, item, derive::progress(&card, &text), derive::progress(&card, &ticked)));
-                    text = ticked;
-                }
-            }
+            let (text, ticks) = tick(&card, &md, did, true)?;
             if !ticks.is_empty() {
                 card.insert("updated".into(), json!(now()));
                 self.store_card(ctx, &card)?;
@@ -61,10 +52,7 @@ impl Board {
             }
             if !ticks.is_empty() || pin.is_some() {
                 self.require_proof(ctx, cid, before.as_deref())?;
-                for (n, item, was, is) in ticks {
-                    let extra = vec![("item", json!(n)), ("done", json!(true)), ("progress", json!([was, is]))];
-                    self.append_event(ctx, cid, &agent, "check", None, Some(&format!("[x] {item}")), extra, src)?;
-                }
+                self.log_ticks(ctx, cid, ticks, true, &agent, src)?;
                 if let Some(pin) = pin {
                     self.append_event(ctx, cid, &agent, "set", Some(Map::from_iter([("status".to_string(), pin)])), None, vec![], src)?;
                 }

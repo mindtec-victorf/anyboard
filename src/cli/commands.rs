@@ -501,18 +501,18 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
             out(&format!("{}\n", line(&view)));
         }
-        Cmd::Check { c, card, item, undo } => {
+        Cmd::Check { c, card, items, undo } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             warn_claim(&b, &db, &card, &by_of(&c));
             let (tb, tc, linked) = b.target(&db, &card)?;
             let read = |db: &Db| String::from_utf8_lossy(&tb.read_md(&db.conn, &tc)).into_owned();
             let (was, from) = (read(&db), plain(&tb.view(&db.conn, &tc)?["column"]));
-            let view = shown(&tb, linked, tb.check(&mut db, &tc, item, !undo, &by_of(&c), None, None)?);
+            let view = shown(&tb, linked, tb.check_all(&mut db, &tc, &items, !undo, &by_of(&c), None, None)?);
             auto_claim(&tb, &mut db, &tc, &by_of(&c), true);
             let moved = [from, plain(&view["column"])];
             let left = crate::cli::flow::to_close(&tb, &db, &tc)?;
-            out(&format!("{}\n{}{left}", line(&view), crate::cli::flow::ticked(&was, &read(&db), item, !undo, &moved)));
+            out(&format!("{}\n{}{left}", line(&view), crate::cli::flow::ticked(&was, &read(&db), &items, !undo, &moved)));
         }
         Cmd::Move { c, card, status, rank } => {
             let mut db = ctx.rw()?;
@@ -900,15 +900,17 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let m = tb.reply(&mut db, &tc, n, &text, &by_of(&c), None)?;
             out(&format!("{card}#{} answered\n", plain(&m["n"])));
         }
-        Cmd::Attach { c, card, path, link } => {
+        Cmd::Attach { c, card, paths, link } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             warn_claim(&b, &db, &card, &by_of(&c));
             let (tb, tc, _) = b.target(&db, &card)?;
-            let f = tb.attach(&mut db, &tc, &path, link, &by_of(&c), None, &ctx.cwd)?;
+            let files = tb.attach_all(&mut db, &tc, &paths, link, &by_of(&c), None, &ctx.cwd)?;
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
-            let sha: String = f.get("sha1").and_then(Value::as_str).unwrap_or("").chars().take(12).collect();
-            out(&format!("{card}: attached {} ({}, {} B, sha1 {sha})\n", plain(&f["name"]), plain(&f["mode"]), plain(&f["size"])));
+            for f in files {
+                let sha: String = f.get("sha1").and_then(Value::as_str).unwrap_or("").chars().take(12).collect();
+                out(&format!("{card}: attached {} ({}, {} B, sha1 {sha})\n", plain(&f["name"]), plain(&f["mode"]), plain(&f["size"])));
+            }
         }
         Cmd::Detach { c, card, name } => {
             let mut db = ctx.rw()?;

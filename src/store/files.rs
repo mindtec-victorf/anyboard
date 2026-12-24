@@ -10,6 +10,14 @@ use serde_json::{json, Map, Value};
 use sha1::{Digest, Sha1};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Staged {
+    tmp: PathBuf,
+    name: String,
+    sha: String,
+    size: u64,
+}
 
 /// Returns the lowercase hex sha1 of a byte slice.
 fn hex(digest: &[u8]) -> String {
@@ -61,15 +69,23 @@ impl Board {
         })
     }
 
-    /// Copies exactly `len` bytes from `reader` into the card as an attachment named after `filename` (made safe with `safe_name`, then given a `-2`, `-3`… suffix when the name is already used, ignoring case); a stream that ends early leaves nothing behind and fails with `upload ended early; nothing was attached`. Logs an `attach` event {name, size, sha1, mode: copy} and returns the file record.
+    /// Copies exactly `len` bytes from `reader` into the card as an attachment (see `stage` and `keep`) and returns its file record; a stream that ends early leaves nothing behind and fails with `upload ended early; nothing was attached`.
     #[allow(clippy::too_many_arguments)]
     pub fn attach_stream(&self, db: &mut Db, cid: &str, filename: &str, reader: &mut dyn Read, len: u64, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         self.read_card(&db.conn, cid)?;
+        let staged = self.stage(cid, filename, reader, len)?;
+        let names = self.keep(db, cid, &[staged], &by, src)?;
+        Ok(self.records(db, cid, &names)?.remove(0))
+    }
+
+    /// Writes exactly `len` bytes from `reader` to a temporary file in the card's files folder, to be named after `filename` (made safe with `safe_name`); a failure removes that file, and a stream that ends early fails with `upload ended early; nothing was attached`.
+    fn stage(&self, cid: &str, filename: &str, reader: &mut dyn Read, len: u64) -> Result<Staged> {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
         let dir = self.files_dir(cid);
         std::fs::create_dir_all(&dir)?;
-        let tmp = dir.join(format!(".up.{}.{}.tmp", std::process::id(), crate::model::time::now_ts().to_bits()));
-        let result = (|| -> Result<(String, u64)> {
+        let tmp = dir.join(format!(".up.{}.{}.{}.tmp", std::process::id(), crate::model::time::now_ts().to_bits(), COUNT.fetch_add(1, Ordering::Relaxed)));
+        let written = (|| -> Result<String> {
             let mut out = std::fs::File::create(&tmp)?;
             let mut h = Sha1::new();
             let mut left = len;
@@ -85,17 +101,22 @@ impl Board {
                 left -= got as u64;
             }
             out.sync_all()?;
-            Ok((hex(&h.finalize()), len))
+            Ok(hex(&h.finalize()))
         })();
-        let (sha, size) = match result {
-            Ok(v) => v,
+        match written {
+            Ok(sha) => Ok(Staged { tmp, name: safe_name(filename), sha, size: len }),
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(e);
+                Err(e)
             }
-        };
-        let name = safe_name(filename);
-        let committed = db.write(|ctx| {
+        }
+    }
+
+    /// Turns the files of `staged` into attachments of the card in one transaction, each given a `-2`, `-3`… suffix when its name is already used (ignoring case), with an `attach` event {name, size, sha1, mode: copy} by `by`; when anything fails none of them stays. Returns the names given.
+    fn keep(&self, db: &mut Db, cid: &str, staged: &[Staged], by: &str, src: Option<&str>) -> Result<Vec<String>> {
+        let dir = self.files_dir(cid);
+        let mut names: Vec<String> = Vec::new();
+        let done = db.write(|ctx| {
             let mut taken: Vec<String> = files_of(&self.events(&ctx.tx, cid)?)
                 .iter()
                 .filter_map(|f| f.get("name").and_then(Value::as_str).map(str::to_lowercase))
@@ -103,90 +124,98 @@ impl Board {
             if let Ok(rd) = std::fs::read_dir(&dir) {
                 taken.extend(rd.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()));
             }
-            let (stem, ext) = match name.rfind('.') {
-                Some(i) if i > 0 => (name[..i].to_string(), name[i + 1..].to_string()),
-                _ => (name.clone(), String::new()),
-            };
-            let mut fin = name.clone();
-            let mut k = 2;
-            while taken.contains(&fin.to_lowercase()) {
-                fin = if ext.is_empty() { format!("{stem}-{k}") } else { format!("{stem}-{k}.{ext}") };
-                k += 1;
+            for f in staged {
+                let (stem, ext) = match f.name.rfind('.') {
+                    Some(i) if i > 0 => (f.name[..i].to_string(), f.name[i + 1..].to_string()),
+                    _ => (f.name.clone(), String::new()),
+                };
+                let mut fin = f.name.clone();
+                let mut k = 2;
+                while taken.contains(&fin.to_lowercase()) {
+                    fin = if ext.is_empty() { format!("{stem}-{k}") } else { format!("{stem}-{k}.{ext}") };
+                    k += 1;
+                }
+                std::fs::rename(&f.tmp, dir.join(&fin))?;
+                taken.push(fin.to_lowercase());
+                names.push(fin.clone());
+                let extra = vec![("name", json!(fin)), ("size", json!(f.size)), ("sha1", json!(f.sha)), ("mode", json!("copy"))];
+                self.append_event(ctx, cid, by, "attach", None, None, extra, src)?;
             }
-            std::fs::rename(&tmp, dir.join(&fin))?;
-            self.append_event(
-                ctx,
-                cid,
-                &by,
-                "attach",
-                None,
-                None,
-                vec![("name", json!(fin)), ("size", json!(size)), ("sha1", json!(sha)), ("mode", json!("copy"))],
-                src,
-            )?;
-            Ok(fin)
+            Ok(())
         });
-        let fin = match committed {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(e);
+        if let Err(e) = done {
+            for path in staged.iter().map(|f| f.tmp.clone()).chain(names.iter().map(|n| dir.join(n))) {
+                let _ = std::fs::remove_file(path);
             }
-        };
-        self.files(&db.conn, cid)?
-            .into_iter()
-            .find(|f| f.get("name").and_then(Value::as_str) == Some(fin.as_str()))
-            .ok_or_else(|| BoardError::Io("attachment vanished".into()))
+            return Err(e);
+        }
+        Ok(names)
     }
 
-    /// Attaches a local file (with `~` expanded): copied into the board by default, or with `link` referenced in place by its resolved path (sha1 and size computed now; a name already used fails with `card <repr> already has an attachment named <repr>; detach it first`). A path that is not a file fails with `<path> is not a file`.
+    /// Returns the file records of the attachments `names` of a card, in that order.
+    fn records(&self, db: &Db, cid: &str, names: &[String]) -> Result<Vec<Map<String, Value>>> {
+        let all = self.files(&db.conn, cid)?;
+        names
+            .iter()
+            .map(|n| all.iter().find(|f| f.get("name").and_then(Value::as_str) == Some(n.as_str())).cloned().ok_or_else(|| BoardError::Io("attachment vanished".into())))
+            .collect()
+    }
+
+    /// Attaches one local file: `attach_all` with one path. Returns its file record.
+    #[allow(clippy::too_many_arguments)]
     pub fn attach(&self, db: &mut Db, cid: &str, path: &str, link: bool, by: &str, src: Option<&str>, cwd: &Path) -> Result<Map<String, Value>> {
-        let p = expand_user(path);
-        if !p.is_file() {
+        Ok(self.attach_all(db, cid, &[path.to_string()], link, by, src, cwd)?.remove(0))
+    }
+
+    /// Attaches the local files `paths` (with `~` expanded), all of them or none, and returns their file records in order: copied into the board by default (see `keep`), or with `link` referenced in place by their resolved path (sha1 and size computed now; a name already used, also by another of `paths`, fails with `card <repr> already has an attachment named <repr>; detach it first`). A path that is not a file fails with `<path> is not a file`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attach_all(&self, db: &mut Db, cid: &str, paths: &[String], link: bool, by: &str, src: Option<&str>, cwd: &Path) -> Result<Vec<Map<String, Value>>> {
+        let files: Vec<PathBuf> = paths.iter().map(|p| expand_user(p)).collect();
+        if let Some(p) = files.iter().find(|p| !p.is_file()) {
             return Err(BoardError::Usage(format!("{} is not a file", p.display())));
         }
-        let base = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if !link {
-            let len = std::fs::metadata(&p)?.len();
-            let mut f = std::fs::File::open(&p)?;
-            return self.attach_stream(db, cid, &base, &mut f, len, by, src);
-        }
         let by = check_by(by)?;
-        let real = resolve_path(&p.to_string_lossy(), cwd);
-        let bytes = std::fs::read(&real)?;
-        let sha = hex(&Sha1::digest(&bytes));
-        let name = safe_name(&base);
+        let base = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if !link {
+            self.read_card(&db.conn, cid)?;
+            let mut staged = Vec::new();
+            for p in &files {
+                let one = std::fs::File::open(p).map_err(BoardError::from).and_then(|mut f| {
+                    let len = f.metadata()?.len();
+                    self.stage(cid, &base(p), &mut f, len)
+                });
+                match one {
+                    Ok(f) => staged.push(f),
+                    Err(e) => {
+                        for f in &staged {
+                            let _ = std::fs::remove_file(&f.tmp);
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            let names = self.keep(db, cid, &staged, &by, src)?;
+            return self.records(db, cid, &names);
+        }
+        let mut links = Vec::new();
+        for p in &files {
+            let real = resolve_path(&p.to_string_lossy(), cwd);
+            let bytes = std::fs::read(&real)?;
+            links.push((safe_name(&base(p)), bytes.len(), hex(&Sha1::digest(&bytes)), real));
+        }
         db.write(|ctx| {
             self.read_card(&ctx.tx, cid)?;
-            if files_of(&self.events(&ctx.tx, cid)?).iter().any(|f| f.get("name").and_then(Value::as_str) == Some(name.as_str())) {
-                return Err(BoardError::Usage(format!(
-                    "card {} already has an attachment named {}; detach it first",
-                    quoted(cid),
-                    quoted(&name)
-                )));
+            for (name, size, sha, real) in &links {
+                if files_of(&self.events(&ctx.tx, cid)?).iter().any(|f| f.get("name").and_then(Value::as_str) == Some(name.as_str())) {
+                    return Err(BoardError::Usage(format!("card {} already has an attachment named {}; detach it first", quoted(cid), quoted(name))));
+                }
+                let extra = vec![("name", json!(name)), ("size", json!(size)), ("sha1", json!(sha)), ("mode", json!("link")), ("path", json!(real.to_string_lossy()))];
+                self.append_event(ctx, cid, &by, "attach", None, None, extra, src)?;
             }
-            self.append_event(
-                ctx,
-                cid,
-                &by,
-                "attach",
-                None,
-                None,
-                vec![
-                    ("name", json!(name)),
-                    ("size", json!(bytes.len())),
-                    ("sha1", json!(sha)),
-                    ("mode", json!("link")),
-                    ("path", json!(real.to_string_lossy())),
-                ],
-                src,
-            )?;
             Ok(())
         })?;
-        self.files(&db.conn, cid)?
-            .into_iter()
-            .find(|f| f.get("name").and_then(Value::as_str) == Some(name.as_str()))
-            .ok_or_else(|| BoardError::Io("attachment vanished".into()))
+        let names: Vec<String> = links.into_iter().map(|l| l.0).collect();
+        self.records(db, cid, &names)
     }
 
     /// Removes an attachment and logs a `detach` event: the board's copy moves to `archived_dir`, replacing an older copy of the same name, so `reattach` can bring it back (deleted instead when it cannot move); a linked file stays where it is. Fails with `no attachment <repr> on card <repr>`.

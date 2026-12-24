@@ -42,12 +42,17 @@ fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&s
     })
 }
 
-/// Returns what `check` did to item `n` (1 for the first) of a card whose text went from `was` to `now` and whose column went from `moved[0]` to `moved[1]`: the item with its text (`already` when it had that state), the column change when there was one, then the next open item with how many more are open, or that none is.
-pub fn ticked(was: &str, now: &str, n: i64, done: bool, moved: &[String; 2]) -> String {
+/// Returns what `check` did to the items `ns` (1 for the first) of a card whose text went from `was` to `now` and whose column went from `moved[0]` to `moved[1]`: one line per item with its text (`already` when it had that state), the column change when there was one, then the next open item with how many more are open, or that none is.
+pub fn ticked(was: &str, now: &str, ns: &[i64], done: bool, moved: &[String; 2]) -> String {
     let items = checklist(now);
     let name = |i: usize| items.get(i).map(|x| x.2.as_str()).unwrap_or_default();
-    let already = if was == now { "already " } else { "" };
-    let mut s = format!("  {already}{} {n}: {}", if done { "ticked" } else { "unticked" }, name(usize::try_from(n).unwrap_or(0).saturating_sub(1)));
+    let before = checklist(was);
+    let lines = ns.iter().map(|n| {
+        let i = usize::try_from(*n).unwrap_or(0).saturating_sub(1);
+        let already = if before.get(i).is_some_and(|x| x.1 == done) { "already " } else { "" };
+        format!("  {already}{} {n}: {}", if done { "ticked" } else { "unticked" }, name(i))
+    });
+    let mut s = lines.collect::<Vec<_>>().join("\n");
     if moved[0] != moved[1] {
         s.push_str(&format!(" · moved {} → {}", moved[0], moved[1]));
     }

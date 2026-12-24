@@ -206,3 +206,31 @@ fn an_item_text_is_corrected_by_command_and_by_apply_without_changing_its_tick()
     assert_eq!(code, 0, "{err}");
     assert!(dev(h, &["show", "1", "--json"]).0.contains("- [ ] keeps accents"));
 }
+
+#[test]
+fn check_and_attach_take_several_at_once_and_a_wrong_one_writes_none() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["set", "1", "--item", "a", "--item", "b", "--item", "c", "--item", "d"]).2, 0);
+    let (_, err, code) = dev(h, &["check", "1", "1", "2", "9"]);
+    assert!(code != 0 && err.contains("got 9"), "{err}");
+    assert!(!dev(h, &["show", "1", "--json"]).0.contains("[x]"), "nothing was written");
+    let (out, err, code) = dev(h, &["check", "1", "1", "3"]);
+    assert!(code == 0 && out.contains("  ticked 1: a\n  ticked 3: c") && out.contains("next open item 2: b (+1 more)"), "{out}{err}");
+    let (out, _, _) = dev(h, &["check", "1", "3", "2"]);
+    assert!(out.contains("  already ticked 3: c\n  ticked 2: b"), "{out}");
+    for (dir, name) in [("x", "a.png"), ("y", "a.png"), ("x", "b.png")] {
+        std::fs::create_dir_all(h.join(dir)).unwrap();
+        std::fs::write(h.join(dir).join(name), name).unwrap();
+    }
+    let path = |p: &str| h.join(p).to_string_lossy().into_owned();
+    let (a, a2, b, gone) = (path("x/a.png"), path("y/a.png"), path("x/b.png"), path("x/gone.png"));
+    let (_, err, code) = dev(h, &["attach", "1", &a, &gone, &b]);
+    assert!(code != 0 && err.contains("gone.png is not a file"), "{err}");
+    assert_ne!(dev(h, &["attach", "1", "--link", &a, &a2]).2, 0, "two links of one name");
+    assert!(dev(h, &["files", "1"]).0.contains("no attachments"), "nothing was attached");
+    let (out, err, code) = dev(h, &["attach", "1", &a, &a2, &b]);
+    assert!(code == 0 && out.contains("attached a.png (") && out.contains("attached a-2.png (") && out.contains("attached b.png ("), "{out}{err}");
+    let left: Vec<String> = std::fs::read_dir(h.join("p/files/1")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
