@@ -693,7 +693,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let (tb, tc, _) = b.target(&db, &card)?;
             let refs: Vec<String> = tb.view(&db.conn, &tc)?.get("refs").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).filter(|r| crate::model::card::is_ref(r)).map(str::to_string).collect()).unwrap_or_default();
             if refs.is_empty() {
-                return Err(BoardError::Usage(format!("card {card} has no approved screen to compare with (devboard set {card} --ref anyfeedback:<canvas>/<artboard>@<url>)")));
+                return Err(BoardError::Usage(format!("card {card} has no approved screen to compare with (devboard set {card} --ref <kind>:<approved screen>@<url>)")));
             }
             if proof.is_empty() {
                 return Err(BoardError::Usage(format!(

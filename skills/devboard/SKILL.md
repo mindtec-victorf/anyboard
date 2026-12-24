@@ -208,8 +208,8 @@ command the line gives); `devboard requests` lists what still waits for the pers
   When something changes, edit only that part: `brief <card> --replace "<old>" --with "<new>"`. `claim` and `brief <card>`
   show the briefs of the board, the parents and the card: read them before you work. On an older board, write briefs
   only when the person asks, from the card's text, notes and history.
-- **A screen is proved, not reported.** Give a card with a screen what it must match: `set <card> --ref anyfeedback:<canvas>/<artboard>@<url>`
-  (the approved screen and the real page). To deliver, compare the two in the tool you choose, then record it:
+- **A screen is proved, not reported.** Give a card with a screen what it must match: `set <card> --ref "<kind>:<approved screen>@<url>"`
+  (the approved screen and the real page; the kind is any word that says where the screen is, such as `figma:<file>/<frame>@<url>`). To deliver, compare the two in the tool you choose, then record it:
   `verify <card> --proof <image or report> [--with <tool>]`, or `--failed` when they differ. AnyBoard runs nothing: the
   comparison is yours, on your machine. Final and Done refuse a card without a passing record since its last change. The person reviews the proof.
 - **Check the delivery against the briefs too.** Where it differs, fix it, or declare each point:

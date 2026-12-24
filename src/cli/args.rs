@@ -87,7 +87,7 @@ pub struct Fields {
     pub untag: Vec<String>,
     #[arg(long, help = "the card's brief: what delivery means and the points that matter (agents read it when they take the card; about 800 characters)")]
     pub brief: Option<String>,
-    #[arg(long = "ref", value_name = "REF", help = "add an approved screen the real page must match before Final or Done: anyfeedback:<canvas>/<artboard>@<url> (repeatable)")]
+    #[arg(long = "ref", value_name = "REF", help = "add an approved screen the real page must match before Final or Done: <kind>:<approved screen>@<url> (repeatable)")]
     pub add_ref: Vec<String>,
     #[arg(long = "unref", value_name = "REF", help = "remove a delivery reference (repeatable)")]
     pub unref: Vec<String>,
