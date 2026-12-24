@@ -207,7 +207,7 @@ pub enum Cmd {
     Validate { #[command(flatten)] c: Common },
     #[command(about = "replay history vs files (exit 1 on drift)")]
     Audit { #[command(flatten)] c: Common },
-    #[command(about = "run a batch of ops from a JSON file")]
+    #[command(about = "run a batch of ops from a JSON file: all of them or none", after_help = "The file is {\"board\": \"<id>\", \"ops\": [...]}, or only the list of ops when --board or the current folder gives the board:\n  [{\"op\": \"add\", \"card\": \"login\", \"title\": \"Login page\"},\n   {\"op\": \"set\", \"card\": \"login\", \"changes\": {\"next\": \"draw the form\"}, \"note\": \"scope agreed\"}]\nOps: add, set, note, check, ask, relate, unrelate, text.")]
     Apply { #[command(flatten)] c: Common, file: String, #[arg(long)] dry_run: bool },
     #[command(about = "import columns and cards (content, due date, tags, nested subcards, comments) from a JSON file {columns, cards} into the board, all checked before anything is written")]
     Import { #[command(flatten)] c: Common, file: String },

@@ -259,14 +259,15 @@ fn plan_user(db: &Db, op: &Value) -> Result<Op> {
     }
 }
 
-/// Reads a batch file and returns (spec, src) where src is `apply:` + the first 8 hex digits of the sha1 of the file bytes; fails with the OS error, `<path>: invalid JSON (<reason>)` or `<path>: expected {"board": "<id>", "ops": [...]}`.
+/// Reads a batch file and returns (spec, src) where src is `apply:` + the first 8 hex digits of the sha1 of the file bytes; a bare list of ops is read as `{"ops": [...]}`, a batch that names no board. Fails with the OS error, `<path>: invalid JSON (<reason>)` or `<path>: expected {"board": "<id>", "ops": [...]} or a list of ops`.
 pub fn load(path: &str) -> Result<(Map<String, Value>, String)> {
     use sha1::{Digest, Sha1};
     let raw = std::fs::read(path).map_err(|e| os_error(&e, path))?;
     let spec: Value = serde_json::from_slice(&raw).map_err(|e| BoardError::Usage(format!("{path}: invalid JSON ({e})")))?;
+    let spec = if spec.is_array() { json!({"ops": spec}) } else { spec };
     let ok = spec.as_object().is_some_and(|o| o.get("ops").is_some_and(Value::is_array));
     if !ok {
-        return Err(BoardError::Usage(format!("{path}: expected {{\"board\": \"<id>\", \"ops\": [...]}}")));
+        return Err(BoardError::Usage(format!("{path}: expected {{\"board\": \"<id>\", \"ops\": [...]}} or a list of ops")));
     }
     let src: String = Sha1::digest(&raw).iter().map(|b| format!("{b:02x}")).collect::<String>()[..8].to_string();
     Ok((spec.as_object().cloned().unwrap_or_default(), format!("apply:{src}")))

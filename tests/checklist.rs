@@ -127,3 +127,17 @@ fn an_apply_batch_adds_a_started_card_only_with_a_checklist() {
     let (hist, _, _) = dev(h, &["history"]);
     assert!(hist.contains("claude-t no_checklist only a rename"), "{hist}");
 }
+
+#[test]
+fn a_bare_list_of_ops_runs_on_the_board_of_the_command() {
+    let t = board();
+    let h = t.path();
+    let file = h.join("ops.json");
+    let path = file.to_string_lossy().into_owned();
+    std::fs::write(&file, r#"[{"op": "add", "card": "a", "title": "A"}]"#).unwrap();
+    let (out, err, code) = dev(h, &["apply", &path]);
+    assert!(code == 0 && out.starts_with("applied 1 op(s) to board p"), "{out}{err}");
+    std::fs::write(&file, r#"{"board": "u", "ops": [{"op": "add", "card": "b", "title": "B"}]}"#).unwrap();
+    let (_, err, code) = dev(h, &["apply", &path]);
+    assert!(code == 2 && err.contains(r#"is for board "u" but --board says "p"; nothing was written"#), "{err}");
+}
