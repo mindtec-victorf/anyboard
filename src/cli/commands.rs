@@ -256,18 +256,33 @@ fn waiting_detail(db: &Db, bid: &str, c: &Map<String, Value>, since: bool) -> Re
     Ok(if parts.is_empty() { String::new() } else { format!("    {}\n", parts.join(" · ")) })
 }
 
+/// Returns the cards of board `b` that wait for the person (see `special::today::waiting`), of every board for For you, as (id on `b`, board id, card view); none on a rollout.
+fn waiting_cards(db: &Db, b: &AnyBoard) -> Result<Vec<(String, String, Map<String, Value>)>> {
+    let id = |c: &Map<String, Value>| c.get("id").map(plain).unwrap_or_default();
+    Ok(match b {
+        AnyBoard::User => crate::special::today::waiting(db, None)?.into_iter().map(|(bid, c)| (format!("{bid}:{}", id(&c)), bid, c)).collect(),
+        AnyBoard::Board(b) => crate::special::today::waiting(db, Some(&b.id))?.into_iter().map(|(bid, c)| (id(&c), bid, c)).collect(),
+        AnyBoard::Rollout(_) => Vec::new(),
+    })
+}
+
+/// Returns what `requests --json` prints: every open request in `msgs`, then each card that waits for the person with no request, as {card, title, next, updated, assigned: true}.
+fn requests_json(db: &Db, b: &AnyBoard, msgs: Vec<Map<String, Value>>) -> Result<String> {
+    let asked: std::collections::HashSet<String> = msgs.iter().filter_map(|m| m.get("card")).map(plain).collect();
+    let bare = waiting_cards(db, b)?.into_iter().filter(|(k, ..)| !asked.contains(k));
+    let rows: Vec<Value> = bare.map(|(k, _, c)| json!({"card": k, "title": c.get("title"), "next": c.get("next"), "updated": c.get("updated"), "assigned": true})).collect();
+    Ok(json_out(&Value::Array(msgs.into_iter().map(Value::Object).chain(rows).collect())))
+}
+
 /// Returns what `requests` prints for board `b`, whose open requests are `msgs`: the requests on cards that wait for the person (see `special::today::waiting`) and on linked cards, one line each (see `message_line`), then the cards that wait with no request, as `<card> assigned to the user: <next>  (<title>)`, then how many cards wait (linked ones apart) and how many requests were left out for being on finished cards or ideas for later.
 fn requests_text(db: &Db, b: &AnyBoard, msgs: &[Map<String, Value>]) -> Result<String> {
-    let (every, only) = match b {
-        AnyBoard::User => (true, None),
-        AnyBoard::Board(b) => (false, Some(b.id.as_str())),
+    let (every, at) = match b {
+        AnyBoard::User => (true, " --board user".to_string()),
+        AnyBoard::Board(b) => (false, format!(" --board {}", navigate::arg(&b.id))),
         AnyBoard::Rollout(_) => return Ok("nothing waiting for the user\n".into()),
     };
     let field = |c: &Map<String, Value>, k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    let cards: Vec<(String, String, Map<String, Value>)> = crate::special::today::waiting(db, only)?
-        .into_iter()
-        .map(|(bid, c)| (if every { format!("{bid}:{}", field(&c, "id")) } else { field(&c, "id") }, bid, c))
-        .collect();
+    let cards = waiting_cards(db, b)?;
     let mut told = false;
     let (mut s, mut left) = (String::new(), 0);
     let mut linked = std::collections::BTreeSet::new();
@@ -281,7 +296,7 @@ fn requests_text(db: &Db, b: &AnyBoard, msgs: &[Map<String, Value>]) -> Result<S
             }
             linked.insert(card.clone());
         }
-        s.push_str(&(message_line(m) + "\n"));
+        s.push_str(&(message_line(m, &at) + "\n"));
         if let Some((_, bid, c)) = own.filter(|_| !msgs[i + 1..].iter().any(|n| field(n, "card") == card)) {
             let detail = waiting_detail(db, bid, c, false)?;
             told |= !detail.is_empty();
@@ -309,12 +324,14 @@ fn requests_text(db: &Db, b: &AnyBoard, msgs: &[Map<String, Value>]) -> Result<S
     Ok(s)
 }
 
-/// Returns one inbox or requests line: `<card>#<n> <time to the minute> <by>: <text>  (<title>)`, with the time, writer and text of the message's last answer when its thread has any.
-fn message_line(m: &Map<String, Value>) -> String {
-    let last = m.get("replies").and_then(Value::as_array).and_then(|r| r.last()).and_then(Value::as_object).unwrap_or(m);
+/// Returns one inbox or requests line: `<card>#<n> <time to the minute> <by>: <text>  (<title>)`, with the time, writer and text of the message's last answer when its thread has any, and then how many entries came before it and the command that shows them, `at` being its ` --board <id>` or nothing.
+fn message_line(m: &Map<String, Value>, at: &str) -> String {
+    let replies = m.get("replies").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let last = replies.last().and_then(Value::as_object).unwrap_or(m);
+    let before = if replies.is_empty() { String::new() } else { format!("  +{} before it: show {} --events 0{at}", replies.len(), navigate::arg(&plain(&m["card"]))) };
     let ts: String = last.get("ts").and_then(Value::as_str).unwrap_or("").chars().take(16).collect::<String>().replace('T', " ");
     format!(
-        "{}#{} {ts} {}: {}  ({})",
+        "{}#{} {ts} {}: {}  ({}){before}",
         plain(&m["card"]),
         plain(&m["n"]),
         last.get("by").map(plain).unwrap_or_default(),
@@ -605,6 +622,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             print_watching(&ctx, watch, render)?;
         }
         Cmd::Show { c, card, events, full } => {
+            let events = events.unwrap_or(if c.json { 0 } else { 5 });
             let db = ctx.ro()?;
             let b = board_of(&ctx, db.as_ref(), &c)?;
             if c.json {
@@ -612,10 +630,11 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 return Ok(());
             }
             let mut d = b.detail(db.as_ref().expect("db"), &card, 0)?;
-            let all = d.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
-            let news: Vec<Value> = if b.kind() == "rollout" || events <= 0 || all.len() as i64 <= events { all } else { all.into_iter().filter(|e| !bare_claim(e)).collect() };
+            let evs = d.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
+            let all = evs.len();
+            let news: Vec<Value> = if b.kind() == "rollout" || events <= 0 || all as i64 <= events { evs } else { evs.into_iter().filter(|e| !bare_claim(e)).collect() };
             let shown = if b.kind() == "rollout" { news.clone() } else { crate::store::read::tail_of(&news, events) };
-            let left = news.len() - shown.len();
+            let left = all - shown.len();
             d.insert("events".into(), Value::Array(shown));
             let at = c.board.as_deref().filter(|b| !b.is_empty()).map(|b| format!(" --board {}", navigate::arg(b))).unwrap_or_default();
             if let Some(md) = d.get("md").and_then(Value::as_str).filter(|_| !full) {
@@ -628,7 +647,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                     k["next"] = json!(crate::cli::today::clip(&next, 120));
                 }
             }
-            out(&format!("{}{}", show_text(&d), navigate::left_out(left, &format!("show {} --events 0{at}", navigate::arg(&card)))));
+            out(&format!("{}{}", show_text(&d, &at), navigate::left_out(left, &format!("show {} --events 0{at}", navigate::arg(&card)))));
         }
         Cmd::History { c, limit } => {
             let db = ctx.ro()?;
@@ -820,10 +839,11 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let render = |db: &Db| -> Result<String> {
                 let b = board_of(&ctx, Some(db), &c)?;
                 let msgs = b.inbox(db, "agent")?;
+                let at = c.board.as_deref().filter(|b| !b.is_empty()).map(|b| format!(" --board {}", navigate::arg(b))).unwrap_or_default();
                 if c.json {
                     return Ok(json_out(&Value::Array(msgs.into_iter().map(Value::Object).collect())));
                 }
-                let mut s: String = msgs.iter().map(|m| message_line(m) + "\n").collect();
+                let mut s: String = msgs.iter().map(|m| message_line(m, &at) + "\n").collect();
                 if msgs.is_empty() {
                     s.push_str("nothing waiting for the agent\n");
                 } else {
@@ -845,7 +865,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let b = if all { pick(db.as_ref(), Some("user"), &ctx.cwd)? } else { board_of(&ctx, db.as_ref(), &c)? };
             let msgs = b.inbox(db.as_ref().expect("db"), "user")?;
             if c.json {
-                out(&json_out(&Value::Array(msgs.into_iter().map(Value::Object).collect())));
+                out(&requests_json(db.as_ref().expect("db"), &b, msgs)?);
                 return Ok(());
             }
             out(&requests_text(db.as_ref().expect("db"), &b, &msgs)?);
@@ -1334,8 +1354,8 @@ fn settled(k: &Value) -> bool {
     k["column"] == "done" || k["progress"].as_i64() == Some(100)
 }
 
-/// Returns the `show` text (of more than `SUBTASKS_LISTED` subtasks, the settled ones are only counted): the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/related/color/kind/url/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`, given once for events in a row from the same session.
-pub fn show_text(d: &Map<String, Value>) -> String {
+/// Returns the `show` text (of more than `SUBTASKS_LISTED` subtasks, the settled ones are only counted, with the command that lists them, `at` being its ` --board <id>` or nothing): the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/related/color/kind/url/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`, given once for events in a row from the same session.
+pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
     let mut s = line(d) + "\n";
     if crate::model::text::truthy(d.get("source_board")) {
         s.push_str(&format!(
@@ -1367,7 +1387,7 @@ pub fn show_text(d: &Map<String, Value>) -> String {
         s.push_str(&format!("  {pad}subtask {} [{}{pct}]: {}{next}\n", plain(&k["id"]), plain(&k["column"]), plain(&k["title"])));
     }
     if hidden > 0 {
-        s.push_str(&format!("  +{hidden} subtask(s) done\n"));
+        s.push_str(&format!("  +{hidden} subtask(s) done: list {}{at}\n", navigate::arg(&d.get("id").map(plain).unwrap_or_default())));
     }
     let md = d.get("md").and_then(Value::as_str).unwrap_or("");
     if !md.trim().is_empty() {

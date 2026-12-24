@@ -19,7 +19,7 @@ command line.
 |---|---|
 | `boards` | List the boards (`all: true` includes archived ones) |
 | `summary` | One line per card of a board |
-| `show` | A card in full: fields, text, messages, latest events |
+| `show` | A card in full: fields, text, messages, latest events (`events`: how many, 0 = all, default 5) |
 | `where` | Where the session is: its board and card, the parent and siblings, the next step and the commands to go on; without a card, the board and the cards free to take. Over AnyBoard Cloud it needs `board` and always gives the board view |
 | `list` | The cards of a column or the subcards of a card (`what`), 20 a page (`page`); `as: column` or `card` when a name is both |
 | `search` | Find cards across boards, the most likely first (id, title, then the rest), 10 a page (`page`), each saying where it was found, with similar cards when nothing matches (`for:user is:blocked is:late tag:x p:1 col:doing claimed:<agent> board:<id> due:<YYYY-MM-DD[THH:MM]>`, free text) |
@@ -43,7 +43,7 @@ Steps of `run`:
 | `brief` (`set` or `replace`) · `bookmarks` (`add`, with `name`, `icon`, `pin`) | Write a brief · add a link |
 | `column` · `advance` · `tag` | Create or change a column · move a card to the next column · set the color of a tag |
 | `archive` · `restore` · `import` · `column_template` · `verify` | Archive or bring back a card or column · import from another tool · add a column from a template · record a comparison of the card's pages with their approved screens |
-| any read above | `summary`, `show`, `where`, `list`, `search`, `inbox`, `requests`, `today`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`, whole lists and never a page (`search` gives `[{board, card}]`, with `found` when `deep`); `brief` answers with its text |
+| any read above | `summary`, `show`, `where`, `list`, `search`, `inbox`, `requests`, `today`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`, whole lists and never a page (`search` gives `[{board, card}]`, with `found` when `deep`); `show` has every event unless `events` says how many; `requests` ends with the cards assigned to the person with no question, as `{card, title, next, updated, assigned: true}`; `brief` answers with its text |
 
 A step argument `{"$ref": n, "path": "/json/pointer"}` takes the value step *n* (from 0) returned, so a
 read can feed a write in the same call:

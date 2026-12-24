@@ -176,7 +176,7 @@ pub enum Cmd {
     Show {
         #[command(flatten)] c: Common,
         card: String,
-        #[arg(long, default_value_t = 5, allow_negative_numbers = true, help = "how many events (0 = all)")] events: i64,
+        #[arg(long, allow_negative_numbers = true, help = "how many events, 0 = all (default 5; all with --json)")] events: Option<i64>,
         #[arg(long, help = "the whole card text, however long")] full: bool,
     },
     #[command(about = "board timeline, newest first")]
@@ -330,7 +330,7 @@ pub enum Cmd {
     },
     #[command(about = "ask the user for something; the card is for the user until they answer")]
     Ask { #[command(flatten)] c: Common, card: String, text: String },
-    #[command(about = "requests the agents left for the user (--all: every board)")]
+    #[command(about = "what waits for the user: the requests the agents left and the cards assigned to them (--all: every board)")]
     Requests { #[command(flatten)] c: Common, #[arg(long, help = "across all boards (the automatic 'user' board)")] all: bool },
     #[command(about = "today across every board, or on one with --board: what waits for the user, is in progress, fell behind and was finished today (at most 2,000 characters; --json has every card)")]
     Today { #[command(flatten)] c: Common },

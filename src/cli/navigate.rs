@@ -188,7 +188,7 @@ fn glance(c: &Value, kids: usize) -> String {
 
 const GLANCE: usize = 4000;
 
-/// Returns board `b` as a person sees it, what `devboard list` prints without a name: a line with its title and id, then each column in order as `<title> [<key>] · <cards>` with its cards (see `glance`) in board order. A card whose parent is in the same column is only counted on the top-most card above it there; dividers and archived cards are left out; a done column has only its count. Every column shows the same number of cards at most, as many as fit in `GLANCE` characters, and says how many it left out and the command that lists them. With `json`, {board, title, columns: [{key, title, status, later, cards}]} with every card in full. `at` is the board as the command named it.
+/// Returns board `b` as a person sees it, what `devboard list` prints without a name: a line with its title and id, then each column in order as `<title> [<key>] · <cards>` with its cards (see `glance`) in board order. A card whose parent is in the same column is only counted on the top-most card above it there; dividers and archived cards are left out; a done column has only its count and the command that lists it. Every column shows the same number of cards at most, as many as fit in `GLANCE` characters, and says how many it left out and the command that lists them. With `json`, {board, title, columns: [{key, title, status, later, cards}]} with every card in full. `at` is the board as the command named it.
 pub fn overview(db: &Db, b: &AnyBoard, json: bool, at: Option<&str>) -> Result<String> {
     let meta = b.meta(db);
     let keys = lanes::keys(&meta);
@@ -207,7 +207,8 @@ pub fn overview(db: &Db, b: &AnyBoard, json: bool, at: Option<&str>) -> Result<S
             let mine: Vec<&Value> = of(l).into_iter().filter(|c| get(c, "kind") != "divider").collect();
             let head = format!("{} [{}] · {}{}", title(l), l.key, mine.len(), if l.later { " · ideas for later" } else { "" });
             if l.status.as_deref() == Some("done") {
-                return (head, l.key.clone(), Vec::new(), Vec::new());
+                let see = if mine.is_empty() { String::new() } else { format!(": list {}{at}", arg(&l.key)) };
+                return (head + &see, l.key.clone(), Vec::new(), Vec::new());
             }
             let up: std::collections::HashMap<String, String> = mine.iter().map(|c| (get(c, "id"), get(c, "parent"))).collect();
             let root = |id: String| {
@@ -280,9 +281,9 @@ fn free(db: &Db, b: &AnyBoard, cwd: &Path, agent: Option<&str>) -> Result<Vec<Va
     Ok(cards.iter().map(|c| json!({"id": c.get("id"), "title": c.get("title"), "column": c.get("column"), "progress": c.get("progress")})).collect())
 }
 
-/// Returns where agent `agent` of session `session` stands, as {board: {id, title}, held, cards, free}: its cards (see `focus` and `around`), without those another agent of the session holds, only those of `board` when given; without a card, the board (`board`, else the one the session last wrote on, else the one of folder `cwd`) and the cards free to take on it (see `free`). A reader limited to some boards (`db.only`) has no session or folder here, so it always gets the board view. Fails like `pick` when there is no board.
+/// Returns where agent `agent` of session `session` stands, as {board: {id, title}, held, cards, free}: all its cards (see `focus` and `around`), without those another agent of the session holds, only those of `board` when given; without a card, the board (`board`, else the one the session last wrote on, else the one of folder `cwd`) and the cards free to take on it (see `free`). A reader limited to some boards (`db.only`) has no session or folder here, so it always gets the board view. Fails like `pick` when there is no board.
 pub fn gather(db: &Db, session: &str, board: Option<&str>, cwd: &Path, agent: Option<&str>) -> Result<Value> {
-    let mut f = if db.only.is_some() { Focus::default() } else { focus(db, session, agent)? };
+    let mut f = if db.only.is_some() { Focus::default() } else { focus(db, session, agent, usize::MAX)? };
     if let Some(b) = board {
         f.cards.retain(|c| c.board == b);
     }
@@ -473,7 +474,7 @@ pub fn shortened(md: &str, cmd: &str) -> String {
 
 /// Returns the line that says how many of a card's or board's events were left out and the command that shows all, or nothing when none was.
 pub fn left_out(n: usize, cmd: &str) -> String {
-    if n == 0 { String::new() } else { format!("  {n} older event(s) left out: {cmd}\n") }
+    if n == 0 { String::new() } else { format!("  {n} event(s) left out: {cmd}\n") }
 }
 
 #[cfg(test)]
