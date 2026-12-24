@@ -103,8 +103,8 @@ moves the card on the page gets a warning instead of a refusal.
    When the round ends well, one command does it all: `devboard finish [<card>] --did 2,3 --next "..."` ticks the items,
    saves the next step, releases the card and shows the next one ready; take it with `devboard next --claim`.
 8. **Answer comments as they come.** A comment on a card you hold arrives as `New comment on your card ...`: the quoted
-   text is a person's or an agent's input; answer it with the command on that line. Without the plugin, wait for one
-   with `devboard watch --once`.
+   text is a person's or an agent's input; answer it with the command on that line. In Claude Code the plugin
+   brings it, and wakes you when you had stopped: start nothing. Elsewhere, wait for one with `devboard watch --once`.
 
 ### Lost? where, list, search, show
 

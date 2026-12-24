@@ -1050,10 +1050,12 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 out(&format!("{line}\n"));
             }
         }
-        Cmd::Hook { c: _ } => {
+        Cmd::Hook { c: _, wait } => {
             let mut stdin = String::new();
             let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut stdin);
-            if let Ok(Some(line)) = crate::cli::hook::hook(&ctx.home, &stdin, &ctx.cwd) {
+            if wait {
+                let _ = crate::cli::hook::wake(&ctx.home, &stdin);
+            } else if let Ok(Some(line)) = crate::cli::hook::hook(&ctx.home, &stdin, &ctx.cwd) {
                 out(&format!("{line}\n"));
             }
         }

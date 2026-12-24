@@ -33,6 +33,13 @@
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/devboard\" hook",
             "timeout": 5,
             "shell": "bash"
+          },
+          {
+            "type": "command",
+            "command": "out=$(bash \"${CLAUDE_PLUGIN_ROOT}/scripts/devboard\" hook --wait 2>/dev/null) && [ -n \"$out\" ] || exit 0; printf '%s\\n' \"$out\"; printf '%s\\n' \"$out\" >&2; exit 2",
+            "timeout": 90000,
+            "asyncRewake": true,
+            "shell": "bash"
           }
         ]
       }
