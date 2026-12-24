@@ -1,3 +1,4 @@
+use crate::cli::today::clip;
 use crate::model::text::pretty;
 use crate::model::text::truthy;
 use crate::store::read::state_of;
@@ -151,7 +152,40 @@ pub fn ev_line(e: &Map<String, Value>) -> String {
     head.join(" ")
 }
 
+/// Returns `ev_line` of an event on one line of at most `max` characters, and whether anything was cut: each side of a change is cut to 60 characters, so the old and the new value both show, then the line before `(back: …)`, which stays whole and counts in `max`.
+pub fn ev_short(e: &Map<String, Value>, max: usize) -> (String, bool) {
+    let mut e = e.clone();
+    let whole = ev_line(&e).split_whitespace().collect::<Vec<_>>().join(" ");
+    let back = e.remove("back").and_then(|b| b.as_str().map(|b| format!(" (back: {b})"))).unwrap_or_default();
+    if let Some(Value::Object(ch)) = e.get_mut("changes") {
+        for v in ch.values_mut().filter_map(Value::as_array_mut).flatten() {
+            *v = Value::String(clip(&fmt_value(v), 60));
+        }
+    }
+    let line = clip(&ev_line(&e), max.saturating_sub(back.chars().count()).max(60)) + &back;
+    let cut = line != whole;
+    (line, cut)
+}
+
 /// Returns JSON indented by 2 with non-ASCII kept, followed by a newline.
 pub fn json_out(v: &Value) -> String {
     pretty(v) + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_long_event_becomes_one_short_line_with_both_values_and_its_way_back() {
+        let ev = |v: Value| v.as_object().cloned().unwrap();
+        let (old, new) = (format!("antigo\n{}", "ção ".repeat(200)), format!("novo {}", "x".repeat(900)));
+        let long = ev(json!({"ts": "2026-12-24T10:00:00-03:00", "by": "ana", "kind": "set", "changes": {"brief": [old, new]}, "note": "n ".repeat(300), "back": "claude --resume s1"}));
+        let (line, cut) = ev_short(&long, 158);
+        assert!(cut && line.chars().count() <= 158 && !line.contains('\n'), "{line}");
+        assert!(line.starts_with("2026-12-24 10:00 ana set brief: antigo ção") && line.contains(" → novo x") && line.ends_with("… (back: claude --resume s1)"), "{line}");
+        let short = ev(json!({"ts": "2026-12-24T10:00:00-03:00", "by": "ana", "kind": "set", "changes": {"next": [null, "a"], "tags": [[], ["x", "y"]]}}));
+        assert_eq!(ev_short(&short, 158), (ev_line(&short), false));
+    }
 }

@@ -46,6 +46,20 @@ fn subtasks_sum_into_the_parent() {
 }
 
 #[test]
+fn a_parent_waits_for_a_subtask_that_is_only_in_final() {
+    let t = board();
+    let h = t.path();
+    dev(h, &["add", "2", "--title", "A", "--parent", "1"]);
+    dev(h, &["set", "2", "--item", "a"]);
+    assert_eq!(dev(h, &["check", "2", "1"]).2, 0);
+    let p = card(h, "1");
+    assert_eq!((p["progress"].as_i64(), p["column"].as_str()), (Some(99), Some("final")));
+    assert_eq!(dev(h, &["move", "2", "done"]).2, 0);
+    let p = card(h, "1");
+    assert_eq!((p["progress"].as_i64(), p["column"].as_str()), (Some(100), Some("done")));
+}
+
+#[test]
 fn subtasks_nest_and_progress_climbs_the_tree() {
     let t = board();
     let h = t.path();

@@ -387,7 +387,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses, a status that is not a column of the board and a cover `check_cover` refuses, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (numbers by value; null and [] count as equal), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, or nothing at all; a card that enters Done loses its `next` (see `drop_next`); with `etag`, a stale etag fails with `Conflict`.
+    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses, a status that is not a column of the board and a cover `check_cover` refuses, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (numbers by value; null and [] count as equal), changes the `# ` heading of the card text with the title when it was the old title (see `derive::retitle`), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, both updating `updated`, or nothing at all; a card that enters Done loses its `next` and one that leaves it gets it back (see `carry_next`); with `etag`, a stale etag fails with `Conflict`.
     #[allow(clippy::too_many_arguments)]
     pub fn set(
         &self,
@@ -435,17 +435,21 @@ impl Board {
             if diff.is_empty() && note.is_none() {
                 return Ok(diff);
             }
+            for (k, pair) in &diff {
+                card.insert(k.clone(), pair[1].clone());
+            }
+            card.insert("updated".into(), json!(now()));
+            self.store_card(ctx, &card)?;
             if !diff.is_empty() {
-                for (k, pair) in &diff {
-                    card.insert(k.clone(), pair[1].clone());
+                let titles = diff.get("title").and_then(|t| Some((t[0].as_str()?, t[1].as_str()?)));
+                if let Some(text) = titles.and_then(|(old, new)| derive::retitle(&md, old, new)) {
+                    self.write_card_md(ctx, cid, &text)?;
                 }
-                card.insert("updated".into(), json!(now()));
-                self.store_card(ctx, &card)?;
                 self.require_proof(ctx, cid, before.as_deref())?;
             }
             let kind = if diff.is_empty() { "note" } else { "set" };
             self.append_event(ctx, cid, &by, kind, Some(diff.clone()), note.as_deref(), vec![], src)?;
-            self.drop_next(ctx, cid, before.as_deref(), &by, src)?;
+            self.carry_next(ctx, cid, before.as_deref(), &by, src)?;
             Ok(diff)
         })?;
         self.reopen_column_of(db, cid, was.as_deref(), &by)?;
@@ -457,17 +461,56 @@ impl Board {
         Ok((view, diff))
     }
 
-    /// Clears the `next` of card `cid`, read in the open transaction after a write, when that write took it into Done from state `before`, and logs the cleared field in a `set` event by `by` of its own; does nothing for any other write or a card with no `next`.
-    pub(super) fn drop_next(&self, ctx: &WriteCtx, cid: &str, before: Option<&str>, by: &str, src: Option<&str>) -> Result<()> {
+    /// Keeps the `next` of card `cid`, read in the open transaction after a write, in step with Done: a write that took the card into Done from state `before` clears it, and one that took it out of Done brings back the last one it had, unless the card has one already. Logs the change in a `set` event by `by` of its own; does nothing for any other write.
+    pub(super) fn carry_next(&self, ctx: &WriteCtx, cid: &str, before: Option<&str>, by: &str, src: Option<&str>) -> Result<()> {
         let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
-        let Some(old) = card.remove("next") else { return Ok(()) };
-        if before == Some("done") || self.state(&ctx.tx, cid)?.as_deref() != Some("done") {
+        let next = card.remove("next").filter(|n| !n.is_null());
+        let was = before == Some("done");
+        if was == next.is_some() || was == (self.state(&ctx.tx, cid)?.as_deref() == Some("done")) {
             return Ok(());
         }
+        let pair = match next {
+            Some(old) => json!([old, null]),
+            None => {
+                let evs = self.events(&ctx.tx, cid)?;
+                let Some(last) = evs.iter().rev().find_map(|e| e.get("changes")?.get("next")?.get(0)).filter(|n| !n.is_null()) else { return Ok(()) };
+                card.insert("next".into(), last.clone());
+                json!([null, last])
+            }
+        };
         self.store_card(ctx, &card)?;
-        let mut ch = Map::new();
-        ch.insert("next".into(), json!([old, null]));
-        self.append_event(ctx, cid, by, "set", Some(ch), None, vec![], src)?;
+        self.append_event(ctx, cid, by, "set", Some(Map::from_iter([("next".to_string(), pair)])), None, vec![], src)?;
+        Ok(())
+    }
+
+    /// Pins card `cid`, read in the open transaction after a write to its checklist, to the column where Final cards land when an agent's write completed it (see `complete`) from a state `before` that was not Done and it now sits in To do, Doing or Done: only a move or `finish` closes a card for an agent. Takes that pin off again, whoever writes, once the card is no longer complete, so its column follows the checklist. Returns the change of `status` as [old, new], for `log_pin`, or None when it changed nothing; a person's tick (`WriteCtx::person`) never pins.
+    fn hold_final(&self, ctx: &WriteCtx, cid: &str, before: Option<&str>) -> Result<Option<Value>> {
+        let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
+        let old = card.get("status").cloned().unwrap_or(Value::Null);
+        let new = if self.complete(&ctx.tx, cid)? {
+            let open = matches!(self.state(&ctx.tx, cid)?.as_deref(), Some("todo" | "doing" | "done"));
+            if ctx.person || before == Some("done") || !open {
+                return Ok(None);
+            }
+            json!(lanes::landing(&self.lanes(), "final"))
+        } else {
+            let evs = self.events(&ctx.tx, cid)?;
+            let pin = evs.iter().rev().find(|e| e.get("changes").is_some_and(|c| c.get("status").is_some()));
+            if old.is_null() || pin.and_then(|e| e.get("held")) != Some(&json!(true)) {
+                return Ok(None);
+            }
+            Value::Null
+        };
+        card.insert("status".into(), new.clone());
+        self.store_card(ctx, &card)?;
+        Ok(Some(json!([old, new])))
+    }
+
+    /// Logs the change of `status` that `hold_final` returned in a `set` event by `by`, with `held` true when it pinned the card; does nothing for None.
+    fn log_pin(&self, ctx: &WriteCtx, cid: &str, pin: Option<Value>, by: &str, src: Option<&str>) -> Result<()> {
+        let Some(pin) = pin else { return Ok(()) };
+        let extra = if pin[1].is_null() { vec![] } else { vec![("held", json!(true))] };
+        self.append_event(ctx, cid, by, "set", Some(Map::from_iter([("status".to_string(), pin)])), None, extra, src)?;
         Ok(())
     }
 
@@ -588,7 +631,7 @@ impl Board {
         Ok(ns)
     }
 
-    /// Logs a milestone on a card; fails with `note is empty` for blank text.
+    /// Logs a milestone on a card and updates `updated`; fails with `note is empty` for blank text.
     pub fn note(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         let text = text.trim();
@@ -596,14 +639,16 @@ impl Board {
             return Err(BoardError::Usage("note is empty".into()));
         }
         db.write(|ctx| {
-            self.read_card(&ctx.tx, cid)?;
+            let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
+            card.insert("updated".into(), json!(now()));
+            self.store_card(ctx, &card)?;
             self.append_event(ctx, cid, &by, "note", None, Some(text), vec![], src)?;
             Ok(())
         })?;
         self.view(&db.conn, cid)
     }
 
-    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back; a text that completes the card clears its `next` (see `drop_next`); writes nothing when the text is the same, and fails like `note` for a missing card.
+    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back; an agent's text that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`); writes nothing when the text is the same, and fails like `note` for a missing card.
     pub fn rewrite(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         db.write(|ctx| {
@@ -615,8 +660,10 @@ impl Board {
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
             self.write_card_md(ctx, cid, text)?;
+            let pin = self.hold_final(ctx, cid, was.as_deref())?;
             self.append_event(ctx, cid, &by, "text", None, None, vec![("md", json!(text)), ("was", json!(md))], src)?;
-            self.drop_next(ctx, cid, was.as_deref(), &by, src)?;
+            self.log_pin(ctx, cid, pin, &by, src)?;
+            self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
             Ok(())
         })?;
         self.view(&db.conn, cid)
@@ -639,7 +686,7 @@ impl Board {
         Ok(self.set(db, cid, changes, None, by, None, src)?.0)
     }
 
-    /// Adds checklist items to a card's text (see `derive::add_items`), updates `updated` and logs an `items` event with the note `+ <item>` per item (joined by `; `) and `items`, the list; fails with `no checklist item to add` when every item is blank and like `note` for a missing card.
+    /// Adds checklist items to a card's text (see `derive::add_items`), updates `updated` and logs an `items` event with the note `+ <item>` per item (joined by `; `) and `items`, the list; a card the new items take out of Done gets its `next` back (see `carry_next`) and one held in Final goes back to follow its checklist (see `hold_final`); fails with `no checklist item to add` when every item is blank and like `note` for a missing card.
     pub fn add_items(&self, db: &mut Db, cid: &str, items: &[String], by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         let items: Vec<String> = items.iter().map(|i| i.trim().to_string()).filter(|i| !i.is_empty()).collect();
@@ -648,48 +695,86 @@ impl Board {
         }
         db.write(|ctx| {
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
+            let was = self.state(&ctx.tx, cid)?;
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
             self.write_card_md(ctx, cid, &derive::add_items(&md, &items))?;
+            let pin = self.hold_final(ctx, cid, was.as_deref())?;
             let note = items.iter().map(|i| format!("+ {i}")).collect::<Vec<_>>().join("; ");
             self.append_event(ctx, cid, &by, "items", None, Some(&note), vec![("items", json!(items))], src)?;
+            self.log_pin(ctx, cid, pin, &by, src)?;
+            self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
             Ok(())
         })?;
         self.view(&db.conn, cid)
     }
 
-    /// Ticks (or unticks) checklist item `n` (1-based) in the card text; writes nothing when the item already has that state; otherwise updates the text and `updated` and logs a `check` event with note `[x] <item>` or `[ ] <item>`, item, done and progress [before, after]; a tick that completes the card clears its `next` (see `drop_next`).
+    /// Replaces the text of the checklist items `texts`, each as (number from 1, new text) and applied in order (see `derive::retext`), without touching their ticks, updates `updated` and logs one `items` event per item changed with the note `<n>: <old> → <new>`, `item` and `text`, the pair [old, new]. All are written or none is; an item that already has that text is left out, and nothing is written when all do. Fails like `derive::retext` for a bad number or text and like `note` for a missing card.
+    pub fn set_items(&self, db: &mut Db, cid: &str, texts: &[(i64, String)], by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        let by = check_by(by)?;
+        db.write(|ctx| {
+            let (mut card, mut md, _) = self.read_card(&ctx.tx, cid)?;
+            let mut changed = Vec::new();
+            for (n, text) in texts {
+                let (new_md, old) = derive::retext(&md, *n, text)?;
+                if old != text.trim() {
+                    changed.push((*n, old, text.trim()));
+                    md = new_md;
+                }
+            }
+            if changed.is_empty() {
+                return Ok(());
+            }
+            card.insert("updated".into(), json!(now()));
+            self.store_card(ctx, &card)?;
+            self.write_card_md(ctx, cid, &md)?;
+            for (n, old, new) in changed {
+                self.append_event(ctx, cid, &by, "items", None, Some(&format!("{n}: {old} → {new}")), vec![("item", json!(n)), ("text", json!([old, new]))], src)?;
+            }
+            Ok(())
+        })?;
+        self.view(&db.conn, cid)
+    }
+
+    /// Ticks (or unticks) checklist item `n` (1-based) of a card: `check_all` with one item.
+    #[allow(clippy::too_many_arguments)]
     pub fn check(&self, db: &mut Db, cid: &str, n: i64, done: bool, by: &str, etag: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
+        self.check_all(db, cid, &[n], done, by, etag, src)
+    }
+
+    /// Ticks (or unticks) the checklist items `ns` (1-based) in the card text, all of them or none: a number out of range writes nothing. Items that already have that state are left out, and nothing is written when all do; otherwise updates the text and `updated` and logs one `check` event per item changed (see `log_ticks`). An agent's tick that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_all(&self, db: &mut Db, cid: &str, ns: &[i64], done: bool, by: &str, etag: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         db.write(|ctx| {
             self.guard(&ctx.tx, cid, etag)?;
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
-            let (new_md, text) = derive::toggle(&md, n, done)?;
-            if new_md == md {
+            let (new_md, ticks) = tick(&card, &md, ns, done)?;
+            if ticks.is_empty() {
                 return Ok(());
             }
-            let before = derive::progress(&card, &md);
             let was = self.state(&ctx.tx, cid)?;
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
             self.write_card_md(ctx, cid, &new_md)?;
+            let pin = self.hold_final(ctx, cid, was.as_deref())?;
             self.require_proof(ctx, cid, was.as_deref())?;
-            let after = derive::progress(&card, &new_md);
-            let mark = if done { 'x' } else { ' ' };
-            self.append_event(
-                ctx,
-                cid,
-                &by,
-                "check",
-                None,
-                Some(&format!("[{mark}] {text}")),
-                vec![("item", json!(n)), ("done", json!(done)), ("progress", json!([before, after]))],
-                src,
-            )?;
-            self.drop_next(ctx, cid, was.as_deref(), &by, src)?;
+            self.log_ticks(ctx, cid, ticks, done, &by, src)?;
+            self.log_pin(ctx, cid, pin, &by, src)?;
+            self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
             Ok(())
         })?;
         self.view(&db.conn, cid)
+    }
+
+    /// Logs one `check` event by `by` for each of `ticks` (see `tick`), with the note `[x] <item>` or `[ ] <item>`, item, done and progress [before, after].
+    pub(super) fn log_ticks(&self, ctx: &WriteCtx, cid: &str, ticks: Vec<Tick>, done: bool, by: &str, src: Option<&str>) -> Result<()> {
+        let mark = if done { 'x' } else { ' ' };
+        for t in ticks {
+            let extra = vec![("item", json!(t.n)), ("done", json!(done)), ("progress", json!(t.progress))];
+            self.append_event(ctx, cid, by, "check", None, Some(&format!("[{mark}] {}", t.text)), extra, src)?;
+        }
+        Ok(())
     }
 
     /// Pins a card to a column (a drag): with `rank` and the card's current column, only the rank changes so an automatic column stays automatic; leaving a column that stands for blocked for one that does not also clears blocked and waiting in the same event; fails with `status must be one of <column keys>` for a column the board does not have (a base status is always accepted).
@@ -719,6 +804,26 @@ impl Board {
         }
         Ok(self.set(db, cid, changes, None, by, etag, src)?.0)
     }
+}
+
+pub(super) struct Tick {
+    n: i64,
+    text: String,
+    progress: [Option<i64>; 2],
+}
+
+/// Returns card text `md` with the checklist items `ns` (1-based) set to `done`, and each item whose state that changed, in the order given, with its text and the progress of `card` before and after it; fails like `derive::toggle` when a number is out of range.
+pub(super) fn tick(card: &Map<String, Value>, md: &str, ns: &[i64], done: bool) -> Result<(String, Vec<Tick>)> {
+    let mut md = md.to_string();
+    let mut ticks = Vec::new();
+    for n in ns {
+        let (new_md, text) = derive::toggle(&md, *n, done)?;
+        if new_md != md {
+            ticks.push(Tick { n: *n, text, progress: [derive::progress(card, &md), derive::progress(card, &new_md)] });
+            md = new_md;
+        }
+    }
+    Ok((md, ticks))
 }
 
 /// Returns the etag of a card: the first 12 hex digits of sha1(canonical card bytes + NUL + text bytes).

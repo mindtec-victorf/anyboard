@@ -59,7 +59,9 @@ fn a_done_card_is_not_claimed_until_it_is_reopened() {
     let t = board();
     let h = t.path();
     assert_eq!(dev(h, &["set", "1", "--item", "the form opens (open /login)"]).2, 0);
-    assert_eq!(dev(h, &["check", "1", "1"]).2, 0);
+    let (out, _, code) = dev(h, &["check", "1", "1"]);
+    assert!(code == 0 && out.contains("moved todo → final") && out.contains("not done") && out.contains("devboard move 1 done --board p"), "{out}");
+    assert_eq!(dev(h, &["move", "1", "done"]).2, 0);
     for force in [&["claim", "1"][..], &["claim", "1", "--force"]] {
         let (_, err, code) = dev(h, force);
         assert!(code == 2 && err.contains("card 1 is done") && err.contains("devboard move 1 doing --board p"), "{code} {err}");
@@ -174,4 +176,74 @@ fn a_batch_names_every_card_that_already_exists() {
     assert_ne!(dev(h, &["show", "n"]).2, 0);
     let (_, err, _) = add(&["n", "1"]);
     assert!(err.trim_end().ends_with("\nnothing was written"), "{err}");
+}
+
+#[test]
+fn an_item_text_is_corrected_by_command_and_by_apply_without_changing_its_tick() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["set", "1", "--item", "opens in Exel", "--item", "keeps accents"]).2, 0);
+    assert_eq!(dev(h, &["check", "1", "1"]).2, 0);
+    let (_, err, code) = dev(h, &["set", "1", "--item-text", "1", "opens in Excel", "--item-text", "2", "keeps ç and ã"]);
+    assert_eq!(code, 0, "{err}");
+    let (show, _, _) = dev(h, &["show", "1", "--json"]);
+    assert!(show.contains("- [x] opens in Excel\\n- [ ] keeps ç and ã"), "{show}");
+    let (hist, _, _) = dev(h, &["history"]);
+    assert!(hist.contains("claude-t items 1: opens in Exel → opens in Excel"), "{hist}");
+    for bad in [&["set", "1", "--item-text", "1", "x", "--item-text", "9", "y"][..], &["set", "1", "--item-text", "one", "x"], &["set", "1", "--item-text", "1", " "]] {
+        assert_ne!(dev(h, bad).2, 0, "{bad:?}");
+    }
+    let ops = h.join("ops.json");
+    let apply = |v: &str| {
+        std::fs::write(&ops, format!(r#"[{{"op": "set", "card": "1", "item_text": {v}}}]"#)).unwrap();
+        dev(h, &["apply", &ops.to_string_lossy()])
+    };
+    for bad in [r#"{"3": "x"}"#, r#"{"a": "x"}"#, r#"{"1": 2}"#, r#"["x"]"#] {
+        assert_ne!(apply(bad).2, 0, "{bad}");
+    }
+    assert!(dev(h, &["show", "1", "--json"]).0.contains("- [x] opens in Excel"), "nothing was written");
+    let (_, err, code) = apply(r#"{"2": "keeps accents"}"#);
+    assert_eq!(code, 0, "{err}");
+    assert!(dev(h, &["show", "1", "--json"]).0.contains("- [ ] keeps accents"));
+}
+
+#[test]
+fn check_and_attach_take_several_at_once_and_a_wrong_one_writes_none() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["set", "1", "--item", "a", "--item", "b", "--item", "c", "--item", "d"]).2, 0);
+    let (_, err, code) = dev(h, &["check", "1", "1", "2", "9"]);
+    assert!(code != 0 && err.contains("got 9"), "{err}");
+    assert!(!dev(h, &["show", "1", "--json"]).0.contains("[x]"), "nothing was written");
+    let (out, err, code) = dev(h, &["check", "1", "1", "3"]);
+    assert!(code == 0 && out.contains("  ticked 1: a\n  ticked 3: c") && out.contains("next open item 2: b (+1 more)"), "{out}{err}");
+    let (out, _, _) = dev(h, &["check", "1", "3", "2"]);
+    assert!(out.contains("  already ticked 3: c\n  ticked 2: b"), "{out}");
+    for (dir, name) in [("x", "a.png"), ("y", "a.png"), ("x", "b.png")] {
+        std::fs::create_dir_all(h.join(dir)).unwrap();
+        std::fs::write(h.join(dir).join(name), name).unwrap();
+    }
+    let path = |p: &str| h.join(p).to_string_lossy().into_owned();
+    let (a, a2, b, gone) = (path("x/a.png"), path("y/a.png"), path("x/b.png"), path("x/gone.png"));
+    let (_, err, code) = dev(h, &["attach", "1", &a, &gone, &b]);
+    assert!(code != 0 && err.contains("gone.png is not a file"), "{err}");
+    assert_ne!(dev(h, &["attach", "1", "--link", &a, &a2]).2, 0, "two links of one name");
+    assert!(dev(h, &["files", "1"]).0.contains("no attachments"), "nothing was attached");
+    let (out, err, code) = dev(h, &["attach", "1", &a, &a2, &b]);
+    assert!(code == 0 && out.contains("attached a.png (") && out.contains("attached a-2.png (") && out.contains("attached b.png ("), "{out}{err}");
+    let left: Vec<String> = std::fs::read_dir(h.join("p/files/1")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_new_title_changes_the_heading_that_was_the_old_title() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["set", "1", "--title", "Entrada"]).2, 0);
+    let (show, _, _) = dev(h, &["show", "1", "--json"]);
+    assert!(show.contains("\"title\": \"Entrada\"") && show.contains("\"md\": \"# Entrada\\n"), "{show}");
+    let ops = h.join("ops.json");
+    std::fs::write(&ops, r##"[{"op": "text", "card": "1", "md": "# Meu texto\n"}, {"op": "set", "card": "1", "changes": {"title": "Porta"}}]"##).unwrap();
+    assert_eq!(dev(h, &["apply", &ops.to_string_lossy()]).2, 0);
+    assert!(dev(h, &["show", "1", "--json"]).0.contains("\"md\": \"# Meu texto\\n"), "a heading of its own stays");
 }

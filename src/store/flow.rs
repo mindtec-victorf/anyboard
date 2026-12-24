@@ -1,10 +1,10 @@
 use crate::error::Result;
 use crate::model::card::validate_changes;
-use crate::model::derive;
 use crate::model::ids::{assignee_for, check_agent};
+use crate::model::lanes::landing;
 use crate::model::text::truthy;
 use crate::model::time::now;
-use crate::store::board::Board;
+use crate::store::board::{tick, Board};
 use crate::store::db::Db;
 use crate::store::claims::{claims_of, free_items, Want};
 use crate::store::read::state_of;
@@ -19,7 +19,7 @@ pub struct Ready {
 }
 
 impl Board {
-    /// Ends `agent`'s work on card `cid` in one transaction: ticks the checklist items `did` (1-based), stores `next` as the card's next step and drops the agent's claim with the handoff `note`. Each item that was open gives a `check` event like the one of `check`, a changed `next` gives a `set` event, and the claim gives a `release` event. A card the ticks take into Done keeps no `next`. While other agents are on the card its next step stays as it is, and `next` goes to the end of the handoff note as `next: <text>`: the last one to leave sets it. All of it is written or nothing is: fails like `release` when the agent has no claim on the card, with `checklist has <k> item(s); got <n>` for an item out of range, and as `check` does when the ticks take the card into Final or Done without what those need, the references being checked against the state before the first tick. Returns the card's view.
+    /// Ends `agent`'s work on card `cid` in one transaction: ticks the checklist items `did` (1-based), stores `next` as the card's next step and drops the agent's claim with the handoff `note`. Each item that was open gives a `check` event like the one of `check`, a changed `next` gives a `set` event, and the claim gives a `release` event. When `did` is given and the card is complete after it (see `complete`), the card goes to Done, also from the Final where the last `check` left it or from a column it was moved to, and keeps no `next`; with only `next`, a complete card stays where it is and keeps the new step. While other agents are on the card its next step stays as it is, and `next` goes to the end of the handoff note as `next: <text>`: the last one to leave sets it. All of it is written or nothing is: fails like `release` when the agent has no claim on the card, with `checklist has <k> item(s); got <n>` for an item out of range, and as `check` does when the ticks take the card into Final or Done without what those need, the references being checked against the state before the first tick. Returns the card's view.
     #[allow(clippy::too_many_arguments)]
     pub fn finish(&self, db: &mut Db, cid: &str, agent: &str, did: &[i64], next: Option<&str>, note: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         let agent = check_agent(agent)?;
@@ -32,25 +32,27 @@ impl Board {
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
             let last = self.held_with(&ctx.tx, cid, &agent)?.len() == 1;
             let before = self.state(&ctx.tx, cid)?;
-            let mut text = md.clone();
-            let mut ticks = Vec::new();
-            for n in did {
-                let (ticked, item) = derive::toggle(&text, *n, true)?;
-                if ticked != text {
-                    ticks.push((*n, item, derive::progress(&card, &text), derive::progress(&card, &ticked)));
-                    text = ticked;
-                }
-            }
+            let (text, ticks) = tick(&card, &md, did, true)?;
             if !ticks.is_empty() {
                 card.insert("updated".into(), json!(now()));
                 self.store_card(ctx, &card)?;
                 self.write_card_md(ctx, cid, &text)?;
+            }
+            let mut pin = None;
+            if !did.is_empty() && self.state(&ctx.tx, cid)?.as_deref() != Some("done") && self.complete(&ctx.tx, cid)? {
+                let done = json!(landing(&self.lanes(), "done"));
+                pin = Some(json!([card.get("status"), done]));
+                card.insert("status".into(), done);
+                card.insert("updated".into(), json!(now()));
+                self.store_card(ctx, &card)?;
+            }
+            if !ticks.is_empty() || pin.is_some() {
                 self.require_proof(ctx, cid, before.as_deref())?;
-                for (n, item, was, is) in ticks {
-                    let extra = vec![("item", json!(n)), ("done", json!(true)), ("progress", json!([was, is]))];
-                    self.append_event(ctx, cid, &agent, "check", None, Some(&format!("[x] {item}")), extra, src)?;
+                self.log_ticks(ctx, cid, ticks, true, &agent, src)?;
+                if let Some(pin) = pin {
+                    self.append_event(ctx, cid, &agent, "set", Some(Map::from_iter([("status".to_string(), pin)])), None, vec![], src)?;
                 }
-                self.drop_next(ctx, cid, before.as_deref(), &agent, src)?;
+                self.carry_next(ctx, cid, before.as_deref(), &agent, src)?;
             }
             let handoff = match next.as_ref().and_then(Value::as_str).filter(|_| !last) {
                 Some(n) => Some(note.map_or(format!("next: {n}"), |t| format!("{t}; next: {n}"))),

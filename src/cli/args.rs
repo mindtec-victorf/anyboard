@@ -172,16 +172,17 @@ pub enum Cmd {
         #[arg(long)] title: Option<String>,
         #[arg(long)] note: Option<String>,
         #[arg(long = "item", value_name = "TEXT", help = "add a checklist item: what delivery means and how to check it (repeatable)")] items: Vec<String>,
+        #[arg(long = "item-text", num_args = 2, value_names = ["N", "TEXT"], allow_hyphen_values = true, help = "correct the text of checklist item N (1-based); its tick stays and the history keeps both texts (repeatable)")] item_text: Vec<String>,
         #[arg(long = "sem-checklist", value_name = "REASON", help = "start a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
         #[command(flatten)] f: Fields,
     },
     #[command(about = "log a milestone on a card")]
     Note { #[command(flatten)] c: Common, card: String, text: String },
-    #[command(about = "tick checklist item N (1-based)")]
+    #[command(about = "tick checklist items (1-based), all of them or none; the last one takes the card to Final, and `move <card> done` closes it")]
     Check {
         #[command(flatten)] c: Common,
         card: String,
-        #[arg(allow_negative_numbers = true)] item: i64,
+        #[arg(required = true, value_name = "ITEM", allow_negative_numbers = true)] items: Vec<i64>,
         #[arg(long, help = "untick instead")] undo: bool,
     },
     #[command(about = "one line per card; past 10 done cards, those are counted and left out (list done)")]
@@ -359,11 +360,11 @@ pub enum Cmd {
     },
     #[command(about = "answer message N of a card (the first answer closes it; later ones continue its thread)")]
     Reply { #[command(flatten)] c: Common, card: String, #[arg(allow_negative_numbers = true)] n: i64, text: String },
-    #[command(about = "attach a file to a card (copied; --link keeps it in place)")]
+    #[command(about = "attach files to a card, all of them or none (copied; --link keeps them in place)")]
     Attach {
         #[command(flatten)] c: Common,
         card: String,
-        path: String,
+        #[arg(required = true, value_name = "PATH")] paths: Vec<String>,
         #[arg(long, help = "reference the file in place (live PRD, big video)")] link: bool,
     },
     #[command(about = "remove an attachment")]

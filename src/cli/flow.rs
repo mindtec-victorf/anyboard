@@ -3,6 +3,7 @@ use crate::cli::commands::{agent_name, board_of, brief_chain, checklist_text, sh
 use crate::cli::fmt::{line, out, plain};
 use crate::cli::hook::cli_invocation;
 use crate::cli::crew;
+use crate::cli::navigate::arg;
 use crate::cli::notice::{caller, held, how_to_watch};
 use crate::model::derive::checklist;
 use crate::error::{BoardError, Result};
@@ -45,12 +46,17 @@ fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&s
     })
 }
 
-/// Returns what `check` did to item `n` (1 for the first) of a card whose text went from `was` to `now` and whose column went from `moved[0]` to `moved[1]`: the item with its text (`already` when it had that state), the column change when there was one, then the next open item with how many more are open, or that none is.
-pub fn ticked(was: &str, now: &str, n: i64, done: bool, moved: &[String; 2]) -> String {
+/// Returns what `check` did to the items `ns` (1 for the first) of a card whose text went from `was` to `now` and whose column went from `moved[0]` to `moved[1]`: one line per item with its text (`already` when it had that state), the column change when there was one, then the next open item with how many more are open, or that none is.
+pub fn ticked(was: &str, now: &str, ns: &[i64], done: bool, moved: &[String; 2]) -> String {
     let items = checklist(now);
     let name = |i: usize| items.get(i).map(|x| x.2.as_str()).unwrap_or_default();
-    let already = if was == now { "already " } else { "" };
-    let mut s = format!("  {already}{} {n}: {}", if done { "ticked" } else { "unticked" }, name(usize::try_from(n).unwrap_or(0).saturating_sub(1)));
+    let before = checklist(was);
+    let lines = ns.iter().map(|n| {
+        let i = usize::try_from(*n).unwrap_or(0).saturating_sub(1);
+        let already = if before.get(i).is_some_and(|x| x.1 == done) { "already " } else { "" };
+        format!("  {already}{} {n}: {}", if done { "ticked" } else { "unticked" }, name(i))
+    });
+    let mut s = lines.collect::<Vec<_>>().join("\n");
     if moved[0] != moved[1] {
         s.push_str(&format!(" · moved {} → {}", moved[0], moved[1]));
     }
@@ -62,7 +68,20 @@ pub fn ticked(was: &str, now: &str, n: i64, done: bool, moved: &[String; 2]) -> 
     }
 }
 
-/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints what was ticked, the next step, the release with the agents still on the card and the free item to take there, the items still open and the next ready card of that board. Fails with `nothing to finish with: ...` when neither items nor a next step are given.
+/// Returns the line that says what card `cid` of `tb` still needs when every item of its checklist is ticked and it waits in Final: the proof (`verify` when a reference of the card has none since its last change, else an attachment) and the move to Done. Returns nothing for any other card.
+pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
+    let v = tb.view(&db.conn, cid)?;
+    let full = v.get("checklist").and_then(Value::as_array).is_some_and(|c| c[0] == c[1]);
+    if !full || state_of(&v) != Some("final") {
+        return Ok(String::new());
+    }
+    let at = format!("--board {}", arg(&tb.id));
+    let id = arg(cid);
+    let proof = if tb.unproven(&db.conn, cid)?.is_empty() { format!("devboard attach {id} <file> {at}") } else { format!("devboard verify {id} --proof <file> {at}") };
+    Ok(format!("  card {cid} is in final, not done: add the proof ({proof}), then close it: devboard move {id} done {at}\n"))
+}
+
+/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints what was ticked, the next step, the release with the agents still on the card and the free item to take there, the items still open, what a card waiting in Final needs (see `to_close`) and the next ready card of that board. Fails with `nothing to finish with: ...` when neither items nor a next step are given.
 pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Option<&str>, note: Option<&str>, as_: Option<&str>) -> Result<()> {
     if did.is_empty() && next.is_none_or(|n| n.trim().is_empty()) {
         return Err(BoardError::Usage("nothing to finish with: give --did <items>, --next \"<next step>\" or both".into()));
@@ -100,6 +119,7 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
     for (n, text) in tb.open_items(&db.conn, &tc)? {
         s.push_str(&format!("still open: {n}. {text}{}\n", crew::owner(&view, n)));
     }
+    s.push_str(&to_close(&tb, &db, &tc)?);
     s.push_str(&next_lines(ctx, &tb, &db, Some(&agent), Some(&tc))?);
     out(&s);
     Ok(())
