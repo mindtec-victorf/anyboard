@@ -22,9 +22,9 @@ test('j selects the first card, l the next column, Enter opens it, Esc closes it
   await page.waitForSelector('#drawer.on');
   expect(await page.evaluate('location.hash')).toBe(`#/b/checkout/c/${second}`);
   await page.keyboard.press('Escape');
-  await page.waitForFunction("() => location.hash === '#/b/checkout'");
+  await page.waitForFunction("location.hash === '#/b/checkout'");
   await page.keyboard.press('4');
-  await page.waitForFunction(`() => document.querySelector('.col[data-col="final"] .c[data-id="${second}"]')`);
+  await page.waitForFunction(`document.querySelector('.col[data-col="final"] .c[data-id="${second}"]')`);
   await expect.poll(async () => (await api(base, `/api/b/checkout/cards/${second}`))[1].column).toBe('final');
 });
 
@@ -50,7 +50,7 @@ test('Ctrl K opens the palette; a query lists matching cards across boards, the 
   await page.locator('.pal .it', { hasText: 'Fraud checks' }).waitFor();
   await expect(page.locator('.pal .it.on')).toContainText('Fraud checks');
   await page.keyboard.press('Enter');
-  await page.waitForFunction("() => location.hash === '#/b/checkout/c/3'");
+  await page.waitForFunction("location.hash === '#/b/checkout/c/3'");
   await page.waitForSelector('#drawer.on');
 });
 
@@ -75,7 +75,7 @@ test('Ctrl K opens a centered panel over a darkened page, with Alt N on the new 
   await expect(hit).toContainText('#4 · claude-main commented');
   await expect(hit).toHaveClass(/\bon\b/);
   await page.keyboard.press('Enter');
-  await page.waitForFunction("() => location.hash === '#/b/checkout/c/4'");
+  await page.waitForFunction("location.hash === '#/b/checkout/c/4'");
 });
 
 test('typing j, 4 or g h in the filter field types text and moves nothing', async ({ open, page, base }) => {
@@ -97,10 +97,10 @@ test('? lists the keys; g u goes to For you and g h home', async ({ open, page }
   await page.keyboard.press('Escape');
   await page.keyboard.press('g');
   await page.keyboard.press('u');
-  await page.waitForFunction("() => location.hash === '#/for-you'");
+  await page.waitForFunction("location.hash === '#/for-you'");
   await page.keyboard.press('g');
   await page.keyboard.press('h');
-  await page.waitForFunction("() => location.hash === '#/'");
+  await page.waitForFunction("location.hash === '#/'");
 });
 
 test('with reduced motion, switching to the table and back starts no animation; without it, the columns rise in', async ({ open, page }) => {

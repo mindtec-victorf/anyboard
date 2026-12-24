@@ -45,7 +45,7 @@ test('a board with no background shows a built-in photo; the picker lists 8 phot
   const photos = page.locator('#picker .pg button[aria-label^="Photo by"]');
   await expect(photos).toHaveCount(8);
   await photos.nth(5).click();
-  await page.waitForFunction("() => document.getElementById('credit').textContent.includes('Roberto_Nickson')");
+  await page.waitForFunction("document.getElementById('credit').textContent.includes('Roberto_Nickson')");
   await expect.poll(async () => (await api(base, '/api/b/docs-site'))[1].board.background).toEqual({ kind: 'builtin', id: 'p2559941' });
 });
 

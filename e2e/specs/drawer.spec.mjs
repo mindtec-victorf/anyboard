@@ -18,7 +18,7 @@ test('card 3 opens on Conversation with the description post; Files shows the at
   await page.waitForSelector('#drawer .fr');
   expect(await page.innerText('#drawer .fs')).toContain('fraud-checks-prd.md');
   await page.keyboard.press('Escape');
-  await page.waitForFunction("() => location.hash === '#/b/checkout'");
+  await page.waitForFunction("location.hash === '#/b/checkout'");
   await page.waitForSelector('#drawer:not(.on)', { state: 'attached' });
 });
 
@@ -27,7 +27,7 @@ test('the open request of card 4 is a highlighted bubble with the answer box in 
   await page.waitForSelector('#drawer.on .mw:has(.msg.ask) > .thr #answer');
   expect(await page.innerText('#drawer .msg.ask')).toContain('Which domain should the passkey use?');
   await page.locator('#drawer .msg.ask .rq').click();
-  await page.waitForFunction("() => document.activeElement?.id === 'answer'");
+  await page.waitForFunction("document.activeElement?.id === 'answer'");
 });
 
 test('a right click on a message opens Reply, Set as description, Copy text, Quote and Delete; Reply opens a box under the message', async ({ open, page, base }) => {
@@ -53,9 +53,9 @@ test('a screenshot pasted into the answer becomes an attachment, and the answer 
     dt.items.add(new File([png], 'shot.png', { type: 'image/png' }));
     document.getElementById('answer').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
   });
-  await page.waitForFunction("() => document.querySelector('.files-in').textContent.includes('shot.png')");
+  await page.waitForFunction("document.querySelector('.files-in').textContent.includes('shot.png')");
   await page.click('#send-answer');
-  await page.waitForFunction("() => !document.getElementById('answer')");
+  await page.waitForFunction("!document.getElementById('answer')");
   await expect.poll(async () => (await card(base, '4')).messages[0].reply?.text ?? '').toContain('shot.png');
   const c = await card(base, '4');
   expect(c.files.map((f) => f.name)).toEqual(['shot.png']);
@@ -79,7 +79,7 @@ test("editing a chip after an agent changed the card is refused: the page says s
   await page.locator('#drawer .chips button', { hasText: 'Due' }).click();
   await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '5', changes: { estimate: '50h' } }] });
   await page.fill('#drawer input[name="due"]', '01/31/2027');
-  await page.waitForFunction("() => document.getElementById('toast').textContent.includes('changed')");
+  await page.waitForFunction("document.getElementById('toast').textContent.includes('changed')");
   const c = await card(base, '5');
   expect(c.estimate).toBe('50h');
   expect(c.due).not.toBe('2027-01-31');
@@ -158,7 +158,7 @@ test('messages render bold, links and lists as elements and never as HTML; Quote
   await page.waitForSelector('#drawer .compose .quote');
   await page.fill('#compose', 'agreed');
   await page.click('#drawer .compose .btn');
-  await page.waitForFunction("() => !document.querySelector('#drawer .compose .quote')");
+  await page.waitForFunction("!document.querySelector('#drawer .compose .quote')");
   await expect.poll(async () => (await card(base, '5')).messages.at(-1)?.text ?? '').toMatch(/^> \*\*[\s\S]*\*\*ok\*\* see[\s\S]*agreed$/);
 });
 
@@ -178,7 +178,7 @@ test('the robot button asks the server for a terminal with the agent on the open
   });
   await page.waitForSelector('#drawer.on #to-agent');
   await page.click('#to-agent');
-  await page.waitForFunction("() => document.getElementById('toast').textContent.includes('/w/acme')");
+  await page.waitForFunction("document.getElementById('toast').textContent.includes('/w/acme')");
   expect(seen[0]).toMatch(/\/api\/b\/checkout\/cards\/3\/agent$/);
 });
 
@@ -194,7 +194,7 @@ test('a message with more than two answers folds its thread as "3 replies" and o
   await mw.locator('.msg .rq').click();
   await page.fill('#reply-box', 'r3');
   await page.click('#send-reply');
-  await page.waitForFunction(`() => document.querySelectorAll('#drawer .mw:has(.msg[data-n="1"]) .thr .rep').length === 4`);
+  await page.waitForFunction(`document.querySelectorAll('#drawer .mw:has(.msg[data-n="1"]) .thr .rep').length === 4`);
   await expect.poll(async () => (await card(base, '5')).messages[0].replies.map((r) => r.text)).toEqual(['r0', 'r1', 'r2', 'r3']);
 });
 

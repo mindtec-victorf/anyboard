@@ -25,7 +25,7 @@ test('opening a side panel closes the open card and leaves its route', async ({ 
   await page.waitForSelector('#drawer.on');
   await settings(page);
   await page.waitForSelector('#settings.on');
-  await page.waitForFunction("() => location.hash === '#/b/checkout'");
+  await page.waitForFunction("location.hash === '#/b/checkout'");
   await page.waitForSelector('#drawer:not(.on)', { state: 'attached' });
   expect(await page.evaluate(ONE)).toBe(1);
 });
@@ -49,7 +49,7 @@ test('Escape closes the side panel and gives the focus back to the avatar whose 
   await page.getByRole('tab', { name: 'General' }).click();
   await page.keyboard.press('Escape');
   await expect(page.locator('#settings.on')).toHaveCount(0);
-  await page.waitForFunction("() => document.activeElement?.id === 'profile'");
+  await page.waitForFunction("document.activeElement?.id === 'profile'");
 });
 
 test('opening a card closes the side panel', async ({ open, page }) => {

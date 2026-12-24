@@ -60,7 +60,7 @@ test('dragging card 6 onto In progress moves it there; dragging another card abo
   const first = await page.locator('.col[data-col="doing"] .c').first().getAttribute('data-id');
   const other = first !== '7' ? '7' : '3';
   await drag(page, `.c[data-id="${other}"]`, `.col[data-col="doing"] .c[data-id="${first}"]`, 4);
-  await page.waitForFunction(`() => document.querySelector('.col[data-col="doing"] .c').dataset.id === '${other}'`);
+  await page.waitForFunction(`document.querySelector('.col[data-col="doing"] .c').dataset.id === '${other}'`);
   await expect.poll(async () => (await card(base, other)).rank ?? null).not.toBeNull();
   expect((await card(base, other)).column).toBe('doing');
 });
@@ -209,7 +209,7 @@ test('the ··· menu of To do moves every card of the column to Final touches',
   await open('#/b/checkout');
   await page.click('.col[data-col="todo"] .dots');
   await page.locator('#ctx-menu button', { hasText: 'Final touches' }).click();
-  await page.waitForFunction(`() => !document.querySelector('.col[data-col="todo"] .c')`);
+  await page.waitForFunction(`!document.querySelector('.col[data-col="todo"] .c')`);
   await expect.poll(async () => [(await card(base, '5')).column, (await card(base, '6')).column]).toEqual(['final', 'final']);
 });
 
@@ -251,7 +251,7 @@ test('a live update closes the open column menu, and a click on the page afterwa
   await expect(page.locator('#ctx-menu')).toBeVisible();
   const n = await draws(page);
   await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '5', changes: { next: 'redraw' } }] });
-  await page.waitForFunction(`() => Number(document.getElementById('view').dataset.draws) > ${n}`);
+  await page.waitForFunction(`Number(document.getElementById('view').dataset.draws) > ${n}`);
   await expect(page.locator('#ctx-menu')).toHaveCount(0);
   await page.mouse.click(700, 650);
   await page.mouse.click(700, 650);
@@ -263,7 +263,7 @@ test('a live update redraws the board without moving its sideways scroll', async
   const left = await page.evaluate("document.getElementById('board').scrollLeft");
   const n = await draws(page);
   await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '5', changes: { next: 'redraw' } }] });
-  await page.waitForFunction(`() => Number(document.getElementById('view').dataset.draws) > ${n}`);
+  await page.waitForFunction(`Number(document.getElementById('view').dataset.draws) > ${n}`);
   expect(await page.evaluate("document.getElementById('board').scrollLeft")).toBe(left);
 });
 
@@ -276,7 +276,7 @@ test("the claimed card 3 shows claude-main's avatar with the Claude logo and the
   expect(await page.locator('.c[data-id="4"] .avs .av').evaluateAll((es) => es.map((e) => e.title))).toEqual(['claude-main', 'you']);
   const n = await draws(page);
   await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '3', changes: { spent: '33h' } }] });
-  await page.waitForFunction(`() => Number(document.getElementById('view').dataset.draws) > ${n}`);
+  await page.waitForFunction(`Number(document.getElementById('view').dataset.draws) > ${n}`);
   expect(await page.getAttribute('.c[data-id="3"] .tbar.over', 'title')).toBe('Spent 33h of ~30h estimated · 110%');
 });
 
@@ -334,7 +334,7 @@ test('dragging opens a gap where the card will land', async ({ open, page, base 
   await expect.poll(() => gap.evaluate((e) => e.nextElementSibling?.dataset.id)).toBe(first);
   await expect.poll(async () => Math.round((await gap.boundingBox())?.height ?? 0)).toBe(Math.round(h));
   await page.mouse.up();
-  await page.waitForFunction(`() => document.querySelector('.col[data-col="doing"] .c')?.dataset.id === '6'`);
+  await page.waitForFunction(`document.querySelector('.col[data-col="doing"] .c')?.dataset.id === '6'`);
   await expect.poll(async () => (await card(base, '6')).column).toBe('doing');
   await expect(page.locator('#board .slot')).toHaveCount(0);
 });
