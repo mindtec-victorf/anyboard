@@ -74,7 +74,7 @@ pub async fn ops(board: &str, mut list: Vec<Value>) -> Result<Value, ApiErr> {
     if answer.is_err() && guess::idle() {
         crate::take_back(before);
     }
-    crate::refresh();
+    crate::refresh_own();
     answer
 }
 

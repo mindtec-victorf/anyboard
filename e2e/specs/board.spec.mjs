@@ -173,7 +173,7 @@ test('the card form with only a title makes the card for the person; Esc brings 
   await page.keyboard.type('Receipts');
   await page.locator('.col[data-col="todo"] .addf.full .ok').click();
   await page.waitForSelector('.col[data-col="todo"] .c[data-id="8"]');
-  expect((await card(base, '8')).assignee).toBe('user');
+  await expect.poll(async () => (await card(base, '8')).assignee).toBe('user');
 });
 
 test('the ▾ menu beside + Add a card, anchored under it, adds a divider and a link to To do; neither counts in the column, and a click on the link opens its address', async ({ open, page, base }) => {
@@ -429,7 +429,7 @@ ptTest('the due date is typed as dd/mm/yyyy in pt-BR', async ({ open, page, base
   await expect(form.locator('.ay')).toHaveValue('16/12/2026');
   await form.locator('.at').press('Enter');
   await page.waitForSelector('.col[data-col="doing"] .c[data-id="8"]');
-  expect((await card(base, '8')).due).toBe('2026-12-16');
+  await expect.poll(async () => (await card(base, '8')).due).toBe('2026-12-16');
 });
 
 test('the priority chip opens its menu on the first click', async ({ open, page }) => {

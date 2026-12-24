@@ -78,6 +78,7 @@ struct S {
     holding: bool,
     pending: bool,
     undrawn: bool,
+    own: f64,
     behind: bool,
     people: Vec<String>,
 }
@@ -347,6 +348,7 @@ async fn fetch_route() -> Result<bool, api::ApiErr> {
 }
 
 const ENTRANCE: f64 = 1160.0;
+const ECHO: f64 = 2000.0;
 
 /// Numbers what enters with view `t` in reading order, in the CSS variable `--i` that delays each entrance: the lines and tiles from top to bottom across their groups, and on a board each card after the one above it and after the column to its left; from a number on they enter together, so the end never waits long.
 fn cascade(t: &Element) {
@@ -848,7 +850,7 @@ fn track_holding() {
     listen(&window(), "dragend", true, release);
 }
 
-/// Reloads the current route's data and redraws in place (no animation) when it changed (see `fetch_route`), at most every 250 ms, after the entrance of the view ends (so it is not cut) and never while the person holds a card (it runs once they let go); an open drawer reloads its card, and an open menu stays, so the answer to a write never closes the menu the person opened after it.
+/// Reloads the current route's data and redraws in place (no animation) when it changed (see `fetch_route`), at most every 250 ms, after the entrance of the view ends (so it is not cut) and never while the person holds a card (it runs once they let go); an open drawer reloads its card. The redraw closes an untouched menu, except while a write of the person goes on or was just answered (see `refresh_own`).
 pub(crate) fn refresh() {
     clear_timeout(with(|s| s.refresh_timer));
     let wait = with(|s| s.entering - dom::now()).clamp(250.0, ENTRANCE);
@@ -872,8 +874,9 @@ pub(crate) fn refresh() {
                     s.undrawn |= changed;
                 });
             }
+            let own = !guess::idle() || dom::now() < with(|s| s.own);
             if changed || upd(|s| std::mem::take(&mut s.undrawn)) {
-                paint(false);
+                if own { paint(false) } else { draw(false) }
             }
             if let Some(card) = with(|s| s.route.card.clone()).filter(|_| drawer_open()) {
                 let _ = open_drawer(&board(), &card, drawer_opts(None, false)).await;
@@ -881,6 +884,12 @@ pub(crate) fn refresh() {
         })
     });
     upd(|s| s.refresh_timer = id);
+}
+
+/// Refreshes the view after a write of the person was answered (see `refresh`). For `ECHO` ms the redraws leave open the menu the person opened meanwhile, because the server also announces that write by itself, up to half a second later.
+pub(crate) fn refresh_own() {
+    upd(|s| s.own = dom::now() + ECHO);
+    refresh();
 }
 
 /// Returns the focusable cards of the current view, as columns of ids (the table and the timeline are one column).
