@@ -380,7 +380,7 @@ impl Board {
     }
 
     /// Adds `time` {measured, typed}, in seconds, to the views of the cards with a minute or more in their time lines (see `lines` and `totals`). One query reads the events of the cards among `views` that have a claim or a time entry, and only the events about claims and time are parsed.
-    pub(super) fn mark_time(&self, conn: &Connection, views: &mut [Map<String, Value>]) -> Result<()> {
+    pub(crate) fn mark_time(&self, conn: &Connection, views: &mut [Map<String, Value>]) -> Result<()> {
         let ids: Vec<&str> = views.iter().filter_map(|v| v.get("id").and_then(Value::as_str)).collect();
         let ids = json!(ids).to_string();
         let mut st = conn

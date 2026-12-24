@@ -257,14 +257,21 @@ pub fn search(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<S
             continue;
         }
         let Ok(b) = crate::store::board::Board::open(&db.conn, &db.home, &bid) else { continue };
-        let cards = if q.wants_archived() { b.all_cards(&db.conn, true)? } else { b.cards(&db.conn)? };
+        let cards = if q.wants_archived() { b.all_cards(&db.conn, false)? } else { b.cards_with(&db.conn, false)? };
+        let mut found = Vec::new();
         for c in cards {
             let cid = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
             let md = String::from_utf8_lossy(&b.read_md(&db.conn, &cid)).into_owned();
             if matches(q, &bid, &c, &md) {
-                out.push((bid.clone(), c));
+                found.push(c);
             }
         }
+        for c in &mut found {
+            let cid = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            c.insert("etag".into(), Value::String(b.read_card(&db.conn, &cid)?.2));
+        }
+        b.mark_time(&db.conn, &mut found)?;
+        out.extend(found.into_iter().map(|c| (bid.clone(), c)));
     }
     Ok(out)
 }

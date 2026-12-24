@@ -454,7 +454,7 @@ impl Board {
         self.cards_with(conn, true)
     }
 
-    /// Returns the card views like `cards`, with an empty etag when `with_etag` is false (for text output, which never shows it).
+    /// Returns the card views like `cards`, with an empty etag and no `time` when `with_etag` is false (for text output, which never shows them).
     pub fn cards_with(&self, conn: &Connection, with_etag: bool) -> Result<Vec<Map<String, Value>>> {
         Ok(self.all_cards(conn, with_etag)?.into_iter().filter(|c| c.get("archived").is_none()).collect())
     }
@@ -491,7 +491,9 @@ impl Board {
             out.push(self.build_view(card, &String::from_utf8_lossy(&md), etag, &p));
         }
         self.mark_stale(conn, &mut out)?;
-        self.mark_time(conn, &mut out)?;
+        if with_etag {
+            self.mark_time(conn, &mut out)?;
+        }
         Ok(out)
     }
 
