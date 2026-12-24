@@ -18,7 +18,6 @@
  "col.later_hint": "不显示在“今天”中",
  "confirm.remove": "移除附件 {name}?",
  "drawer.reply_thread": "在讨论串中回复",
- "drawer.worked_tip": "手动记录 {typed} + 智能体会话 {agents}",
  "drawer.delete": "删除",
  "drawer.delete_confirm": "删除这条留言及其回复？历史中会保留删除记录。",
  "ev.attach": "已附加 {name}",

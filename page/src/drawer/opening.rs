@@ -1,6 +1,6 @@
 use super::*;
 
-/// Returns the first post of the conversation: who created the card and when, the Description mark, the card text (cut to a few lines with "See all" when longer), its checklist with progress and its subtask tree (each row indented by depth, ▾ on a row with subtasks under it, a progress bar and percentage; the head counts done subtasks and shows the card's progress) ending in "+ Add subcard" on a writable card of its own board; a card with none of the first two says it has no description.
+/// Returns the first post of the conversation: who created the card and when, the Description mark, the card text (cut to a few lines with "See all" when longer), its checklist with progress and, on a card agents divided, who has each item (see `owner`), and its subtask tree (each row indented by depth, ▾ on a row with subtasks under it, a progress bar and percentage; the head counts done subtasks and shows the card's progress) ending in "+ Add subcard" on a writable card of its own board; a card with none of the first two says it has no description.
 pub(super) fn opening(x: &St) -> El {
     let d = x.d.clone();
     let created = arr(&d, "events").iter().find(|e| s(e, "kind") == "create").cloned();
@@ -31,7 +31,7 @@ pub(super) fn opening(x: &St) -> El {
             let (ok, et) = (*ok, etag.clone());
             el("li").cls(if ok { "d" } else { "" }).c(el("button").a("role", "checkbox").a("aria-checked", if ok { "true" } else { "false" }).flag("disabled", ro)
                 .on("click", move |_| write_later(vec![json!({"op": "check", "item": i + 1, "done": !ok, "etag": et})]))
-                .c(el("span.bx").cls(if ok { "on" } else { "" })).c(el("span").c(label)))
+                .c(el("span.bx").cls(if ok { "on" } else { "" })).c(el("span").c(label))).c(owner(&d, i, ok, label))
         })
         .collect();
     let subs = arr(&d, "subtasks");
@@ -103,6 +103,26 @@ pub(super) fn opening(x: &St) -> El {
         .c((!items.is_empty()).then(|| el("div.opcl").c(el("div.sh").c(t("f.checklist")).c(el("span").c(tf("drawer.of", &[("done", &done), ("total", &items.len())])))).c(el("ul.cl").c(checks))))
         .c(relations(x))
         .c((!subs.is_empty() || can_add).then(|| el("div.opcl.subs").c(el("div.sh").c(t("f.subtasks")).c((!subs.is_empty()).then(|| el("span").c(sub_head)))).c(el("ul.tree").c(sub_items))))
+}
+
+/// Returns who has item `i` (from 0) of the checklist of card `d`, on a card agents divided among themselves (see `crew::divided`): the agent holding it, "Free" when nobody does, or whoever ticked it when it is done; None on any other card.
+fn owner(d: &Value, i: usize, done: bool, label: &str) -> Option<El> {
+    if !crate::crew::divided(d) {
+        return None;
+    }
+    if done {
+        let note = format!("[x] {label}");
+        let by = arr(d, "events").iter().rev().find(|e| s(e, "kind") == "check" && s(e, "note") == note).map(|e| s(e, "by"))?;
+        return Some(el("span.own").c(face(&by)).c(who(&by)));
+    }
+    let held = crate::crew::agents(d).into_iter().find(|a| n(a, "n") == Some(i as f64 + 1.0));
+    Some(match held {
+        Some(a) => {
+            let name = s(&a, "agent");
+            crate::card::tipped(el("span.own.mine").c(avatar(Some(&name), None).a("title", "")).c(&name), vec![crate::crew::tip(&a)])
+        }
+        None => el("span.own.open").c(t("crew.open")),
+    })
 }
 
 /// Returns the description editor: a text area with the card text, Cancel and Save; Save closes the editor and replaces the text (op `text`, with the card's etag); when that is refused, the editor opens again with what was typed.

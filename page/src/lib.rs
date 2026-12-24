@@ -5,11 +5,13 @@ mod board;
 mod card;
 mod cloud;
 mod compose;
+mod crew;
 mod datefield;
 mod deadlines;
 mod dom;
 mod drawer;
 mod filters;
+mod fly;
 mod guess;
 mod home;
 mod i18n;
@@ -26,6 +28,7 @@ mod router;
 mod session;
 mod share;
 mod sites;
+mod spent;
 mod table;
 mod tags;
 mod templates;
@@ -799,9 +802,7 @@ fn waiting(r: &Route) {
         s.data = None;
         s.rendered.clear();
     });
-    if drawer_open() {
-        close_drawer();
-    }
+    close_drawer();
     render_top();
     let Some(v) = by_id("view") else { return };
     let (kind, count) = match r.name.as_str() {
@@ -878,7 +879,7 @@ async fn open_route_card(card: Option<String>) {
             toast(&tf("drawer.missing", &[("id", &card)]));
             go_to(&without_card());
         }
-    } else if drawer_open() {
+    } else {
         close_drawer();
     }
 }
@@ -1173,9 +1174,7 @@ pub fn start() {
                 filters::close();
                 close_picker();
                 cloud::close();
-                if drawer_open() {
-                    go_to(&without_card());
-                }
+                drawer::leave();
             }),
             filter: Rc::new(filters::open_query),
             nav: Rc::new(nav),
@@ -1199,6 +1198,8 @@ pub fn start() {
         });
         cloud::install();
         card::install_tips();
+        fly::install();
+        drawer::install_pop();
         live::subscribe(Rc::new(refresh), Rc::new(|| with(|s| s.route.board.clone())));
         on_route(|r| spawn(show(r)));
     });

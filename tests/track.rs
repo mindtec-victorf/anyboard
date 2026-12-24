@@ -103,7 +103,7 @@ fn a_failed_commit_and_a_session_without_a_card_record_nothing() {
 }
 
 #[test]
-fn with_several_held_cards_the_last_one_the_session_wrote_to_gets_the_entry() {
+fn with_several_held_cards_the_last_one_the_session_worked_on_gets_the_entry() {
     let (t, mut db, b) = root();
     b.hold(&mut db, "1", "claude-s1", "s1").unwrap();
     b.hold(&mut db, "2", "claude-s1", "s1").unwrap();
@@ -111,8 +111,11 @@ fn with_several_held_cards_the_last_one_the_session_wrote_to_gets_the_entry() {
     assert_eq!((autos(&db, &b, "1").len(), autos(&db, &b, "2").len()), (0, 1));
     db.write(|ctx| b.append_event(ctx, "1", "claude-s1", "note", None, Some("back here"), vec![("session", json!("s1"))], None)).unwrap();
     commit(t.path(), "2222222");
+    assert_eq!((autos(&db, &b, "1").len(), autos(&db, &b, "2").len()), (0, 2), "a note is not work");
+    db.write(|ctx| b.append_event(ctx, "1", "claude-s1", "set", None, None, vec![("session", json!("s1"))], None)).unwrap();
     commit(t.path(), "3333333");
-    assert_eq!((autos(&db, &b, "1").len(), autos(&db, &b, "2").len()), (2, 1));
+    commit(t.path(), "4444444");
+    assert_eq!((autos(&db, &b, "1").len(), autos(&db, &b, "2").len()), (2, 2));
 }
 
 #[test]

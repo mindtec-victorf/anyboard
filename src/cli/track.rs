@@ -59,15 +59,16 @@ pub fn on_event(home: &Path, event: &str, payload: &Value, session: &str) -> Res
     })
 }
 
-/// Returns (board, card, agent) of the active claim made from agent session `session`; with several, the card that session wrote to last, a claim counting when it was first taken and neither renewals nor automatic entries counting. None when the session holds no card or there is no database. Reads only, waiting at most 150 ms for a busy database.
+/// Returns (board, card, agent) of the active claim made from agent session `session`; with several, the card that session worked on last, a claim counting when it was first taken; renewals, automatic entries, notes, messages and attachments do not count. None when the session holds no card or there is no database. Reads only, waiting at most 150 ms for a busy database.
 fn held(home: &Path, session: &str) -> Result<Option<(String, String, String)>> {
     let Some(db) = Db::open_ro(home)? else { return Ok(None) };
     db.conn.busy_timeout(std::time::Duration::from_millis(150)).map_err(sql_err)?;
     db.conn
         .query_row(
-            "SELECT c.board, c.card, c.agent FROM claims c WHERE c.session = ?1 AND c.until_ts > ?2
+            "SELECT c.board, c.card, c.agent FROM holds c WHERE c.session = ?1 AND c.until_ts > ?2
              ORDER BY (SELECT coalesce(max(e.seq), 0) FROM events e WHERE e.board = c.board AND e.card = c.card
                        AND json_extract(e.line, '$.session') = ?1 AND json_extract(e.line, '$.auto') IS NULL
+                       AND e.kind NOT IN ('note', 'message', 'reply', 'react', 'unsay', 'resay', 'attach', 'detach')
                        AND (e.kind <> 'claim' OR e.ts = c.since)) DESC LIMIT 1",
             params![session, now_ts()],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),

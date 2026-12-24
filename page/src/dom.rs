@@ -349,6 +349,12 @@ impl El {
     }
 }
 
+/// Returns today's date in this browser's time zone as `YYYY-MM-DD`.
+pub fn today_iso() -> String {
+    let d = js_sys::Date::new_0();
+    format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
+}
+
 /// Returns an `<svg><use href="#i-<name>"></svg>` icon.
 pub fn icon(name: &str) -> Element {
     let s = svg("svg");

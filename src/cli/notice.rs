@@ -64,7 +64,7 @@ pub fn held(db: &Db, who: &Who) -> Result<Vec<Held>> {
     };
     let mut st = db
         .conn
-        .prepare(&format!("SELECT board, card, agent, session, since, until_ts FROM claims WHERE {column} = ?1 AND until_ts > ?2 ORDER BY board, card"))
+        .prepare(&format!("SELECT board, card, agent, session, since, until_ts FROM holds WHERE {column} = ?1 AND until_ts > ?2 ORDER BY board, card"))
         .map_err(sql_err)?;
     let rows = st
         .query_map(params![value, from], |r| {
@@ -446,7 +446,7 @@ mod tests {
         b.hold(&mut db, "1", "a1", "s1").unwrap();
         db.person = true;
         b.message(&mut db, "1", "look here", "human", None).unwrap();
-        db.conn.execute("UPDATE claims SET until_ts = 1", []).unwrap();
+        db.conn.execute("UPDATE claims SET until_ts = 1, list = NULL", []).unwrap();
         let count = |s: &str| tell(t.path(), &Who::Session(s.into()), &mut |_| Ok(())).unwrap();
         assert!(!held(&db, &Who::Session("s1".into())).unwrap()[0].active);
         assert_eq!(count("s1"), 1);

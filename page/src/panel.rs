@@ -66,9 +66,7 @@ pub fn open(id: &str, label: &str) -> Element {
             close(&p.id());
         }
     }
-    if crate::drawer::drawer_open() {
-        crate::drawer::leave();
-    }
+    crate::drawer::leave();
     let p: Element = by_id(id).map(Into::into).unwrap_or_else(|| {
         let p = el("aside.drawer.side").a("id", id).a("tabindex", "-1").e();
         let _ = doc().body().map(|b| b.append_child(&p));

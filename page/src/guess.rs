@@ -106,7 +106,7 @@ fn tick(md: &str, i: usize, done: bool) -> String {
         .join("\n")
 }
 
-/// Applies to card view `c` what op `op` changes on any view of a card: its fields, its column and place, its checklist count and its open messages.
+/// Applies to card view `c` what op `op` changes on any view of a card: its fields, its column and place, its checklist count, its agents, its time (the totals in the op's `shows`) and its open messages.
 fn card_op(c: &mut Map<String, Value>, op: &Value) {
     match s(op, "op").as_str() {
         "move" => {
@@ -131,6 +131,19 @@ fn card_op(c: &mut Map<String, Value>, op: &Value) {
                     c.insert("progress".into(), json!((done * 100.0 / total).round() as i64));
                 }
             }
+        }
+        "free" => {
+            let mut left = crate::crew::agents(&Value::Object(c.clone()));
+            left.retain(|a| s(a, "agent") != s(op, "agent"));
+            c.insert("claimed_by".into(), left.first().cloned().unwrap_or(Value::Null));
+            if left.len() > 1 || left.iter().any(|a| has(a, "item")) {
+                c.insert("claims".into(), Value::Array(left));
+            } else {
+                c.remove("claims");
+            }
+        }
+        "type_time" | "fix_time" | "use_time" if has(op, "shows") => {
+            c.insert("time".into(), op["shows"].clone());
         }
         "message" => {
             let open = c.get("messages_open").and_then(Value::as_i64).unwrap_or(0);
@@ -210,11 +223,12 @@ pub fn board(d: &Value, board: &str, ops: &[Value]) -> Option<Value> {
     (out != *d).then_some(out)
 }
 
-/// Returns the open card's detail `d` as it should look once `ops` are written on it: its fields (see `card_op`), text, ticked items, messages, answers, reactions, subtasks, links and files. `now` is the time new messages show.
+/// Returns the open card's detail `d` as it should look once `ops` are written on it: its fields (see `card_op`), text, ticked items, messages, answers, reactions, subtasks, links, files and time (see `spent::apply`). `now` is the time new messages show.
 pub fn card(d: &Value, ops: &[Value], now: &str) -> Value {
     let mut out = d.clone();
     let id = if has(d, "source_id") { s(d, "source_id") } else { s(d, "id") };
     for op in ops {
+        crate::spent::apply(&mut out, op);
         let Some(c) = out.as_object_mut() else { break };
         let kind = s(op, "op");
         if kind == "add" {
@@ -328,5 +342,14 @@ mod tests {
         assert_eq!((&c["messages"][0]["reactions"][0]["by"][0], &c["messages"][0]["replies"][0]["text"]), (&json!("human"), &json!("oi")));
         let twice = card(&c, &[json!({"op": "react", "n": 1, "emoji": "+"})], "now");
         assert_eq!(twice["messages"][0]["reactions"], json!([]));
+    }
+
+    #[test]
+    fn a_released_agent_leaves_at_once_and_the_others_stay() {
+        let d = json!({"id": "1", "claimed_by": {"agent": "a"}, "claims": [{"agent": "a", "item": "x"}, {"agent": "b", "item": "y"}]});
+        let c = card(&d, &[json!({"op": "free", "agent": "a"})], "now");
+        assert_eq!((&c["claimed_by"]["agent"], c["claims"].as_array().map(Vec::len)), (&json!("b"), Some(1)));
+        let c = card(&c, &[json!({"op": "free", "agent": "b"})], "now");
+        assert_eq!((&c["claimed_by"], c.get("claims")), (&json!(null), None));
     }
 }

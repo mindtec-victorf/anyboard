@@ -2,7 +2,7 @@ use crate::dom::{due_end, due_time, el, brand_icon, icon, now, parse_date, El};
 use crate::i18n::{t, tf};
 use crate::ui::{agent_brand, prio_label, status_of};
 use crate::val::{arr, get, has, n, s, text};
-use serde_json::Value;
+use serde_json::{json, Value};
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
@@ -34,7 +34,7 @@ pub fn host(url: &str) -> String {
     url.split_once("://").map(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or(r).to_string()).unwrap_or_else(|| url.to_string())
 }
 
-/// Renders a board card in two parts, under its cover picture when it has one (see `cover`), with a straight stripe of the card's color on its left edge when it has one. The task part on top: `#id` with the message/file/checklist/subtask counters and three signal dots on its right (priority, due date, state; see `dots`), the title (clamped at three lines, whole in the tooltip), the source board's title in small muted text under it when the card comes from another board, the parent card of a subtask, and one row with the status pill followed by the tag pills, each in its color (see `tags::pill`). The responsibility part below a thin rule: the avatars of who is on the card on the left (see `people`) followed by who has it (see `holder`), the time to the due date on the right (see `due_in`), the agent's question as a chat bubble when there is one, and at the bottom the time bar of a card with an estimate (see `time_bar`) or, without an estimate and checklist, a thin progress bar between 1 and 99 %. A card waiting for the person or held by an agent has no pill (its state dot says it; a card waiting for the person is also tinted violet with a violet border), so its row holds only the tags, and there is no row without tags.
+/// Renders a board card in two parts, under its cover picture when it has one (see `cover`), with a straight stripe of the card's color on its left edge when it has one. The task part on top: `#id` with the message/file/checklist/subtask counters and three signal dots on its right (priority, due date, state; see `dots`), the title (clamped at three lines, whole in the tooltip), the source board's title in small muted text under it when the card comes from another board, the parent card of a subtask, and one row with the status pill followed by the tag pills, each in its color (see `tags::pill`). The responsibility part below a thin rule: the avatars of who is on the card on the left (see `people`) followed by who has it (see `holder`), the time to the due date on the right (see `due_in`), the agent's question as a chat bubble when there is one, then, without an estimate and checklist, a thin progress bar between 1 and 99 %, and at the bottom the time spent (see `spent::line`). A card waiting for the person or held by an agent has no pill (its state dot says it; a card waiting for the person is also tinted violet with a violet border), so its row holds only the tags, and there is no row without tags.
 pub fn render_card(c: &Value, o: &CardOpts) -> Element {
     if let Some(k) = kind_card(c, o) {
         return k;
@@ -67,9 +67,7 @@ pub fn render_card(c: &Value, o: &CardOpts) -> Element {
             .c(el("div.bub").c(el("div.ah").c(el("b").c(by)).c(" ").c(t("card.asks_short"))).c(el("div.bt").c(txt)))
     });
     let progress = n(c, "progress").unwrap_or(0.0);
-    let bar = if has(c, "estimate") {
-        Some(time_bar(c))
-    } else if !has(c, "checklist") && progress > 0.0 && progress < 100.0 {
+    let bar = if !has(c, "estimate") && !has(c, "checklist") && progress > 0.0 && progress < 100.0 {
         Some(el("div.bar").c(el("b").style(format!("width:{}%", crate::val::num_text(progress)))))
     } else {
         None
@@ -110,7 +108,7 @@ pub fn render_card(c: &Value, o: &CardOpts) -> Element {
         .c(has(c, "source_title").then(|| el("div.src").c(s(c, "source_title"))))
         .c(has(c, "parent").then(|| el("div.src.par").c(format!("↳ {}", tf("drawer.subtask_of", &[("id", &s(c, "parent"))])))))
         .c(row)
-        .c(el("div.resp").c(el("div.rrow").c(people(c, asker)).c(holder(c)).c(due_in(c))).c(ask).c(bar))
+        .c(el("div.resp").c(el("div.rrow").c(people(c, asker)).c(holder(c)).c(due_in(c))).c(ask).c(bar).c(crate::spent::line(c)))
         .e()
 }
 
@@ -129,10 +127,16 @@ pub fn file_url(board: &str, card: &str, name: &str) -> String {
     format!("/api/b/{}/cards/{}/files/{}", crate::dom::enc(board), crate::dom::enc(card), crate::dom::enc(name))
 }
 
-/// Returns who has a card, in one muted line that ellipsizes: the agent holding it ("claude-main · working"), what it is blocked by or waits on, the agent or "any agent" it is for, or "With you".
+/// Returns who has a card, in one muted line that ellipsizes: the agent holding it ("claude-main · working") or how many are on it ("3 agents working", with their open questions to the person), what it is blocked by or waits on, the agent or "any agent" it is for, or "With you".
 fn holder(c: &Value) -> El {
     let a = s(c, "assignee");
-    let txt = if has(c, "claimed_by") {
+    let crew = crate::crew::agents(c).len();
+    let asks = n(c, "requests_open").unwrap_or(0.0) as usize;
+    let txt = if crew > 1 && asks > 0 {
+        tf(if asks == 1 { "resp.crew_ask" } else { "resp.crew_asks" }, &[("n", &crew), ("asks", &asks)])
+    } else if crew > 1 {
+        tf("resp.crew", &[("n", &crew)])
+    } else if has(c, "claimed_by") {
         tf("resp.working", &[("agent", &s(get(c, "claimed_by"), "agent"))])
     } else if has(c, "blocked") {
         tf("card.blocked_by", &[("text", &s(c, "blocked"))])
@@ -206,40 +210,64 @@ pub fn avatar(agent: Option<&str>, tip: Option<&str>) -> El {
     el("span.av").cls(kind).style(bg).a("title", &label).a("aria-label", &label).a("role", "img").c(glyph)
 }
 
-/// Returns the overlapping avatars of everyone on a card, each agent once, in this order and each drawn over the next: the agent holding it (green dot and a turning ring, "working" in its tooltip; when the claim leads back to its session, class `back`, the claim as JSON in `data-claim` and "back to the session" in the tooltip, so a click on it opens that menu), the agent it is for, the agent asking the person a question, a bot for "any agent", and the person when the card is for them, an agent is asking them, or no agent is on it.
+/// Gives `e` a tooltip that `install_tips` shows over the page, in place of the browser's own: one line per row, each with the parts it has: `who` (an agent, as its avatar), `key` (a swatch of the time bar: `me` measured, `ty` typed), `b` in bold, `t`, and `s` small under them.
+pub fn tipped(e: El, rows: Vec<Value>) -> El {
+    e.a("title", "").data("tip", &Value::Array(rows).to_string())
+}
+
+/// Returns the overlapping avatars of everyone on a card, each once and each drawn over the next, three at most: the agents on it (green dot and a turning ring; when the claim leads back to its session, class `back` and the claim as JSON in `data-claim`, so a click on it opens that menu), the agent it is for, the agent asking the person a question, a bot for "any agent", and last the person when the card is for them, an agent is asking them, or no agent is on it. When they do not fit, `+X` stands for the ones left out, always before the person. Each has its own tooltip (see `tipped`); that of `+X` lists who it stands for.
 fn people(c: &Value, asker: Option<&str>) -> El {
-    let mut list: Vec<El> = Vec::new();
-    let held = s(get(c, "claimed_by"), "agent");
-    if !held.is_empty() {
-        let claim = get(c, "claimed_by");
-        let back = crate::session::ways(claim).is_some();
+    let crew = crate::crew::agents(c);
+    let on = |name: &str| crew.iter().any(|a| s(a, "agent") == name);
+    let mut list: Vec<(El, Value)> = Vec::new();
+    for claim in &crew {
+        let held = s(claim, "agent");
+        let tip = crate::crew::tip(claim);
+        let label = format!("{held} · {}", t("st.working"));
         let mut span = el("span.held");
-        if back {
+        if crate::session::ways(claim).is_some() {
             span = span.cls("back").data("claim", &claim.to_string());
         }
-        let tip = if back { format!("{held} · {} · {}", t("st.working"), t("back.title")) } else { format!("{held} · {}", t("st.working")) };
-        list.push(span.c(avatar(Some(&held), Some(&tip))));
+        list.push((tipped(span.c(avatar(Some(&held), Some(&label)).a("title", "")), vec![tip.clone()]), tip));
     }
+    let plain = |name: &str, label: String| {
+        let tip = json!({"b": label});
+        (tipped(avatar(Some(name), Some(&label)), vec![tip.clone()]), tip)
+    };
     let a = s(c, "assignee");
     let named = a.strip_prefix("agent:").unwrap_or("").to_string();
-    if !named.is_empty() && named != held {
-        list.push(avatar(Some(&named), None));
+    if !named.is_empty() && !on(&named) {
+        list.push(plain(&named, named.clone()));
     }
-    if let Some(q) = asker.filter(|q| !q.is_empty() && *q != held && *q != named) {
-        list.push(avatar(Some(q), None));
+    if let Some(q) = asker.filter(|q| !q.is_empty() && !on(q) && *q != named) {
+        list.push(plain(q, q.to_string()));
     }
     if a == "agent" {
-        list.push(avatar(Some("agent"), Some(&t("for.agent"))));
+        list.push(plain("agent", t("for.agent")));
     }
-    if list.is_empty() || asker.is_some_and(|q| !q.is_empty()) || a == "user" || a.starts_with("user:") {
-        list.push(avatar(None, None));
-    }
-    let total = list.len();
-    for (i, e) in list.iter().enumerate() {
+    let asking = asker.is_some_and(|q| !q.is_empty());
+    let you = (list.is_empty() || asking || a == "user" || a.starts_with("user:")).then(|| {
+        let mut tip = json!({"b": t("for.you")});
+        if asking {
+            tip["t"] = json!(t("crew.you_asked"));
+        }
+        tipped(avatar(None, None), vec![tip])
+    });
+    let room = if you.is_some() { 2 } else { 3 };
+    let more = (list.len() > room).then(|| {
+        let rest: Vec<Value> = list.split_off(room - 1).into_iter().map(|(_, mut tip)| {
+            tip["who"] = tip["b"].clone();
+            tip
+        }).collect();
+        el("span.av.pl").a("role", "img").a("aria-label", tf("crew.more", &[("n", &rest.len())])).c(format!("+{}", rest.len())).data("tip", &Value::Array(rest).to_string()).a("title", "")
+    });
+    let all: Vec<El> = list.into_iter().map(|x| x.0).chain(more).chain(you).collect();
+    let total = all.len();
+    for (i, e) in all.iter().enumerate() {
         let st = crate::dom::prop(&e.0, "style");
         let _ = js_sys::Reflect::set(&st, &"zIndex".into(), &(total - i).to_string().into());
     }
-    el("span.avs").c(list)
+    el("span.avs").c(all)
 }
 
 /// Reads a duration such as `~40h`, `12h37`, `12h 37min`, `2d` (8 h a day), `90min` or a bare number of hours, adding up every part; a number without a unit right after an `h` part counts as minutes, any other number without a unit as hours. Returns hours, or None when there is no number.
@@ -294,24 +322,7 @@ pub fn hours(txt: &str) -> Option<f64> {
     found.then_some(total)
 }
 
-/// Returns the time bar of a card with an estimate: it fills with the time spent (`spent`) against the estimate, turns amber from 80 % and red past 100 % (then full), and its tooltip gives both durations and the percentage, or the estimate alone when nothing was spent.
-fn time_bar(c: &Value) -> El {
-    let est = hours(&s(c, "estimate"));
-    let spent = hours(&s(c, "spent"));
-    let pct = match (est, spent) {
-        (Some(e), Some(sp)) if e != 0.0 && sp != 0.0 => (sp / e * 100.0).round() as i64,
-        _ => 0,
-    };
-    let tip = if has(c, "spent") {
-        tf("time.bar", &[("spent", &s(c, "spent")), ("est", &s(c, "estimate")), ("pct", &pct)])
-    } else {
-        tf("time.bar_none", &[("est", &s(c, "estimate"))])
-    };
-    let lvl = if pct > 100 { "over" } else if pct >= 80 { "near" } else { "" };
-    el("div.tbar").cls(lvl).a("title", &tip).a("aria-label", &tip).a("role", "img").c(el("b").style(format!("width:{}%", pct.min(100))))
-}
-
-/// Shows, while the pointer is over a signal dot of a card (see `dots`), a small panel under it with that dot and what it means. It hides when the pointer leaves, presses or the page scrolls.
+/// Shows, while the pointer is over a signal dot of a card (see `dots`) or over anything with a tooltip of its own (see `tipped`), a small panel under it, or above it when there is no room below. The panel floats over the page: it takes no room and moves nothing. A dot gives one line: that dot and what it means. It hides when the pointer leaves, presses or the page scrolls.
 pub fn install_tips() {
     let doc = crate::dom::doc();
     let tip = el("div.tip").a("role", "tooltip").flag("hidden", true).e();
@@ -320,17 +331,25 @@ pub fn install_tips() {
     }
     let shown = tip.clone();
     crate::dom::listen(&doc, "pointerover", true, move |e| {
-        let over = e.target().and_then(|x| x.dyn_into::<Element>().ok()).and_then(|x| x.closest("span.dots i").ok().flatten());
+        let over = e.target().and_then(|x| x.dyn_into::<Element>().ok()).and_then(|x| x.closest("span.dots i, [data-tip]").ok().flatten());
         let Some(over) = over else {
             let _ = shown.set_attribute("hidden", "");
             return;
         };
-        let line = el("div").c(el("span.dots").c(el("i").cls(&over.class_name().replace("live", "")))).c(over.get_attribute("aria-label").unwrap_or_default());
-        shown.replace_children_with_node_1(&el("div").c(line).e());
+        let rows = over.get_attribute("data-tip").and_then(|j| serde_json::from_str::<Value>(&j).ok());
+        let lines: Vec<El> = match &rows {
+            Some(rows) => rows.as_array().into_iter().flatten().map(tip_row).collect(),
+            None => vec![el("div").c(el("span.dots").c(el("i").cls(&over.class_name().replace("live", "")))).c(over.get_attribute("aria-label").unwrap_or_default())],
+        };
+        shown.replace_children_with_node_1(&el("div").c(lines).e());
         let _ = shown.remove_attribute("hidden");
+        let _ = shown.remove_attribute("style");
         let (r, m) = (over.get_bounding_client_rect(), shown.get_bounding_client_rect());
-        let left = (r.right() - m.width()).max(8.0);
-        let _ = shown.set_attribute("style", &format!("left:{left}px;top:{}px", r.bottom() + 8.0));
+        let size = |v: Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>| v.ok().and_then(|x| x.as_f64()).unwrap_or(f64::MAX);
+        let (w, h) = (size(crate::dom::window().inner_width()), size(crate::dom::window().inner_height()));
+        let left = if rows.is_some() { r.left().min(w - m.width() - 8.0) } else { r.right() - m.width() };
+        let top = if r.bottom() + 8.0 + m.height() > h { r.top() - m.height() - 8.0 } else { r.bottom() + 8.0 };
+        let _ = shown.set_attribute("style", &format!("left:{}px;top:{}px", left.max(8.0), top.max(8.0)));
     });
     for ev in ["pointerdown", "scroll"] {
         let tip = tip.clone();
@@ -338,6 +357,13 @@ pub fn install_tips() {
             let _ = tip.set_attribute("hidden", "");
         });
     }
+}
+
+/// Returns one row of a tooltip (see `tipped`).
+fn tip_row(r: &Value) -> El {
+    let part = |k: &str| Some(s(r, k)).filter(|x| !x.is_empty());
+    let main = el("span").c(part("b").map(|b| el("b").c(b))).c(part("b").and(part("t")).map(|_| " ")).c(part("t")).c(part("s").map(|x| el("small").c(x)));
+    el("div").c(part("who").map(|w| avatar(Some(&w), None))).c(part("key").map(|k| el("i.key").cls(k))).c(main)
 }
 
 /// Returns the three signal dots of a card, each with its meaning as accessible name, which `install_tips` shows on hover (the third is also amber, saying why, on a card that is behind; see `today::stale_text`): priority (high red, medium amber, low green), due date (overdue red, due within three days amber, later green) and state (blocked red, also when the card waits for the person; waiting on someone amber, held by an agent green, breathing while the agent works); a dot without a value is a hollow grey ring.

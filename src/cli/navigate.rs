@@ -1,4 +1,4 @@
-use crate::cli::args::{Cmd, Common};
+use crate::cli::args::{Cmd, Common, TimeCmd};
 use crate::cli::context::{focus, Focus, OwnCard};
 use crate::cli::fmt::json_out;
 use crate::cli::hook::cli_invocation;
@@ -12,7 +12,7 @@ use crate::special::{open, AnyBoard};
 use crate::store::board::{Board, USER_BOARD};
 use crate::store::db::{sql_err, Db};
 use crate::store::home::{archived, pick, resolve};
-use crate::store::read::state_of;
+use crate::store::read::{agents_on, state_of};
 use serde_json::{json, Map, Value};
 use std::ops::Range;
 use std::path::Path;
@@ -64,7 +64,12 @@ fn percent(c: &Value) -> String {
     c.get("progress").and_then(Value::as_i64).map_or_else(|| "—".into(), |p| format!("{p}%"))
 }
 
-/// Returns one line per card, ids and progress aligned: `  <id>  <progress>  <title>`, then ` · <column>` when it is not `column`, ` · blocked`, ` · waiting` and ` · with <agent>` for a claimed card.
+/// Returns the agents on card `c` joined by commas, or None when nobody is.
+fn with(c: &Value) -> Option<String> {
+    c.as_object().map(|c| agents_on(c).join(", ")).filter(|a| !a.is_empty())
+}
+
+/// Returns one line per card, ids and progress aligned: `  <id>  <progress>  <title>`, then ` · <column>` when it is not `column`, ` · blocked`, ` · waiting` and ` · with <agents>` for a claimed card.
 fn rows(cards: &[Value], column: &str) -> String {
     let width = cards.iter().map(|c| get(c, "id").chars().count()).max().unwrap_or(0);
     let mut s = String::new();
@@ -78,8 +83,8 @@ fn rows(cards: &[Value], column: &str) -> String {
                 s.push_str(&format!(" · {k}"));
             }
         }
-        if let Some(a) = c.get("claimed_by").and_then(|v| v.get("agent")) {
-            s.push_str(&format!(" · with {}", plain(a)));
+        if let Some(a) = with(c) {
+            s.push_str(&format!(" · with {a}"));
         }
         s.push('\n');
     }
@@ -174,8 +179,8 @@ fn glance(c: &Value, kids: usize) -> String {
     if get(c, "assignee") == "user" || truthy(c.get("requests_open")) {
         add("for the user".into());
     }
-    if let Some(a) = c.get("claimed_by").and_then(|v| v.get("agent")) {
-        add(format!("with {}", plain(a)));
+    if let Some(a) = with(c) {
+        add(format!("with {a}"));
     }
     for (k, name) in [("blocked", "blocked"), ("waiting", "waiting"), ("stale", "behind")] {
         if truthy(c.get(k)) {
@@ -436,6 +441,7 @@ pub fn asked(cmd: &Cmd) -> Option<Asked> {
         Cmd::Diverge { c, card, .. } => make("diverge", c, card, false),
         Cmd::Verify { c, card, .. } => make("verify", c, card, false),
         Cmd::Claim { c, card, .. } => make("claim", c, card, false),
+        Cmd::Time { what: TimeCmd::Add { c, card, .. } } => make("time add", c, card, false),
         Cmd::Release { c, card, .. } => make("release", c, card, false),
         Cmd::Ask { c, card, .. } => make("ask", c, card, false),
         Cmd::Reply { c, card, .. } => make("reply", c, card, false),

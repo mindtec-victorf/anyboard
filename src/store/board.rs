@@ -6,7 +6,7 @@ use crate::model::lanes::{self, Lane};
 use crate::model::paths::resolve_path;
 use crate::model::text::quoted;
 use crate::model::text::{json_text, pretty};
-use crate::model::time::{now, parse_ts};
+use crate::model::time::now;
 use crate::store::db::{sql_err, Db, WriteCtx};
 use crate::store::templates::{board_template, default_template};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -770,10 +770,9 @@ pub fn insert_event(conn: &Connection, board: &str, cid: &str, ev: &Map<String, 
     project(conn, board, cid, ev)
 }
 
-/// Updates the projections for one event: `message` adds an open message (to the agent unless `to` says otherwise), `reply` closes the message it answers (one marked `reopen` opens it for the agents instead), `unsay` removes the message, `claim` records the active claim (keeping `since` when the same agent renews before expiry), `release` removes it, `attach` stores the file record and `detach` removes it.
+/// Updates the projections for one event: `message` adds an open message (to the agent unless `to` says otherwise), `reply` closes the message it answers (one marked `reopen` opens it for the agents instead), `unsay` removes the message, `claim` and `release` change the stored claims (see `claims::project`), `attach` stores the file record and `detach` removes it.
 pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value>) -> Result<()> {
     let kind = ev.get("kind").and_then(Value::as_str).unwrap_or("");
-    let ts = ev.get("ts").and_then(Value::as_str).unwrap_or("");
     match kind {
         "message" => {
             if let Some(n) = ev.get("n").and_then(Value::as_i64) {
@@ -811,41 +810,7 @@ pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value
                 conn.execute(sql, params![board, cid, n]).map_err(sql_err)?;
             }
         }
-        "claim" => {
-            let agent = ev.get("agent").and_then(Value::as_str).unwrap_or("");
-            let until_ts = ev.get("until_ts").and_then(Value::as_f64).unwrap_or(0.0);
-            let ev_ts = parse_ts(ts).unwrap_or(0.0);
-            let prev: Option<(String, String, f64)> = conn
-                .query_row(
-                    "SELECT agent, since, until_ts FROM claims WHERE board = ?1 AND card = ?2",
-                    params![board, cid],
-                    |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default(), r.get(2)?)),
-                )
-                .optional()
-                .map_err(sql_err)?;
-            let since = match prev {
-                Some((a, since, u)) if a == agent && u > ev_ts => since,
-                _ => ts.to_string(),
-            };
-            conn.execute(
-                "INSERT OR REPLACE INTO claims (board, card, agent, since, until, until_ts, note, session, host) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    board,
-                    cid,
-                    agent,
-                    since,
-                    ev.get("until").and_then(Value::as_str),
-                    until_ts,
-                    ev.get("note").and_then(Value::as_str),
-                    ev.get("session").and_then(Value::as_str),
-                    ev.get("host").and_then(Value::as_str)
-                ],
-            )
-            .map_err(sql_err)?;
-        }
-        "release" => {
-            conn.execute("DELETE FROM claims WHERE board = ?1 AND card = ?2", params![board, cid]).map_err(sql_err)?;
-        }
+        "claim" | "release" => crate::store::claims::project(conn, board, cid, ev)?,
         "attach" => {
             if let Some(name) = ev.get("name").and_then(Value::as_str) {
                 let mut rec = Map::new();

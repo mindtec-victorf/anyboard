@@ -199,22 +199,13 @@ fn name_session(session: &str) {
 fn tend(home: &Path, session: &str, end: bool) -> crate::error::Result<()> {
     let Some(ro) = Db::open_ro(home)? else { return Ok(()) };
     ro.conn.busy_timeout(std::time::Duration::from_millis(150)).map_err(crate::store::db::sql_err)?;
-    let mut st = ro.conn.prepare("SELECT board, card FROM claims WHERE until_ts > ?1").map_err(crate::store::db::sql_err)?;
-    let rows: Vec<(String, String)> = st
-        .query_map([crate::model::time::now_ts()], |r| Ok((r.get(0)?, r.get(1)?)))
+    let mut st = ro.conn.prepare("SELECT board, card, agent FROM holds WHERE session = ?1 AND until_ts > ?2").map_err(crate::store::db::sql_err)?;
+    let mine: Vec<(String, String, String)> = st
+        .query_map(rusqlite::params![session, crate::model::time::now_ts()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .map_err(crate::store::db::sql_err)?
         .flatten()
         .collect();
     drop(st);
-    let mut mine = Vec::new();
-    for (bid, cid) in rows {
-        let b = Board::open(&ro.conn, &ro.home, &bid)?;
-        if let Some(c) = crate::store::read::claim_of(&b.events(&ro.conn, &cid)?) {
-            if c.get("session").and_then(Value::as_str) == Some(session) {
-                mine.push((bid, cid, c.get("agent").and_then(Value::as_str).unwrap_or("").to_string()));
-            }
-        }
-    }
     drop(ro);
     if mine.is_empty() {
         return Ok(());
@@ -256,7 +247,7 @@ fn place(db: &Db, session: &str, folder: Option<&str>) -> Focus {
     f
 }
 
-/// Returns the text of a prompt, or None when there is nothing new, and adds to `seen` everything true now. Each board of `f` gives one block: `New on board <id> since your last turn:` and one `- <line>` per news not in `seen` (see `news`). A board the session has just started to work on, one `seen` does not know while it knows another, gives its hint line and only the news of the session's cards instead, the rest counting as seen. The first block also carries the open questions the session asked the person (see `asked`) and one line for each stale card it holds (see `context::stale_line`), each told once. `seen` keeps `b:<board>` for each board told and `<board>/<key>` for its news; on the board of the folder it also honors the bare keys of older versions. `started` says the session already had a seen-file.
+/// Returns the text of a prompt, or None when there is nothing new, and adds to `seen` everything true now. Each board of `f` gives one block: `New on board <id> since your last turn:` and one `- <line>` per news not in `seen` (see `news`). A board the session has just started to work on, one `seen` does not know while it knows another, gives its hint line and only the news of the session's cards instead, the rest counting as seen. The first block also carries the open questions the session asked the person (see `asked`) one line for each stale card it holds (see `context::stale_line`) and one for each item it holds that left the checklist (see `crew::lost`), each told once. `seen` keeps `b:<board>` for each board told and `<board>/<key>` for its news; on the board of the folder it also honors the bare keys of older versions. `started` says the session already had a seen-file.
 fn prompt_text(db: &Db, f: &Focus, session: &str, cwd: &Path, folder: Option<&str>, seen: &mut Vec<String>, started: bool) -> crate::error::Result<Option<String>> {
     let marked = seen.iter().any(|k| k.starts_with("b:"));
     let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
@@ -282,6 +273,7 @@ fn prompt_text(db: &Db, f: &Focus, session: &str, cwd: &Path, folder: Option<&st
     let mut own = if session.is_empty() { Vec::new() } else { asked(db, session)? };
     if f.held {
         own.extend(f.cards.iter().filter_map(|c| context::stale_line(&c.board, &c.view)));
+        own.extend(f.cards.iter().flat_map(|c| crate::cli::crew::lost(&c.board, &c.view, session)));
     }
     let own = context::untold(seen, own);
     if let (Some(first), Some(b), false) = (blocks.first_mut(), f.boards.first(), own.is_empty()) {

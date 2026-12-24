@@ -20,11 +20,14 @@ const SHOWN: usize = 40;
 mod files;
 mod head;
 mod opening;
+mod pop;
 mod talk;
 
 use files::*;
 use head::*;
 use opening::*;
+use pop::{crew_chip, open_form, time_chip, Form, Of};
+pub use pop::install_pop;
 use talk::*;
 
 pub struct DrawerOpts {
@@ -52,11 +55,15 @@ struct St {
     adding: bool,
     writing: bool,
     linking: bool,
+    pop: Option<&'static str>,
+    form: Option<Form>,
 }
+
+type Wanted = (String, Rc<dyn Fn()>);
 
 thread_local! {
     static STATE: RefCell<Option<St>> = const { RefCell::new(None) };
-    static WANTED: RefCell<String> = const { RefCell::new(String::new()) };
+    static WANTED: RefCell<Option<Wanted>> = const { RefCell::new(None) };
 }
 
 /// Returns a copy of the open card's drawer state; panics when no card is open.
@@ -78,11 +85,11 @@ fn target(board: &str, d: &Value) -> (String, String) {
     if has(d, "source_board") { (s(d, "source_board"), s(d, "source_id")) } else { (board.to_string(), s(d, "id")) }
 }
 
-/// Opens (or refreshes) the drawer for a card of a board (`user` for For you); it slides in at once with gray blocks while the card loads (or the card shown before, dimmed), and the answer is dropped when another card was asked for or the drawer was closed meanwhile, closing any open side panel (see `panel::close_all`), on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the description editor, the card search of Links, the quote, the open threads, the reply box and the count of items already seen.
+/// Opens (or refreshes) the drawer for a card of a board (`user` for For you); it slides in at once with gray blocks while the card loads (or the card shown before, dimmed), and the answer is dropped when another card was asked for or the drawer was closed meanwhile, closing any open side panel (see `panel::close_all`), on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the description editor, the card search of Links, the quote, the open threads, the reply box, the open agents or time panel with what was typed in it and the count of items already seen.
 pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), ApiErr> {
     let prev = STATE.with(|s| s.borrow().clone()).filter(|p| p.board == board && p.card == card);
     let want = format!("{board}/{card}");
-    WANTED.with(|w| w.borrow_mut().clone_from(&want));
+    WANTED.with(|w| *w.borrow_mut() = Some((want.clone(), o.on_close.clone())));
     if let Some(drawer) = by_id("drawer").filter(|_| prev.is_none()) {
         if !drawer_open() {
             drawer.replace_children_with_node_1(&el("div.skel.dw").a("role", "status").a("aria-label", t("load.wait")).c((0..5).map(|_| el("i")).collect::<Vec<_>>()).e());
@@ -91,7 +98,7 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
     }
     let mark = guess::mark();
     let got = get(&format!("/api/b/{}/cards/{}?events=0", enc(board), enc(card))).await;
-    if WANTED.with(|w| *w.borrow() != want) {
+    if WANTED.with(|w| w.borrow().as_ref().is_none_or(|(asked, _)| *asked != want)) {
         return Ok(());
     }
     if guess::fresh(mark) {
@@ -124,6 +131,8 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
         adding: prev.as_ref().is_some_and(|p| p.adding),
         writing: prev.as_ref().is_some_and(|p| p.writing),
         linking: prev.as_ref().is_some_and(|p| p.linking),
+        pop: prev.as_ref().and_then(|p| p.pop),
+        form: prev.as_ref().and_then(|p| p.form.clone()),
     };
     STATE.with(|s| *s.borrow_mut() = Some(next));
     crate::panel::close_all();
@@ -142,23 +151,23 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
     Ok(())
 }
 
-/// Closes the drawer without changing the route.
+/// Closes the drawer without changing the route, when it shows a card or waits for one; the answer of a card still loading is dropped.
 pub fn close_drawer() {
     STATE.with(|s| *s.borrow_mut() = None);
-    WANTED.with(|w| w.borrow_mut().clear());
+    WANTED.with(|w| *w.borrow_mut() = None);
     if let Some(d) = by_id("drawer") {
         let _ = d.class_list().remove_3("on", "wide", "wait");
     }
 }
 
-/// Closes the drawer and leaves the card through its `on_close`, when a card is open.
+/// Closes the drawer at once and leaves the card through its `on_close`, when a card is open or still loading.
 pub fn leave() {
-    let Some(x) = STATE.with(|s| s.borrow().clone()) else { return };
+    let Some((_, on_close)) = WANTED.with(|w| w.borrow().clone()) else { return };
     close_drawer();
-    (x.o.on_close)();
+    on_close();
 }
 
-/// Returns whether the drawer shows a card.
+/// Returns whether the drawer shows a loaded card; false while the first one loads.
 pub fn drawer_open() -> bool {
     STATE.with(|s| s.borrow().is_some())
 }
@@ -187,7 +196,7 @@ fn take_back(was: &St) {
     }
 }
 
-/// Sends ops about the open card, shown at once (see `foresee`), to its write target (each op without a `card` gets the open card's); a conflict reloads the card with a notice, other failures show the server's message. Returns whether the write went through.
+/// Sends ops about the open card, shown at once (see `foresee`; a time op carries the card's new totals as `shows`, for the board), to its write target (each op without a `card` gets the open card's); a conflict reloads the card with a notice, other failures show the server's message. Returns whether the write went through.
 async fn write(list: Vec<Value>) -> bool {
     let x = st();
     let (b, c) = target(&x.board, &x.d);
@@ -199,6 +208,10 @@ async fn write(list: Vec<Value>) -> bool {
     });
     let list: Vec<Value> = list.collect();
     foresee(&list);
+    let mut list = list;
+    if let Some(op) = list.iter_mut().rfind(|op| s(op, "op").ends_with("_time")) {
+        op["shows"] = field(&st().d, "time").clone();
+    }
     match ops(&b, list).await {
         Ok(_) => {
             (x.o.on_changed)();
@@ -288,12 +301,14 @@ fn render() {
         _ => conversation().into(),
     };
     let here = format!("{}/{}", x.board, x.card);
+    let held = pop::held_focus();
     let draft = by_id("compose").filter(|c| c.get_attribute("data-card").as_deref() == Some(here.as_str())).map(|c| c.unchecked_into::<HtmlTextAreaElement>().value());
     drawer.replace_children_with_node_0();
     crate::dom::add(&drawer, Kid::List(vec![head.into(), body]));
     if let (Some(d), Some(c)) = (draft, by_id("compose")) {
         c.unchecked_into::<HtmlTextAreaElement>().set_value(&d);
     }
+    pop::settle(held);
 }
 
 #[cfg(test)]
