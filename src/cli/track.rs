@@ -1,0 +1,149 @@
+use crate::error::Result;
+use crate::model::time::now_ts;
+use crate::store::board::{host_session, Board};
+use crate::store::db::{sql_err, Db};
+use regex::Regex;
+use rusqlite::{params, OptionalExtension};
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::LazyLock;
+
+const LINE: usize = 200;
+
+static COMMIT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\bgit(?:\.exe)?["']?(?:\s+(?:(?:-[Cc]|--git-dir|--work-tree)\s+(?:"[^"]*"|'[^']*'|\S+)|-\S+))*\s+commit\b"#).expect("commit pattern")
+});
+
+static MADE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[.+? ([0-9a-f]{7,40})\] (.+)$").expect("commit line pattern"));
+
+struct Entry {
+    text: String,
+    sha: Option<String>,
+}
+
+/// Records on the card that agent session `session` holds what a Claude Code hook call tells: for `PostToolUse`, one entry per commit a `git commit` command made (see `commits_in`), leaving out a sha the card already has; for `SubagentStop`, one line about the subagent (see `subagent_line`). Each entry is a `note` event signed by the agent of the claim, with `auto` (`commit`, plus `sha`, or `subagent`), `session` and, when known, `host`; the card's fields, text, column, progress, etag and claim stay as they are. The card is the one `held` returns. Does nothing for another event, for an empty session, when there is nothing to record or when the session holds no card; the database is opened only when there is something to record, and for writing only when a card is held.
+pub fn on_event(home: &Path, event: &str, payload: &Value, session: &str) -> Result<()> {
+    let entries = match event {
+        "PostToolUse" => commits_in(payload),
+        "SubagentStop" => vec![Entry { text: subagent_line(payload), sha: None }],
+        _ => Vec::new(),
+    };
+    if session.is_empty() || entries.is_empty() {
+        return Ok(());
+    }
+    let Some((bid, cid, agent)) = held(home, session)? else { return Ok(()) };
+    let mut db = Db::open_rw(home)?;
+    let board = Board::open(&db.conn, &db.home, &bid)?;
+    db.write(|ctx| {
+        let mut known: Vec<String> = ctx
+            .tx
+            .prepare("SELECT json_extract(line, '$.sha') FROM events WHERE board = ?1 AND card = ?2 AND kind = 'note' AND json_extract(line, '$.auto') = 'commit' AND json_extract(line, '$.sha') IS NOT NULL")
+            .and_then(|mut st| st.query_map(params![bid, cid], |r| r.get(0)).and_then(|rows| rows.collect()))
+            .map_err(sql_err)?;
+        for e in entries {
+            let mut extra = vec![("auto", json!(if e.sha.is_some() { "commit" } else { "subagent" }))];
+            if let Some(sha) = e.sha {
+                if known.iter().any(|k| k.starts_with(&sha) || sha.starts_with(k.as_str())) {
+                    continue;
+                }
+                extra.push(("sha", json!(sha)));
+                known.push(sha);
+            }
+            extra.push(("session", json!(session)));
+            if let Some(h) = host_session() {
+                extra.push(("host", json!(h)));
+            }
+            board.append_event(ctx, &cid, &agent, "note", None, Some(&e.text), extra, None)?;
+        }
+        Ok(())
+    })
+}
+
+/// Returns (board, card, agent) of the active claim made from agent session `session`; with several, the card that session wrote to last, a claim counting when it was first taken and neither renewals nor automatic entries counting. None when the session holds no card or there is no database. Reads only, waiting at most 150 ms for a busy database.
+fn held(home: &Path, session: &str) -> Result<Option<(String, String, String)>> {
+    let Some(db) = Db::open_ro(home)? else { return Ok(None) };
+    db.conn.busy_timeout(std::time::Duration::from_millis(150)).map_err(sql_err)?;
+    db.conn
+        .query_row(
+            "SELECT c.board, c.card, c.agent FROM claims c WHERE c.session = ?1 AND c.until_ts > ?2
+             ORDER BY (SELECT coalesce(max(e.seq), 0) FROM events e WHERE e.board = c.board AND e.card = c.card
+                       AND json_extract(e.line, '$.session') = ?1 AND json_extract(e.line, '$.auto') IS NULL
+                       AND (e.kind <> 'claim' OR e.ts = c.since)) DESC LIMIT 1",
+            params![session, now_ts()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(sql_err)
+}
+
+/// Returns one entry `commit <short sha>: <subject>` per line `[<branch> <short sha>] <subject>` in the output of a tool call whose `tool_input.command` runs `git commit`, in order. The output is `tool_response`: a text, or an object whose text values (`stdout`, `stderr`) are all read. A call that ran no `git commit`, or whose output has no such line (a commit that failed or ran quietly), gives none.
+fn commits_in(payload: &Value) -> Vec<Entry> {
+    if !payload["tool_input"]["command"].as_str().is_some_and(|c| COMMIT.is_match(c)) {
+        return Vec::new();
+    }
+    let texts: Vec<&str> = match &payload["tool_response"] {
+        Value::String(s) => vec![s.as_str()],
+        Value::Object(o) => o.values().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    texts
+        .iter()
+        .flat_map(|t| t.lines())
+        .filter_map(|l| MADE.captures(l.trim()))
+        .map(|m| Entry { text: format!("commit {}: {}", &m[1], &m[2]), sha: Some(m[1].to_string()) })
+        .collect()
+}
+
+/// Returns the line about a finished subagent, `subagent <agent_type>: <first line with text of last_assistant_message>`, cut to 200 characters with `…` as the last one when it is longer; a missing type or message is left out.
+fn subagent_line(payload: &Value) -> String {
+    let get = |k: &str| payload[k].as_str().unwrap_or("").lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+    let (kind, said) = (get("agent_type"), get("last_assistant_message"));
+    let mut line = String::from("subagent");
+    if !kind.is_empty() {
+        line.push_str(&format!(" {kind}"));
+    }
+    if !said.is_empty() {
+        line.push_str(&format!(": {said}"));
+    }
+    if line.chars().count() > LINE {
+        line = line.chars().take(LINE - 1).chain(['…']).collect();
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns the texts of the entries a Bash call with `command` and `stdout` gives.
+    fn texts(command: &str, stdout: &str) -> Vec<String> {
+        commits_in(&json!({"tool_input": {"command": command}, "tool_response": {"stdout": stdout, "stderr": "", "interrupted": false}})).into_iter().map(|e| e.text).collect()
+    }
+
+    #[test]
+    fn commits_are_read_from_the_output_of_git_commit() {
+        let out = "[feat/x 1a2b3c4] feat: one\r\n 1 file changed\n[detached HEAD 5d6e7f8] two\n[main (root-commit) 9a8b7c6] three\n";
+        assert_eq!(texts("cd /x && git add -A && git commit -m a", out), ["commit 1a2b3c4: feat: one", "commit 5d6e7f8: two", "commit 9a8b7c6: three"]);
+        for command in ["git -C /x/y commit -m a", "git -C \"/x y\" -c user.name=a commit -m a", "git --no-pager commit --amend", "git.exe commit -m a"] {
+            assert_eq!(texts(command, "[main 1a2b3c4] one"), ["commit 1a2b3c4: one"], "{command}");
+        }
+    }
+
+    #[test]
+    fn other_commands_and_failed_commits_give_nothing() {
+        assert!(texts("git log --grep commit", "[main 1a2b3c4] one").is_empty());
+        assert!(texts("cat notes.txt", "[main 1a2b3c4] one").is_empty());
+        assert!(texts("git commit -m a", "nothing to commit, working tree clean").is_empty());
+        assert!(commits_in(&json!({"tool_input": {"file_path": "x"}, "tool_response": "[main 1a2b3c4] one"})).is_empty());
+        assert_eq!(commits_in(&json!({"tool_input": {"command": "git commit"}, "tool_response": "[main 1a2b3c4] one"})).len(), 1);
+    }
+
+    #[test]
+    fn the_subagent_line_is_one_line_of_at_most_200_characters() {
+        assert_eq!(subagent_line(&json!({"agent_type": "Explore", "last_assistant_message": "\n  Found it.\nMore"})), "subagent Explore: Found it.");
+        assert_eq!(subagent_line(&json!({"agent_type": "Explore"})), "subagent Explore");
+        let long = subagent_line(&json!({"agent_type": "Explore", "last_assistant_message": "ç".repeat(500)}));
+        assert_eq!(long.chars().count(), 200);
+        assert!(long.ends_with('…'));
+    }
+}

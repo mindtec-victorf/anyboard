@@ -9,7 +9,7 @@ export const ROOT = resolve(import.meta.dirname, '..');
 const BIN = process.env.DEVBOARD_BIN ?? join(ROOT, 'target', 'debug', process.platform === 'win32' ? 'devboard.exe' : 'devboard');
 const HANDLED = /Failed to load resource: the server responded with a status of 4\d\d/;
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
-export const SETTLED = "() => document.getAnimations().every(a => a.playState !== 'running' || a.effect?.getComputedTiming().iterations === Infinity)";
+export const SETTLED = "document.getAnimations().every(a => a.playState !== 'running' || a.effect?.getComputedTiming().iterations === Infinity)";
 
 /**
  * Runs the devboard binary with `env` and returns its stdout; throws on a non-zero exit.
@@ -88,6 +88,20 @@ export async function api(base, path, body) {
   const r = await fetch(base + path, init);
   const text = await r.text();
   return [r.status, text ? JSON.parse(text) : null];
+}
+
+/**
+ * Waits until the page has asked the server for nothing for 1 s. A write shows on the page before the server confirms it, and the page draws again once it does; this returns after that second drawing.
+ * @param {import('@playwright/test').Page} page
+ */
+export async function quiet(page) {
+  let last = Date.now();
+  const seen = () => { last = Date.now(); };
+  page.on('request', seen);
+  page.on('requestfinished', seen);
+  while (Date.now() - last < 1000) await page.waitForTimeout(50);
+  page.off('request', seen);
+  page.off('requestfinished', seen);
 }
 
 /**

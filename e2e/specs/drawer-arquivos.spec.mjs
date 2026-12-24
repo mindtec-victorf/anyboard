@@ -26,5 +26,5 @@ test('the Files tab lists attached files, files sent in a comment and archived s
   await expect(page.locator('#drawer .tabs button[data-tab="conversation"]')).toHaveText('Conversation');
   await sec('Archived').locator('.rs').click();
   await expect(sec('Archived')).toHaveCount(0);
-  expect((await api(base, '/api/b/checkout/cards/8'))[1].archived).toBeFalsy();
+  await expect.poll(async () => !(await api(base, '/api/b/checkout/cards/8'))[1].archived).toBe(true);
 });

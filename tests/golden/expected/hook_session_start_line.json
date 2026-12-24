@@ -1,5 +1,5 @@
 {
-  "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"<devboard>\\nBoard p: 2 cards (0 in progress, 1 blocked) \\u00b7 1 assigned to agents here \\u2014 <CLI> summary\\n</devboard>\"}}\n",
+  "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"<devboard>\\nBoard p: 2 cards (0 in progress, 1 blocked) \\u00b7 1 assigned to agents here \\u2014 run: <CLI> today --board p (how things stand) \\u00b7 where (your card and its next step) \\u00b7 search <words> (find a card)\\n</devboard>\"}}\n",
   "stderr": "",
   "code": 0
 }

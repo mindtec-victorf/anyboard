@@ -15,11 +15,11 @@ jobs:
         with:
           toolchain: stable
       - name: Unit, golden, migration, hook, launcher and server tests
-        run: cargo test --all-targets
+        run: cargo test --no-fail-fast --all-targets
       - name: Performance targets (reported; shared runners are too noisy to gate on)
         if: runner.os == 'Linux'
         continue-on-error: true
-        run: cargo test --release --test perf -- --ignored
+        run: cargo test --no-fail-fast --release --test perf -- --ignored
   launcher:
     runs-on: ubuntu-latest
     steps:
@@ -43,13 +43,20 @@ jobs:
         with:
           toolchain: stable
       - name: Page unit tests
-        run: cargo test --manifest-path page/Cargo.toml
+        run: cargo test --no-fail-fast --manifest-path page/Cargo.toml
       - run: cargo build
       - name: Browser tests (AnyE2E, Chromium)
         run: |
           npm ci
           npx playwright install --with-deps chromium
           npx anye2e run --all
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: e2e-failures
+          path: .anye2e/runs
+          include-hidden-files: true
+          retention-days: 7
   app:
     runs-on: windows-latest
     steps:

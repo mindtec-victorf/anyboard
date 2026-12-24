@@ -41,11 +41,8 @@ pub fn canonical(card: &Map<String, Value>) -> String {
     s
 }
 
-/// Returns true when `s` is a delivery reference: `check:<command>` with a command, or `anyfeedback:<canvas>/<artboard>@<url>` with all three parts.
+/// Returns true when `s` is a delivery reference: `anyfeedback:<canvas>/<artboard>@<url>`, an approved screen and the real page to compare with it, with all three parts. Anything else stored on a card, such as a `check:<command>` of an earlier version, is no reference: it is never run and asks for no proof.
 pub fn is_ref(s: &str) -> bool {
-    if let Some(cmd) = s.strip_prefix("check:") {
-        return !cmd.trim().is_empty();
-    }
     s.strip_prefix("anyfeedback:")
         .and_then(|r| r.split_once('@'))
         .and_then(|(ab, url)| ab.split_once('/').map(|(c, a)| !c.is_empty() && !a.is_empty() && !url.trim().is_empty()))
@@ -170,7 +167,7 @@ pub fn validate_changes(changes: Map<String, Value>) -> Result<Map<String, Value
                     Value::Array(seen.into_iter().map(Value::String).collect())
                 }
                 "refs" => {
-                    let bad = || BoardError::Usage("refs must be a list of anyfeedback:<canvas>/<artboard>@<url> or check:<command>".into());
+                    let bad = || BoardError::Usage("a reference is an approved screen and its real page: anyfeedback:<canvas>/<artboard>@<url>".into());
                     let list = v.as_array().ok_or_else(bad)?;
                     let mut seen: Vec<String> = Vec::new();
                     for r in list {

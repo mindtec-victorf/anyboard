@@ -25,6 +25,18 @@
         ]
       }
     ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/devboard\" hook",
+            "timeout": 5,
+            "shell": "bash"
+          }
+        ]
+      }
+    ],
     "SessionEnd": [
       {
         "hooks": [
@@ -32,6 +44,42 @@
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/devboard\" hook",
             "timeout": 5,
+            "shell": "bash"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(git *)",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/devboard\" hook",
+            "timeout": 10,
+            "async": true,
+            "shell": "bash"
+          },
+          {
+            "type": "command",
+            "if": "PowerShell(git *)",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/devboard\" hook",
+            "timeout": 10,
+            "async": true,
+            "shell": "bash"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/devboard\" hook",
+            "timeout": 10,
+            "async": true,
             "shell": "bash"
           }
         ]

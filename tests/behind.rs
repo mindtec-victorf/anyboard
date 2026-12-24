@@ -414,15 +414,14 @@ fn a_remote_caller_is_checked_on_every_step() {
 }
 
 #[test]
-fn mcp_runs_no_command_for_a_remote_caller() {
+fn mcp_opens_no_page_for_a_remote_caller() {
     let s = start();
-    let marker = s._t.path().join("ran");
-    let ops = json!([{"op": "add", "card": "2", "title": "B", "fields": {"refs": [format!("check:mkdir {}", marker.display())]}}]);
-    let (bad, out) = write(&s, "ana.claude", "editor", "p", "update", json!({"board": "p", "ops": ops}));
+    let refs = |r: &str| json!({"board": "p", "ops": [{"op": "add", "card": "2", "title": "B", "fields": {"refs": [r]}}]});
+    assert!(write(&s, "ana.claude", "editor", "p", "update", refs("check:exit 0")).0, "a command is no reference");
+    let (bad, out) = write(&s, "ana.claude", "editor", "p", "update", refs("anyfeedback:c/a@http://127.0.0.1:1/x"));
     assert!(!bad, "{out}");
     let (bad, out) = write(&s, "ana.claude", "editor", "p", "verify", json!({"board": "p", "card": 2}));
     assert!(bad && out.contains("your own machine"), "{out}");
-    assert!(!marker.exists());
 }
 
 #[test]
@@ -612,6 +611,14 @@ fn mcp_keeps_a_hidden_board_out_of_every_tool() {
         ("search", json!({"query": "SEGREDO-Q board:q", "board": "p"})),
         ("show", json!({"board": "q", "card": 2})),
         ("summary", json!({"board": "q"})),
+        ("where", json!({})),
+        ("where", json!({"board": "p"})),
+        ("where", json!({"board": "q"})),
+        ("list", json!({"board": "p", "what": "todo"})),
+        ("list", json!({"board": "p", "what": card})),
+        ("list", json!({"board": "q", "what": "todo"})),
+        ("show", json!({"board": "p", "card": 2})),
+        ("run", json!({"board": "p", "steps": [{"tool": "where"}, {"tool": "list", "arguments": {"what": "todo"}}]})),
         ("run", json!({"board": "p", "steps": [{"tool": "summary"}, {"tool": "show", "arguments": {"card": card}}]})),
         ("run", json!({"board": "p", "steps": [{"tool": "search", "arguments": {"query": "SEGREDO-Q", "deep": true}}, {"tool": "search", "arguments": {"query": "Plano", "deep": true}}, {"tool": "inbox"}, {"tool": "requests"}, {"tool": "columns"}, {"tool": "tags"}, {"tool": "bookmarks"}, {"tool": "boards"}, {"tool": "brief", "arguments": {"card": card}}]})),
     ];

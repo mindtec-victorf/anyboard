@@ -55,11 +55,11 @@ test('the timeline draws a card from (due − estimate) to its due date, and a c
   await page.waitForSelector('#timeline .ln');
 });
 
-test('home shows For you first, a group per repository folder, and the archived board only after Show archived', async ({ open, page }) => {
+test('home shows Today first, a group per repository folder, and the archived board only after Show archived', async ({ open, page }) => {
   await open('#/');
   const tiles = await page.locator('.tile[data-board]').evaluateAll((els) => els.map((e) => e.dataset.board));
-  expect(tiles[0]).toBe('user');
-  expect(new Set(tiles.slice(1))).toEqual(new Set(['checkout', 'docs-site']));
+  await expect(page.locator('.tile').first()).toHaveAttribute('data-route', '#/hoje');
+  expect(new Set(tiles)).toEqual(new Set(['checkout', 'docs-site']));
   const groups = await page.locator('.grp').allInnerTexts();
   expect(groups.some((g) => g.endsWith('acme-checkout')) && groups.some((g) => g.endsWith('acme-docs'))).toBe(true);
   await page.click('.showarch');
@@ -70,18 +70,19 @@ test('home shows For you first, a group per repository folder, and the archived 
 test('clicking a home tile opens that board', async ({ open, page }) => {
   await open('#/');
   await page.click('.tile[data-board="docs-site"]');
-  await page.waitForFunction("() => location.hash === '#/b/docs-site'");
+  await page.waitForFunction("location.hash === '#/b/docs-site'");
   await page.waitForSelector('#board .col');
 });
 
 test("on For you, reordering a column stores the person's order and leaves the source board's order alone", async ({ open, page, base, home }) => {
   cli(home.env, 'set', '5', '--board', 'checkout', '--for', 'user', '--block', 'legal');
+  await page.addInitScript(() => localStorage.setItem('devboard.view.foryou', 'board'));
   await open('#/for-you');
   const col = '.col[data-col="blocked"]';
   const before = await ids(page, `${col} .c`);
   expect(before).toHaveLength(2);
   await drag(page, `${col} .c[data-id="${before[1]}"]`, `${col} .c[data-id="${before[0]}"]`, 4);
-  await page.waitForFunction(`() => document.querySelector('${col} .c').dataset.id === '${before[1]}'`);
+  await page.waitForFunction(`document.querySelector('${col} .c').dataset.id === '${before[1]}'`);
   await expect.poll(async () => {
     const order = (await api(base, '/api/b/user'))[1].cards.map((c) => c.id);
     return order.indexOf(before[1]) < order.indexOf(before[0]);
@@ -92,6 +93,7 @@ test("on For you, reordering a column stores the person's order and leaves the s
 
 test('dropping a card an agent holds on For you Done asks first; Cancel keeps it, Deliver moves it to done and ends the claim', async ({ open, page, base, home }) => {
   cli(home.env, 'claim', '4', '--board', 'checkout', '--as', 'codex-tests', '--sem-checklist', 'demo');
+  await page.addInitScript(() => localStorage.setItem('devboard.view.foryou', 'board'));
   await open('#/for-you');
   const drop = async () => {
     for (let i = 0; i < 3; i++) {
@@ -109,7 +111,7 @@ test('dropping a card an agent holds on For you Done asks first; Cancel keeps it
   await drop();
   await page.waitForSelector('.dialog');
   await page.locator('.dialog button', { hasText: 'Deliver' }).click();
-  await page.waitForFunction(`() => !document.querySelector('.c[data-id="checkout:4"]')`);
+  await page.waitForFunction(`!document.querySelector('.c[data-id="checkout:4"]')`);
   await expect.poll(async () => {
     const c = (await api(base, '/api/b/checkout/cards/4'))[1];
     return [c.column, c.claimed_by];
@@ -142,7 +144,7 @@ test("with no active board the home says the space is ready and shows the empty 
   await expect(page.locator('.welcome h3')).toHaveText('Your boards will show up here');
   await expect(page.locator('.welcome .wl-mini')).toHaveCount(1);
   await expect(page.locator('.welcome .wl-later')).toHaveCount(0);
-  await expect(page.locator('.tile[data-board="user"]')).toHaveCount(0);
+  await expect(page.locator('.tile.td')).toHaveCount(0);
   await expect(page.locator('.welcome .wl-form')).toBeHidden();
   await page.click('.welcome [data-connect]');
   await page.waitForSelector('#veil.on .dialog.cc');
@@ -177,18 +179,18 @@ test('the empty home creates a board in two clicks: Create a board shows the nam
   await expect(page.locator('.welcome')).toHaveCount(0);
 });
 
-test('a right click on a tile sets its group: Clientes moves it under that heading, Automatic puts it back under its folder', async ({ open, page, base }) => {
+test('a right click on a tile moves it to a folder: a new Clientes, then back to the folder of its project', async ({ open, page, base }) => {
   await open('#/');
   await page.click('.tile[data-board="docs-site"]', { button: 'right' });
+  await page.locator('#ctx-menu .mi', { hasText: 'New folder' }).click();
   await page.waitForSelector('#veil.on .dialog.group');
   await page.fill('#veil .dialog.group input', 'Clientes');
-  await page.locator('#veil .dialog.group .acts button').nth(2).click();
-  await page.waitForFunction("() => [...document.querySelectorAll('.grp')].some((g) => g.textContent === 'Clientes')");
+  await page.locator('#veil .dialog.group .acts button').nth(1).click();
+  await page.waitForFunction("[...document.querySelectorAll('.grp')].some((g) => g.textContent === 'Clientes')");
   await expect(page.locator('.grp', { hasText: /^Clientes$/ })).toHaveCount(1);
   await expect.poll(async () => (await api(base, '/api/boards'))[1].find((r) => r.id === 'docs-site').group_label).toBe('Clientes');
   await page.click('.tile[data-board="docs-site"]', { button: 'right' });
-  await page.waitForSelector('#veil.on .dialog.group');
-  await page.locator('#veil .dialog.group .acts button').nth(1).click();
-  await page.waitForFunction("() => [...document.querySelectorAll('.grp')].every((g) => g.textContent !== 'Clientes')");
+  await page.locator('#ctx-menu .mi', { hasText: 'Back to the project folder' }).click();
+  await page.waitForFunction("[...document.querySelectorAll('.grp')].every((g) => g.textContent !== 'Clientes')");
   await expect.poll(async () => (await page.locator('.grp').allInnerTexts()).sort()).toEqual(['acme-checkout', 'acme-docs']);
 });

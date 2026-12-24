@@ -265,3 +265,150 @@ fn every_event_an_agent_session_writes_leads_back_to_it() {
     let (hist, _, _, _) = run(&home, &repo, &["history", "--json", "--limit", "1"], &[], "");
     assert!(!hist.contains("\"session\""), "{hist}");
 }
+
+/// Adds board `q`, whose folder is not the session's, with card 7 started by session s1 (title "Ship the export") and its checklist `items`; returns that folder.
+fn other_board(t: &Path, home: &Path, items: &[&str]) -> std::path::PathBuf {
+    let other = t.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    assert_eq!(run(home, &other, &["init", "q", "--title", "Q", "--repo", "."], &[], "").2, 0);
+    assert_eq!(run(home, &other, &["add", "7", "--title", "Ship the export", "--brief", "CSV with accents", "--next", "run it in staging"], &[], "").2, 0);
+    for i in items {
+        let (_, err, code, _) = run(home, &other, &["set", "7", "--item", i], &SESSION, "");
+        assert_eq!(code, 0, "{err}");
+    }
+    other
+}
+
+/// Runs the hook for `event` of session s1 in `repo` and returns the context it gives the agent, empty when it prints nothing.
+fn context(home: &Path, repo: &Path, event: &str) -> String {
+    let (out, err, code, _) = run(home, repo, &["hook"], &[], &payload(event, repo));
+    assert_eq!(code, 0, "{err}");
+    if out.is_empty() {
+        return out;
+    }
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_session_hears_about_the_card_it_holds_not_about_the_folder() {
+    let (t, home, repo) = board("x", &[]);
+    assert!(context(&home, &repo, "SessionStart").contains("Board p:"));
+    let other = other_board(t.path(), &home, &["opens in Excel", "keeps accents"]);
+    assert_eq!(run(&home, &other, &["check", "7", "1"], &SESSION, "").2, 0);
+    let text = context(&home, &repo, "UserPromptSubmit");
+    assert!(text.contains("Board q: 1 cards"), "the board is presented once: {text}");
+    assert_eq!(context(&home, &repo, "UserPromptSubmit"), "", "nothing new on q, and p stays quiet");
+    let text = context(&home, &repo, "SessionStart");
+    for part in ["Board q:", "You hold q:7 — Ship the export", "brief: CSV with accents", "next: run it in staging", "open item 2: keeps accents", "show 7 --board q"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("Board p:") && !text.contains("open item 1"), "{text}");
+    assert_eq!(run(&home, &other, &["ask", "7", "When?"], &SESSION, "").2, 0);
+    assert_eq!(run(&home, &other, &["reply", "7", "1", "please hurry", "--by", "human"], &[], "").2, 0);
+    let text = context(&home, &repo, "UserPromptSubmit");
+    assert!(text.contains("New on board q") && text.contains("please hurry"), "{text}");
+}
+
+#[test]
+fn a_resumed_session_finds_its_last_open_card() {
+    let (t, home, repo) = board("x", &[]);
+    let other = other_board(t.path(), &home, &["opens in Excel"]);
+    context(&home, &repo, "SessionEnd");
+    assert_eq!(run(&home, &other, &["who", "--json"], &[], "").0.trim(), "[]");
+    let text = context(&home, &repo, "SessionStart");
+    assert!(text.contains("Your last card, not held now (claim it to go on): q:7 — Ship the export"), "{text}");
+    assert_eq!(run(&home, &other, &["check", "7", "1"], &SESSION, "").2, 0);
+    assert_eq!(run(&home, &other, &["move", "7", "done"], &SESSION, "").2, 0);
+    let text = context(&home, &repo, "SessionStart");
+    assert!(text.contains("Board q:") && !text.contains("q:7"), "a done card is not offered: {text}");
+}
+
+#[test]
+fn a_card_another_session_took_is_not_offered() {
+    let (t, home, repo) = board("x", &[]);
+    let other = other_board(t.path(), &home, &["opens in Excel"]);
+    context(&home, &repo, "SessionEnd");
+    assert_eq!(run(&home, &other, &["claim", "7"], &[("DEVBOARD_SESSION", "s2"), ("DEVBOARD_AGENT", "claude-s2")], "").2, 0);
+    let text = context(&home, &repo, "SessionStart");
+    assert!(text.contains("Board q:") && !text.contains("q:7"), "{text}");
+}
+
+#[test]
+fn the_opening_context_is_capped_on_whole_items() {
+    let (t, home, repo) = board("x", &[]);
+    let items: Vec<String> = (1..=30).map(|n| format!("item {n} checks that the exported file keeps every accent and opens clean END{n}.")).collect();
+    let other = other_board(t.path(), &home, &items.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(run(&home, &other, &["set", "7", "--brief", &"long brief ".repeat(70)], &SESSION, "").2, 0);
+    let text = context(&home, &repo, "SessionStart");
+    assert!(text.chars().count() <= 1500, "{}: {text}", text.chars().count());
+    assert!(text.contains("q:7") && text.contains("more lines left out. See all:"), "{text}");
+    for l in text.lines().filter(|l| l.contains("open item")) {
+        assert!(l.contains("END") && l.ends_with('.'), "cut in the middle: {l}");
+    }
+}
+
+#[test]
+fn a_session_without_card_or_writes_keeps_the_folder_board() {
+    let (t, home, repo) = board("x", &[]);
+    other_board(t.path(), &home, &[]);
+    let text = context(&home, &repo, "SessionStart");
+    assert!(text.contains("Board p: 1 cards") && text.lines().count() == 3, "{text}");
+}
+
+#[test]
+fn a_stale_card_is_told_once_per_episode() {
+    use devboard::cli::context::{stale_line, untold};
+    let view = |stale: serde_json::Value| serde_json::json!({"id": "7", "title": "x", "stale": stale}).as_object().unwrap().clone();
+    let commits = |n: i64, since: &str| stale_line("q", &view(serde_json::json!({"why": "commits", "commits": n, "since": since}))).unwrap();
+    let mut seen = Vec::new();
+    let told = untold(&mut seen, vec![commits(3, "2026-01-02T10:00:00-03:00")]);
+    assert!(told[0].contains("card q:7 is out of date (3 commits not told on it since 2026-01-02 10:00)") && told[0].contains("set 7 ") && told[0].contains("--board q"), "{told:?}");
+    assert!(untold(&mut seen, vec![commits(4, "2026-01-02T10:00:00-03:00")]).is_empty(), "the same episode is told once");
+    assert_eq!(untold(&mut seen, vec![commits(1, "2026-01-03T10:00:00-03:00")]).len(), 1, "a new episode is told again");
+    let silent = stale_line("q", &view(serde_json::json!({"why": "silent", "since": "2026-01-02T10:00:00-03:00"}))).unwrap();
+    assert!(silent.1.contains("no update since 2026-01-02 10:00"), "{silent:?}");
+    assert!(stale_line("q", serde_json::json!({"id": "7"}).as_object().unwrap()).is_none(), "a current card has no line");
+}
+
+#[test]
+fn tool_and_subagent_events_print_nothing() {
+    let (_t, home, repo) = board("x", &[]);
+    for event in ["PostToolUse", "SubagentStop"] {
+        assert_eq!(context(&home, &repo, event), "", "{event}");
+    }
+}
+
+#[test]
+fn a_comment_on_the_held_card_reaches_the_session_once() {
+    let (t, home, repo) = board("x", &[]);
+    let other = other_board(t.path(), &home, &["opens in Excel"]);
+    context(&home, &repo, "SessionStart");
+    assert_eq!(run(&home, &other, &["ask", "7", "When?"], &SESSION, "").2, 0);
+    assert_eq!(run(&home, &other, &["reply", "7", "1", "on Friday", "--by", "human"], &[], "").2, 0);
+    context(&home, &repo, "SessionStart");
+    let stop = |again: bool| run(&home, &repo, &["hook"], &[], &serde_json::json!({"hook_event_name": "Stop", "cwd": repo, "session_id": "s1", "stop_hook_active": again}).to_string()).0;
+    assert_eq!(stop(true), "");
+    let v: serde_json::Value = serde_json::from_str(&stop(false)).unwrap();
+    assert!(v["decision"] == "block" && v["reason"].as_str().unwrap().contains("on Friday"), "{v}");
+    assert_eq!(stop(false), "");
+    assert!(!context(&home, &repo, "UserPromptSubmit").contains("on Friday"));
+    let (out, err, code, _) = run(&home, &repo, &["watch", "--once", "--timeout", "0"], &SESSION, "");
+    assert_eq!((out.as_str(), code), ("no new comment on your cards\n", 0), "{err}");
+    assert_eq!(run(&home, &other, &["reply", "7", "1", "after lunch", "--by", "human"], &[], "").2, 0);
+    let (out, _, _, _) = run(&home, &repo, &["watch", "--once", "--timeout", "0"], &SESSION, "");
+    assert!(out.contains("after lunch") && out.lines().count() == 1, "{out}");
+}
+
+#[test]
+fn a_claim_says_how_to_hear_comments_until_a_watch_runs() {
+    let (t, home, repo) = board("x", &[]);
+    let other = other_board(t.path(), &home, &["opens in Excel"]);
+    let claim = || run(&home, &other, &["claim", "7"], &SESSION, "").0;
+    assert!(claim().contains(" watch` running in the background"));
+    std::fs::create_dir_all(home.join(".seen")).unwrap();
+    std::fs::write(home.join(".seen/s1.watch"), "1 1").unwrap();
+    assert!(!claim().contains("watch`"));
+    context(&home, &repo, "SessionEnd");
+    assert!(!home.join(".seen/s1.watch").exists());
+}

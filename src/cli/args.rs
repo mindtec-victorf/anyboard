@@ -1,4 +1,4 @@
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 
 pub const ABOUT: &str = "devboard — local project board (cards + checklist + history) for agents and humans.
 
@@ -7,8 +7,41 @@ The board is found from --board, or from the current folder (board.json \"repos\
 Exit codes: 0 ok · 1 findings (validate/audit) · 2 usage error · 3 conflict.
 Run `devboard <command> --help` for the flags of each command.";
 
-#[derive(Parser, Debug)]
-#[command(name = "devboard", about = ABOUT, disable_version_flag = true)]
+const HELP: &str = "devboard — local project board (cards + checklist + history) for agents and humans.
+
+Start here
+  today --board <board>     how things stand, and what waits for the user
+  where                     your card and its next step; without one, what is free
+  next --claim              take the next card that is ready
+Find and read
+  search <words>            cards on every board
+  list                      the whole board at a glance, column by column
+  list <column or card>     the cards of a column, or the subcards of a card
+  show <card>               a card in full
+  inbox                     what people wrote to the agents
+Work
+  claim <card>              tell others you are on it (needs a checklist: set <card> --item \"...\")
+  check <card> <n>          tick checklist item n
+  note <card> \"...\"         log a milestone
+  set <card> --next \"...\"   change fields
+  ask <card> \"...\"          ask the user for something
+  finish <card>             tick, save the next step and release, in one step
+
+The board is found from --board, or from the current folder. Most commands take --json.
+Exit codes: 0 ok · 1 findings · 2 usage error · 3 conflict.
+Flags of a command: devboard <command> --help · every command: devboard commands
+";
+
+/// Returns every command with what it does, one line each as `  <name>  <about>`, after what devboard is and where its data lives.
+pub fn every_command() -> String {
+    let cli = Cli::command();
+    let wide = cli.get_subcommands().map(|c| c.get_name().len()).max().unwrap_or(0);
+    let list: String = cli.get_subcommands().filter(|c| !c.is_hide_set()).map(|c| format!("  {:<wide$}  {}\n", c.get_name(), c.get_about().map(ToString::to_string).unwrap_or_default())).collect();
+    format!("{ABOUT}\n\n{list}")
+}
+
+#[derive(Parser, Debug, Clone)]
+#[command(name = "devboard", about = ABOUT, override_help = HELP, disable_version_flag = true)]
 pub struct Cli {
     #[command(subcommand)]
     pub cmd: Cmd,
@@ -53,7 +86,7 @@ pub struct Fields {
     pub untag: Vec<String>,
     #[arg(long, help = "the card's brief: what delivery means and the points that matter (agents read it when they take the card; about 800 characters)")]
     pub brief: Option<String>,
-    #[arg(long = "ref", value_name = "REF", help = "add a delivery reference the card must prove before Final or Done: check:<command> or anyfeedback:<canvas>/<artboard>@<url> (repeatable)")]
+    #[arg(long = "ref", value_name = "REF", help = "add an approved screen the real page must match before Final or Done: anyfeedback:<canvas>/<artboard>@<url> (repeatable)")]
     pub add_ref: Vec<String>,
     #[arg(long = "unref", value_name = "REF", help = "remove a delivery reference (repeatable)")]
     pub unref: Vec<String>,
@@ -81,7 +114,7 @@ pub struct Fields {
     pub url: Option<String>,
 }
 
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand, Debug, Clone)]
 pub enum Cmd {
     #[command(about = "list boards, rollouts included (archived ones with --all)")]
     Boards { #[command(flatten)] c: Common, #[arg(long, help = "include archived boards")] all: bool },
@@ -136,13 +169,14 @@ pub enum Cmd {
         #[arg(allow_negative_numbers = true)] item: i64,
         #[arg(long, help = "untick instead")] undo: bool,
     },
-    #[command(about = "one line per card")]
+    #[command(about = "one line per card; past 10 done cards, those are counted and left out (list done)")]
     Summary { #[command(flatten)] c: Common, #[arg(long)] column: Option<String>, #[arg(long)] watch: bool },
-    #[command(about = "card + .md + last events")]
+    #[command(about = "card + .md (its first 2,500 characters and the open items after them) + last events")]
     Show {
         #[command(flatten)] c: Common,
         card: String,
         #[arg(long, default_value_t = 5, allow_negative_numbers = true, help = "how many events (0 = all)")] events: i64,
+        #[arg(long, help = "the whole card text, however long")] full: bool,
     },
     #[command(about = "board timeline, newest first")]
     History { #[command(flatten)] c: Common, #[arg(long, default_value_t = 30, allow_negative_numbers = true)] limit: i64 },
@@ -158,8 +192,14 @@ pub enum Cmd {
     },
     #[command(about = "declare where the delivery differs from the brief or a reference (\"<item>: <why>\"); it asks the person, and the card cannot enter Final or Done until they answer")]
     Diverge { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, help = "the checklist item (1-based) the delivery leaves open; Final and Done then accept it open")] item: Option<i64> },
-    #[command(about = "run the card's delivery references, attach each result and log it; exit 1 when one fails")]
-    Verify { #[command(flatten)] c: Common, card: String },
+    #[command(about = "record that you compared the card's pages with their approved screens, in the tool you chose, with the result as proof; it runs nothing")]
+    Verify {
+        #[command(flatten)] c: Common,
+        card: String,
+        #[arg(long, value_name = "FILE", help = "the image or report of your comparison, attached to the card (repeatable)")] proof: Vec<String>,
+        #[arg(long, value_name = "TOOL", help = "the tool you compared them with")] with: Option<String>,
+        #[arg(long, help = "a page differs from its screen: the card stays out of Final and Done (exit 1)")] failed: bool,
+    },
     #[command(about = "blocked and waiting cards")]
     Pending { #[command(flatten)] c: Common },
     #[command(about = "check files and schema (exit 1 on problems)")]
@@ -186,6 +226,28 @@ pub enum Cmd {
         card: String,
         #[arg(long = "as", help = "your agent name (default: $DEVBOARD_AGENT)")] as_: Option<String>,
         #[arg(long, help = "handoff note for whoever picks it up")] note: Option<String>,
+    },
+    #[command(about = "end your work on a card in one step, all or nothing: tick the items done, save the next step, drop the claim; prints what is still open and the next ready card")]
+    Finish {
+        #[command(flatten)] c: Common,
+        #[arg(help = "default: the only card you hold")] card: Option<String>,
+        #[arg(long, value_name = "N,N", value_delimiter = ',', help = "checklist items done (1-based), such as 2,3")] did: Vec<i64>,
+        #[arg(long, value_name = "TEXT", help = "the next step of the card")] next: Option<String>,
+        #[arg(long, help = "handoff note for whoever picks it up")] note: Option<String>,
+        #[arg(long = "as", help = "your agent name (default: $DEVBOARD_AGENT)")] as_: Option<String>,
+    },
+    #[command(about = "the next card ready to start: in to do with a checklist, free, not blocked, not for the person and not an idea for later")]
+    Next {
+        #[command(flatten)] c: Common,
+        #[arg(long, help = "take it for 2h; two agents never get the same card")] claim: bool,
+        #[arg(long = "as", help = "your agent name (default: $DEVBOARD_AGENT)")] as_: Option<String>,
+    },
+    #[command(about = "print one line per new comment others leave on the cards you hold, on every board, until your session ends (the Claude Code plugin starts it)")]
+    Watch {
+        #[command(flatten)] c: Common,
+        #[arg(long, help = "wait for the next comment, print it and exit")] once: bool,
+        #[arg(long, value_name = "SECONDS", default_value_t = 3600, requires = "once", help = "with --once: give up after this long")] timeout: u64,
+        #[arg(long = "as", help = "watch the cards this agent holds (default: your session, else $DEVBOARD_AGENT)")] as_: Option<String>,
     },
     #[command(about = "active claims: which agent works on which card")]
     Who { #[command(flatten)] c: Common },
@@ -223,6 +285,8 @@ pub enum Cmd {
         #[arg(long)] no_next: bool,
         #[arg(long, value_name = "TEXT", help = "condition to advance a card from this column (empty clears)")] when: Option<String>,
         #[arg(long, value_name = "#RRGGBB", help = "color line on top of the column (empty = the color of its status)")] color: Option<String>,
+        #[arg(long, conflicts_with_all = ["no_later", "remove"], help = "ideas and future: the cards of the column stay out of today")] later: bool,
+        #[arg(long, conflicts_with = "remove", help = "the cards of the column show in today again")] no_later: bool,
         #[arg(long, help = "remove the column (it must be empty; a base column only when another column is default for its status)")] remove: bool,
     },
     #[command(about = "the board's tags with their color (chosen, or auto: derived from the name) and how many cards carry each")]
@@ -246,12 +310,35 @@ pub enum Cmd {
     },
     #[command(about = "messages the humans left for the agent (read at the start of a round)")]
     Inbox { #[command(flatten)] c: Common, #[arg(long)] watch: bool },
-    #[command(about = "find cards across boards (for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files re:<regex>, plus free text)")]
-    Search { #[command(flatten)] c: Common, query: String, #[arg(long, help = "also look in messages and replies, events and attachment names, and say where each card was found")] deep: bool },
+    #[command(about = "find cards across boards, the most likely first, 10 a page; when nothing matches, similar ones (for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files re:<regex>, plus free text)")]
+    Search {
+        #[command(flatten)] c: Common,
+        #[arg(required = true, num_args = 1..)] query: Vec<String>,
+        #[arg(long, help = "also look in messages and replies, events and attachment names, and say where each card was found")] deep: bool,
+        #[arg(long, default_value_t = 1, help = "page of the results (--json has them all)")] page: usize,
+    },
+    #[command(about = "where you are: your board and card, its parent and siblings, the next step and the commands to go on; without a card, what is free to take")]
+    Where { #[command(flatten)] c: Common },
+    #[command(about = "the whole board at a glance, column by column; with a name, the cards of a column or the subcards of a card, 20 a page")]
+    List {
+        #[command(flatten)] c: Common,
+        #[arg(value_name = "COLUMN|CARD", help = "column key, column title or card id (without it, every column)")] what: Option<String>,
+        #[arg(long, conflicts_with = "card", help = "the name is a column (when a card has it too)")] column: bool,
+        #[arg(long, help = "the name is a card (when a column has it too)")] card: bool,
+        #[arg(long, default_value_t = 1, help = "page of the list (--json has every card)")] page: usize,
+    },
     #[command(about = "ask the user for something; the card is for the user until they answer")]
     Ask { #[command(flatten)] c: Common, card: String, text: String },
     #[command(about = "requests the agents left for the user (--all: every board)")]
     Requests { #[command(flatten)] c: Common, #[arg(long, help = "across all boards (the automatic 'user' board)")] all: bool },
+    #[command(about = "today across every board, or on one with --board: what waits for the user, is in progress, fell behind and was finished today (at most 2,000 characters; --json has every card)")]
+    Today { #[command(flatten)] c: Common },
+    #[command(about = "open a place for the person: today, a card or a board, in the AnyBoard app (without it, in the browser)")]
+    Open {
+        #[command(flatten)] c: Common,
+        #[arg(help = "a card (<card> or <board>:<card>) or hoje; without it, the board of --board, else hoje")] what: Option<String>,
+        #[arg(long, default_value_t = 8765, help = "port of the page when the app is not installed")] port: u16,
+    },
     #[command(about = "answer message N of a card (the first answer closes it; later ones continue its thread)")]
     Reply { #[command(flatten)] c: Common, card: String, #[arg(allow_negative_numbers = true)] n: i64, text: String },
     #[command(about = "attach a file to a card (copied; --link keeps it in place)")]
@@ -292,6 +379,8 @@ pub enum Cmd {
     },
     #[command(about = "recompute messages, claims and attachments from the history")]
     Rebuild { #[command(flatten)] c: Common },
+    #[command(about = "every command with what it does (--help shows the everyday ones)")]
+    Commands { #[command(flatten)] c: Common },
     #[command(about = "print the devboard version")]
     Version { #[command(flatten)] c: Common },
     #[command(about = "serve the page on 127.0.0.1")]

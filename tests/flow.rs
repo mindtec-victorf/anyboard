@@ -1,0 +1,112 @@
+use devboard::store::board::Board;
+use devboard::store::db::Db;
+use devboard::store::read::claim_of;
+use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+use std::path::Path;
+
+/// Returns a data root with an empty board `p`, with the desktop notices of this process turned off.
+fn root() -> (tempfile::TempDir, Db, Board) {
+    std::env::set_var("DEVBOARD_NOTIFY", "0");
+    let t = tempfile::tempdir().unwrap();
+    let mut db = Db::open_rw(t.path()).unwrap();
+    let b = Board::init(&mut db, "p", "P", &[], None, t.path()).unwrap();
+    (t, db, b)
+}
+
+/// Adds card `id` with `fields` and a checklist of `items` open items.
+fn card(db: &mut Db, b: &Board, id: &str, fields: Value, items: usize) {
+    let md: String = (1..=items).map(|i| format!("- [ ] item {i}\n")).collect();
+    b.add(db, id, &format!("Card {id}"), fields.as_object().cloned().unwrap(), Some(md), "ana", None).unwrap();
+}
+
+/// Returns the kinds of the events of card `id`, in order.
+fn kinds(db: &Db, b: &Board, id: &str) -> Vec<String> {
+    b.events(&db.conn, id).unwrap().iter().map(|e| e["kind"].as_str().unwrap().to_string()).collect()
+}
+
+/// Returns the ids of the cards agent `a1` can take, in order, and how many wait for a checklist.
+fn ready(db: &Db, b: &Board) -> (Vec<String>, usize) {
+    let r = b.ready(&db.conn, Some("a1"), Path::new("/work")).unwrap();
+    (r.cards.iter().map(|c| c["id"].as_str().unwrap().to_string()).collect(), r.unplanned)
+}
+
+#[test]
+fn finish_ticks_saves_the_next_step_and_releases() {
+    let (_t, mut db, b) = root();
+    card(&mut db, &b, "1", json!({"next": "old"}), 3);
+    b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    let v = b.finish(&mut db, "1", "a1", &[1, 2], Some(" Ana checks it "), Some("careful"), None).unwrap();
+    assert_eq!((&v["checklist"], &v["next"], &v["claimed_by"]), (&json!([3, 2]), &json!("Ana checks it"), &Value::Null));
+    assert_eq!(kinds(&db, &b, "1"), ["create", "claim", "check", "check", "set", "release"]);
+    let evs = b.events(&db.conn, "1").unwrap();
+    assert_eq!((&evs[3]["note"], &evs[3]["progress"], &evs[5]["note"]), (&json!("[x] item 2"), &json!([33, 67]), &json!("careful")));
+}
+
+#[test]
+fn finish_writes_all_or_nothing() {
+    let (_t, mut db, b) = root();
+    card(&mut db, &b, "1", json!({"next": "old"}), 2);
+    card(&mut db, &b, "2", json!({"refs": ["anyfeedback:c/a@http://127.0.0.1:1/x"]}), 1);
+    assert!(b.finish(&mut db, "1", "a1", &[1], None, None, None).unwrap_err().render().contains("is not claimed"));
+    for id in ["1", "2"] {
+        b.claim(&mut db, id, "a1", "2h", None, false, None).unwrap();
+    }
+    assert_eq!(b.finish(&mut db, "1", "a2", &[1], None, None, None).unwrap_err().exit_code(), 3);
+    assert!(b.finish(&mut db, "1", "a1", &[1, 9], Some("new"), None, None).unwrap_err().render().contains("got 9"));
+    assert!(b.finish(&mut db, "2", "a1", &[1], None, None, None).unwrap_err().render().contains("needs proof"));
+    for id in ["1", "2"] {
+        assert_eq!(kinds(&db, &b, id), ["create", "claim"]);
+        assert!(!b.read_card(&db.conn, id).unwrap().1.contains("[x]"), "the text is put back");
+    }
+    assert_eq!(b.view(&db.conn, "1").unwrap()["next"], "old");
+}
+
+#[test]
+fn finish_leaves_a_done_card_without_a_next_step() {
+    let (_t, mut db, b) = root();
+    card(&mut db, &b, "1", json!({"next": "old"}), 2);
+    b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    let v = b.finish(&mut db, "1", "a1", &[1, 2], Some("more"), None, None).unwrap();
+    assert!(v["column"] == "done" && v.get("next").is_none_or(Value::is_null), "{v:?}");
+    assert!(claim_of(&b.events(&db.conn, "1").unwrap()).is_none());
+}
+
+#[test]
+fn ready_leaves_out_what_an_agent_cannot_start() {
+    let (_t, mut db, b) = root();
+    card(&mut db, &b, "free", json!({}), 1);
+    card(&mut db, &b, "urgent", json!({"priority": 1}), 1);
+    card(&mut db, &b, "mine", json!({"priority": 2, "assignee": "agent:a1"}), 1);
+    card(&mut db, &b, "person", json!({"assignee": "user"}), 1);
+    card(&mut db, &b, "other", json!({"assignee": "agent:a2"}), 1);
+    card(&mut db, &b, "blocked", json!({"blocked": "no key"}), 1);
+    card(&mut db, &b, "started", json!({"started": true}), 1);
+    card(&mut db, &b, "parent", json!({}), 1);
+    card(&mut db, &b, "child", json!({"parent": "parent", "assignee": "user"}), 1);
+    card(&mut db, &b, "held", json!({}), 1);
+    b.claim(&mut db, "held", "a2", "2h", None, false, None).unwrap();
+    card(&mut db, &b, "bare", json!({}), 0);
+    assert_eq!(ready(&db, &b), (vec!["urgent".to_string(), "mine".into(), "free".into()], 1));
+}
+
+#[test]
+fn two_agents_never_take_the_same_card() {
+    let (t, mut db, b) = root();
+    for id in ["1", "2", "3"] {
+        card(&mut db, &b, id, json!({}), 1);
+    }
+    drop(db);
+    let runs: Vec<_> = (0..4)
+        .map(|i| {
+            let (home, b) = (t.path().to_path_buf(), b.clone());
+            std::thread::spawn(move || {
+                let mut db = Db::open_rw(&home).unwrap();
+                b.claim_next(&mut db, &format!("a{i}"), Path::new("/work"), "2h", None).unwrap()
+            })
+        })
+        .collect();
+    let got: Vec<Map<String, Value>> = runs.into_iter().filter_map(|r| r.join().unwrap()).collect();
+    let ids: HashSet<&str> = got.iter().map(|v| v["id"].as_str().unwrap()).collect();
+    assert_eq!((got.len(), ids.len()), (3, 3), "{got:?}");
+}

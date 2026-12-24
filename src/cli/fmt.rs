@@ -1,6 +1,7 @@
 use crate::model::text::pretty;
 use crate::model::text::truthy;
 use crate::model::time::short_time;
+use crate::store::read::state_of;
 use serde_json::{Map, Value};
 use std::io::Write;
 
@@ -31,12 +32,17 @@ pub fn warn(line: &str) {
 
 /// Writes text to stdout as is, ignoring a closed pipe, or into the buffer of a running `capture`.
 pub fn out(text: &str) {
+    let _ = say(text);
+}
+
+/// Writes text like `out` and returns the error of a stdout nobody reads any more.
+pub fn say(text: &str) -> std::io::Result<()> {
     if captured(text) {
-        return;
+        return Ok(());
     }
     let mut o = std::io::stdout().lock();
-    let _ = o.write_all(text.as_bytes());
-    let _ = o.flush();
+    o.write_all(text.as_bytes())?;
+    o.flush()
 }
 
 pub use crate::model::text::plain;
@@ -63,7 +69,7 @@ fn ljust(s: &str, width: usize) -> String {
     if n >= width { s.to_string() } else { format!("{s}{}", " ".repeat(width - n)) }
 }
 
-/// Returns the one-line form of a card: `{id:>4} {column:<7} {pct:>4} {prio:<3} {title}`, then ` | subtask of: <parent>`, ` | subtasks: <done>/<total> done`, ` | for: …`, ` | blocked: …`, ` | waiting: …`, ` | next: …`, ` | inbox: N`, ` | asked the user: N`, ` | files: N`, ` | archived` and ` | claimed: <agent> (until <short time>)` for each one that is set.
+/// Returns the one-line form of a card: `{id:>4} {column:<7} {pct:>4} {prio:<3} {title}`, then ` | subtask of: <parent>`, ` | subtasks: <done>/<total> done`, ` | for: …`, ` | blocked: …`, ` | waiting: …`, ` | next: …` (left out for a card that is done), ` | inbox: N`, ` | asked the user: N`, ` | files: N`, ` | archived`, ` | stale` (a card behind the work, see `derive::Pulse::stale`) and ` | claimed: <agent> (until <short time>)` for each one that is set.
 pub fn line(c: &Map<String, Value>) -> String {
     let get = |k: &str| c.get(k).unwrap_or(&Value::Null);
     let pct = match get("progress") {
@@ -86,7 +92,7 @@ pub fn line(c: &Map<String, Value>) -> String {
         s.push_str(&format!(" | subtasks: {}/{} done", plain(d), plain(t)));
     }
     for key in ["assignee", "blocked", "waiting", "next"] {
-        if truthy(c.get(key)) {
+        if truthy(c.get(key)) && !(key == "next" && state_of(c) == Some("done")) {
             let label = if key == "assignee" { "for" } else { key };
             s.push_str(&format!(" | {label}: {}", plain(get(key))));
         }
@@ -102,6 +108,9 @@ pub fn line(c: &Map<String, Value>) -> String {
     }
     if truthy(c.get("archived")) {
         s.push_str(" | archived");
+    }
+    if truthy(c.get("stale")) {
+        s.push_str(" | stale");
     }
     if let Some(Value::Object(cl)) = c.get("claimed_by") {
         let until = cl.get("until").map(plain).unwrap_or_default();

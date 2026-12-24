@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.12.0
+The board as the agents' memory, on top of what 1.12.0-rc.1 and 1.12.0-rc.2 brought (below).
+- **The right card, on its own.** A session starts, and comes back from a summary, with the card it works on: goal, next
+  step and open items, in at most 1,500 characters. The board comes from the session's work, not from the folder.
+- **The card follows the work.** Commits and finished subagents enter the card's history by themselves, and a card that
+  fell behind (3 commits or 3 days without an update) says so on the board, on the card and to the agent.
+- **Find the way.** `where` shows your card and what is around it, `list` opens a column or the subcards of a card, and
+  `search` brings the most likely cards first, in short pages, with similar ones when nothing matches. `show` finds a
+  card of another board.
+- **Finish and take the next.** `finish` ticks the items, saves the next step, releases the card and shows the next one
+  ready; `next --claim` takes it.
+- **Comments reach the agent.** `watch` tells a session each new comment on the cards it holds, and the end of a turn
+  checks that none was missed.
+- **Today.** One screen for every board, with what waits for you, what is in progress, what fell behind and what was
+  finished today; For you and Deadlines are now filters in it. `devboard today` answers the same in the chat, for every
+  board or one (`--board`), and a column marked Ideas and future stays out.
+- **Less text to read.** A session starts pointed at `where`, `today` and `search`; `summary` only counts the done cards
+  past 10; `search` takes several words without quotes; `show` cuts a card text past 2,500 characters, keeps its open
+  items and prints it whole with `--full`. It tells the next step of each open subtask and skips bare claims in the news,
+  and `requests` says since when each card waits, what is open and its last news.
+- **The page answers at once.** Every place already seen, boards included, appears from what was loaded and refreshes
+  behind; a first visit shows its shape right away. Opening a board no longer waits for the list of all of them.
+- **Actions show at once.** Moving, ticking, writing, tagging or linking changes the page on the click and the server
+  confirms behind; when it refuses, the page goes back to what it was and says why.
+- **Folders at home.** Each folder has its own New board on hover, and a right click on a board moves it to another
+  folder, a new one or back to the folder of its project.
+- **The dots explain themselves.** Hovering the three dots of a card says what each means; the third also says that the
+  card fell behind.
+- **One count of what waits for you.** The session line, `requests` and `today` follow the same rule: open cards that are
+  yours or hold an unanswered request. `requests` also lists the cards with no question and sets finished ones apart.
+- **Safer for agents.** What the hook tells from a card comes in quotes, cut at 300 characters, and cannot close the
+  hook's block. An answer is told as the user's only when the user signed it. `finish` without a card ends only the
+  caller's own card, Done refuses a card with an open question to the person, and `apply` honours `etag`.
+- **`verify` runs nothing.** The agent compares the page with its approved screen in the tool it chooses and records the
+  result: `verify <card> --proof <file> [--with <tool>] [--failed]`. `check:<command>` references are gone: new ones are
+  refused, and those already on cards are never run and no longer hold a card back.
+- **The board at a glance.** `list` alone shows the whole board column by column, as a person sees it, in about 4,000
+  characters: subcards counted under their parent, done cards only counted and archived ones left out.
+- **Search by meaning.** After the exact matches, `search` lists cards with variants and synonyms of the words: tradução
+  also finds traduzido and i18n.
+- **Short help.** `--help` shows the everyday commands and `commands` lists every one; the session line starts with
+  `today`, and `check` says which item it ticked, where the card moved and the next open item.
+- **Entrance in order.** Tiles, lines and cards come in one after the other on every place, and the home asks the server
+  for two things instead of one per board.
+- **Open in the app.** `devboard open` and `anyboard://` links open the desktop app on a card or on Today.
+
 ## 1.12.0-rc.2
 Pre-release; the plugin keeps installing 1.11.0.
 - **Empty home like the Cloud.** With no boards, the home shows "Your boards will appear here" with Connect Claude Code

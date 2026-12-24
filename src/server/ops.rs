@@ -1,11 +1,25 @@
 use crate::cli::apply::{self, OpSet};
 use crate::error::{BoardError, Result};
 use crate::model::ids::check_by;
+use crate::store::board::Board;
 use crate::store::db::{sql_err, Db};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
-/// Runs a `POST /api/ops` body {board, ops, by?} as one validated batch with the page op set, written as a person (see `Db::person`) and, with `only` (a guest's boards), not finding linked cards of other boards (see `Db::only`): nothing is written unless every op is valid. `by` defaults to `human`. Answers 200 with {applied, seq: the highest event number after the batch, cards: {card id as sent: its view}, and `warnings`, the notices of the writes, when there are any}; errors are a usage error (400, `op <n>: ...`), a conflict (409, with the card view) or a read-only board (405).
+/// Returns the (column key, on) of every `column` op of a batch that carries `later`, the "ideas and future" mark of a column (see `today::set_later`), in order; fails with `op <n>: later must be true/false` for any other value.
+fn later_marks(ops: &[Value]) -> Result<Vec<(String, bool)>> {
+    let mut marks = Vec::new();
+    for (i, op) in ops.iter().enumerate().filter(|(_, op)| op["op"] == "column") {
+        match op.get("later") {
+            None => {}
+            Some(Value::Bool(on)) => marks.push((op["key"].as_str().unwrap_or("").to_string(), *on)),
+            Some(_) => return Err(BoardError::Usage(format!("op {}: later must be true/false", i + 1))),
+        }
+    }
+    Ok(marks)
+}
+
+/// Runs a `POST /api/ops` body {board, ops, by?} as one validated batch with the page op set, written as a person (see `Db::person`) and, with `only` (a guest's boards), not finding linked cards of other boards (see `Db::only`): nothing is written unless every op is valid. A `column` op may carry `later` (see `later_marks`), written after the batch. `by` defaults to `human`. Answers 200 with {applied, seq: the highest event number after the batch, cards: {card id as sent: its view}, and `warnings`, the notices of the writes, when there are any}; errors are a usage error (400, `op <n>: ...`), a conflict (409, with the card view) or a read-only board (405).
 pub fn batch(home: &Path, body: Map<String, Value>, only: Option<Vec<String>>) -> Result<(u16, Value)> {
     let bid = body.get("board").and_then(Value::as_str).filter(|b| !b.is_empty()).ok_or_else(|| BoardError::Usage("board required".into()))?;
     let ops = body.get("ops").and_then(Value::as_array).ok_or_else(|| BoardError::Usage("ops must be a list".into()))?;
@@ -14,9 +28,14 @@ pub fn batch(home: &Path, body: Map<String, Value>, only: Option<Vec<String>>) -
     db.person = true;
     db.only = only;
     let b = crate::special::open(&db, bid)?;
+    let later = later_marks(ops)?;
     let planned = apply::plan(&db, &b, ops, OpSet::Page)?;
     let touched: Vec<String> = planned.iter().filter_map(|o| o.card().map(str::to_string)).collect();
     let applied = apply::run(&mut db, &b, planned, None, &by)?;
+    for (key, on) in later {
+        let mut tb = Board::open(&db.conn, &db.home, bid)?;
+        crate::special::today::set_later(&mut db, &mut tb, &key, on, &by)?;
+    }
     let mut cards = Map::new();
     for cid in touched {
         if let Ok(v) = b.view(&db, &cid) {
@@ -29,4 +48,23 @@ pub fn batch(home: &Path, body: Map<String, Value>, only: Option<Vec<String>>) -
         res["warnings"] = json!(db.warnings);
     }
     Ok((200, res))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_column_op_sets_and_clears_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open_rw(dir.path()).unwrap();
+        Board::init(&mut db, "a", "A", &[], None, dir.path()).unwrap();
+        let send = |later: Value| batch(dir.path(), json!({"board": "a", "ops": [{"op": "column", "key": "todo", "later": later}]}).as_object().cloned().unwrap(), None);
+        let is_later = || Board::open(&db.conn, &db.home, "a").unwrap().lanes().iter().any(|l| l.key == "todo" && l.later);
+        send(json!(true)).unwrap();
+        assert!(is_later());
+        send(json!(false)).unwrap();
+        assert!(!is_later());
+        assert!(send(json!("yes")).is_err());
+    }
 }

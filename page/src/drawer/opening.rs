@@ -105,7 +105,7 @@ pub(super) fn opening(x: &St) -> El {
         .c((!subs.is_empty() || can_add).then(|| el("div.opcl.subs").c(el("div.sh").c(t("f.subtasks")).c((!subs.is_empty()).then(|| el("span").c(sub_head)))).c(el("ul.tree").c(sub_items))))
 }
 
-/// Returns the description editor: a text area with the card text, Cancel and Save; Save replaces the text (op `text`, with the card's etag) and closes the editor.
+/// Returns the description editor: a text area with the card text, Cancel and Save; Save closes the editor and replaces the text (op `text`, with the card's etag); when that is refused, the editor opens again with what was typed.
 pub(super) fn text_box(md: &str, etag: &str) -> El {
     let area: HtmlTextAreaElement = el("textarea#text-box").a("aria-label", t("drawer.edit_text")).e().unchecked_into();
     area.set_value(md);
@@ -117,10 +117,14 @@ pub(super) fn text_box(md: &str, etag: &str) -> El {
         }).c(t("drawer.cancel")))
         .c(el("button.btn#save-text").on("click", move |_| {
             let (md, et) = (a2.value(), et.clone());
+            upd(|s| s.writing = false);
             spawn(async move {
-                if write(vec![json!({"op": "text", "md": md, "etag": et})]).await {
-                    upd(|s| s.writing = false);
+                if !write(vec![json!({"op": "text", "md": md, "etag": et})]).await && drawer_open() {
+                    upd(|s| s.writing = true);
                     render();
+                    if let Some(a) = by_id("text-box").and_then(|a| a.dyn_into::<HtmlTextAreaElement>().ok()) {
+                        a.set_value(&md);
+                    }
                 }
             });
         }).c(t("drawer.save"))))

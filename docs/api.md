@@ -20,9 +20,13 @@ command line.
 | `boards` | List the boards (`all: true` includes archived ones) |
 | `summary` | One line per card of a board |
 | `show` | A card in full: fields, text, messages, latest events |
-| `search` | Find cards across boards (`for:user is:blocked is:late tag:x p:1 col:doing claimed:<agent> board:<id> due:<YYYY-MM-DD[THH:MM]>`, free text) |
+| `where` | Where the session is: its board and card, the parent and siblings, the next step and the commands to go on; without a card, the board and the cards free to take. Over AnyBoard Cloud it needs `board` and always gives the board view |
+| `list` | The cards of a column or the subcards of a card (`what`), 20 a page (`page`); `as: column` or `card` when a name is both |
+| `search` | Find cards across boards, the most likely first (id, title, then the rest), 10 a page (`page`), each saying where it was found, with similar cards when nothing matches (`for:user is:blocked is:late tag:x p:1 col:doing claimed:<agent> board:<id> due:<YYYY-MM-DD[THH:MM]>`, free text) |
 | `inbox` | Messages people left for the agents on a board |
+| `watch` | Waits up to `timeout` seconds (0 to 300, default 50) for the next comment someone else leaves on the cards `by` holds; each comment is told once. Not over a remote connection |
 | `requests` | Questions agents left for the person (one board, or all) |
+| `today` | How things are going on every board, in at most 2,000 characters: waiting for the person, in progress, behind, finished today, and how many cards others block |
 | `brief` | The briefs to work from: the board's, the parents' and the card's |
 | `columns` · `tags` · `bookmarks` · `column_templates` | The board's columns, tags with their colors, links, and the column templates of every board |
 | `run` | Every write, in one call: `{board?, by?, steps: [{tool, arguments}]}`, in order, stopping at the first that fails |
@@ -37,8 +41,8 @@ Steps of `run`:
 | `ask` · `reply` · `diverge` | Ask the person on a card · answer message *n* · declare a gap with the brief |
 | `brief` (`set` or `replace`) · `bookmarks` (`add`, with `name`, `icon`, `pin`) | Write a brief · add a link |
 | `column` · `advance` · `tag` | Create or change a column · move a card to the next column · set the color of a tag |
-| `archive` · `restore` · `import` · `column_template` · `verify` | Archive or bring back a card or column · import from another tool · add a column from a template · run the card's references |
-| any read above | `summary`, `show`, `search` with `deep`, `inbox`, `requests`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`; `brief` and `search` without `deep` answer with their text |
+| `archive` · `restore` · `import` · `column_template` · `verify` | Archive or bring back a card or column · import from another tool · add a column from a template · record a comparison of the card's pages with their approved screens |
+| any read above | `summary`, `show`, `where`, `list`, `search`, `inbox`, `requests`, `today`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`, whole lists and never a page (`search` gives `[{board, card}]`, with `found` when `deep`); `brief` answers with its text |
 
 A step argument `{"$ref": n, "path": "/json/pointer"}` takes the value step *n* (from 0) returned, so a
 read can feed a write in the same call:
@@ -100,6 +104,7 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | Request | Answer |
 |---|---|
 | `GET /api/boards` | Every board with counts, claims and what waits for the person |
+| `GET /api/today` | Today, across every board that is not archived: `{date, waiting, doing, behind, finished, blocked, due, late}` (`due`: open cards with a due date; `late`: those past it). Each group lists rows, newest update first: `{board, board_title, id, title, more, updated, progress?, next?, who?, agents?, ask?, stale?, finished?, parent?: {id, title}}`; cards under the same top card are one row, standing for `more` others, and `agents` names every agent on them, each once. `blocked` counts the blocked cards that wait for someone else. Dividers, links and the cards of a `later` column stay out |
 | `GET /api/b/<board>` | `{board, kind, readonly, rev, cards: [...]}` |
 | `GET /api/b/<board>/cards/<card>?events=N` | One card in full (0 = every event) |
 | `GET /api/b/<board>/history?limit=N` | The board's timeline, newest first |
@@ -203,6 +208,9 @@ The page also sends the board op `{"op": "tag_color", "tag": "bug", "color": "#d
 goes back to the automatic one). It writes `tag_colors` and logs a `tag_color` board event `{tag, color}`, so the sync
 carries it like any other board change.
 
+The page op `{"op": "column", "key": "<column>", "later": true}` marks a column as "ideas and future": its cards stay out of
+Today (`false` clears it). It is stored as `later` in the column, only when true, like `devboard column <key> --later`.
+
 Two page ops work with column templates (a column with its cards, saved on one board and offered on all,
 kept under `column_templates` in the board metadata and logged as a `columns` event, so they sync like any column):
 `{"op": "save_template", "key": "<column>", "name": "<template>", "content": true}` keeps that column as the
@@ -240,13 +248,13 @@ stays out of the process list. Every request then needs these headers, set by th
 | `X-AnyBoard-Role` | `viewer`, `commenter` or `editor` on the board of the request (400 otherwise) |
 | `X-AnyBoard-Boards` | Comma list of the boards this person may open |
 
-A board outside the list answers 404, and `/api/boards`, search and `/api/events` leave it out. For you (`user`) is
+A board outside the list answers 404, and `/api/boards`, `/api/today`, search and `/api/events` leave it out. For you (`user`) is
 open to every guest and built only from the boards of the list; a For you card of another board answers 404, and a
 guest writes on the card's own board, never through `user` (403). A viewer only reads. `GET /api/b/<board>` answers
 `readonly: true` to a viewer, so the page offers no writes; a commenter keeps the full page and gets 403 on other writes.
 A commenter reads and leaves card messages, replies and reactions, also through `/api/ops`. An editor does everything on the
 
-A board outside the list answers 404, and `/api/boards`, `/api/templates`, search and `/api/events` leave it out; a `new_column` op whose template comes from such a board also answers 404. A viewer only reads.
+A board outside the list answers 404, and `/api/boards`, `/api/today`, `/api/templates`, search and `/api/events` leave it out; a `new_column` op whose template comes from such a board also answers 404. A viewer only reads.
 A commenter reads and leaves card messages and replies, also through `/api/ops`. An editor does everything on the
 board. Nothing a guest sends runs or reads anything else on the server's machine: the agent terminal answers 403, an
 attachment is served only when its bytes are stored in the data root (a linked file answers 404), and a sync push keeps
@@ -254,9 +262,9 @@ no link to a board the guest cannot open. In `related_cards`, a card of a board 
 `{ref, dir: "out", hidden: true}` (no title, column or text), and a card of such a board that names this one is left out.
 
 `/mcp` serves the gateway's agents under the same headers: tools write as `X-AnyBoard-User` whatever `by` says,
-`boards` lists only the allowed boards, `user` opens only for whoever may open every board, `search`, `requests` and `run` need a `board` (the board of every step of the run), a search query may not name boards, and
+`boards` lists only the allowed boards, `user` opens only for whoever may open every board, `search`, `requests`, `where` and `run` need a `board` (the board of every step of the run), a search query may not name boards, and
 `create_board` works when the gateway grants it, by sending the editor role and listing the new id in
-`X-AnyBoard-Boards` (without `repo`), and `verify`, which runs the card's commands, is refused: run it on your own
+`X-AnyBoard-Boards` (without `repo`), and `verify`, which attaches files of your machine, is refused: run it on your own
 machine and let the sync carry the result. The role decides the rest, checked on every step of `run`: a viewer only reads, a
 commenter also uses the steps `ask` and `reply`, an editor also uses `update`, `claim`, `release`, `column` and `advance`. A
 refused call is a tool result with `isError` set. On AnyBoard Cloud an agent reaches it with its key:

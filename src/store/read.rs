@@ -463,11 +463,47 @@ impl Board {
         v
     }
 
-    /// Returns the view of one card (see `build_view`).
+    /// Adds `stale` to the views of the cards that are behind (see `derive::Pulse::stale`), among those that are open (not archived, no divider or link) in a column standing for doing or final. One query reads the kind, time and `auto` of the events of those cards alone, whatever the number of cards.
+    fn mark_stale(&self, conn: &Connection, views: &mut [Map<String, Value>]) -> Result<()> {
+        let open = |v: &&Map<String, Value>| matches!(state_of(v), Some("doing" | "final")) && !v.contains_key("archived") && !v.contains_key("kind");
+        let ids: Vec<&str> = views.iter().filter(open).filter_map(|v| v.get("id").and_then(Value::as_str)).collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let ids = json!(ids).to_string();
+        let mut st = conn
+            .prepare_cached(
+                "SELECT card, kind, ts, CASE WHEN kind <> 'note' OR instr(line, '\"auto\":\"') = 0 THEN NULL WHEN instr(line, '\"auto\":\"commit\"') > 0 THEN 'commit' ELSE 'other' END
+                 FROM events WHERE board = ?1 AND card IN (SELECT value FROM json_each(?2)) AND kind NOT IN ('claim', 'release') ORDER BY card, seq",
+            )
+            .map_err(sql_err)?;
+        let rows = st
+            .query_map(params![self.id, ids], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default(), r.get::<_, Option<String>>(3)?))
+            })
+            .map_err(sql_err)?;
+        let mut pulses: HashMap<String, derive::Pulse> = HashMap::new();
+        for (card, kind, ts, auto) in rows.flatten() {
+            pulses.entry(card).or_default().add(&kind, auto.as_deref(), &ts);
+        }
+        let now = now_ts();
+        for v in views {
+            let stale = v.get("id").and_then(Value::as_str).and_then(|id| pulses.get(id)).and_then(|p| p.stale(now));
+            if let Some(s) = stale {
+                v.insert("stale".into(), s);
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the view of one card (see `build_view`), with `stale` when it is behind (see `mark_stale`).
     pub fn view(&self, conn: &Connection, cid: &str) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
         let p = self.projections(conn)?;
-        Ok(self.build_view(card, &md, etag, &p))
+        let mut v = [self.build_view(card, &md, etag, &p)];
+        self.mark_stale(conn, &mut v)?;
+        let [v] = v;
+        Ok(v)
     }
 
     /// Returns the views of every card that is not archived (see `build_view`) in display order, reading each card row once, the projections once, and each card text from the cache when its file has not changed (see `file_stamp`).
@@ -480,7 +516,7 @@ impl Board {
         Ok(self.all_cards(conn, with_etag)?.into_iter().filter(|c| c.get("archived").is_none()).collect())
     }
 
-    /// Returns the views of every card of the board, archived ones included, like `cards_with`.
+    /// Returns the views of every card of the board, archived ones included, like `cards_with`, with `stale` on those that are behind (see `mark_stale`).
     pub fn all_cards(&self, conn: &Connection, with_etag: bool) -> Result<Vec<Map<String, Value>>> {
         let p = self.projections(conn)?;
         let mut st = conn.prepare_cached("SELECT id, json FROM cards WHERE board = ?1").map_err(sql_err)?;
@@ -511,16 +547,19 @@ impl Board {
             };
             out.push(self.build_view(card, &String::from_utf8_lossy(&md), etag, &p));
         }
+        self.mark_stale(conn, &mut out)?;
         Ok(out)
     }
 
-    /// Returns a card view plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `files`, `unsaid` (only when some message was deleted: the deleted messages, see `said_of`), `detached` (only when some detached file can still come back: those records, see `filed_of` and `kept`) and `worked` (the whole seconds agents spent on it, see `worked_of`).
+    /// Returns a card view (with `stale` when it is behind, see `mark_stale`) plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `files`, `unsaid` (only when some message was deleted: the deleted messages, see `said_of`), `detached` (only when some detached file can still come back: those records, see `filed_of` and `kept`) and `worked` (the whole seconds agents spent on it, see `worked_of`).
     pub fn detail(&self, conn: &Connection, cid: &str, events: i64) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
         let p = self.projections(conn)?;
         let mut subtasks = Vec::new();
         flatten(&p.children, cid, 0, &mut Vec::new(), &mut subtasks);
-        let mut v = self.build_view(card, &md, etag, &p);
+        let mut v = [self.build_view(card, &md, etag, &p)];
+        self.mark_stale(conn, &mut v)?;
+        let [mut v] = v;
         if !subtasks.is_empty() {
             v.insert("subtasks".into(), Value::Array(subtasks));
         }

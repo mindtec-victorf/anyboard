@@ -3,6 +3,7 @@ use crate::i18n::{t, tf};
 use crate::ui::{agent_brand, prio_label, status_of};
 use crate::val::{arr, get, has, n, s, text};
 use serde_json::Value;
+use wasm_bindgen::JsCast;
 use web_sys::Element;
 
 const DAY: f64 = 86_400_000.0;
@@ -178,6 +179,17 @@ fn due_in(c: &Value) -> Option<El> {
     Some(el("span.rdue").cls(lvl).a("title", tip).c(icon("cal")).c(txt))
 }
 
+/// Returns the background style of agent `name`: a gradient on a hue taken from its name, the same everywhere.
+fn hue_of(name: &str) -> String {
+    let hue = name.encode_utf16().fold(7u32, |n, ch| (n * 31 + ch as u32) % 360);
+    format!("background:linear-gradient(135deg,hsl({hue} 70% 58%),hsl({} 70% 46%))", (hue + 40) % 360)
+}
+
+/// Returns the round avatar of any agent as a bot in white on the hue of its name (see `hue_of`), whatever its brand; the tooltip and accessible name are its name.
+pub fn robot(name: &str) -> El {
+    el("span.av.bot").style(hue_of(name)).a("title", name).a("aria-label", name).a("role", "img").c(icon("bot"))
+}
+
 /// Returns a round avatar: a known agent is its logo in white on its brand colour, an unknown agent a bot in white on a hue taken from its name, and None the board's owner as a person in white on a warm gradient ("You"); the tooltip and accessible name are `tip`, by default the agent's name or "You".
 pub fn avatar(agent: Option<&str>, tip: Option<&str>) -> El {
     let label = tip.map(String::from).or_else(|| agent.map(String::from)).unwrap_or_else(|| t("for.you"));
@@ -188,8 +200,7 @@ pub fn avatar(agent: Option<&str>, tip: Option<&str>) -> El {
         glyph = brand_icon(path, None);
         bg = format!("background:#{hex}");
     } else if let Some(a) = agent {
-        let hue = a.encode_utf16().fold(7u32, |n, ch| (n * 31 + ch as u32) % 360);
-        bg = format!("background:linear-gradient(135deg,hsl({hue} 70% 58%),hsl({} 70% 46%))", (hue + 40) % 360);
+        bg = hue_of(a);
     }
     let kind = if known.is_some() { "brand" } else if agent.is_some() { "bot" } else { "me" };
     el("span.av").cls(kind).style(bg).a("title", &label).a("aria-label", &label).a("role", "img").c(glyph)
@@ -300,9 +311,41 @@ fn time_bar(c: &Value) -> El {
     el("div.tbar").cls(lvl).a("title", &tip).a("aria-label", &tip).a("role", "img").c(el("b").style(format!("width:{}%", pct.min(100))))
 }
 
-/// Returns the three signal dots of a card, each with its meaning as tooltip and accessible name: priority (high red, medium amber, low green), due date (overdue red, due within three days amber, later green) and state (blocked red, also when the card waits for the person; waiting on someone amber, held by an agent green, breathing while the agent works); a dot without a value is a hollow grey ring.
+/// Shows, while the pointer is over the signal dots of a card (see `dots`), a small panel under them with a line for each dot: the dot and what it means. It hides when the pointer leaves, presses or the page scrolls.
+pub fn install_tips() {
+    let doc = crate::dom::doc();
+    let tip = el("div.tip").a("role", "tooltip").flag("hidden", true).e();
+    if let Some(b) = doc.body() {
+        let _ = b.append_child(&tip);
+    }
+    let shown = tip.clone();
+    crate::dom::listen(&doc, "pointerover", true, move |e| {
+        let over = e.target().and_then(|x| x.dyn_into::<Element>().ok()).and_then(|x| x.closest("span.dots").ok().flatten());
+        let Some(over) = over else {
+            let _ = shown.set_attribute("hidden", "");
+            return;
+        };
+        let lines: Vec<El> = crate::dom::qsa(&over, "i")
+            .iter()
+            .map(|i| el("div").c(el("span.dots").c(el("i").cls(&i.class_name().replace("live", "")))).c(i.get_attribute("aria-label").unwrap_or_default()))
+            .collect();
+        shown.replace_children_with_node_1(&el("div").c(lines).e());
+        let _ = shown.remove_attribute("hidden");
+        let (r, m) = (over.get_bounding_client_rect(), shown.get_bounding_client_rect());
+        let left = (r.right() - m.width()).max(8.0);
+        let _ = shown.set_attribute("style", &format!("left:{left}px;top:{}px", r.bottom() + 8.0));
+    });
+    for ev in ["pointerdown", "scroll"] {
+        let tip = tip.clone();
+        crate::dom::listen(&doc, ev, true, move |_| {
+            let _ = tip.set_attribute("hidden", "");
+        });
+    }
+}
+
+/// Returns the three signal dots of a card, each with its meaning as accessible name, which `install_tips` shows on hover (the third is also amber, saying why, on a card that is behind; see `today::stale_text`): priority (high red, medium amber, low green), due date (overdue red, due within three days amber, later green) and state (blocked red, also when the card waits for the person; waiting on someone amber, held by an agent green, breathing while the agent works); a dot without a value is a hollow grey ring.
 fn dots(c: &Value, cls: &str, st_text: &str) -> El {
-    let dot = |lvl: &str, tip: String| el("i").cls(lvl).a("title", &tip).a("aria-label", &tip).a("role", "img");
+    let dot = |lvl: &str, tip: String| el("i").cls(lvl).a("aria-label", &tip).a("role", "img");
     let prio = n(c, "priority").filter(|p| *p != 0.0);
     let p = match prio {
         Some(1.0) => "p1",
@@ -316,16 +359,19 @@ fn dots(c: &Value, cls: &str, st_text: &str) -> El {
         d = if left < 0.0 { "r" } else if left < 3.0 { "y" } else { "g" };
     }
     let blocked = has(c, "blocked");
-    let st = if blocked || cls == "block" { "r" } else if cls == "wait" || cls == "you" { "y" } else if cls == "work" { "g" } else { "" };
+    let stale = crate::today::stale_text(c, "stale.long");
+    let st = if blocked || cls == "block" { "r" } else if stale.is_some() || cls == "wait" || cls == "you" { "y" } else if cls == "work" { "g" } else { "" };
     el("span.dots")
         .c(dot(p, match prio { Some(x) => tf("dot.priority", &[("v", &prio_label(x))]), None => t("dot.no_priority") }))
         .c(dot(d, if has(c, "due") { tf(&format!("dot.due_{d}"), &[("d", &s(c, "due"))]) } else { t("dot.no_due") }))
         .c(dot(
-            if cls == "work" && !blocked { "g live" } else { st },
-            if st.is_empty() {
-                t("dot.no_state")
-            } else {
-                tf("dot.state", &[("v", &if blocked && cls != "block" { t("st.blocked") } else { st_text.to_string() })])
+            if st == "g" { "g live" } else { st },
+            match stale {
+                Some(why) if st == "y" && !matches!(cls, "wait" | "you") => why,
+                why => {
+                    let state = if st.is_empty() { t("dot.no_state") } else { tf("dot.state", &[("v", &if blocked && cls != "block" { t("st.blocked") } else { st_text.to_string() })]) };
+                    why.map_or(state.clone(), |w| format!("{state} · {w}"))
+                }
             },
         ))
 }

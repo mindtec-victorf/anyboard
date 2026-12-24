@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test, expect, api, cli, drag, seedHome, SETTLED } from '../fixtures.mjs';
+import { test, expect, api, cli, drag, quiet, seedHome, SETTLED } from '../fixtures.mjs';
 
 /**
  * Returns card `id` of `board` as the API gives it.
@@ -56,11 +56,11 @@ test('dragging card 6 onto In progress moves it there; dragging another card abo
   await drag(page, '.c[data-id="6"]', '.col[data-col="doing"] .cards');
   await page.waitForSelector('.col[data-col="doing"] .c[data-id="6"]');
   await expect.poll(async () => (await card(base, '6')).column).toBe('doing');
-  await page.waitForFunction(SETTLED);
+  await quiet(page);
   const first = await page.locator('.col[data-col="doing"] .c').first().getAttribute('data-id');
   const other = first !== '7' ? '7' : '3';
   await drag(page, `.c[data-id="${other}"]`, `.col[data-col="doing"] .c[data-id="${first}"]`, 4);
-  await page.waitForFunction(`() => document.querySelector('.col[data-col="doing"] .c').dataset.id === '${other}'`);
+  await page.waitForFunction(`document.querySelector('.col[data-col="doing"] .c').dataset.id === '${other}'`);
   await expect.poll(async () => (await card(base, other)).rank ?? null).not.toBeNull();
   expect((await card(base, other)).column).toBe('doing');
 });
@@ -86,7 +86,7 @@ test('a claimed card has no pill and a live green dot; a card with a request is 
   await expect(page.locator('.c[data-id="3"] .dots i:nth-child(3).g.live')).toHaveCount(1);
   await expect(page.locator('.c.you[data-id="4"]')).toHaveCount(1);
   await expect(page.locator('.c[data-id="4"] .st')).toHaveCount(0);
-  expect(await page.getAttribute('.c[data-id="4"] .dots i:nth-child(3)', 'title')).toBe('State: Waiting for you');
+  expect(await page.getAttribute('.c[data-id="4"] .dots i:nth-child(3)', 'aria-label')).toBe('State: Waiting for you');
   expect(await pill('2')).toBe('95%');
   expect(await pill('1')).toBe('Done');
   expect(await pill('6')).toBe('To do');
@@ -123,6 +123,7 @@ test('the line on top of a column and the stripe of a colored card are straight 
         radius: b.borderRadius === getComputedStyle(el).borderRadius && b.borderRadius !== '0px',
         size: b.backgroundSize,
         repeat: b.backgroundRepeat,
+        colors: JSON.stringify({ want, top: [0, 1, 2, 3, 4, 5].map((y) => [...g.getImageData(Math.floor(img.width / 2), y, 1, 1).data].slice(0, 3)), left: [0, 1, 2, 3, 4, 5].map((x) => [...g.getImageData(x, Math.floor(img.height / 2), 1, 1).data].slice(0, 3)), k, box: el.getBoundingClientRect() }),
         painted: pts.map(([x, y]) => [...g.getImageData(Math.floor(x * k), Math.floor(y * k), 1, 1).data].slice(0, 3).every((v, i) => Math.abs(v - want[i]) <= 3)),
       };
     }, [sel, prop, png.toString('base64'), points]);
@@ -136,11 +137,11 @@ test('the line on top of a column and the stripe of a colored card are straight 
 
   const col = await inspect('.col[data-col="doing"]', '--cc', [[180, 1.5], [10, 2], [1, 1]]);
   expect(col.size).toBe('100% 3px');
-  expect(col.painted, 'band on top, reaching the corner, trimmed by the curve').toEqual([true, true, false]);
+  expect(col.painted, `band on top, reaching the corner, trimmed by the curve: ${col.colors}`).toEqual([true, true, false]);
 
   const card = await inspect('.c.tint[data-id="5"]', '--ct', [[1.5, 70], [2, 10], [1, 1]]);
   expect(card.size).toBe('4px 100%');
-  expect(card.painted, 'stripe on the left, reaching the corner, trimmed by the curve').toEqual([true, true, false]);
+  expect(card.painted, `stripe on the left, reaching the corner, trimmed by the curve: ${card.colors}`).toEqual([true, true, false]);
 });
 
 test('+ Add a card in In progress opens the card form; title, description, who and due go in; Enter creates card 8 in that column and opens it', async ({ open, page, base }) => {
@@ -172,7 +173,7 @@ test('the card form with only a title makes the card for the person; Esc brings 
   await page.keyboard.type('Receipts');
   await page.locator('.col[data-col="todo"] .addf.full .ok').click();
   await page.waitForSelector('.col[data-col="todo"] .c[data-id="8"]');
-  expect((await card(base, '8')).assignee).toBe('user');
+  await expect.poll(async () => (await card(base, '8')).assignee).toBe('user');
 });
 
 test('the ▾ menu beside + Add a card, anchored under it, adds a divider and a link to To do; neither counts in the column, and a click on the link opens its address', async ({ open, page, base }) => {
@@ -208,17 +209,17 @@ test('the ··· menu of To do moves every card of the column to Final touches',
   await open('#/b/checkout');
   await page.click('.col[data-col="todo"] .dots');
   await page.locator('#ctx-menu button', { hasText: 'Final touches' }).click();
-  await page.waitForFunction(`() => !document.querySelector('.col[data-col="todo"] .c')`);
+  await page.waitForFunction(`!document.querySelector('.col[data-col="todo"] .c')`);
   await expect.poll(async () => [(await card(base, '5')).column, (await card(base, '6')).column]).toEqual(['final', 'final']);
 });
 
-test('the ··· menu of a column lists Collapse column (only for you), Rename column and Archive column, then Column color with six swatches, then Move all to… last; Rename column renames it in place and it stays after a reload', async ({ open, page, base, home }) => {
+test('the ··· menu of a column lists Collapse column (only for you), Rename column, Ideas and future and Archive column, then Column color with six swatches, then Move all to… last; Rename column renames it in place and it stays after a reload', async ({ open, page, base, home }) => {
   cli(home.env, 'column', 'review', '--title', 'Review', '--status', 'final', '--after', 'doing', '--board', 'checkout');
   await open('#/b/checkout');
   await page.click('.col[data-col="review"] .dots');
   const menu = page.locator('#ctx-menu');
   const seq = await menu.evaluate((m) => [...m.children].map((c) => (c.matches('.mh') ? `# ${c.textContent}` : c.matches('.sws') ? `sw${c.children.length}` : c.matches('hr') ? '-' : c.querySelector('.mi-l').firstChild.textContent)));
-  expect(seq.slice(0, 9)).toEqual(['Collapse column', 'Rename column', 'Archive column', '-', '# Column color', 'sw6', '-', '# Move all to…', 'To do']);
+  expect(seq.slice(0, 10)).toEqual(['Collapse column', 'Rename column', 'Ideas and future', 'Archive column', '-', '# Column color', 'sw6', '-', '# Move all to…', 'To do']);
   await expect(menu.locator('.mi', { hasText: 'Collapse column' }).locator('small')).toHaveText('only for you');
   await menu.locator('.mi', { hasText: 'Rename column' }).click();
   await expect(menu).toHaveCount(0);
@@ -238,6 +239,7 @@ test('the ··· menu of a column lists Collapse column (only for you), Rename c
 });
 
 test('For you is read only: its columns have no ··· menu, so neither Rename column nor Archive column', async ({ open, page }) => {
+  await page.addInitScript(() => localStorage.setItem('devboard.view.foryou', 'board'));
   await open('#/for-you');
   await expect(page.locator('.col')).not.toHaveCount(0);
   await expect(page.locator('.col .ch .dots')).toHaveCount(0);
@@ -249,7 +251,7 @@ test('a live update closes the open column menu, and a click on the page afterwa
   await expect(page.locator('#ctx-menu')).toBeVisible();
   const n = await draws(page);
   await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '5', changes: { next: 'redraw' } }] });
-  await page.waitForFunction(`() => Number(document.getElementById('view').dataset.draws) > ${n}`);
+  await page.waitForFunction(`Number(document.getElementById('view').dataset.draws) > ${n}`);
   await expect(page.locator('#ctx-menu')).toHaveCount(0);
   await page.mouse.click(700, 650);
   await page.mouse.click(700, 650);
@@ -261,7 +263,7 @@ test('a live update redraws the board without moving its sideways scroll', async
   const left = await page.evaluate("document.getElementById('board').scrollLeft");
   const n = await draws(page);
   await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '5', changes: { next: 'redraw' } }] });
-  await page.waitForFunction(`() => Number(document.getElementById('view').dataset.draws) > ${n}`);
+  await page.waitForFunction(`Number(document.getElementById('view').dataset.draws) > ${n}`);
   expect(await page.evaluate("document.getElementById('board').scrollLeft")).toBe(left);
 });
 
@@ -274,7 +276,7 @@ test("the claimed card 3 shows claude-main's avatar with the Claude logo and the
   expect(await page.locator('.c[data-id="4"] .avs .av').evaluateAll((es) => es.map((e) => e.title))).toEqual(['claude-main', 'you']);
   const n = await draws(page);
   await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '3', changes: { spent: '33h' } }] });
-  await page.waitForFunction(`() => Number(document.getElementById('view').dataset.draws) > ${n}`);
+  await page.waitForFunction(`Number(document.getElementById('view').dataset.draws) > ${n}`);
   expect(await page.getAttribute('.c[data-id="3"] .tbar.over', 'title')).toBe('Spent 33h of ~30h estimated · 110%');
 });
 
@@ -332,7 +334,7 @@ test('dragging opens a gap where the card will land', async ({ open, page, base 
   await expect.poll(() => gap.evaluate((e) => e.nextElementSibling?.dataset.id)).toBe(first);
   await expect.poll(async () => Math.round((await gap.boundingBox())?.height ?? 0)).toBe(Math.round(h));
   await page.mouse.up();
-  await page.waitForFunction(`() => document.querySelector('.col[data-col="doing"] .c')?.dataset.id === '6'`);
+  await page.waitForFunction(`document.querySelector('.col[data-col="doing"] .c')?.dataset.id === '6'`);
   await expect.poll(async () => (await card(base, '6')).column).toBe('doing');
   await expect(page.locator('#board .slot')).toHaveCount(0);
 });
@@ -368,7 +370,9 @@ test('My deadlines rows come in with the cascade', async ({ home, open, page }) 
     const st = getComputedStyle(e);
     return [st.animationName, st.animationDuration, st.animationDelay];
   }));
-  expect(rows.slice(0, 3)).toEqual([['up', '0.22s', '0s'], ['up', '0.22s', '0.025s'], ['up', '0.22s', '0.05s']]);
+  expect(rows.slice(0, 3).map((r) => r.slice(0, 2))).toEqual(Array(3).fill(['up', '0.32s']));
+  const at = rows.slice(0, 3).map((r) => parseFloat(r[2]));
+  expect([at[1] - at[0], at[2] - at[1]].map((x) => Math.round(x * 1000))).toEqual([35, 35]);
 });
 
 test('the avatar of an agent that claimed a card from a session leads back to it: a click opens the session menu instead of the card', async ({ open, page, home }) => {
@@ -425,7 +429,7 @@ ptTest('the due date is typed as dd/mm/yyyy in pt-BR', async ({ open, page, base
   await expect(form.locator('.ay')).toHaveValue('16/12/2026');
   await form.locator('.at').press('Enter');
   await page.waitForSelector('.col[data-col="doing"] .c[data-id="8"]');
-  expect((await card(base, '8')).due).toBe('2026-12-16');
+  await expect.poll(async () => (await card(base, '8')).due).toBe('2026-12-16');
 });
 
 test('the priority chip opens its menu on the first click', async ({ open, page }) => {

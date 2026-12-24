@@ -9,6 +9,8 @@ test('each route shows its root: home, a board with five columns, a card drawer 
   await page.waitForSelector('#drawer.on');
   await expect(page.locator('#board')).toBeVisible();
   await open('#/for-you');
+  await expect(page.locator('#para-voce')).toBeVisible();
+  await page.click('#tb-board');
   await expect(page.locator('#board.foryou')).toBeVisible();
 });
 

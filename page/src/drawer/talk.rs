@@ -305,8 +305,12 @@ pub(super) fn reply_box(m: &Value) -> El {
         });
         spawn(async move {
             let num: Value = serde_json::from_str(&n).unwrap_or(Value::String(n.clone()));
-            if !write(vec![json!({"op": "reply", "n": num, "text": txt})]).await {
+            if !write(vec![json!({"op": "reply", "n": num, "text": txt})]).await && drawer_open() {
                 upd(|s| s.replying = Some(n));
+                render();
+                if let Some(a) = by_id("reply-box").and_then(|a| a.dyn_into::<HtmlTextAreaElement>().ok()) {
+                    a.set_value(&txt);
+                }
             }
         });
     });
@@ -357,18 +361,21 @@ pub(super) fn composer() -> El {
             return toast(&t("ask.empty"));
         }
         let q = st().quote;
-        let a3 = a2.clone();
-        a3.set_value("");
+        upd(|s| s.quote = None);
+        a2.set_value("");
         spawn(async move {
             let body = match &q {
                 Some((by, qt)) => format!("> **{by}**: {qt}\n\n{txt}"),
                 None => txt.clone(),
             };
             if write(vec![json!({"op": "message", "text": body})]).await {
-                upd(|s| s.quote = None);
                 toast(&t("toast.sent"));
-            } else {
-                a3.set_value(&txt);
+            } else if drawer_open() {
+                upd(|s| s.quote = q);
+                render();
+                if let Some(a) = by_id("compose").and_then(|a| a.dyn_into::<HtmlTextAreaElement>().ok()) {
+                    a.set_value(&txt);
+                }
             }
         });
     });

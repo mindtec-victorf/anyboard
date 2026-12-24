@@ -89,6 +89,15 @@ fn migrate_moves_legacy_and_keeps_the_rest() {
     assert!(!err2.contains("migrated"), "migration message is shown once");
 }
 
+/// Returns what a read prints for migrated data as 0.7 printed it: without the ` | stale` mark of cards with no recent news, the last news under a waiting card, and the closing advice of `requests`, whose count names cards.
+#[cfg(unix)]
+fn as_v07(out: &str) -> String {
+    out.lines()
+        .filter(|l| !l.starts_with("    last news ") && !l.starts_with("this is enough to tell the user"))
+        .map(|l| l.trim_end_matches(" | stale").replace(" card(s) waiting for the user", " request(s) waiting for the user") + "\n")
+        .collect()
+}
+
 #[cfg(unix)]
 #[test]
 fn migrate_reads_match_python() {
@@ -113,7 +122,7 @@ fn migrate_reads_match_python() {
     ];
     for (key, args) in runs {
         let (out, err, code) = dev(&home, &dir, &args);
-        let out = out.replace(&*home.to_string_lossy(), "<HOME>");
+        let out = as_v07(&out.replace(&*home.to_string_lossy(), "<HOME>"));
         assert_eq!(out, exp[key]["stdout"].as_str().unwrap(), "{key}: {err}");
         assert_eq!(code as i64, exp[key]["code"].as_i64().unwrap(), "{key}");
     }

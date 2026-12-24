@@ -1,9 +1,47 @@
 use crate::error::{BoardError, Result};
 use crate::model::text::truthy;
-use serde_json::{Map, Value};
+use crate::model::time::parse_ts;
+use serde_json::{json, Map, Value};
 
 pub const COLUMNS: [&str; 5] = ["todo", "blocked", "doing", "final", "done"];
 const BOM: char = '\u{feff}';
+const STALE_COMMITS: i64 = 3;
+const STALE_SECONDS: f64 = 3.0 * 86400.0;
+
+#[derive(Debug, Default)]
+pub struct Pulse {
+    commits: i64,
+    told: Option<String>,
+    last: Option<(f64, String)>,
+}
+
+impl Pulse {
+    /// Takes in the card's next event, in history order: its kind, the value of its `auto` field when it has one, and its time. A claim or release counts for nothing. A `create`, `set`, `check`, `items` or `text`, or a `note` without `auto`, is a deliberate update and starts the commit count over; a note whose `auto` is `commit` adds one to it; every other event only moves the time of the latest event.
+    pub fn add(&mut self, kind: &str, auto: Option<&str>, ts: &str) {
+        match (kind, auto) {
+            ("claim" | "release", _) => return,
+            ("create" | "set" | "check" | "items" | "text", _) | ("note", None) => {
+                self.commits = 0;
+                self.told = Some(ts.to_string());
+            }
+            ("note", Some("commit")) => self.commits += 1,
+            _ => {}
+        }
+        let at = parse_ts(ts).unwrap_or(0.0);
+        if self.last.as_ref().is_none_or(|(t, _)| at >= *t) {
+            self.last = Some((at, ts.to_string()));
+        }
+    }
+
+    /// Returns why the card is behind at `now` (epoch seconds), or None when it is current: `{"why": "commits", "commits": N, "since": <time of the last deliberate update>}` with 3 or more commits since that update, else `{"why": "silent", "since": <time of the latest event>}` when nothing but claims and releases happened for 3 days. A card with no event is current.
+    pub fn stale(&self, now: f64) -> Option<Value> {
+        let (at, last) = self.last.as_ref()?;
+        if self.commits >= STALE_COMMITS {
+            return Some(json!({"why": "commits", "commits": self.commits, "since": self.told.as_ref().unwrap_or(last)}));
+        }
+        (now - at >= STALE_SECONDS).then(|| json!({"why": "silent", "since": last}))
+    }
+}
 
 /// Splits card text like the page does: on `\n` only, after removing a leading BOM, with each line's trailing `\r` removed.
 fn lines(md: &str) -> Vec<&str> {
@@ -182,5 +220,47 @@ mod add_items_tests {
         assert_eq!(add_items("# T\r\n", &items), "# T\r\n\r\n## Checklist\r\n\r\n- [ ] b\r\n- [ ] c\r\n");
         assert_eq!(add_items("# T\n", &["".to_string()]), "# T\n");
         assert_eq!(checklist(&add_items(tpl, &items)).len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod pulse_tests {
+    use super::*;
+
+    const T0: &str = "2026-12-01T10:00:00-03:00";
+    const T1: &str = "2026-12-01T11:00:00-03:00";
+
+    /// Returns the pulse of a card with these (kind, auto, time) events.
+    fn pulse(evs: &[(&str, Option<&str>, &str)]) -> Pulse {
+        let mut p = Pulse::default();
+        for (kind, auto, ts) in evs {
+            p.add(kind, *auto, ts);
+        }
+        p
+    }
+
+    #[test]
+    fn three_commits_after_the_last_update_make_a_card_stale() {
+        let now = parse_ts(T1).unwrap();
+        let commit = ("note", Some("commit"), T1);
+        let sub = ("note", Some("subagent"), T1);
+        assert_eq!(pulse(&[("create", None, T0), commit, commit, sub]).stale(now), None);
+        assert_eq!(pulse(&[("create", None, T0), commit, commit, sub, commit]).stale(now), Some(json!({"why": "commits", "commits": 3, "since": T0})));
+        for kind in ["note", "set", "check", "items", "text"] {
+            assert_eq!(pulse(&[("create", None, T0), commit, commit, commit, (kind, None, T1)]).stale(now), None, "{kind}");
+        }
+        assert!(pulse(&[("create", None, T0), commit, commit, commit, ("message", None, T1), ("claim", None, T1)]).stale(now).is_some());
+    }
+
+    #[test]
+    fn three_quiet_days_make_a_card_stale_and_commits_win() {
+        let day = 86400.0;
+        let t1 = parse_ts(T1).unwrap();
+        let quiet = pulse(&[("create", None, T0), ("message", None, T1), ("claim", None, "2026-12-03T10:00:00-03:00")]);
+        assert_eq!(quiet.stale(t1 + 3.0 * day - 1.0), None);
+        assert_eq!(quiet.stale(t1 + 3.0 * day), Some(json!({"why": "silent", "since": T1})));
+        let commit = ("note", Some("commit"), T1);
+        assert_eq!(pulse(&[("create", None, T0), commit, commit, commit]).stale(t1 + 9.0 * day).unwrap()["why"], "commits");
+        assert_eq!(Pulse::default().stale(t1), None);
     }
 }

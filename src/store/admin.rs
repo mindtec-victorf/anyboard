@@ -1,4 +1,4 @@
-use crate::error::Result;
+use crate::error::{BoardError, Result};
 use crate::model::card::validate_changes;
 use crate::model::derive::round_half_even;
 use crate::model::ids::{check_by, is_id};
@@ -6,6 +6,7 @@ use crate::model::paths::home_dir;
 use crate::model::text::quoted;
 use crate::model::text::{json_text, pretty};
 use crate::model::time::{now, parse_ts};
+use crate::special::AnyBoard;
 use crate::store::board::{same_value, Board};
 use crate::store::db::{sql_err, Db};
 use crate::store::home::{archived, list_boards};
@@ -80,24 +81,65 @@ pub fn set_home_group(db: &mut Db, bid: &str, group: Option<&str>, by: &str) -> 
 
 /// Returns the home-screen rows of every board (divider and link cards counted nowhere): id, kind, archived, title, cards, done (cards in the last column), group (first repo), group_name, group_label (first repo with `~`; all three are the board's `home_group` when one is set), counts per column, avg progress (rounded half to even), messages_open, requests_open and updated (newest card update, else the board's creation time); a board that fails to load becomes an error row without group_label and requests_open.
 pub fn overview(db: Option<&Db>) -> Result<Vec<Map<String, Value>>> {
+    let mut rows = page_overview(db)?;
+    for r in &mut rows {
+        r.remove("agents");
+        r.remove("background");
+    }
+    Ok(rows)
+}
+
+type Loaded = Result<(AnyBoard, Vec<Map<String, Value>>)>;
+
+/// Opens the boards `ids` and reads their cards, split over up to four threads that each read the data root on a connection of their own (an empty one when it has no database yet, so rollout ledgers still open); the answers come in the order of `ids`.
+fn load_boards(d: &Db, ids: &[String]) -> Vec<Loaded> {
+    let share = ids.len().div_ceil(4).max(1);
+    std::thread::scope(|s| {
+        let jobs: Vec<_> = ids
+            .chunks(share)
+            .map(|part| {
+                let (home, only) = (d.home.clone(), d.only.clone());
+                let job = s.spawn(move || -> Result<Vec<Loaded>> {
+                    let mut db = Db::open_ro(&home)?.map_or_else(|| Db::empty(&home), Ok)?;
+                    db.only = only;
+                    Ok(part.iter().map(|id| crate::store::home::open_any(&db, id).and_then(|b| b.cards(&db).map(|cs| (b, cs)))).collect())
+                });
+                (part.len(), job)
+            })
+            .collect();
+        jobs.into_iter()
+            .flat_map(|(n, job)| match job.join() {
+                Ok(Ok(found)) => found,
+                Ok(Err(e)) => (0..n).map(|_| Err(BoardError::Io(e.render()))).collect(),
+                Err(_) => (0..n).map(|_| Err(BoardError::Io("board reader stopped".into()))).collect(),
+            })
+            .collect()
+    })
+}
+
+/// Returns the rows of `overview` with what the home page also draws on each regular board: agents (how many agents hold a card now) and background (its background setting, null when it has none).
+pub fn page_overview(db: Option<&Db>) -> Result<Vec<Map<String, Value>>> {
+    use crate::special::userboard;
     let mut out = Vec::new();
     let Some(d) = db else { return Ok(out) };
     let hidden = archived(db)?;
-    if let Some(row) = crate::special::userboard::overview_row(d)? {
-        out.push(row);
-    }
-    for (bid, kind) in list_boards(db)? {
-        if bid == crate::store::board::USER_BOARD {
-            continue;
+    let boards: Vec<(String, String)> = list_boards(db)?.into_iter().filter(|(b, _)| b != crate::store::board::USER_BOARD).collect();
+    let ids: Vec<String> = boards.iter().map(|(b, _)| b.clone()).collect();
+    let loaded = load_boards(d, &ids);
+    let mut mine = Vec::new();
+    for (bid, found) in ids.iter().zip(&loaded) {
+        if let Ok((AnyBoard::Board(b), cs)) = found {
+            if !hidden.contains(bid) && userboard::sees(d, bid) {
+                mine.extend(cs.iter().filter(|c| !c.contains_key("source_board") && userboard::for_person(c)).map(|c| userboard::wrap(b, c.clone())));
+            }
         }
+    }
+    out.extend(userboard::overview_row(&mine));
+    for ((bid, kind), loaded) in boards.into_iter().zip(loaded) {
         let mut row = Map::new();
         row.insert("id".into(), json!(bid));
         row.insert("kind".into(), json!(kind));
         row.insert("archived".into(), json!(hidden.contains(&bid)));
-        let loaded = crate::store::home::open_any(d, &bid).and_then(|b| {
-            let cs = b.cards(d)?;
-            Ok((b, cs))
-        });
         let (b, cs) = match loaded {
             Ok((b, cs)) => (b, cs.into_iter().filter(|c| !crate::model::text::truthy(c.get("kind"))).collect::<Vec<_>>()),
             Err(e) => {
@@ -151,6 +193,11 @@ pub fn overview(db: Option<&Db>) -> Result<Vec<Map<String, Value>>> {
         row.insert("messages_open".into(), json!(sum("messages_open")));
         row.insert("requests_open".into(), json!(sum("requests_open")));
         row.insert("updated".into(), newest);
+        if kind == "board" {
+            let agents: std::collections::BTreeSet<&str> = cs.iter().filter(|c| !c.contains_key("source_board")).filter_map(|c| c.get("claimed_by")?.get("agent")?.as_str()).collect();
+            row.insert("agents".into(), json!(agents.len()));
+            row.insert("background".into(), meta.get("background").cloned().unwrap_or(Value::Null));
+        }
         out.push(row);
     }
     Ok(out)

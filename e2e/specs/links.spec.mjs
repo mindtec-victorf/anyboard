@@ -23,7 +23,7 @@ test('+ Link searches every board and links the card; the linked card opens and 
   await expect.poll(async () => (await card(base, 'checkout', '5')).related).toEqual(['docs-site:2']);
 
   await row.locator('a').click();
-  await page.waitForFunction("() => location.hash === '#/b/docs-site/c/2'");
+  await page.waitForFunction("location.hash === '#/b/docs-site/c/2'");
   const back = page.locator('#drawer .vin li', { hasText: 'Mobile wallet' });
   await back.waitFor();
   expect(await back.locator('.d').innerText()).toBe('←');
@@ -34,7 +34,7 @@ test('+ Link searches every board and links the card; the linked card opens and 
   await page.click('#drawer #edit-text');
   await page.fill('#text-box', 'Ship the wallet with Apple Pay first.\n');
   await page.click('#save-text');
-  await page.waitForFunction("() => document.querySelector('#drawer .optext')?.innerText.includes('Apple Pay')");
+  await page.waitForFunction("document.querySelector('#drawer .optext')?.innerText.includes('Apple Pay')");
   await expect(page.locator('#drawer .op .edited')).toContainText('edited by');
   const ver = page.locator('#drawer .ver');
   await expect(ver.locator('.vdiff .add')).toContainText('Ship the wallet with Apple Pay first.');

@@ -24,14 +24,14 @@ function seed(env) {
   return new Date().getDay() !== 0;
 }
 
-test('the My deadlines tile sits beside For you and opens #/prazos, which groups every card with a due date and opens a card on its own board', async ({ home, open, page }) => {
+test('the Today tile leads to the Deadlines filter (#/prazos), which groups every card with a due date and opens a card on its own board', async ({ home, open, page }) => {
   const week = seed(home.env);
   await open('#/');
   const tiles = page.locator('.tiles').first().locator('.tile');
-  await expect(tiles).toHaveCount(2);
-  await expect(tiles.nth(1)).toHaveClass(/\bdl\b/);
-  await expect(tiles.nth(1).locator('.tag')).toHaveText(/\d+ late/);
-  await tiles.nth(1).click();
+  await expect(tiles).toHaveCount(1);
+  await expect(tiles).toContainText(/\d+ past due/);
+  await tiles.click();
+  await page.click('.flt [data-route="#/prazos"]');
   await page.waitForSelector('#view[data-route="#/prazos"]');
   const panel = page.getByRole('region', { name: 'My deadlines' });
   await expect(panel.locator('.pz-g.late + .pz-l .pz-r[data-id="checkout:4"]')).toBeVisible();
@@ -85,8 +85,8 @@ test('a deadline of today with a time shows "by HH:MM", in the list and the tabl
   cli(home.env, 'set', '7', '--due', `${day(0)}T00:00`, '--board', 'checkout');
   await open('#/prazos');
   const panel = page.getByRole('region', { name: 'My deadlines' });
-  await expect(panel.locator('.pz-g.today + .pz-l .pz-r[data-id="checkout:5"] .pz-t small')).toHaveText('by 23:59');
-  await expect(panel.locator('.pz-g.late + .pz-l .pz-r[data-id="checkout:7"] .pz-t small')).toHaveText('was due at 00:00');
+  await expect(panel.locator('.pz-g.today + .pz-l .pz-r[data-id="checkout:5"] .due')).toHaveText('by 23:59');
+  await expect(panel.locator('.pz-g.late + .pz-l .pz-r[data-id="checkout:7"] .due')).toHaveText('was due at 00:00');
   await page.click('#tb-table');
   const row = page.locator('#table.pz-tbl tr.r[data-id="checkout:5"]');
   await expect(row).toContainText('23:59');

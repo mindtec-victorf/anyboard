@@ -373,7 +373,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses, a status that is not a column of the board and a cover `check_cover` refuses, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (numbers by value; null and [] count as equal), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, or nothing at all; with `etag`, a stale etag fails with `Conflict`.
+    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses, a status that is not a column of the board and a cover `check_cover` refuses, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (numbers by value; null and [] count as equal), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, or nothing at all; a card that enters Done loses its `next` (see `drop_next`); with `etag`, a stale etag fails with `Conflict`.
     #[allow(clippy::too_many_arguments)]
     pub fn set(
         &self,
@@ -431,6 +431,7 @@ impl Board {
             }
             let kind = if diff.is_empty() { "note" } else { "set" };
             self.append_event(ctx, cid, &by, kind, Some(diff.clone()), note.as_deref(), vec![], src)?;
+            self.drop_next(ctx, cid, before.as_deref(), &by, src)?;
             Ok(diff)
         })?;
         self.reopen_column_of(db, cid, was.as_deref(), &by)?;
@@ -442,15 +443,29 @@ impl Board {
         Ok((view, diff))
     }
 
+    /// Clears the `next` of card `cid`, read in the open transaction after a write, when that write took it into Done from state `before`, and logs the cleared field in a `set` event by `by` of its own; does nothing for any other write or a card with no `next`.
+    pub(super) fn drop_next(&self, ctx: &WriteCtx, cid: &str, before: Option<&str>, by: &str, src: Option<&str>) -> Result<()> {
+        let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
+        let Some(old) = card.remove("next") else { return Ok(()) };
+        if before == Some("done") || self.state(&ctx.tx, cid)?.as_deref() != Some("done") {
+            return Ok(());
+        }
+        self.store_card(ctx, &card)?;
+        let mut ch = Map::new();
+        ch.insert("next".into(), json!([old, null]));
+        self.append_event(ctx, cid, by, "set", Some(ch), None, vec![], src)?;
+        Ok(())
+    }
+
     /// Returns the derived state of card `cid` (todo, blocked, doing, final or done) as read on `conn`.
-    fn state(&self, conn: &Connection, cid: &str) -> Result<Option<String>> {
+    pub(super) fn state(&self, conn: &Connection, cid: &str) -> Result<Option<String>> {
         Ok(crate::store::read::state_of(&self.view(conn, cid)?).map(str::to_string))
     }
 
-    /// Returns the references of card `cid` (in card order) with no passing `verified` event logged after the card's last change, a change being its `create`, `set`, `check` or `items` event.
+    /// Returns the references of card `cid` (see `is_ref`, in card order) with no passing `verified` event logged after the card's last change, a change being its `create`, `set`, `check` or `items` event.
     pub fn unproven(&self, conn: &Connection, cid: &str) -> Result<Vec<String>> {
         let (card, _, _) = self.read_card(conn, cid)?;
-        let refs: Vec<String> = card.get("refs").and_then(Value::as_array).map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let refs: Vec<String> = card.get("refs").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).filter(|r| crate::model::card::is_ref(r)).map(str::to_string).collect()).unwrap_or_default();
         if refs.is_empty() {
             return Ok(refs);
         }
@@ -472,8 +487,8 @@ impl Board {
         Ok(refs.into_iter().filter(|r| !proven.contains(r)).collect())
     }
 
-    /// Checks card `cid`, read in the open transaction after a write, when it has entered Final or Done from state `before`: fails with `card <cid> has a divergence waiting for the person: #<n> (they accept or refuse it on the card)` while one of its divergences is unanswered; then, for open checklist items no divergence names (see `open_items`), fails with `card <cid> has open checklist items before <state>: #<n> <item>; ... (tick each with devboard check <cid> <n>, or declare the gap with devboard diverge <cid> --item <n> "<why>")`, or, when a person writes (`WriteCtx::person`), passes and adds the notice `card <cid> is in <state> with open checklist items: #<n> <item>; ...` to the context's warnings; last, fails with `card <cid> needs proof before <state>: <refs> (run devboard verify <cid>)` while one of its references is unproven (see `unproven`). Any other write, and a card with none of these, passes.
-    fn require_proof(&self, ctx: &mut WriteCtx, cid: &str, before: Option<&str>) -> Result<()> {
+    /// Checks card `cid`, read in the open transaction after a write, when it has entered Final or Done from state `before`: fails with `card <cid> has a divergence waiting for the person: #<n> (they accept or refuse it on the card)` while one of its divergences is unanswered; then, in Done, with the open questions to the person (a person who moves it gets a warning instead); then, for open checklist items no divergence names (see `open_items`), fails with `card <cid> has open checklist items before <state>: #<n> <item>; ... (tick each with devboard check <cid> <n>, or declare the gap with devboard diverge <cid> --item <n> "<why>")`, or, when a person writes (`WriteCtx::person`), passes and adds the notice `card <cid> is in <state> with open checklist items: #<n> <item>; ...` to the context's warnings; last, fails with `card <cid> needs proof before <state>: <refs> (run devboard verify <cid>)` while one of its references is unproven (see `unproven`). Any other write, and a card with none of these, passes.
+    pub(super) fn require_proof(&self, ctx: &mut WriteCtx, cid: &str, before: Option<&str>) -> Result<()> {
         let conn = &ctx.tx;
         let after = self.state(conn, cid)?;
         let Some(after) = after.filter(|a| (a == "final" || a == "done") && before != Some(a.as_str())) else { return Ok(()) };
@@ -482,7 +497,18 @@ impl Board {
             let ns: Vec<String> = open.iter().map(|n| format!("#{n}")).collect();
             return Err(BoardError::Usage(format!("card {cid} has a divergence waiting for the person: {} (they accept or refuse it on the card)", ns.join(", "))));
         }
-        let items = self.open_items(conn, cid)?;
+        let asks = if after == "done" { self.open_questions(conn, cid)? } else { Vec::new() };
+        if !asks.is_empty() {
+            let ns = asks.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
+            if !ctx.person {
+                return Err(BoardError::Usage(format!(
+                    "card {cid} still asks the person something: {ns} (wait for the answer; if they gave it in the chat, record it with devboard reply {cid} {} \"<their answer>\")",
+                    asks[0]
+                )));
+            }
+            ctx.warnings.push(format!("card {cid} is in done with a question still open: {ns}"));
+        }
+        let items = self.open_items(&ctx.tx, cid)?;
         if !items.is_empty() {
             let list = items.iter().map(|(n, t)| format!("#{n} {t}")).collect::<Vec<_>>().join("; ");
             if !ctx.person {
@@ -541,6 +567,13 @@ impl Board {
         Ok(ns)
     }
 
+    /// Returns the numbers of the open questions of card `cid` to the person, in order.
+    fn open_questions(&self, conn: &Connection, cid: &str) -> Result<Vec<i64>> {
+        let mut st = conn.prepare("SELECT n FROM messages WHERE board = ?1 AND card = ?2 AND to_ = 'user' AND open = 1 ORDER BY n").map_err(sql_err)?;
+        let ns = st.query_map(params![self.id, cid], |r| r.get(0)).map_err(sql_err)?.collect::<rusqlite::Result<_>>().map_err(sql_err)?;
+        Ok(ns)
+    }
+
     /// Logs a milestone on a card; fails with `note is empty` for blank text.
     pub fn note(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
@@ -556,7 +589,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back; writes nothing when the text is the same, and fails like `note` for a missing card.
+    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back; a text that completes the card clears its `next` (see `drop_next`); writes nothing when the text is the same, and fails like `note` for a missing card.
     pub fn rewrite(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         db.write(|ctx| {
@@ -564,10 +597,12 @@ impl Board {
             if md == text {
                 return Ok(());
             }
+            let was = self.state(&ctx.tx, cid)?;
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
             self.write_card_md(ctx, cid, text)?;
             self.append_event(ctx, cid, &by, "text", None, None, vec![("md", json!(text)), ("was", json!(md))], src)?;
+            self.drop_next(ctx, cid, was.as_deref(), &by, src)?;
             Ok(())
         })?;
         self.view(&db.conn, cid)
@@ -609,7 +644,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Ticks (or unticks) checklist item `n` (1-based) in the card text; writes nothing when the item already has that state; otherwise updates the text and `updated` and logs a `check` event with note `[x] <item>` or `[ ] <item>`, item, done and progress [before, after].
+    /// Ticks (or unticks) checklist item `n` (1-based) in the card text; writes nothing when the item already has that state; otherwise updates the text and `updated` and logs a `check` event with note `[x] <item>` or `[ ] <item>`, item, done and progress [before, after]; a tick that completes the card clears its `next` (see `drop_next`).
     pub fn check(&self, db: &mut Db, cid: &str, n: i64, done: bool, by: &str, etag: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         db.write(|ctx| {
@@ -637,6 +672,7 @@ impl Board {
                 vec![("item", json!(n)), ("done", json!(done)), ("progress", json!([before, after]))],
                 src,
             )?;
+            self.drop_next(ctx, cid, was.as_deref(), &by, src)?;
             Ok(())
         })?;
         self.view(&db.conn, cid)

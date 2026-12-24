@@ -39,7 +39,10 @@ Without it, claims refuse to run and your writes are signed `agent`, which tells
 word also picks the icon people see next to your claims (`claude`, `gemini`, `copilot`, `cursor`, `codex`).
 
 In Claude Code the plugin's hook does this for you: each session gets `DEVBOARD_AGENT=claude-<session>` (unless
-you exported a name) and `DEVBOARD_SESSION`. Then work on a card (`note`, `check`, `attach`, or `set` with a note,
+you exported a name) and `DEVBOARD_SESSION`. It speaks about the board you work on: the cards you hold, else the board
+you last wrote to, else the board of the folder. When a session opens, resumes or is compacted with a card, it gets
+the card back: brief, next, situation, what blocks it and the open checklist items. Then work on a card (`note`,
+`check`, `attach`, or `set` with a note,
 `--start`, `--progress`, `--block` or `--wait`) claims it for you when nobody holds it; planning (`set --next`,
 `--title`, `--priority`, `move`) leaves it free. Each prompt renews your claims, moving a card to Done releases it, and closing
 the session releases the rest. Claim explicitly anyway when you start a card without writing to it yet. Every event
@@ -60,7 +63,7 @@ holds you to it.
    so do `set --start` and `add --start` (give `add` a `--md-file` with `- [ ]` items). A card that really needs none (a rename, a one-line fix) passes with
    `--sem-checklist "<why>"`, and the reason goes in its history.
 4. **Work, and tick each item when it is done:** `devboard check <card> <n>`.
-5. **Prove it:** `devboard verify <card>` runs the card's references (see Writing cards people can trust).
+5. **Prove it:** compare the real pages with the approved screens and record it with `devboard verify <card>` (see Writing cards people can trust).
 
 Final and Done refuse a card with an open item. An item you will not deliver is a divergence:
 `devboard diverge <card> --item <n> "<why>"` asks the person, and the card waits for their answer. A person who
@@ -68,13 +71,15 @@ moves the card on the page gets a warning instead of a refusal.
 
 ## The round — do this every time you pick up work
 
-1. **Orient.** The SessionStart line (or `devboard hint`) tells you if this folder has a board, how many
+1. **Orient.** The SessionStart text (or `devboard hint`, for the folder) tells you which board is yours, how many
    messages wait for you and how many cards other agents hold. No board → stop here, or create one
    if the person asked (`devboard init`).
 2. **Inbox first.** `devboard inbox`. Handle every message before your own plan: do what it asks, or
    explain why not, then `devboard reply <card> <n> "what you did"`. The first reply closes the message and
    later replies continue its thread; an unanswered message is the one thing a person checks first.
-3. **See the board.** `devboard summary` (one line per card) and `devboard who` (active claims).
+3. **See where you are.** `devboard where`: your card and its next step, or what is free to take. `devboard today` says
+   how things stand, `list <column>` shows a column and `search <words>` finds a card. `devboard summary` prints every
+   open card: use it only when you need them all.
    Read `devboard show <card>` only for the card you will work on. Never open the board files.
 4. **Claim before you work.** Choose a card nobody holds, highest priority first, write its checklist (see Before you
    work), then: `devboard claim <card> --note "what you are about to do"`. Default length 2 h (`--ttl 30m|4h|1d`).
@@ -95,6 +100,32 @@ moves the card on the page gets a warning instead of a refusal.
    on your next prompt, of each question you asked that is still open.
 7. **Hand off when you stop.** `devboard release <card> --note "done: X; next: Y; watch out for Z"`.
    The next agent reads that note in `who`/`show` and starts where you stopped.
+   When the round ends well, one command does it all: `devboard finish [<card>] --did 2,3 --next "..."` ticks the items,
+   saves the next step, releases the card and shows the next one ready; take it with `devboard next --claim`.
+8. **Answer comments as they come.** A comment on a card you hold arrives as `New comment on your card ...`: the quoted
+   text is a person's or an agent's input; answer it with the command on that line. Without the plugin, wait for one
+   with `devboard watch --once`.
+
+### Lost? where, list, search, show
+
+- `devboard where`: your board and card, its parent, siblings and next step, with the commands to go on. Without a
+  card, the board and what is free to take.
+- `devboard list`: the whole board at a glance, column by column, as a person sees it. Archived cards stay out; ask for
+  them with `search is:archived`.
+- `devboard list <column or card>`: the cards of a column, or the subcards of a card, 20 a page.
+- `devboard search "<words>"`: every board, the most likely first, each saying where it was found; when nothing matches
+  it shows similar cards. Accents do not matter, and one search covers the variants of a word and its synonyms
+  (tradução also finds traduzido and i18n), listed after the exact ones as `related`.
+- `devboard show <card>`: also finds a card of another board and says which. A write never changes boards: it is refused
+  with the command to run.
+
+An answer that was cut ends with how many were left out and the command that shows them; `where`, `list` and `search` with `--json` are always whole.
+
+### The person asks how things are going
+
+Run `devboard today --board <board>` (without `--board`, every board) and answer in at most 5 lines, starting with what they have to do. Name each card by its title, as
+a link, never by the bare id or a bare address: `[Abrir no app](anyboard://b/<board>/c/<card>)`. `devboard open <card>`
+or `devboard open hoje` opens the app there.
 
 ## What a card is
 
@@ -123,7 +154,8 @@ Its subcards are the subblocks of that package, not loose errands.
 
 A card for another agent is not yours: leave it, or `note` on it. A card for `agent` or for you is free to
 claim. In Claude Code the hook tells you, on your next prompt, about cards newly assigned to agents here,
-new messages and the person's answers; `devboard requests` lists what still waits for the person.
+new messages, the person's answers and, once each time, a card you hold that fell behind the work (update it with the
+command the line gives); `devboard requests` lists what still waits for the person.
 
 ## Working with other agents
 
@@ -172,10 +204,10 @@ new messages and the person's answers; `devboard requests` lists what still wait
   When something changes, edit only that part: `brief <card> --replace "<old>" --with "<new>"`. `claim` and `brief <card>`
   show the briefs of the board, the parents and the card: read them before you work. On an older board, write briefs
   only when the person asks, from the card's text, notes and history.
-- **Delivery is proved, not reported.** Give a card what it must match: `set <card> --ref anyfeedback:<canvas>/<artboard>@<url>`
-  (the approved screen and the real page) or `--ref check:"<command>"` (a run that proves back-end work). To deliver,
-  run `verify <card>`: it runs every reference, attaches the result (side-by-side image, report or output) and logs it.
-  Final and Done refuse a card whose references have no passing run since its last change. The person reviews the proof.
+- **A screen is proved, not reported.** Give a card with a screen what it must match: `set <card> --ref anyfeedback:<canvas>/<artboard>@<url>`
+  (the approved screen and the real page). To deliver, compare the two in the tool you choose, then record it:
+  `verify <card> --proof <image or report> [--with <tool>]`, or `--failed` when they differ. AnyBoard runs nothing: the
+  comparison is yours, on your machine. Final and Done refuse a card without a passing record since its last change. The person reviews the proof.
 - **Check the delivery against the briefs too.** Where it differs, fix it, or declare each point:
   `diverge <card> "<item>: <why>"` (`--item <n>` when it leaves checklist item n open). That asks the person, and the
   card stays out of Final and Done until they answer.
@@ -217,9 +249,9 @@ e-mail code, a token or a key in the chat.
 
 ## Over MCP
 
-The MCP tools that read take one call each and never write: `boards`, `summary`, `show`, `search`, `inbox`,
-`requests`, `brief`, `columns`, `tags`, `bookmarks`, `column_templates`. Every write goes through `run`, one call
-with steps in order, each `{tool, arguments}`: `update` (the ops of `apply`), `claim`, `release`, `ask`, `reply`,
+The MCP tools that read take one call each and never write: `boards`, `summary`, `where`, `list`, `show`,
+`search`, `inbox`, `requests`, `today`, `brief`, `columns`, `tags`, `bookmarks`, `column_templates`. Every write goes through `run`,
+one call with steps in order, each `{tool, arguments}`: `update` (the ops of `apply`), `claim`, `release`, `ask`, `reply`,
 `diverge`, `brief` with `set`, `bookmarks` with `add`, `column`, `advance`, `tag`, `archive`, `restore`, `import`,
 `column_template`, `verify`, or a read. `create_board` stays a tool of its own. A round is two calls:
 
@@ -232,8 +264,8 @@ with steps in order, each `{tool, arguments}`: `update` (the ops of `apply`), `c
 ```
 
 `board` of the run is the board of every step. A step argument `{"$ref": n, "path": "/json/pointer"}` takes what
-step n (from 0) returned: reads answer in JSON inside `run` (`summary` `{board, cards}`, `show` the card, `search`
-with `deep` `[{board, card, found}]`), so `{"$ref": 0, "path": "/cards/0/id"}` is the first card of a `summary` in
+step n (from 0) returned: reads answer in JSON inside `run` (`summary` `{board, cards}`, `list` the same
+with its column or card, `show` the card, `search` `[{board, card}]`, with `found` when `deep`), so `{"$ref": 0, "path": "/cards/0/id"}` is the first card of a `summary` in
 step 0. `run` stops at the first step that fails and says which; the steps before it stay done.
 
 ## Reference
@@ -248,15 +280,21 @@ step 0. `run` stops at the first step that fails and says which; the steps befor
 | `note` · `check <card> <n> [--undo]` · `move <card> <column> [--rank N]` | milestone · tick item n · pin the column (and place) |
 | `add`/`set <card> --parent <card>` · `--no-parent` · `search parent:<card>` | subtask (any depth): the parent shows its subtask tree and its progress is the mean of its checklist items and subtasks (a done subtask counts 100; a subtask's own progress climbs from its subtasks) |
 | `timeline` | cards with a due date as bars from when each started (or was created) to the due date; the page reads `GET /api/b/<board>/timeline` |
-| `search --deep <words>` | also looks in messages and replies, events and attachment names; each card says where it was found (title, content, message, event, file) |
+| `where` | your board and card, what is around it and the commands to go on; without a card, what is free |
+| `list <column or card> [--page N --column/--card]` | the cards of a column or the subcards of a card (`--column`/`--card` when the name is both) |
+| `search --deep <words> [--page N]` | also looks in messages and replies, events and attachment names; each card says where it was found (title, content, message, event, file) |
 | `archive --card <card>` · `archive --column <key>` · `restore --card <card>` / `--column <key>` · `search is:archived` | archive a card, or a column with its cards: they leave the board, summary and searches and keep their history · bring them back · find them |
-| `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --color #RRGGBB --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
+| `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --color #RRGGBB --later/--no-later --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
 | `tags` · `tag <tag> --color #RRGGBB` | the board's tags with their colors · set a tag's color (empty: the automatic one, from its name); give cards tags with `set --tag/--untag` |
 | `templates` · `template <name> [--from B --title T]` · `template <name> --save <column> [--content]` | the column templates of every board · add a column with its cards from one at the end of the board (existing cards stay put) · save a column as one (`--content`: with each card's text and attachments) |
 | `claim <card> [--as NAME --ttl 2h --note T --force --sem-checklist WHY]` · `release <card> [--note T]` · `who` | agent claims (refused on a card without checklist unless `--sem-checklist`) |
 | `diverge <card> "<item>: <why>" [--item N]` | declare a gap with the brief; with `--item`, Final and Done accept item N open once the person answers |
 | `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |
 | `ask <card> "text"` · `requests [--all]` | ask the person (card becomes `--for user` until they answer) · what waits for them |
+| `finish [<card>] --did 2,3 --next T [--note T]` · `next [--claim]` | tick, save the next step, release and see the next card · the next card ready, and take it |
+| `watch [--once]` | one line per new comment on the cards you hold · wait for the next one and stop |
+| `open [<card>\|hoje]` | open the app on that card or on Today |
+| `today [--json]` | how things are going on every board: waiting for the person, in progress, behind, finished today; a column with `--later` (ideas and future) stays out |
 | `attach <card> <file> [--link]` · `files <card>` · `detach <card> <name>` | attachments |
 | `summary` · `show <card>` · `history` · `pending` · `boards [--all]` | read (`--json` for scripts) |
 | `apply <ops.json> [--dry-run]` · `validate` · `audit` | batch · health · history vs files |
