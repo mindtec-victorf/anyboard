@@ -207,7 +207,7 @@ fn warn_claim(b: &AnyBoard, db: &Db, cid: &str, by: &str) {
     }
 }
 
-/// Keeps the writer's claim in step with a write made from an agent session (`DEVBOARD_SESSION` set, `by` as the agent): a card now in Done drops `by`'s claim; any other card is held for `by` as `Board::hold` does when `work` is true, the write being work on the card (a note, a checklist tick, an attachment, a start, progress, a block or a wait), and left as it is when the write only plans it. Does nothing outside a session and never fails the write.
+/// Keeps the writer's claim in step with a write made from an agent session (`DEVBOARD_SESSION` set, `by` as the agent): a card now in Done drops `by`'s claim; any other card is held for `by` as `Board::hold` does when `work` is true, the write being work on the card (a checklist tick, a start, progress, a block or a wait), and left as it is when the write only talks about it or plans it (a note, an attachment, a new checklist item, a next step). A claim this write has just made is told on stderr, with the command that drops it. Does nothing outside a session and never fails the write.
 fn auto_claim(tb: &Board, db: &mut Db, cid: &str, by: &str, work: bool) {
     let Some(session) = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty()) else { return };
     let Ok(view) = tb.view(&db.conn, cid) else { return };
@@ -217,7 +217,10 @@ fn auto_claim(tb: &Board, db: &mut Db, cid: &str, by: &str, work: bool) {
             let _ = tb.release(db, cid, by, None, None);
         }
     } else if work {
-        let _ = tb.hold(db, cid, by, &session);
+        let free = view.get("claimed_by").is_none_or(Value::is_null);
+        if tb.hold(db, cid, by, &session).unwrap_or(false) && free {
+            warn(&format!("card {cid} is now reserved for you, {by}; to free it: release {cid} --board {}", tb.id));
+        }
     }
 }
 
@@ -446,7 +449,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             if f.start {
                 require_checklist(&tb, &mut db, &tc, &card, &by_of(&c), no_checklist.as_deref())?;
             }
-            let work = note.is_some() || !items.is_empty() || ["progress", "started", "blocked", "waiting"].iter().any(|k| ch.contains_key(*k));
+            let work = ["progress", "started", "blocked", "waiting"].iter().any(|k| ch.contains_key(*k));
             if !ch.is_empty() || note.is_some() {
                 view = tb.set(&mut db, &tc, ch, note.as_deref(), &by_of(&c), None, None)?.0;
             }
@@ -459,7 +462,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             warn_claim(&b, &db, &card, &by_of(&c));
             let (tb, tc, linked) = b.target(&db, &card)?;
             let view = shown(&tb, linked, tb.note(&mut db, &tc, &text, &by_of(&c), None)?);
-            auto_claim(&tb, &mut db, &tc, &by_of(&c), true);
+            auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
             out(&format!("{}\n", line(&view)));
         }
         Cmd::Check { c, card, item, undo } => {
@@ -858,7 +861,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             warn_claim(&b, &db, &card, &by_of(&c));
             let (tb, tc, _) = b.target(&db, &card)?;
             let f = tb.attach(&mut db, &tc, &path, link, &by_of(&c), None, &ctx.cwd)?;
-            auto_claim(&tb, &mut db, &tc, &by_of(&c), true);
+            auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
             let sha: String = f.get("sha1").and_then(Value::as_str).unwrap_or("").chars().take(12).collect();
             out(&format!("{card}: attached {} ({}, {} B, sha1 {sha})\n", plain(&f["name"]), plain(&f["mode"]), plain(&f["size"])));
         }

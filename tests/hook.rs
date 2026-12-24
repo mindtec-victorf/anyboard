@@ -138,8 +138,12 @@ fn writes_from_a_session_claim_the_card() {
     let (_t, home, repo) = board("x", &[]);
     assert_eq!(run(&home, &repo, &["note", "1", "plain write"], &[("DEVBOARD_AGENT", "claude-s1")], "").2, 0);
     assert!(claim(&home, &repo, "1").is_null(), "no session, no claim");
-    assert_eq!(run(&home, &repo, &["note", "1", "started"], &SESSION, "").2, 0);
+    let (_, err, code, _) = run(&home, &repo, &["set", "1", "--progress", "10"], &SESSION, "");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("reserved for you") && err.contains("release 1 --board p"), "{err}");
     assert_eq!(claim(&home, &repo, "1")["agent"], "claude-s1");
+    let (_, err, _, _) = run(&home, &repo, &["set", "1", "--progress", "20"], &SESSION, "");
+    assert!(!err.contains("reserved for you"), "told once: {err}");
     assert_eq!(run(&home, &repo, &["move", "1", "done"], &SESSION, "").2, 0);
     assert!(claim(&home, &repo, "1").is_null(), "done releases the claim");
 }
@@ -147,7 +151,7 @@ fn writes_from_a_session_claim_the_card() {
 #[test]
 fn planning_writes_from_a_session_leave_the_card_free() {
     let (_t, home, repo) = board("x", &[]);
-    for args in [&["set", "1", "--next", "plan it"][..], &["set", "1", "--priority", "1"], &["set", "1", "--title", "Renamed"], &["move", "1", "blocked"], &["move", "1", "todo"]] {
+    for args in [&["set", "1", "--next", "plan it"][..], &["set", "1", "--priority", "1"], &["set", "1", "--title", "Renamed"], &["move", "1", "blocked"], &["move", "1", "todo"], &["note", "1", "seen it"], &["set", "1", "--note", "a word"], &["set", "1", "--item", "one"], &["ask", "1", "When?"]] {
         assert_eq!(run(&home, &repo, args, &SESSION, "").2, 0, "{args:?}");
         assert!(claim(&home, &repo, "1").is_null(), "{args:?} claimed the card");
     }
