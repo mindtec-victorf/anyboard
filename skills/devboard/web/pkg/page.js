@@ -753,6 +753,10 @@ function __wbg_get_imports() {
             const ret = arg0.scrollTop;
             return ret;
         },
+        __wbg_scrollTop_960220fc942d86fa: function(arg0) {
+            const ret = arg0.scrollTop;
+            return ret;
+        },
         __wbg_select_6daf0a771fc1452a: function(arg0) {
             arg0.select();
         },
@@ -885,6 +889,9 @@ function __wbg_get_imports() {
         }, arguments); },
         __wbg_set_scrollLeft_e19ceb8a71841d6f: function(arg0, arg1) {
             arg0.scrollLeft = arg1;
+        },
+        __wbg_set_scrollTop_9abe010024623249: function(arg0, arg1) {
+            arg0.scrollTop = arg1;
         },
         __wbg_set_scrollTop_a01ea28563affafe: function(arg0, arg1) {
             arg0.scrollTop = arg1;

@@ -18,7 +18,7 @@ test('the board name opens its menu: Switch board, New board, Save board as temp
   await expect(page.locator('#ctx-menu > .mi').first().locator('.mi-k')).toHaveText('Home');
   await page.locator('#ctx-menu .mi', { hasText: 'Switch board' }).click();
   await expect(page).toHaveURL(/#\/$/);
-  await expect(page.locator('.tile.nb')).toHaveText('New board');
+  await expect(page.locator('.tile.nb:not(.hid)')).toHaveText('New board');
 });
 
 test('Save board as template keeps the columns, card titles and the automatic photo as the background, and New board on the home creates a board from it with the same columns and cards', async ({ open, page, base }) => {
@@ -38,7 +38,7 @@ test('Save board as template keeps the columns, card titles and the automatic ph
   await expect(panel).not.toHaveClass(/\bon\b/);
 
   await open('#/');
-  await page.click('.tile.nb');
+  await page.click('.tile.nb:not(.hid)');
   const nb = page.locator('#nbd');
   await expect(nb.locator('.it.on')).toContainText('Blank');
   await expect(nb.locator('.lock')).toContainText('Available on Cloud');
@@ -76,7 +76,7 @@ test('signed out, "AnyBoard Cloud" in Save board as template opens Settings on C
 test('signed out, "Discover AnyBoard Cloud" in New board opens Settings on Cloud and starts the sign-in', async ({ open, page }) => {
   await page.addInitScript(() => { window.open = () => null; });
   await open('#/');
-  await page.click('.tile.nb');
+  await page.click('.tile.nb:not(.hid)');
   const login = page.waitForRequest((r) => r.url().endsWith('/api/cloud/login'));
   await page.locator('#nbd .lock').getByRole('link', { name: 'Discover AnyBoard Cloud' }).click();
   await login;

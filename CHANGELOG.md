@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+- **Cards can be dragged in the Windows app.** The app window kept every drag for itself, so cards could only be dragged
+  in the browser. Files dropped on a card work the same way.
+- **A top bar in two halves.** On the left, what changes the screen: board, view and filters, now in the same line. On
+  the right, information and settings: sync, links, archived and background. Narrow windows show the settings as icons.
+- **New board in every folder.** Hovering a folder shows an empty tile after its boards, like the one in Other.
+- **One dot, one tooltip.** Each signal dot of a card says only what it means.
+- **A smaller due date.** The date and time of the card form take only the room they need.
+
 ## 1.12.1
 - **What you type stays.** A redraw of the board, from an agent's update or your own last card, no longer takes the open
   "Add a card" form: its text, focus and caret stay. Before, the letters typed after it was gone ran as shortcuts.

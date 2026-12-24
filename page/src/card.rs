@@ -311,7 +311,7 @@ fn time_bar(c: &Value) -> El {
     el("div.tbar").cls(lvl).a("title", &tip).a("aria-label", &tip).a("role", "img").c(el("b").style(format!("width:{}%", pct.min(100))))
 }
 
-/// Shows, while the pointer is over the signal dots of a card (see `dots`), a small panel under them with a line for each dot: the dot and what it means. It hides when the pointer leaves, presses or the page scrolls.
+/// Shows, while the pointer is over a signal dot of a card (see `dots`), a small panel under it with that dot and what it means. It hides when the pointer leaves, presses or the page scrolls.
 pub fn install_tips() {
     let doc = crate::dom::doc();
     let tip = el("div.tip").a("role", "tooltip").flag("hidden", true).e();
@@ -320,16 +320,13 @@ pub fn install_tips() {
     }
     let shown = tip.clone();
     crate::dom::listen(&doc, "pointerover", true, move |e| {
-        let over = e.target().and_then(|x| x.dyn_into::<Element>().ok()).and_then(|x| x.closest("span.dots").ok().flatten());
+        let over = e.target().and_then(|x| x.dyn_into::<Element>().ok()).and_then(|x| x.closest("span.dots i").ok().flatten());
         let Some(over) = over else {
             let _ = shown.set_attribute("hidden", "");
             return;
         };
-        let lines: Vec<El> = crate::dom::qsa(&over, "i")
-            .iter()
-            .map(|i| el("div").c(el("span.dots").c(el("i").cls(&i.class_name().replace("live", "")))).c(i.get_attribute("aria-label").unwrap_or_default()))
-            .collect();
-        shown.replace_children_with_node_1(&el("div").c(lines).e());
+        let line = el("div").c(el("span.dots").c(el("i").cls(&over.class_name().replace("live", "")))).c(over.get_attribute("aria-label").unwrap_or_default());
+        shown.replace_children_with_node_1(&el("div").c(line).e());
         let _ = shown.remove_attribute("hidden");
         let (r, m) = (over.get_bounding_client_rect(), shown.get_bounding_client_rect());
         let left = (r.right() - m.width()).max(8.0);
