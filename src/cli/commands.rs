@@ -151,6 +151,18 @@ pub(super) fn brief_chain(tb: &crate::store::board::Board, db: &Db, cid: &str) -
     Ok(levels.concat())
 }
 
+/// Fails when card `cid` of `tb` (`card` as typed) is in a column that stands for done, saying that it is done and the command that reopens it.
+fn require_open(tb: &Board, db: &Db, cid: &str, card: &str) -> Result<()> {
+    if crate::store::read::state_of(&tb.view(&db.conn, cid)?) != Some("done") {
+        return Ok(());
+    }
+    Err(BoardError::Usage(format!(
+        "card {card} is done; nothing was claimed. If there is more to do on it, reopen it first: devboard move {} doing --board {}",
+        navigate::arg(cid),
+        navigate::arg(&tb.id)
+    )))
+}
+
 /// Lets agent `agent` start work on card `cid` of `tb` (a claim, or `set --start`; `card` is the id as typed) only with a plan: passes when the card text has a checklist item, the card has subtasks, `agent` already holds its claim, or a `no_checklist` event is already in its history. Otherwise, with `reason`, logs a `no_checklist` event with the reason as its note and passes; without one, fails with `card <card> has no checklist: ...`, which shows how to write one (`devboard set <card> --item "..."`) and how to go on without (`--sem-checklist "<reason>"`).
 fn require_checklist(tb: &Board, db: &mut Db, cid: &str, card: &str, agent: &str, reason: Option<&str>) -> Result<()> {
     let view = tb.view(&db.conn, cid)?;
@@ -750,6 +762,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, linked) = b.target(&db, &card)?;
             let agent = crate::model::ids::check_agent(&agent_name(as_.as_deref())?)?;
+            require_open(&tb, &db, &tc, &card)?;
             require_checklist(&tb, &mut db, &tc, &card, &agent, no_checklist.as_deref())?;
             let view = tb.claim(&mut db, &tc, &agent, &ttl, note.as_deref(), force, None)?;
             out(&crate::cli::flow::claimed(&ctx, &tb, &db, &tc, view, linked)?);
