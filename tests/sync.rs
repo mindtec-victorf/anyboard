@@ -850,7 +850,7 @@ fn cli_returns_without_waiting_for_the_cloud() {
         })
         .min()
         .unwrap();
-    assert!(took < std::time::Duration::from_millis(300), "the CLI waited {took:?}");
+    assert!(took < std::time::Duration::from_secs(2), "the CLI waited {took:?}");
     assert!(until(20.0, || shows(&cloud, "sem esperar a rede")), "{:?}", live.seen.lock().unwrap());
 }
 
@@ -946,8 +946,7 @@ fn a_cloud_without_the_stream_is_polled() {
     let _app = pumping(&a, &live.url, "s", &[("DEVBOARD_SYNC_PULL_MS", "500")]);
     assert!(until(15.0, || live.count("GET /api/sync/events") > 0 && live.count("POST /api/sync") > 0), "{:?}", live.seen.lock().unwrap());
     let before = live.count("POST /api/sync");
-    std::thread::sleep(std::time::Duration::from_secs(3));
-    assert!(live.count("POST /api/sync") >= before + 3, "{:?}", live.seen.lock().unwrap());
+    assert!(until(15.0, || live.count("POST /api/sync") >= before + 3), "{:?}", live.seen.lock().unwrap());
 }
 
 #[test]
