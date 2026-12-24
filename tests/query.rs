@@ -124,6 +124,26 @@ fn search_cli_line() {
     assert_eq!(dev(&home, &["search", "is:blocked board:q"]).0.matches("· blocked\n").count(), 1);
 }
 
+/// Checks that `--version`, `-V` and `version` print the version that runs, and that help and usage errors say `devboard` whatever the file is called.
+#[test]
+fn the_version_is_told_and_the_help_says_devboard() {
+    let t = tempfile::tempdir().unwrap();
+    for a in ["--version", "-V", "version"] {
+        let (out, err, code) = dev(t.path(), &[a]);
+        assert_eq!((out.as_str(), code), (concat!("devboard ", env!("CARGO_PKG_VERSION"), "\n"), 0), "{a}: {err}");
+    }
+    let named = t.path().join(format!("devboard-9.9.9{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_devboard"), &named).unwrap();
+    let run = |args: &[&str]| {
+        let o = Command::new(&named).args(args).env("DEVBOARD_HOME", t.path()).output().unwrap();
+        String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).to_string()
+    };
+    for a in [&["show", "--help"][..], &["show", "--nada"], &["--nada"]] {
+        let said = run(a);
+        assert!(said.contains("Usage: devboard") && !said.contains("9.9.9"), "{a:?}: {said}");
+    }
+}
+
 /// Checks that a search in text puts the id and title first, cuts at 10 with the total and the next command, and counts the done cards it leaves out.
 #[test]
 fn search_ranks_pages_and_counts_what_it_leaves_out() {
