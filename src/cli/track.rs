@@ -66,7 +66,7 @@ fn held(home: &Path, session: &str) -> Result<Option<(String, String, String)>> 
         .query_row(
             "SELECT c.board, c.card, c.agent FROM holds c WHERE c.session = ?1 AND c.until_ts > ?2
              ORDER BY (SELECT coalesce(max(e.seq), 0) FROM events e WHERE e.board = c.board AND e.card = c.card
-                       AND json_extract(e.line, '$.session') = ?1 AND json_extract(e.line, '$.auto') IS NULL
+                       AND json_extract(e.line, '$.session') = ?1 AND (e.kind = 'claim' OR json_extract(e.line, '$.auto') IS NULL)
                        AND e.kind NOT IN ('note', 'message', 'reply', 'react', 'unsay', 'resay', 'attach', 'detach')
                        AND (e.kind <> 'claim' OR e.ts = c.since)) DESC LIMIT 1",
             params![session, now_ts()],
