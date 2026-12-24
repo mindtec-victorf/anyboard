@@ -8,10 +8,25 @@ use crate::store::read::messages_of;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-/// Returns the command people and agents should type to run devboard: `bash <launcher>` when started through the plugin launcher (DEVBOARD_LAUNCHER, quoted when it has spaces), else `devboard` when this program is a `devboard` binary sitting in a PATH folder, else this program's own path. No file is looked up, so slow PATH folders (network or Windows drives) cost nothing.
+/// Returns whether plain `devboard` runs the plugin that owns `launcher` in the commands of an agent: its `bin` folder, which Claude Code adds to the PATH of the commands it runs, is in `path`, or `in_plugin` says this is a process of the plugin itself (a hook or an MCP server, whose own PATH may not have it) and the folder has the command.
+fn short_name_works(launcher: &str, path: Option<&std::ffi::OsStr>, in_plugin: bool) -> bool {
+    let Some(bin) = Path::new(launcher).parent().and_then(Path::parent).map(|root| root.join("bin")) else { return false };
+    let same = |p: &Path| {
+        let text = p.to_string_lossy().replace('\\', "/");
+        let text = text.trim_end_matches('/');
+        if cfg!(windows) { text.to_lowercase() } else { text.to_string() }
+    };
+    path.is_some_and(|all| std::env::split_paths(all).any(|d| same(&d) == same(&bin))) || (in_plugin && bin.join("devboard").is_file())
+}
+
+/// Returns the command people and agents should type to run devboard: when started through the plugin launcher (DEVBOARD_LAUNCHER), `devboard` when that is enough (see `short_name_works`; CLAUDE_PLUGIN_ROOT marks a process of the plugin) and else `bash <launcher>`, quoted when it has spaces; started otherwise, `devboard` when this program is a `devboard` binary sitting in a PATH folder, else this program's own path. No PATH folder is read, so slow ones (network or Windows drives) cost nothing.
 pub fn cli_invocation() -> String {
     let quote = |p: &str| if p.chars().any(char::is_whitespace) { format!("\"{p}\"") } else { p.to_string() };
     if let Some(l) = std::env::var("DEVBOARD_LAUNCHER").ok().filter(|l| !l.is_empty()) {
+        let in_plugin = std::env::var_os("CLAUDE_PLUGIN_ROOT").is_some_and(|r| !r.is_empty());
+        if short_name_works(&l, std::env::var_os("PATH").as_deref(), in_plugin) {
+            return "devboard".into();
+        }
         return format!("bash {}", quote(&l));
     }
     let exe = std::env::current_exe().unwrap_or_default();
@@ -320,6 +335,19 @@ fn wrapped(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_short_name_is_taught_only_where_it_runs_the_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = dir.path().join("scripts/devboard").to_string_lossy().into_owned();
+        let bin = dir.path().join("bin");
+        let path = |last: &Path| std::env::join_paths([Path::new("other"), last]).unwrap();
+        assert!(short_name_works(&launcher, Some(&path(&bin)), false));
+        assert!(!short_name_works(&launcher, Some(&path(dir.path())), false) && !short_name_works(&launcher, None, true));
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join("devboard"), "").unwrap();
+        assert!(short_name_works(&launcher, None, true) && !short_name_works(&launcher, None, false));
+    }
 
     #[test]
     fn only_a_binary_in_the_plugin_data_was_downloaded() {

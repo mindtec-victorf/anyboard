@@ -49,6 +49,20 @@ fn cached(dir: &Path, version: &str) -> bool {
     [format!("devboard-{version}"), format!("devboard-{version}.exe")].iter().any(|n| dir.join(n).is_file())
 }
 
+/// Checks that `devboard`, found in a PATH that has the plugin's `bin` folder as Claude Code sets it, runs the launcher with its arguments, and that the commands it teaches are as short.
+#[test]
+fn the_plugin_bin_folder_makes_devboard_a_command() {
+    let w = tempfile::tempdir().unwrap();
+    let path = format!("{}:{}", std::env::var("PATH").unwrap(), root().join("bin").display());
+    let envs = [("PATH", path.as_str()), ("DEVBOARD_BINARY", BIN), ("DEVBOARD_HOME", w.path().to_str().unwrap())];
+    let sh = |cmd: &str| run("bash", &["-c", cmd], &envs, "");
+    let (out, err, code) = sh("\"$(type -ap devboard | tail -1)\" version");
+    assert_eq!((out, code), (format!("devboard {}", env!("CARGO_PKG_VERSION")), 0), "{err}");
+    let (out, err, code) = sh("d=$(type -ap devboard | tail -1); \"$d\" init p --title P >/dev/null && \"$d\" where --board p");
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("Go to (devboard ...)"), "{out}");
+}
+
 /// Checks the plugin launcher and the Python entry point: help and version through DEVBOARD_BINARY, the shim's error passthrough, a refused download on a wrong checksum (nothing cached), a verified download that is cached and run, the hook downloading in the background while printing nothing, and the shim preferring a cached binary over bash.
 #[test]
 fn launcher_downloads_verifies_and_runs_the_binary() {

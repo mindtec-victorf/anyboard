@@ -11,9 +11,11 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
   repo). The AnyBoard app (on Windows `%LOCALAPPDATA%\AnyBoard\devboard-app.exe`) and the page show the same boards.
 - **The AnyBoard Cloud connector does not see them.** Its MCP tools only reach boards kept on the Cloud. A board missing
   there is not lost: run `devboard boards`.
-- **How to run it.** In Claude Code: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/devboard" <command>` (not on the PATH; the first
-  run downloads the binary). Without bash: `python3 "${CLAUDE_PLUGIN_ROOT}/skills/devboard/scripts/devboard.py" <command>`.
-  Elsewhere: `devboard`, or `anyboard`, from the installer. Below, `devboard` means any of them.
+- **How to run it.** `devboard <command>`. In Claude Code the plugin puts it on the PATH of Bash and PowerShell, and the
+  first run downloads the binary. When it answers "command not found":
+  `bash "${CLAUDE_PLUGIN_ROOT}/scripts/devboard" <command>`. Without bash:
+  `python3 "${CLAUDE_PLUGIN_ROOT}/skills/devboard/scripts/devboard.py" <command>`.
+  Outside Claude Code, `devboard` (or `anyboard`) comes from the installer. Below, `devboard` means any of them.
 - **Which board.** The one of the current folder; `--board <id>` names another.
 - **Who you are.** Claude Code names you. Elsewhere, first run `export DEVBOARD_AGENT=<tool>-<role>` (`codex-tests`);
   without a name, `claim` refuses.
