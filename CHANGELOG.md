@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.13.0
+Several agents on one card, the time spent on it, and what three agent sessions said a plain Markdown file still did better.
+- **Several agents on the same card.** `claim <card> --item <n>` takes one checklist item and leaves the others free. The
+  card shows everyone who works on it, up to two faces and the count of the rest, and its panel says who has what.
+- **Time spent.** The card adds up the time agents worked, three together for an hour counting as one hour, next to what
+  people type with `devboard time`. For a day recorded elsewhere, that record wins.
+- **The whole card follows the mouse** while you drag it, sharp, instead of a faint shadow.
+- **`devboard` without a path.** In Claude Code, `devboard today` just works.
+- **The card's text is the handoff.** `devboard text <card>` reads or rewrites it, whole or one section, and `where`,
+  `claim` and the start of a session say it is there.
+- **Many facts in one call.** `check <card> 1 2 3` and `attach <card> a.png b.png`: all or none.
+- **An item can be corrected.** `set <card> --item-text <n> "..."` keeps the tick, and the history keeps both texts.
+- **The last tick does not close the card.** An agent's last `check` leaves it in Final, with its next step and its
+  reservation; `move <card> done` or `finish` closes it. Nothing changes for people on the page.
+- **`today` shows the work of now:** the cards being worked on, latest first, each with its front beside it.
+- **`where` lists every card of the session,** also those reserved under another name.
+- **Shorter answers.** `show` gives one line per event, `claim` does not repeat a brief it has shown, and a reservation
+  nobody works on ends by itself.
+- **A lighter wait.** The background wait for comments reads the database only when it changed.
+- **Sync says which board failed and why.** Before, another board that synced could hide the failure.
+- **Esc closes a card that is still loading.**
+
 ## 1.12.2
 What agents using 1.12.1 asked for, and the first fixes from hands-on use.
 - **No more notes nobody wrote.** The board logged sentences of Claude's internal helpers, such as a guess of the
