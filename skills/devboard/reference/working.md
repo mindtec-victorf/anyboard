@@ -100,7 +100,7 @@ a link, never by the bare id or a bare address: `[Abrir no app](anyboard://b/<bo
 or `devboard open hoje` opens the app there.
 
 "What is waiting for me?": run `devboard requests --all` (or `--board <board>`). It lists every card that waits for the person, one by
-one with its last news, while `today` folds the cards of one package into a row (`+N under it`). For a script, `today --json`
+one with its last news, while `today` folds the cards of one package into a row (`+N under it`), except in progress, where each card being worked on has its own. For a script, `today --json`
 has them all: the folded ones are in `under`.
 
 ## The cost law
