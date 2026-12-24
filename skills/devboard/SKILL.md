@@ -255,7 +255,7 @@ e-mail code, a token or a key in the chat.
 
 The MCP tools that read take one call each and never write: `boards`, `summary`, `where`, `list`, `show`,
 `search`, `inbox`, `requests`, `today`, `brief`, `columns`, `tags`, `bookmarks`, `column_templates`. Every write goes through `run`,
-one call with steps in order, each `{tool, arguments}`: `update` (the ops of `apply`), `claim`, `release`, `ask`, `reply`,
+one call with steps in order, each `{tool, arguments}`: `update` (the ops of `apply`), `claim`, `release`, `finish` (`did`, `next`, `note`), `next` (`claim: true` takes it), `ask`, `reply`,
 `diverge`, `brief` with `set`, `bookmarks` with `add`, `column`, `advance`, `tag`, `archive`, `restore`, `import`,
 `column_template`, `verify`, or a read. `create_board` stays a tool of its own. A round is two calls:
 
@@ -264,7 +264,7 @@ one call with steps in order, each `{tool, arguments}`: `update` (the ops of `ap
 {"name": "run", "arguments": {"board": "checkout", "steps": [
   {"tool": "claim", "arguments": {"card": "3"}},
   {"tool": "update", "arguments": {"ops": [{"op": "note", "card": "3", "text": "score API wired"}]}},
-  {"tool": "update", "arguments": {"ops": [{"op": "set", "card": "3", "changes": {"status": "done"}}]}}]}}
+  {"tool": "finish", "arguments": {"card": "3", "did": [1], "next": "tune the threshold"}}]}}
 ```
 
 `board` of the run is the board of every step. A step argument `{"$ref": n, "path": "/json/pointer"}` takes what
