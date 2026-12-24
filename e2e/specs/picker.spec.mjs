@@ -9,7 +9,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
  * @param {string} cond
  * @returns {string}
  */
-const wallShows = (cond) => `() => [...document.querySelectorAll('.wall')].some(w => { const bg = w.style.backgroundImage; return w.style.opacity === '1' && (${cond}); })`;
+const wallShows = (cond) => `[...document.querySelectorAll('.wall')].some(w => { const bg = w.style.backgroundImage; return w.style.opacity === '1' && (${cond}); })`;
 
 test('a gradient becomes the background, shows behind the board and survives a reload; no search box without a Pexels key', async ({ open, page, base }) => {
   await open('#/b/checkout');
