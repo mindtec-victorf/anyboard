@@ -39,13 +39,10 @@ test('opening and closing the time tip and the agents tip moves no card, and eac
   await open('#/b/checkout');
   await page.waitForFunction(SETTLED);
   const before = await places(page);
-  await page.evaluate(() => {
-    globalThis.seen = [];
-    for (const k of ['pointerover', 'scroll', 'pointerdown']) document.addEventListener(k, (e) => globalThis.seen.push(`${Math.round(performance.now())} ${k} ${e.target.nodeName}.${e.target.getAttribute?.('class')} ${e.clientX},${e.clientY}`), true);
-  });
   for (const [target, says] of [['.tline', '1h30'], ['.avs > .held', 'Item 1: Pay']]) {
-    await page.locator(`.c[data-id="90"] ${target}`).first().hover();
-    await expect(page.locator('.tip')).toBeVisible().catch(async () => { throw new Error(`${target}: ${(await page.evaluate(() => globalThis.seen)).join(' | ')}`); });
+    const b = await page.locator(`.c[data-id="90"] ${target}`).first().boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await expect(page.locator('.tip')).toBeVisible();
     await expect(page.locator('.tip')).toContainText(says);
     expect(await page.locator('.tip').evaluate((e) => getComputedStyle(e).position)).toBe('fixed');
     expect(await places(page)).toEqual(before);
