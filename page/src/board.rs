@@ -168,8 +168,8 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
                         }
                     }).c(t("col.add")))
                     .c(el("button.addv").a("aria-haspopup", "menu").a("aria-label", t("add.more")).on("click", move |e| {
-                        if let (Some(b), Some(r)) = (e.current_target().and_then(|t| t.dyn_into::<Element>().ok()), row(&e)) {
-                            add_menu(&b, &r, &k2, &a2);
+                        if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
+                            add_menu(&b, &k2, &a2);
                         }
                     }).c(icon("chev")))
             });
@@ -404,14 +404,18 @@ fn key_of(e: &web_sys::Event) -> String {
     key(e)
 }
 
-/// Opens the dropdown of the ▾ beside "+ Add a card" under button `btn` of column `col`: Divider and Link, each a glyph without a box and a short line saying what it is (the choice opens `add_form` for that kind in place of the add row `row`), then "Import from another board" (see `import::item`).
-fn add_menu(btn: &Element, row: &Element, col: &str, act: &Rc<BoardAct>) {
+/// Opens the dropdown of the ▾ beside "+ Add a card" under button `btn` of column `col`: Divider and Link, each a glyph without a box and a short line saying what it is (the choice opens `add_form` for that kind in place of the add row the column shows by then, since a redraw may have replaced it), then "Import from another board" (see `import::item`).
+fn add_menu(btn: &Element, col: &str, act: &Rc<BoardAct>) {
     use crate::menu::hint_act;
     let mut items: Vec<_> = [("split", "divider", "add.divider", "add.divider_hint"), ("chain", "link", "add.link", "add.link_hint")]
         .into_iter()
         .map(|(ic, kind, label, hint)| {
-            let (r, k, act) = (row.clone(), col.to_string(), act.clone());
-            hint_act(ic, t(label), t(hint), move || add_form(&r, &k, &act, kind))
+            let (k, act) = (col.to_string(), act.clone());
+            hint_act(ic, t(label), t(hint), move || {
+                if let Some(row) = crate::dom::qs(&format!(".col[data-col=\"{}\"] .addr", css_escape(&k))) {
+                    add_form(&row, &k, &act, kind);
+                }
+            })
         })
         .collect();
     items.extend([crate::menu::Item::Sep, crate::import::item()]);
@@ -421,7 +425,7 @@ fn add_menu(btn: &Element, row: &Element, col: &str, act: &Rc<BoardAct>) {
     }
 }
 
-/// Replaces the add row `row` of column `col` with the card form: title, description, who the card is for (a dropdown, see `ui::dropdown`: you by default; the glyph turns into the robot for an agent), a due date (see `datefield::date_field`) with an optional time and a priority (see `ui::priority_dropdown`; none by default); a date typed but not complete or not real keeps the form open on it. Enter in any field (Shift+Enter breaks a line in the description) or the Create button adds the card through `act.add` with the description as its text, when the title is not empty; Esc, or leaving the form with title and description empty, brings the row back.
+/// Replaces the add row `row` of column `col` with the card form: title, description, who the card is for (a dropdown, see `ui::dropdown`: you by default; the glyph turns into the robot for an agent), a due date (see `datefield::date_field`) with an optional time and a priority (see `ui::priority_dropdown`; none by default); a date typed but not complete or not real keeps the form open on it. Enter in any field (Shift+Enter breaks a line in the description) or the Create button adds the card through `act.add` with the description as its text, when the title is not empty, and brings the row back, as Esc does, or leaving the form with title and description empty.
 fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
     let who_icon_el = icon(who_icon("user"));
     let who = {
@@ -456,7 +460,7 @@ fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
         })
     };
     let submit: Rc<dyn Fn()> = {
-        let (get, act, k, f) = (get.clone(), act.clone(), col.to_string(), form.clone());
+        let (get, act, k, f, back) = (get.clone(), act.clone(), col.to_string(), form.clone(), back.clone());
         Rc::new(move || {
             let title = get(".at");
             if title.is_empty() {
@@ -481,6 +485,7 @@ fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
             if let Ok(p) = get(".ap").parse::<f64>() {
                 fields["priority"] = json!(p);
             }
+            back();
             (act.add)(k.clone(), title, fields);
         })
     };
@@ -515,7 +520,7 @@ fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
     }
 }
 
-/// Replaces the add row with an inline form for a card of `kind` in column `col`: one title field for a card ("") or a divider, or an address field and an optional name for a link (an address without a scheme gets `https://`; with no name the title is its host). Enter adds it through `act.add`; Esc, or leaving the form with every field empty, brings the button back.
+/// Replaces the add row with an inline form for a card of `kind` in column `col`: one title field for a card ("") or a divider, or an address field and an optional name for a link (an address without a scheme gets `https://`; with no name the title is its host). Enter adds it through `act.add` and brings the button back, as Esc does, or leaving the form with every field empty.
 fn add_form(btn: &Element, col: &str, act: &Rc<BoardAct>, kind: &'static str) {
     let keys: &[&str] = match kind {
         "divider" => &["add.divider_title"],
@@ -550,6 +555,7 @@ fn add_form(btn: &Element, col: &str, act: &Rc<BoardAct>, kind: &'static str) {
                 "divider" => (v[0].clone(), json!({"kind": "divider"})),
                 _ => (v[0].clone(), json!({})),
             };
+            b1();
             (act.add)(k.clone(), title, fields);
         });
         let (b2, all, form) = (back.clone(), inputs.clone(), form.clone());

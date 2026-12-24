@@ -52,7 +52,7 @@ use ui::toast;
 use val::{arr, get, has, s};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use web_sys::{Element, HtmlInputElement};
+use web_sys::{Element, HtmlInputElement, HtmlTextAreaElement};
 
 type Seen = (Rc<Value>, HashMap<String, (String, String)>);
 
@@ -374,12 +374,42 @@ fn draw(enter: bool) {
     paint(enter);
 }
 
+/// Moves each "Add a card" form open in the view `old` to the same column of the view `new`, in place of its add row, so a redraw keeps what the person is typing. A column that is gone, folded or read-only in `new` drops its form.
+fn carry_forms(old: &Element, new: &Element) {
+    for form in qsa(old, ".col[data-col] .addf") {
+        let key = form.closest(".col").ok().flatten().and_then(|c| c.get_attribute("data-col"));
+        let col = qsa(new, ".col[data-col]").into_iter().find(|c| c.get_attribute("data-col") == key);
+        if let Some(row) = col.and_then(|c| c.query_selector(".addr").ok().flatten()) {
+            let _ = row.replace_with_with_node_1(&form);
+        }
+    }
+}
+
+/// Returns the start and end of the text selected in field `e` (the caret when both are equal), or None when `e` is not a text field.
+fn selection(e: &Element) -> Option<(u32, u32)> {
+    if let Some(i) = e.dyn_ref::<HtmlInputElement>() {
+        return i.selection_start().ok().flatten().zip(i.selection_end().ok().flatten());
+    }
+    let a = e.dyn_ref::<HtmlTextAreaElement>()?;
+    a.selection_start().ok().flatten().zip(a.selection_end().ok().flatten())
+}
+
+/// Selects the text of field `e` between `from` and `to` (see `selection`).
+fn select_text(e: &Element, from: u32, to: u32) {
+    if let Some(i) = e.dyn_ref::<HtmlInputElement>() {
+        let _ = i.set_selection_range(from, to);
+    } else if let Some(a) = e.dyn_ref::<HtmlTextAreaElement>() {
+        let _ = a.set_selection_range(from, to);
+    }
+}
+
 /// Renders the current view into `#view` at once, leaving an open menu as it is, keeping the focused field and its caret and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still). While the data of the current route has not arrived (the route changed during a load), it draws nothing: the load of that route draws it.
 fn paint(enter: bool) {
     render_top();
     let active = doc().active_element();
     let focus_id = active.as_ref().map(Element::id).filter(|i| !i.is_empty());
     let caret = active.as_ref().and_then(|a| a.dyn_ref::<HtmlInputElement>()).and_then(|i| i.selection_start().ok().flatten());
+    let range = active.as_ref().and_then(selection);
     let (route, view) = with(|s| (s.route.clone(), cur_view(s)));
     let node = if route.name == "home" {
         let Some(h) = with(|s| s.home.clone()) else { return };
@@ -455,7 +485,11 @@ fn paint(enter: bool) {
             scrolls.push((k, col, e.scroll_left(), e.scroll_top()));
         }
     }
+    if !enter && view_el.get_attribute("data-board").as_deref() == Some(board().as_str()) {
+        carry_forms(&view_el, &node);
+    }
     view_el.replace_children_with_node_1(&node);
+    let _ = view_el.set_attribute("data-board", &board());
     for (k, col, left, top) in scrolls {
         let sel = match col {
             Some(c) => format!(".col[data-col=\"{c}\"] .cards"),
@@ -480,6 +514,12 @@ fn paint(enter: bool) {
     let _ = view_el.set_attribute("data-ready", "1");
     let _ = view_el.set_attribute("data-route", &hash_or_root());
     let _ = view_el.set_attribute("data-draws", &draws.to_string());
+    if let Some(e) = active.filter(|e| e.closest(".addf").ok().flatten().is_some() && node.contains(Some(e))) {
+        focus(&e);
+        if let Some((from, to)) = range {
+            select_text(&e, from, to);
+        }
+    }
     if let Some(id) = focus_id {
         if let Some(e) = doc().get_element_by_id(&id) {
             if Some(&e) != doc().active_element().as_ref() {

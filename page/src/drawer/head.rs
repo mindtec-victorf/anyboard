@@ -344,8 +344,11 @@ pub(super) fn bar_actions() -> Vec<El> {
         let d = st().d.clone();
         let cur = s(&d, "color");
         let now = cur.clone();
-        let under = b.clone();
-        let mut items = vec![crate::menu::icon_act("img", t(if cover_of(&d).is_some() { "capa.change" } else { "capa.add" }), move || crate::menu::open_under_end(&under, cover_items()))];
+        let mut items = vec![crate::menu::icon_act("img", t(if cover_of(&d).is_some() { "capa.change" } else { "capa.add" }), || {
+            if let Some(b) = crate::dom::qs("#drawer .dmenu") {
+                crate::menu::open_under_end(&b, cover_items());
+            }
+        })];
         if cover_of(&d).is_some() {
             items.push(crate::menu::icon_act("x", t("capa.remove"), || save("cover", Value::Null)));
         }

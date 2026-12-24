@@ -249,7 +249,8 @@ test('the formatting bar writes markdown, @ offers agents and boards as chips, a
   await expect(first.locator('.msg .rxe')).toHaveCount(0);
   await first.locator('.thr .rep .rxr', { hasText: 'Reply' }).click();
   await first.locator('.thr #reply-box').waitFor();
-  const m = (await card(base, '5')).messages[0];
-  expect(m.reactions).toBeUndefined();
-  expect(m.replies[0].reactions).toEqual([{ emoji: '👍', by: ['human'] }]);
+  await expect.poll(async () => {
+    const m = (await card(base, '5')).messages[0];
+    return [m.reactions, m.replies[0].reactions];
+  }).toEqual([undefined, [{ emoji: '👍', by: ['human'] }]]);
 });

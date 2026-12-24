@@ -157,11 +157,55 @@ test('+ Add a card in In progress opens the card form; title, description, who a
   await form.locator('.ah').fill('14:30');
   await form.locator('.at').press('Enter');
   await page.waitForSelector('.col[data-col="doing"] .c[data-id="8"]');
-  const c = await card(base, '8');
-  expect([c.title, c.assignee, c.due]).toEqual(['Refund flow', 'agent', '2027-03-10T14:30']);
+  await expect.poll(async () => {
+    const c = await card(base, '8');
+    return [c.title, c.assignee, c.due];
+  }).toEqual(['Refund flow', 'agent', '2027-03-10T14:30']);
   await expect(page.locator('#drawer h1.ttl')).toHaveText('Refund flow');
   await expect(page.locator('#drawer')).toContainText('Partial refunds first');
   expect(page.url()).toContain('#/b/checkout/c/8');
+});
+
+test('a redraw while a card is being typed keeps the form, its text and the caret, and the letters never become shortcuts', async ({ open, page, base }) => {
+  await open('#/b/checkout');
+  const redraw = async (next) => {
+    const n = await draws(page);
+    await api(base, '/api/ops', { board: 'checkout', ops: [{ op: 'set', card: '6', changes: { next } }] });
+    await page.waitForFunction(`Number(document.getElementById('view').dataset.draws) > ${n}`);
+  };
+  await page.click('.col[data-col="todo"] .add');
+  const form = page.locator('.col[data-col="todo"] .addf.full');
+  await page.keyboard.type('Refund ow');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await redraw('one');
+  await page.keyboard.type('fl');
+  await expect(form.locator('.at')).toHaveValue('Refund flow');
+  await form.locator('.ad').fill('Partial refunds');
+  await redraw('two');
+  await page.keyboard.type(' first');
+  await expect(form.locator('.ad')).toHaveValue('Partial refunds first');
+  await expect(page.locator('.addf')).toHaveCount(1);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.addf')).toHaveCount(0);
+  await expect(page.locator('.col[data-col="todo"] .addr .add')).toBeVisible();
+  await expect.poll(async () => {
+    const c = await card(base, '8');
+    return [c.title, c.md?.trim()];
+  }).toEqual(['Refund flow', 'Partial refunds first']);
+});
+
+test('Link chosen in a ▾ menu opened before the redraw of the last card opens its form in the column on screen', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.click('.col[data-col="todo"] .addv');
+  await page.locator('#ctx-menu.addm > button', { hasText: 'Divider' }).click();
+  await page.keyboard.type('Visual identity');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.col[data-col="todo"] .c.cdiv[data-id="8"]');
+  await page.click('.col[data-col="todo"] .addv');
+  await quiet(page);
+  await page.locator('#ctx-menu.addm > button', { hasText: 'Link' }).click();
+  await expect(page.locator('.col[data-col="todo"] .addf input').first()).toBeFocused();
 });
 
 test('the card form with only a title makes the card for the person; Esc brings the add row back', async ({ open, page, base }) => {
@@ -197,7 +241,7 @@ test('the ▾ menu beside + Add a card, anchored under it, adds a divider and a 
   await page.keyboard.press('Enter');
   const link = page.locator('.col[data-col="todo"] .c.clink[data-id="9"]');
   await expect(link).toContainText('Campaign folderdrive.google.com');
-  expect([(await card(base, '8')).kind, (await card(base, '9')).kind, (await card(base, '9')).url]).toEqual(['divider', 'link', 'https://drive.google.com/campaign']);
+  await expect.poll(async () => [(await card(base, '8')).kind, (await card(base, '9')).kind, (await card(base, '9')).url]).toEqual(['divider', 'link', 'https://drive.google.com/campaign']);
   expect(await count()).toBe(before);
   await page.context().route('https://drive.google.com/**', (r) => r.fulfill({ body: 'ok' }));
   const [tab] = await Promise.all([page.context().waitForEvent('page'), link.click()]);
