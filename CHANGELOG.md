@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.13.2
+What three agent sessions asked for after using 1.13.1 in place of a Markdown handoff file.
+- **A session starts with the handoff text of its card,** up to 1,200 characters, not only the notice that there is one.
+- **One read to resume a package.** `text <card> --tree` prints the card and every open one under it, with briefs and items.
+- **`text` shows only what someone wrote.** Empty template sections are gone, and a card with no text yet shows its brief.
+- **The template sentence leaves `show`** once the card has a checklist.
+- **Checklist items have their number** in `show` and `text --tree`, and `--item-text` answers with the old and new words.
+- **Text and next step in one call:** `text <card> --section Context --set - --next "..."`.
+- **A question can be corrected.** `ask <card> "..." --instead <n>` takes back your open question n.
+
 ## 1.13.1
 - **A search with words is fast again.** Looking for related words, it worked out the time spent and the version mark of
   every card and threw most of it away. It now does that only for the cards it returns as JSON.

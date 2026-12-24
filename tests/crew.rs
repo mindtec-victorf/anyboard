@@ -39,7 +39,7 @@ fn agents_share_a_card_by_item() {
     assert!(code == 3 && err.contains("free: 2 B; 3 C") && err.contains("claim 1 --item 2"), "{code} {err}");
     assert_eq!(run("bia", &["claim", "1", "--item", "2"]).2, 0);
     let (out, _, _) = run("bia", &["show", "1"]);
-    assert!(out.contains("claimed: ana (1), bia (2)") && out.contains("- [ ] B  @bia") && out.contains("- [ ] C  (free)"), "{out}");
+    assert!(out.contains("claimed: ana (1), bia (2)") && out.contains("- [ ] #2 B  @bia") && out.contains("- [ ] #3 C  (free)"), "{out}");
     let (out, _, _) = run("bia", &["who"]);
     assert!(out.contains("ana item 1 until") && out.contains("bia item 2 until"), "{out}");
     let (out, err, code) = run("ana", &["finish", "1", "--did", "1"]);

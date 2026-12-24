@@ -486,6 +486,8 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 return Err(BoardError::Usage("nothing to change (see devboard set --help)".into()));
             }
             let (tb, tc, linked) = b.target(&db, &card)?;
+            let items_of = |db: &Db| crate::model::derive::checklist(&String::from_utf8_lossy(&tb.read_md(&db.conn, &tc)));
+            let before = if texts.is_empty() { Vec::new() } else { items_of(&db) };
             let mut view = if texts.is_empty() { tb.view(&db.conn, &tc)? } else { tb.set_items(&mut db, &tc, &texts, &by_of(&c), None)? };
             if !items.is_empty() {
                 view = tb.add_items(&mut db, &tc, &items, &by_of(&c), None)?;
@@ -499,6 +501,9 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             auto_claim(&tb, &mut db, &tc, &by_of(&c), work);
             out(&format!("{}\n", line(&shown(&tb, linked, view))));
+            for (i, (was, now)) in before.iter().zip(items_of(&db)).enumerate().filter(|(_, (was, now))| was.2 != now.2) {
+                out(&format!("  item {}: {} → {}\n", i + 1, was.2, now.2));
+            }
         }
         Cmd::Note { c, card, text } => {
             let mut db = ctx.rw()?;
@@ -660,7 +665,11 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let left = all - shown.len();
             d.insert("events".into(), Value::Array(shown));
             let at = c.board.as_deref().filter(|b| !b.is_empty()).map(|b| format!(" --board {}", navigate::arg(b))).unwrap_or_default();
-            if let Some(md) = d.get("md").and_then(Value::as_str).map(|md| crate::cli::crew::marked(md, &d)) {
+            if let (AnyBoard::Board(own), Some(md)) = (&b, d.get("md").and_then(Value::as_str).filter(|md| !crate::model::derive::checklist(md).is_empty())) {
+                let title = d.get("title").and_then(Value::as_str).unwrap_or("");
+                d.insert("md".into(), json!(crate::cli::handoff::tidy(md, &own.render_template(title))));
+            }
+            if let Some(md) = d.get("md").and_then(Value::as_str).map(|md| crate::cli::handoff::numbered(&crate::cli::crew::marked(md, &d))) {
                 d.insert("md".into(), json!(md));
             }
             if let Some(md) = d.get("md").and_then(Value::as_str).filter(|_| !full) {
@@ -726,7 +735,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 None => out(&brief_chain(&tb, &db, &tc)?),
             }
         }
-        Cmd::Text { c, card, set, section, replace, with } => crate::cli::handoff::text(&ctx, &c, &card, set, replace.zip(with), section.as_deref())?,
+        Cmd::Text { c, card, set, section, replace, with, next, tree } => crate::cli::handoff::text(&ctx, &c, &card, set, replace.zip(with), section.as_deref(), next.as_deref(), tree)?,
         Cmd::Diverge { c, card, text, item } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
@@ -885,11 +894,21 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             };
             print_watching(&ctx, watch, render)?;
         }
-        Cmd::Ask { c, card, text } => {
+        Cmd::Ask { c, card, text, instead } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
+            if let Some(n) = instead {
+                let open = tb.inbox(&db.conn, "user")?;
+                let mine = |m: &Map<String, Value>| m["card"] == json!(tc) && m["n"] == json!(n) && m["by"] == json!(by_of(&c));
+                if !open.iter().any(mine) {
+                    return Err(BoardError::Usage(format!("question {n} of card {card} is not an open question of {}; requests lists the open ones", by_of(&c))));
+                }
+            }
             let m = tb.ask(&mut db, &tc, &text, &by_of(&c), None)?;
+            if let Some(n) = instead {
+                tb.unsay(&mut db, &tc, n, &by_of(&c), None)?;
+            }
             out(&format!("{card}#{} asked the user; the card is assigned to user until they answer (devboard requests shows what is open)\n{}", plain(&m["n"]), repeat_line(&text)));
         }
         Cmd::Requests { c, all } => {

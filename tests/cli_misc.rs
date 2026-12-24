@@ -89,7 +89,7 @@ fn external_md_edit_same_size_is_seen() {
     std::fs::write(home.join("p/cards/1.md"), "- [x] a\n").unwrap();
     let out = dev(&home, &repo, &["summary"], &[]).0;
     assert!(out.contains(" 100%"), "{out}");
-    assert!(dev(&home, &repo, &["show", "1"], &[]).0.contains("- [x] a"));
+    assert!(dev(&home, &repo, &["show", "1"], &[]).0.contains("- [x] #1 a"));
 }
 
 #[test]

@@ -368,7 +368,7 @@ fn the_opening_context_is_capped_on_whole_items() {
     let other = other_board(t.path(), &home, &items.iter().map(String::as_str).collect::<Vec<_>>());
     assert_eq!(run(&home, &other, &["set", "7", "--brief", &"long brief ".repeat(70)], &SESSION, "").2, 0);
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.chars().count() <= 1500, "{}: {text}", text.chars().count());
+    assert!(text.chars().count() <= 2500, "{}: {text}", text.chars().count());
     assert!(text.contains("q:7") && text.contains("more lines left out. See all:"), "{text}");
     for l in text.lines().filter(|l| l.contains("open item")) {
         assert!(l.contains("END") && l.ends_with('.'), "cut in the middle: {l}");
@@ -526,4 +526,19 @@ fn the_wait_ends_with_the_code_that_wakes_the_session() {
     let (out, err, code, _) = wait("s9");
     assert_eq!((out.as_str(), err.as_str(), code), ("", "", 0));
     assert_eq!(run(&home, &repo, &["hook", "--wait"], &[], "not json").2, 0);
+}
+
+#[test]
+fn a_session_starts_with_the_handoff_text_of_its_card() {
+    let (t, home, repo) = board("x", &[]);
+    let other = other_board(t.path(), &home, &["opens in Excel"]);
+    let write = |body: &str| assert_eq!(run(&home, &other, &["text", "7", "--section", "Context", "--set", body, "--next", "open the file"], &SESSION, "").2, 0);
+    write("The export lives in src/export.rs.\nNever change the separator.");
+    let text = context(&home, &repo, "SessionStart");
+    assert!(text.contains("handoff: The export lives in src/export.rs.") && text.contains("handoff: Never change the separator."), "{text}");
+    assert!(text.contains("next: open the file") && !text.contains("characters of context"), "{text}");
+    write(&format!("First line.\n{}", "long line ".repeat(200)));
+    let text = context(&home, &repo, "SessionStart");
+    assert!(text.contains("handoff: First line.") && text.contains("characters of context in the card text"), "{text}");
+    assert!(text.chars().count() <= 2500, "{text}");
 }

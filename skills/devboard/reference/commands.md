@@ -11,7 +11,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `init <id> --title T --repo <folder>` | new board (`--template stages`) |
 | `add <card> --title T [--priority N --tag T --estimate T --due D --next T --for WHO --md-file F --start --sem-checklist WHY]` | new card (`--start` needs a checklist in the text, or `--sem-checklist`) |
 | `add <card> --title T --kind divider` · `--kind link --url URL` | a divider (a title that splits the column) or a link card (opens `http(s)://…` or `#/b/<board>[/c/<card>]`); neither counts in the column or the progress |
-| `text <card> [--section H] [--set T\|- / --replace OLD --with NEW]` | the card text, its handoff: print it whole or one section · write all of it, one section (created when missing) or a sentence; it never erases the checklist |
+| `text <card> [--section H] [--set T\|- / --replace OLD --with NEW] [--next T]` · `text <card> --tree` | the card text, its handoff: print it whole or one section, and with `--next` save the next step in the same write · the card and every open one under it in one read, briefs and numbered items included · write all of it, one section (created when missing) or a sentence; it never erases the checklist |
 | `set <card> --item T [--item T ...]` | add checklist items (what delivery means and how to check each) |
 | `set <card> [--progress N --start --block T/--unblock --wait T/--unwait --for WHO/--unassign --next T --situation T --estimate T --spent T --status S --color #RRGGBB] [--note T]` | change fields (color: stripe on the board card) |
 | `note` · `check <card> <n>... [--undo]` · `move <card> <column> [--rank N]` | milestone · tick item n · pin the column (and place) |
@@ -28,7 +28,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `diverge <card> "<item>: <why>" [--item N]` | declare a gap with the brief; with `--item`, Final and Done accept item N open once the person answers |
 | `time add <card> 1h30 [--day D --note T]` · `time import <file.jsonl>` | add typed time · import time other programs recorded, one `{board, card, day, seconds, how: measured\|typed, source, id, note?}` per line |
 | `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |
-| `ask <card> "text"` · `requests [--all]` | ask the person (card becomes `--for user` until they answer) · what waits for them |
+| `ask <card> "text" [--instead N]` · `requests [--all]` | ask the person (card becomes `--for user` until they answer; `--instead` takes back your open question N) · what waits for them |
 | `finish [<card>] --did 2,3 --next T [--note T]` · `next [--claim]` | tick, save the next step, release and see the next card · the next card ready, and take it |
 | `watch [--once]` | one line per new comment on the cards you hold · wait for the next one and stop |
 | `open [<card>\|hoje]` | open the app on that card or on Today |

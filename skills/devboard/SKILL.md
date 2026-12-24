@@ -31,13 +31,14 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
 | `devboard set <card> --item "..."` | writes the checklist; repeat `--item` for each |
 | `devboard claim <card>` | the card is yours for 2 h, with its brief and checklist |
 | `devboard text <card>` | the handoff, whole: rules, decisions and why, paths |
-| `devboard text <card> --section "Decisions" --set "..."` | writes one part of it; `--set -` reads stdin |
+| `devboard text <card> --tree` | the same for the card and every open one under it: one read to resume a package |
+| `devboard text <card> --section "Context" --set "..." --next "..."` | writes one part of it and the next step; `--set -` reads stdin |
 | `devboard check <card> 1 3` | items done; the last one leaves the card in Final, still yours |
 | `devboard set <card> --item-text <n> "..."` | corrects the text of an item |
 | `devboard attach <card> a.png b.pdf` | evidence, one or more files |
 | `devboard note <card> "..."` | a milestone in the history |
 | `devboard set <card> --next "..." --situation "..."` | where it stands and the next step |
-| `devboard ask <card> "..."` | a question to the person |
+| `devboard ask <card> "..."` | a question to the person; `--instead <n>` corrects one still open |
 | `devboard finish <card> --did 2,3 --next "..."` | ticks items, saves the next step, releases the card |
 
 ## Rules that prevent mistakes
