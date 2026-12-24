@@ -163,7 +163,7 @@ pub enum Cmd {
     },
     #[command(about = "log a milestone on a card")]
     Note { #[command(flatten)] c: Common, card: String, text: String },
-    #[command(about = "tick checklist item N (1-based)")]
+    #[command(about = "tick checklist item N (1-based); the last one takes the card to Final, and `move <card> done` closes it")]
     Check {
         #[command(flatten)] c: Common,
         card: String,

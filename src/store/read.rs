@@ -263,7 +263,7 @@ pub fn worked_of(evs: &[Map<String, Value>], now: f64) -> f64 {
     total.max(0.0)
 }
 
-/// Returns a card's (progress, column, status its column stands for) from its fields, its text and its subtask rows: its own progress when it has no checklist and no subtasks, else the mean over its checklist items (0 or 100 each) and its subtasks (100 when done, else their progress or 0), rounded half to even; a card with a subtask in a column standing for doing, final or done counts as started.
+/// Returns a card's (progress, column, status its column stands for) from its fields, its text and its subtask rows: its own progress when it has no checklist and no subtasks, else the mean over its checklist items (0 or 100 each) and its subtasks (100 when done, else their progress or 0), rounded half to even and never above 99 while a subtask is not done; a card with a subtask in a column standing for doing, final or done counts as started.
 fn settle(card: &Map<String, Value>, md: &str, kids: Option<&[(Map<String, Value>, Option<String>)]>, lanes: &[Lane]) -> (Option<i64>, String, Option<String>) {
     let items = derive::checklist(md);
     let done = items.iter().filter(|i| i.1).count();
@@ -273,7 +273,8 @@ fn settle(card: &Map<String, Value>, md: &str, kids: Option<&[(Map<String, Value
             let ks = kids.unwrap_or_default();
             let sum: i64 = done as i64 * 100
                 + ks.iter().map(|(k, st)| if st.as_deref() == Some("done") { 100 } else { k.get("progress").and_then(Value::as_i64).unwrap_or(0) }).sum::<i64>();
-            Some(derive::round_half_even(sum as f64 / (items.len() + ks.len()) as f64))
+            let whole = ks.iter().all(|(_, st)| st.as_deref() == Some("done"));
+            Some(derive::round_half_even(sum as f64 / (items.len() + ks.len()) as f64).min(if whole { 100 } else { 99 }))
         }
     };
     let moving = kids.is_some_and(|ks| ks.iter().any(|(_, st)| matches!(st.as_deref(), Some("doing" | "final" | "done"))));
@@ -506,6 +507,13 @@ impl Board {
         self.mark_stale(conn, &mut v)?;
         let [v] = v;
         Ok(v)
+    }
+
+    /// Returns whether card `cid` would sit in Done if nothing pinned it to a column: its checklist, subtasks and progress are at 100 and it is not blocked or waiting.
+    pub(super) fn complete(&self, conn: &Connection, cid: &str) -> Result<bool> {
+        let (mut card, md, etag) = self.read_card(conn, cid)?;
+        card.remove("status");
+        Ok(state_of(&self.build_view(card, &md, etag, &self.projections(conn)?)) == Some("done"))
     }
 
     /// Returns the views of every card that is not archived (see `build_view`) in display order, reading each card row once, the projections once, and each card text from the cache when its file has not changed (see `file_stamp`).

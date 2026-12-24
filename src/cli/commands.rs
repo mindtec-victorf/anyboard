@@ -504,7 +504,8 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let view = shown(&tb, linked, tb.check(&mut db, &tc, item, !undo, &by_of(&c), None, None)?);
             auto_claim(&tb, &mut db, &tc, &by_of(&c), true);
             let moved = [from, plain(&view["column"])];
-            out(&format!("{}\n{}", line(&view), crate::cli::flow::ticked(&was, &read(&db), item, !undo, &moved)));
+            let left = crate::cli::flow::to_close(&tb, &db, &tc)?;
+            out(&format!("{}\n{}{left}", line(&view), crate::cli::flow::ticked(&was, &read(&db), item, !undo, &moved)));
         }
         Cmd::Move { c, card, status, rank } => {
             let mut db = ctx.rw()?;
@@ -1043,8 +1044,14 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 return Ok(());
             }
             let asked: String = ops.iter().filter_map(|o| match o { crate::cli::apply::Op::Ask { text, .. } => Some(repeat_line(text)), _ => None }).collect();
+            let ticked: std::collections::BTreeSet<String> = ops.iter().filter(|o| matches!(o, crate::cli::apply::Op::Check { done: true, .. } | crate::cli::apply::Op::Text { .. })).filter_map(|o| o.card()).map(str::to_string).collect();
             let n = crate::cli::apply::run(&mut db, &b, ops, Some(&src), &by_of(&c))?;
-            out(&format!("applied {n} op(s) to board {} (src {src})\n{asked}", b.id()));
+            let mut left = String::new();
+            for card in ticked {
+                let (tb, tc, _) = b.target(&db, &card)?;
+                left.push_str(&crate::cli::flow::to_close(&tb, &db, &tc)?);
+            }
+            out(&format!("applied {n} op(s) to board {} (src {src})\n{left}{asked}", b.id()));
         }
         Cmd::Migrate { c: _, dry_run } => {
             if dry_run {

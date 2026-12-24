@@ -208,7 +208,7 @@ fn a_quiet_card_is_stale_only_while_open_and_a_claim_does_not_count() {
 }
 
 #[test]
-fn finishing_a_card_clears_its_next_on_every_path() {
+fn closing_a_card_clears_its_next_on_every_path() {
     let (_t, mut db, b) = root();
     let ready = |db: &mut Db, id: &str, md: &str| {
         b.add(db, id, "Card", obj(json!({"started": true, "next": "ship it"})), Some(md.to_string()), "ana", None).unwrap();
@@ -216,11 +216,12 @@ fn finishing_a_card_clears_its_next_on_every_path() {
     for id in ["10", "11", "12"] {
         ready(&mut db, id, "");
     }
-    ready(&mut db, "13", "- [ ] a\n");
-    ready(&mut db, "14", "- [ ] a\n");
     b.set(&mut db, "10", obj(json!({"status": "done"})), None, "ana", None, None).unwrap();
     b.move_(&mut db, "11", "done", "ana", None, None, Some(json!(1))).unwrap();
     b.set(&mut db, "12", obj(json!({"progress": 100})), None, "ana", None, None).unwrap();
+    db.person = true;
+    ready(&mut db, "13", "- [ ] a\n");
+    ready(&mut db, "14", "- [ ] a\n");
     b.check(&mut db, "13", 1, true, "ana", None, None).unwrap();
     b.rewrite(&mut db, "14", "- [x] a\n", "ana", None).unwrap();
     for id in ["10", "11", "12", "13", "14"] {

@@ -2,6 +2,7 @@ use crate::cli::args::Common;
 use crate::cli::commands::{agent_name, board_of, brief_chain, checklist_text, shown, Ctx};
 use crate::cli::fmt::{line, out, plain};
 use crate::cli::hook::cli_invocation;
+use crate::cli::navigate::arg;
 use crate::cli::notice::{caller, held, how_to_watch};
 use crate::model::derive::checklist;
 use crate::error::{BoardError, Result};
@@ -58,7 +59,20 @@ pub fn ticked(was: &str, now: &str, n: i64, done: bool, moved: &[String; 2]) -> 
     }
 }
 
-/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints what was ticked, the next step, the release, the items still open and the next ready card of that board. Fails with `nothing to finish with: ...` when neither items nor a next step are given.
+/// Returns the line that says what card `cid` of `tb` still needs when every item of its checklist is ticked and it waits in Final: the proof (`verify` when a reference of the card has none since its last change, else an attachment) and the move to Done. Returns nothing for any other card.
+pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
+    let v = tb.view(&db.conn, cid)?;
+    let full = v.get("checklist").and_then(Value::as_array).is_some_and(|c| c[0] == c[1]);
+    if !full || state_of(&v) != Some("final") {
+        return Ok(String::new());
+    }
+    let at = format!("--board {}", arg(&tb.id));
+    let id = arg(cid);
+    let proof = if tb.unproven(&db.conn, cid)?.is_empty() { format!("devboard attach {id} <file> {at}") } else { format!("devboard verify {id} --proof <file> {at}") };
+    Ok(format!("  card {cid} is in final, not done: add the proof ({proof}), then close it: devboard move {id} done {at}\n"))
+}
+
+/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints what was ticked, the next step, the release, the items still open, what a card waiting in Final needs (see `to_close`) and the next ready card of that board. Fails with `nothing to finish with: ...` when neither items nor a next step are given.
 pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Option<&str>, note: Option<&str>, as_: Option<&str>) -> Result<()> {
     if did.is_empty() && next.is_none_or(|n| n.trim().is_empty()) {
         return Err(BoardError::Usage("nothing to finish with: give --did <items>, --next \"<next step>\" or both".into()));
@@ -87,6 +101,7 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
     for (n, text) in tb.open_items(&db.conn, &tc)? {
         s.push_str(&format!("still open: {n}. {text}\n"));
     }
+    s.push_str(&to_close(&tb, &db, &tc)?);
     s.push_str(&next_lines(ctx, &tb, &db, Some(&agent), Some(&tc))?);
     out(&s);
     Ok(())

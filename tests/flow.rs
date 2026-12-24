@@ -73,6 +73,75 @@ fn finish_leaves_a_done_card_without_a_next_step() {
 }
 
 #[test]
+fn the_last_tick_of_an_agent_leaves_the_card_in_final_with_its_next_and_claim() {
+    let (_t, mut db, b) = root();
+    card(&mut db, &b, "1", json!({"next": "publish"}), 2);
+    b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    b.check(&mut db, "1", 1, true, "a1", None, None).unwrap();
+    let v = b.check(&mut db, "1", 2, true, "a1", None, None).unwrap();
+    assert_eq!((&v["column"], &v["progress"], &v["next"], &v["claimed_by"]["agent"]), (&json!("final"), &json!(100), &json!("publish"), &json!("a1")));
+    let v = b.check(&mut db, "1", 2, false, "ana", None, None).unwrap();
+    assert_eq!(v["column"], "doing", "an open item takes the card out of Final");
+    b.check(&mut db, "1", 2, true, "a1", None, None).unwrap();
+    let v = b.add_items(&mut db, "1", &["item 3".to_string()], "a1", None).unwrap();
+    assert_eq!(v["column"], "doing");
+    let v = b.rewrite(&mut db, "1", "- [x] item 1\n", "a1", None).unwrap();
+    assert_eq!((&v["column"], &v["next"]), (&json!("final"), &json!("publish")));
+    assert!(b.audit(&db.conn).unwrap().is_empty(), "the history explains the column");
+}
+
+#[test]
+fn the_last_tick_of_a_reopened_card_goes_to_final_and_a_card_moved_to_final_stays_there() {
+    let (_t, mut db, b) = root();
+    for id in ["1", "2"] {
+        card(&mut db, &b, id, json!({}), 1);
+    }
+    b.move_(&mut db, "1", "doing", "a1", None, None, None).unwrap();
+    assert_eq!(b.check(&mut db, "1", 1, true, "a1", None, None).unwrap()["column"], "final");
+    b.check(&mut db, "2", 1, true, "a1", None, None).unwrap();
+    b.move_(&mut db, "2", "doing", "ana", None, None, None).unwrap();
+    b.move_(&mut db, "2", "final", "ana", None, None, None).unwrap();
+    assert_eq!(b.check(&mut db, "2", 1, false, "ana", None, None).unwrap()["column"], "final", "a column chosen by hand stays");
+}
+
+#[test]
+fn the_last_tick_of_a_person_closes_the_card() {
+    let (_t, mut db, b) = root();
+    db.person = true;
+    card(&mut db, &b, "1", json!({"next": "publish"}), 1);
+    let v = b.check(&mut db, "1", 1, true, "ana", None, None).unwrap();
+    assert!(v["column"] == "done" && v.get("next").is_none_or(Value::is_null), "{v:?}");
+    let v = b.check(&mut db, "1", 1, false, "ana", None, None).unwrap();
+    assert_eq!((&v["column"], &v["next"]), (&json!("todo"), &json!("publish")));
+}
+
+#[test]
+fn a_reopened_card_gets_its_last_next_back() {
+    let (_t, mut db, b) = root();
+    card(&mut db, &b, "1", json!({"next": "publish"}), 1);
+    b.check(&mut db, "1", 1, true, "a1", None, None).unwrap();
+    let v = b.move_(&mut db, "1", "done", "a1", None, None, None).unwrap();
+    assert!(v.get("next").is_none_or(Value::is_null), "{v:?}");
+    let v = b.move_(&mut db, "1", "doing", "a1", None, None, None).unwrap();
+    assert_eq!(v["next"], "publish");
+    assert!(b.audit(&db.conn).unwrap().is_empty());
+}
+
+#[test]
+fn finish_closes_a_card_the_last_tick_left_in_final_and_a_next_step_alone_does_not() {
+    let (_t, mut db, b) = root();
+    card(&mut db, &b, "1", json!({}), 1);
+    b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    b.check(&mut db, "1", 1, true, "a1", None, None).unwrap();
+    let v = b.finish(&mut db, "1", "a1", &[], Some("publish"), None, None).unwrap();
+    assert_eq!((&v["column"], &v["next"]), (&json!("final"), &json!("publish")));
+    b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    let v = b.finish(&mut db, "1", "a1", &[1], None, None, None).unwrap();
+    assert!(v["column"] == "done" && v.get("next").is_none_or(Value::is_null), "{v:?}");
+    assert!(b.audit(&db.conn).unwrap().is_empty());
+}
+
+#[test]
 fn ready_leaves_out_what_an_agent_cannot_start() {
     let (_t, mut db, b) = root();
     card(&mut db, &b, "free", json!({}), 1);

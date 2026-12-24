@@ -59,7 +59,9 @@ fn a_done_card_is_not_claimed_until_it_is_reopened() {
     let t = board();
     let h = t.path();
     assert_eq!(dev(h, &["set", "1", "--item", "the form opens (open /login)"]).2, 0);
-    assert_eq!(dev(h, &["check", "1", "1"]).2, 0);
+    let (out, _, code) = dev(h, &["check", "1", "1"]);
+    assert!(code == 0 && out.contains("moved todo → final") && out.contains("not done") && out.contains("devboard move 1 done --board p"), "{out}");
+    assert_eq!(dev(h, &["move", "1", "done"]).2, 0);
     for force in [&["claim", "1"][..], &["claim", "1", "--force"]] {
         let (_, err, code) = dev(h, force);
         assert!(code == 2 && err.contains("card 1 is done") && err.contains("devboard move 1 doing --board p"), "{code} {err}");
