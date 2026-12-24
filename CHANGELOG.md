@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.1
+- **What you type stays.** A redraw of the board, from an agent's update or your own last card, no longer takes the open
+  "Add a card" form: its text, focus and caret stay. Before, the letters typed after it was gone ran as shortcuts.
+
 ## 1.12.0
 The board as the agents' memory, on top of what 1.12.0-rc.1 and 1.12.0-rc.2 brought (below).
 - **The right card, on its own.** A session starts, and comes back from a summary, with the card it works on: goal, next
