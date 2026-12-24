@@ -387,7 +387,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses, a status that is not a column of the board and a cover `check_cover` refuses, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (numbers by value; null and [] count as equal), changes the `# ` heading of the card text with the title when it was the old title (see `derive::retitle`), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, or nothing at all; a card that enters Done loses its `next` and one that leaves it gets it back (see `carry_next`); with `etag`, a stale etag fails with `Conflict`.
+    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses, a status that is not a column of the board and a cover `check_cover` refuses, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (numbers by value; null and [] count as equal), changes the `# ` heading of the card text with the title when it was the old title (see `derive::retitle`), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, both updating `updated`, or nothing at all; a card that enters Done loses its `next` and one that leaves it gets it back (see `carry_next`); with `etag`, a stale etag fails with `Conflict`.
     #[allow(clippy::too_many_arguments)]
     pub fn set(
         &self,
@@ -435,12 +435,12 @@ impl Board {
             if diff.is_empty() && note.is_none() {
                 return Ok(diff);
             }
+            for (k, pair) in &diff {
+                card.insert(k.clone(), pair[1].clone());
+            }
+            card.insert("updated".into(), json!(now()));
+            self.store_card(ctx, &card)?;
             if !diff.is_empty() {
-                for (k, pair) in &diff {
-                    card.insert(k.clone(), pair[1].clone());
-                }
-                card.insert("updated".into(), json!(now()));
-                self.store_card(ctx, &card)?;
                 let titles = diff.get("title").and_then(|t| Some((t[0].as_str()?, t[1].as_str()?)));
                 if let Some(text) = titles.and_then(|(old, new)| derive::retitle(&md, old, new)) {
                     self.write_card_md(ctx, cid, &text)?;
@@ -631,7 +631,7 @@ impl Board {
         Ok(ns)
     }
 
-    /// Logs a milestone on a card; fails with `note is empty` for blank text.
+    /// Logs a milestone on a card and updates `updated`; fails with `note is empty` for blank text.
     pub fn note(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         let text = text.trim();
@@ -639,7 +639,9 @@ impl Board {
             return Err(BoardError::Usage("note is empty".into()));
         }
         db.write(|ctx| {
-            self.read_card(&ctx.tx, cid)?;
+            let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
+            card.insert("updated".into(), json!(now()));
+            self.store_card(ctx, &card)?;
             self.append_event(ctx, cid, &by, "note", None, Some(text), vec![], src)?;
             Ok(())
         })?;

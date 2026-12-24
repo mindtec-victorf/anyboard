@@ -191,6 +191,20 @@ fn three_commits_make_the_card_stale_until_a_deliberate_note() {
 }
 
 #[test]
+fn a_note_is_the_last_update_of_its_card() {
+    let (_t, mut db, b) = root();
+    for cid in ["3", "4"] {
+        old_card(&mut db, &b, cid, &[("create", None)]);
+        assert_eq!(b.view(&db.conn, cid).unwrap()["updated"], OLD);
+    }
+    b.note(&mut db, "3", "where it stands", "ana", None).unwrap();
+    b.set(&mut db, "4", Map::new(), Some("where it stands"), "ana", None, None).unwrap();
+    for cid in ["3", "4"] {
+        assert_ne!(b.view(&db.conn, cid).unwrap()["updated"], OLD, "{cid}");
+    }
+}
+
+#[test]
 fn a_quiet_card_is_stale_only_while_open_and_a_claim_does_not_count() {
     let (_t, mut db, b) = root();
     old_card(&mut db, &b, "3", &[("create", None)]);

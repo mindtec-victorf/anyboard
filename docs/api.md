@@ -348,7 +348,7 @@ names the boards instead):
 
 Each sync is one request that sends what changed here since the last sync and brings back what
 changed there since the last answer. History lines are merged without repeats. A card merges field by field: the copy with
-the newer `updated` wins, with its text; a field only the other copy changed since the last sync keeps that change; a
+the newer `updated` wins, with its text (a text or checklist only the other copy changed stays); a field only the other copy changed since the last sync keeps that change; a
 field both changed to different values keeps the newer one and leaves a `conflict` event by `sync` with
 `{"fields": {"<field>": {"kept": …, "lost": …}}}`, logged once by the side that merges first. The last synced event
 numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with the time of the last sync (`sync.<board>.at`) and why the last one failed (`sync.<board>.error`, gone once it syncs), and that of the last failed round (`sync.failed`). A key that may only read the board brings the changes back without sending any.

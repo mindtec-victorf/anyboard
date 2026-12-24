@@ -1,5 +1,6 @@
 use crate::error::{BoardError, Result};
 use crate::model::card::canonical;
+use crate::model::derive::retitle;
 use crate::store::board::{insert_event, same_value, Board};
 use crate::store::db::{sql_err, Db};
 use rusqlite::{params, OptionalExtension};
@@ -21,6 +22,7 @@ const PULL: Duration = Duration::from_secs(60);
 const SILENT: Duration = Duration::from_secs(70);
 const TICK: Duration = Duration::from_secs(1);
 const LINE: usize = 64 << 10;
+const TEXT: &str = "md";
 pub(crate) const FAILED: &str = "sync.failed";
 pub const REFUSED: &str = "cloud: the Cloud refused the key (401)";
 
@@ -94,7 +96,7 @@ fn updated(card: &Map<String, Value>) -> f64 {
     card.get("updated").and_then(Value::as_str).and_then(crate::model::time::parse_ts).unwrap_or(0.0)
 }
 
-/// Merges changes from another copy of board `bid` (in the shape `changes` returns) in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), takes the board metadata when a new board event came with it, archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: the copy with the newer `updated` wins, the local copy on a tie, and the card text (with its checklist) comes whole from the winner, a field only the older copy changed (by the `changes` of its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change, and a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
+/// Merges changes from another copy of board `bid` (in the shape `changes` returns) in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), takes the board metadata when a new board event came with it, archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: the copy with the newer `updated` wins, the local copy on a tie; a field only the older copy changed (see `touched`, over its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change; the card text (with its checklist) comes whole from the winner, or from the older copy when only that one touched it, with its heading following the merged title (see `derive::retitle`); a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
 pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i64, i64)> {
     crate::model::ids::check_id("board", bid)?;
     let home = db.home.clone();
@@ -145,7 +147,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                     added += 1;
                     let ev: Value = serde_json::from_str(line).unwrap_or_default();
                     logged |= ev["kind"] == "conflict";
-                    their_keys.extend(ev["changes"].as_object().into_iter().flat_map(|m| m.keys().cloned()));
+                    their_keys.extend(touched(&ev));
                 }
             }
             let Some(mut fields) = c.get("card").and_then(Value::as_object).cloned() else { continue };
@@ -161,7 +163,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             let (win, lose, win_keys, lose_keys) = if theirs_win { (&fields, &mine, &their_keys, &mine_keys) } else { (&mine, &fields, &mine_keys, &their_keys) };
             let mut out = win.clone();
             let mut lost = Map::new();
-            for k in lose_keys {
+            for k in lose_keys.iter().filter(|k| *k != TEXT) {
                 if !win_keys.contains(k) {
                     match lose.get(k) {
                         Some(v) => out.insert(k.clone(), v.clone()),
@@ -174,8 +176,14 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             if canonical(&out) != canonical(&mine) {
                 board.store_card(ctx, &out)?;
             }
-            if theirs_win {
-                board.write_card_md(ctx, &cid, md)?;
+            let old_text_stays = lose_keys.contains(TEXT) && !win_keys.contains(TEXT);
+            let from_theirs = theirs_win != old_text_stays;
+            let my_md = String::from_utf8_lossy(&board.read_md(&ctx.tx, &cid)).into_owned();
+            let (text, from) = if from_theirs { (md, &fields) } else { (my_md.as_str(), &mine) };
+            let title = |c: &Map<String, Value>| c.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+            let renamed = if title(from) == title(&out) { None } else { retitle(text, &title(from), &title(&out)) };
+            if from_theirs || renamed.is_some() {
+                board.write_card_md(ctx, &cid, renamed.as_deref().unwrap_or(text))?;
             }
             if !lost.is_empty() && !logged {
                 board.append_event(ctx, &cid, "sync", "conflict", None, None, vec![("fields", Value::Object(lost))], None)?;
@@ -185,7 +193,16 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
     })
 }
 
-/// Returns the fields named in the `changes` of card `cid`'s events after event `since`, leaving out the lines in `skip`.
+/// Returns what event `ev` changed on its card: the fields named in its `changes`, plus `TEXT` for the kinds that write the card text (create, check, items, text). A title change is not one of them: the heading follows the title in the merge.
+fn touched(ev: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = ev["changes"].as_object().into_iter().flat_map(|m| m.keys().cloned()).collect();
+    if matches!(ev["kind"].as_str(), Some("create" | "check" | "items" | "text")) {
+        keys.push(TEXT.into());
+    }
+    keys
+}
+
+/// Returns what card `cid`'s events after event `since` changed (see `touched`), leaving out the lines in `skip`.
 fn local_changes(conn: &rusqlite::Connection, bid: &str, cid: &str, since: i64, skip: &[&str]) -> Result<BTreeSet<String>> {
     let mut st = conn.prepare("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND seq > ?3").map_err(sql_err)?;
     let mut keys = BTreeSet::new();
@@ -193,7 +210,7 @@ fn local_changes(conn: &rusqlite::Connection, bid: &str, cid: &str, since: i64, 
         let line = line.map_err(sql_err)?;
         if !skip.contains(&line.as_str()) {
             let ev: Value = serde_json::from_str(&line).unwrap_or_default();
-            keys.extend(ev["changes"].as_object().into_iter().flat_map(|m| m.keys().cloned()));
+            keys.extend(touched(&ev));
         }
     }
     Ok(keys)
