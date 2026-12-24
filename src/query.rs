@@ -353,18 +353,18 @@ pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, 
         let Some(b) = &open else { continue };
         let evs = b.events(&db.conn, &cid)?;
         let list = |rows: Vec<Map<String, Value>>| Value::Array(rows.into_iter().map(Value::Object).collect());
-        let mut d = c.clone();
+        let mut d: Map<String, Value> = ["title", "next", "situation"].iter().filter_map(|k| Some((k.to_string(), c.get(*k)?.clone()))).collect();
         d.insert("md".into(), Value::String(String::from_utf8_lossy(&b.read_md(&db.conn, &cid)).into_owned()));
         d.insert("messages".into(), list(crate::store::read::messages_of(&evs)));
         d.insert("files".into(), list(crate::store::read::files_of(&evs)));
         d.insert("events".into(), list(evs));
-        let texts = places(&d);
-        if !words.iter().all(|w| id_hit(&cid, w) || texts.iter().any(|(_, t, _)| fold(t).contains(w.as_str()))) {
+        let texts: Vec<_> = places(&d).into_iter().map(|(p, t, who)| (p, fold(&t), t, who)).collect();
+        if !words.iter().all(|w| id_hit(&cid, w) || texts.iter().any(|(_, f, ..)| f.contains(w.as_str()))) {
             continue;
         }
         let mut found: Vec<Value> = Vec::new();
         for place in ["title", "content", "message", "event", "file"] {
-            let hit = texts.iter().filter(|(p, ..)| *p == place).find_map(|(_, t, who)| words.iter().find(|w| fold(t).contains(w.as_str())).map(|w| (excerpt(t, w), who)));
+            let hit = texts.iter().filter(|(p, ..)| *p == place).find_map(|(_, f, t, who)| words.iter().find(|w| f.contains(w.as_str())).map(|w| (excerpt(t, w), who)));
             if let Some((text, who)) = hit {
                 let mut f = serde_json::json!({"in": place, "text": text});
                 f.as_object_mut().expect("object").extend(who.as_object().cloned().unwrap_or_default());

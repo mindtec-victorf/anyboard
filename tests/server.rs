@@ -443,3 +443,13 @@ fn setup_serves_the_claude_code_instructions_for_this_server() {
     assert!(String::from_utf8_lossy(&l.body).contains(&format!("http://localhost:{}/mcp", s.port)));
     assert_eq!(raw(s.port, "GET", "/setup", &[], b"", Some("evil.com")).status, 403);
 }
+
+#[test]
+fn every_card_field_has_a_name_in_english_and_portuguese() {
+    for lang in ["en", "pt-BR"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("skills/devboard/web/i18n/{lang}.json"));
+        let texts: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let missing: Vec<&str> = devboard::model::card::allowed_fields().into_iter().filter(|f| !texts[format!("f.{f}")].is_string()).collect();
+        assert!(missing.is_empty(), "{lang}: {missing:?}");
+    }
+}

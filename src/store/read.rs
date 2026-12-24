@@ -302,7 +302,7 @@ impl Board {
     pub fn events(&self, conn: &Connection, cid: &str) -> Result<Vec<Map<String, Value>>> {
         let mut st = conn.prepare_cached(&format!("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND {SAID} ORDER BY seq")).map_err(sql_err)?;
         let lines: Vec<String> = st.query_map(params![self.id, cid], |r| r.get(0)).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
-        Ok(lines.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v.as_object().cloned()).collect())
+        Ok(lines.iter().filter_map(|l| serde_json::from_str(l).ok()).collect())
     }
 
     /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims in the order the agents came, the board's columns, and per parent card its subtasks (divider and link cards left out) in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
