@@ -141,3 +141,21 @@ fn a_bare_list_of_ops_runs_on_the_board_of_the_command() {
     let (_, err, code) = dev(h, &["apply", &path]);
     assert!(code == 2 && err.contains(r#"is for board "u" but --board says "p"; nothing was written"#), "{err}");
 }
+
+#[test]
+fn a_batch_names_every_card_that_already_exists() {
+    let t = board();
+    let h = t.path();
+    let file = h.join("ops.json");
+    let add = |ids: &[&str]| {
+        let ops: Vec<serde_json::Value> = ids.iter().map(|c| serde_json::json!({"op": "add", "card": c, "title": "X"})).collect();
+        std::fs::write(&file, serde_json::Value::from(ops).to_string()).unwrap();
+        dev(h, &["apply", &file.to_string_lossy()])
+    };
+    let (_, err, code) = add(&["n", "1", "n"]);
+    assert!(code == 2 && err.contains(r#"op 2: card "1" already exists: "Login", in column todo (see it: devboard show 1 --board p"#), "{err}");
+    assert!(err.contains(r#"op 3: card "n" is already added by op 1 of this batch"#) && err.contains("nothing was written: 2 cards"), "{err}");
+    assert_ne!(dev(h, &["show", "n"]).2, 0);
+    let (_, err, _) = add(&["n", "1"]);
+    assert!(err.trim_end().ends_with("\nnothing was written"), "{err}");
+}

@@ -311,7 +311,21 @@ impl Board {
         Ok(())
     }
 
-    /// Creates a card from `fields` plus `title` (validated like `set`; `title` wins over a title in fields), with `md` as its text, else the board template (no text for a divider or link card); refuses a progress when the text has a checklist (`progress comes from the checklist; use check`), a parent `check_parent` refuses, a cover (a new card has no attachment, see `check_cover`), a status that is not a column of the board, and an existing id (`card <repr> already exists`); logs a `create` event whose changes are [null, value] for every non-empty field.
+    /// Returns what to tell who tries to create card `cid`, which the board already has: its title and column, whether it is archived, and the commands that show and change it.
+    pub fn taken(&self, conn: &Connection, cid: &str) -> Result<String> {
+        let c = self.view(conn, cid)?;
+        let get = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("");
+        let archived = if crate::model::text::truthy(c.get("archived")) { ", archived" } else { "" };
+        Ok(format!(
+            "card {} already exists: {}, in column {}{archived} (see it: devboard show {cid} --board {b}; change it: devboard set {cid} --board {b})",
+            quoted(cid),
+            quoted(get("title")),
+            get("column"),
+            b = self.id
+        ))
+    }
+
+    /// Creates a card from `fields` plus `title` (validated like `set`; `title` wins over a title in fields), with `md` as its text, else the board template (no text for a divider or link card); refuses a progress when the text has a checklist (`progress comes from the checklist; use check`), a parent `check_parent` refuses, a cover (a new card has no attachment, see `check_cover`), a status that is not a column of the board, and an existing id (see `taken`); logs a `create` event whose changes are [null, value] for every non-empty field.
     #[allow(clippy::too_many_arguments)]
     pub fn add(
         &self,
@@ -340,7 +354,7 @@ impl Board {
                 .map_err(sql_err)?
                 .unwrap_or(false);
             if exists {
-                return Err(BoardError::Usage(format!("card {} already exists", quoted(cid))));
+                return Err(BoardError::Usage(self.taken(&ctx.tx, cid)?));
             }
             if let Some(p) = data.get("parent").and_then(Value::as_str) {
                 self.check_parent(&ctx.tx, cid, p)?;
