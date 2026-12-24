@@ -158,6 +158,7 @@ pub enum Cmd {
         #[arg(long)] title: Option<String>,
         #[arg(long)] note: Option<String>,
         #[arg(long = "item", value_name = "TEXT", help = "add a checklist item: what delivery means and how to check it (repeatable)")] items: Vec<String>,
+        #[arg(long = "item-text", num_args = 2, value_names = ["N", "TEXT"], allow_hyphen_values = true, help = "correct the text of checklist item N (1-based); its tick stays and the history keeps both texts (repeatable)")] item_text: Vec<String>,
         #[arg(long = "sem-checklist", value_name = "REASON", help = "start a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
         #[command(flatten)] f: Fields,
     },

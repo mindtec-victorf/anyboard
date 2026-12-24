@@ -461,7 +461,11 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             out(&format!("{}\n", line(&view)));
         }
-        Cmd::Set { c, card, title, note, items, no_checklist, f } => {
+        Cmd::Set { c, card, title, note, items, item_text, no_checklist, f } => {
+            let texts = item_text
+                .chunks(2)
+                .map(|p| p[0].parse::<i64>().map(|n| (n, p[1].clone())).map_err(|_| BoardError::Usage(format!("--item-text needs the number of the item (1 = the first) and its new text; got {:?}", p[0]))))
+                .collect::<Result<Vec<(i64, String)>>>()?;
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             warn_claim(&b, &db, &card, &by_of(&c));
@@ -470,11 +474,14 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             warn_long_brief(f.brief.as_deref());
             let refs: Vec<String> = list("refs").into_iter().filter(|r| crate::model::card::is_ref(r)).collect();
             let ch = changes_from(title.as_deref(), &f, &list("tags"), &refs);
-            if ch.is_empty() && note.as_deref().unwrap_or("").is_empty() && items.is_empty() {
+            if ch.is_empty() && note.as_deref().unwrap_or("").is_empty() && items.is_empty() && texts.is_empty() {
                 return Err(BoardError::Usage("nothing to change (see devboard set --help)".into()));
             }
             let (tb, tc, linked) = b.target(&db, &card)?;
-            let mut view = if items.is_empty() { tb.view(&db.conn, &tc)? } else { tb.add_items(&mut db, &tc, &items, &by_of(&c), None)? };
+            let mut view = if texts.is_empty() { tb.view(&db.conn, &tc)? } else { tb.set_items(&mut db, &tc, &texts, &by_of(&c), None)? };
+            if !items.is_empty() {
+                view = tb.add_items(&mut db, &tc, &items, &by_of(&c), None)?;
+            }
             if f.start {
                 require_checklist(&tb, &mut db, &tc, &card, &by_of(&c), no_checklist.as_deref())?;
             }

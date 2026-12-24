@@ -177,3 +177,32 @@ fn a_batch_names_every_card_that_already_exists() {
     let (_, err, _) = add(&["n", "1"]);
     assert!(err.trim_end().ends_with("\nnothing was written"), "{err}");
 }
+
+#[test]
+fn an_item_text_is_corrected_by_command_and_by_apply_without_changing_its_tick() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["set", "1", "--item", "opens in Exel", "--item", "keeps accents"]).2, 0);
+    assert_eq!(dev(h, &["check", "1", "1"]).2, 0);
+    let (_, err, code) = dev(h, &["set", "1", "--item-text", "1", "opens in Excel", "--item-text", "2", "keeps ç and ã"]);
+    assert_eq!(code, 0, "{err}");
+    let (show, _, _) = dev(h, &["show", "1", "--json"]);
+    assert!(show.contains("- [x] opens in Excel\\n- [ ] keeps ç and ã"), "{show}");
+    let (hist, _, _) = dev(h, &["history"]);
+    assert!(hist.contains("claude-t items 1: opens in Exel → opens in Excel"), "{hist}");
+    for bad in [&["set", "1", "--item-text", "1", "x", "--item-text", "9", "y"][..], &["set", "1", "--item-text", "one", "x"], &["set", "1", "--item-text", "1", " "]] {
+        assert_ne!(dev(h, bad).2, 0, "{bad:?}");
+    }
+    let ops = h.join("ops.json");
+    let apply = |v: &str| {
+        std::fs::write(&ops, format!(r#"[{{"op": "set", "card": "1", "item_text": {v}}}]"#)).unwrap();
+        dev(h, &["apply", &ops.to_string_lossy()])
+    };
+    for bad in [r#"{"3": "x"}"#, r#"{"a": "x"}"#, r#"{"1": 2}"#, r#"["x"]"#] {
+        assert_ne!(apply(bad).2, 0, "{bad}");
+    }
+    assert!(dev(h, &["show", "1", "--json"]).0.contains("- [x] opens in Excel"), "nothing was written");
+    let (_, err, code) = apply(r#"{"2": "keeps accents"}"#);
+    assert_eq!(code, 0, "{err}");
+    assert!(dev(h, &["show", "1", "--json"]).0.contains("- [ ] keeps accents"));
+}

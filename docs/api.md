@@ -151,6 +151,9 @@ All ops apply or none do. The answer is `{applied, seq, cards: {<id>: <card>}}`;
 `done`) and 405 (read-only board). The ops are those of the `update` step of the MCP `run`, plus an optional `etag` on
 each to refuse writing over a newer card.
 
+`{"op": "set", "card": "30", "item_text": {"2": "new text"}}` corrects the text of checklist item 2 (from 1) without
+changing its tick; the history gets an `items` event with `item` and `text: [old, new]`.
+
 The page also sends `message`, `reply`, `unsay`, `resay`, `move`, `detach`, `reattach` and `react`. `{"op": "react", "card": "30", "n": 2,
 "emoji": "👍"}` turns the writer's reaction on message 2 on, or off when it was on (`"reply_by"` and `"reply_ts"`, the `by` and `ts` of an
 answer, aim at that answer);

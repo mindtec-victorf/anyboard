@@ -18,7 +18,7 @@ pub enum OpSet {
 
 pub enum Op {
     Add { card: String, title: String, fields: Map<String, Value>, md: Option<String>, no_checklist: Option<String> },
-    Set { card: String, changes: Map<String, Value>, note: Option<String>, items: Vec<String>, no_checklist: Option<String> },
+    Set { card: String, changes: Map<String, Value>, note: Option<String>, items: Vec<String>, texts: Vec<(i64, String)>, no_checklist: Option<String> },
     Note { card: String, text: String },
     Ask { card: String, text: String },
     Check { card: String, item: i64, done: bool },
@@ -369,6 +369,16 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
                         Some(Value::Array(a)) if a.iter().all(Value::is_string) => a.iter().filter_map(Value::as_str).map(str::trim).filter(|i| !i.is_empty()).map(str::to_string).collect(),
                         Some(_) => return Err(BoardError::Usage("items must be a list of texts".into())),
                     };
+                    let texts = match o.get("item_text") {
+                        None | Some(Value::Null) => Some(Vec::new()),
+                        Some(Value::Object(m)) => m.iter().map(|(n, t)| Some((n.parse::<i64>().ok()?, t.as_str()?.to_string()))).collect::<Option<Vec<(i64, String)>>>(),
+                        Some(_) => None,
+                    };
+                    let texts = texts.ok_or_else(|| BoardError::Usage("item_text must give the new text of each item by its number, such as {\"2\": \"new text\"}".into()))?;
+                    let mut md = md;
+                    for (n, text) in &texts {
+                        md = derive::retext(&md, *n, text)?.0;
+                    }
                     let md = derive::add_items(&md, &items);
                     if !changes.get("progress").is_none_or(Value::is_null) && has_checklist(&md) {
                         return Err(BoardError::Usage("progress comes from the checklist; use check".into()));
@@ -376,11 +386,11 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
                     if set != OpSet::Page && changes.get("started") == Some(&json!(true)) && !has_checklist(&md) && no_checklist.is_none() && board.children_ids(&db.conn, &cid).map_or(true, |c| c.is_empty()) {
                         return Err(BoardError::Usage(format!("card {} has no checklist: add items with what delivery means before you start it ({{\"op\": \"set\", \"card\": \"{cid}\", \"items\": [\"...\"]}}), or say why it needs none (\"no_checklist\": \"<reason>\")", crate::model::text::quoted(&cid))));
                     }
-                    if changes.is_empty() && note.is_none() && items.is_empty() {
-                        return Err(BoardError::Usage("set needs changes, note or items".into()));
+                    if changes.is_empty() && note.is_none() && items.is_empty() && texts.is_empty() {
+                        return Err(BoardError::Usage("set needs changes, note, items or item_text".into()));
                     }
                     known.insert(cid.clone(), md);
-                    Ok(Op::Set { card: cid, changes, note, items, no_checklist })
+                    Ok(Op::Set { card: cid, changes, note, items, texts, no_checklist })
                 }
                 Some(k @ ("relate" | "unrelate")) => {
                     let to = crate::special::parse_ref(&need_text(o, k, "to")?)?;
@@ -484,7 +494,10 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
                     tb.log(db, &card, "no_checklist", by, vec![("note", json!(r))])?;
                 }
             }
-            (Op::Set { changes, note, items, no_checklist, .. }, Some((tb, tc))) => {
+            (Op::Set { changes, note, items, texts, no_checklist, .. }, Some((tb, tc))) => {
+                if !texts.is_empty() {
+                    tb.set_items(db, &tc, &texts, by, src)?;
+                }
                 if let Some(r) = no_checklist.filter(|_| changes.get("started") == Some(&json!(true))) {
                     tb.log(db, &tc, "no_checklist", by, vec![("note", json!(r))])?;
                 }

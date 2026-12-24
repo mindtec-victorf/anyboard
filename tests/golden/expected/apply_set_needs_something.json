@@ -1,5 +1,5 @@
 {
   "stdout": "",
-  "stderr": "error: op 2: set needs changes, note or items\n",
+  "stderr": "error: op 2: set needs changes, note, items or item_text\n",
   "code": 2
 }

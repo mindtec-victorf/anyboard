@@ -703,6 +703,33 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
+    /// Replaces the text of the checklist items `texts`, each as (number from 1, new text) and applied in order (see `derive::retext`), without touching their ticks, updates `updated` and logs one `items` event per item changed with the note `<n>: <old> → <new>`, `item` and `text`, the pair [old, new]. All are written or none is; an item that already has that text is left out, and nothing is written when all do. Fails like `derive::retext` for a bad number or text and like `note` for a missing card.
+    pub fn set_items(&self, db: &mut Db, cid: &str, texts: &[(i64, String)], by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        let by = check_by(by)?;
+        db.write(|ctx| {
+            let (mut card, mut md, _) = self.read_card(&ctx.tx, cid)?;
+            let mut changed = Vec::new();
+            for (n, text) in texts {
+                let (new_md, old) = derive::retext(&md, *n, text)?;
+                if old != text.trim() {
+                    changed.push((*n, old, text.trim()));
+                    md = new_md;
+                }
+            }
+            if changed.is_empty() {
+                return Ok(());
+            }
+            card.insert("updated".into(), json!(now()));
+            self.store_card(ctx, &card)?;
+            self.write_card_md(ctx, cid, &md)?;
+            for (n, old, new) in changed {
+                self.append_event(ctx, cid, &by, "items", None, Some(&format!("{n}: {old} → {new}")), vec![("item", json!(n)), ("text", json!([old, new]))], src)?;
+            }
+            Ok(())
+        })?;
+        self.view(&db.conn, cid)
+    }
+
     /// Ticks (or unticks) checklist item `n` (1-based) in the card text; writes nothing when the item already has that state; otherwise updates the text and `updated` and logs a `check` event with note `[x] <item>` or `[ ] <item>`, item, done and progress [before, after]; an agent's tick that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`).
     pub fn check(&self, db: &mut Db, cid: &str, n: i64, done: bool, by: &str, etag: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;

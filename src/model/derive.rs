@@ -192,6 +192,20 @@ pub fn add_items(md: &str, items: &[String]) -> String {
 
 /// Returns (new text, item text) with checklist item `n` (1-based) set to done or not done, keeping the BOM, the line's `\r` and everything else byte for byte; fails with `checklist has <N> item(s); got <n>` when `n` is out of range.
 pub fn toggle(md: &str, n: i64, done: bool) -> Result<(String, String)> {
+    edit_item(md, n, |prefix, _, rest| format!("{prefix}[{}]{rest}", if done { 'x' } else { ' ' }))
+}
+
+/// Returns (new text, text the item had) with the text of checklist item `n` (1-based) replaced by `text` (trimmed), its tick and everything else byte for byte as they were; fails with `the text of a checklist item is one line and not empty` for a blank `text` or one with a line break, and like `toggle` when `n` is out of range.
+pub fn retext(md: &str, n: i64, text: &str) -> Result<(String, String)> {
+    let text = text.trim();
+    if text.is_empty() || text.contains(['\n', '\r']) {
+        return Err(BoardError::Usage("the text of a checklist item is one line and not empty".into()));
+    }
+    edit_item(md, n, |prefix, mark, _| format!("{prefix}{mark} {text}"))
+}
+
+/// Returns (new text, item text) with the line of checklist item `n` (1-based) replaced by what `f` gives for its parts: what comes before the box, the box as written (`[ ]`, `[x]` or `[X]`) and what comes after it. Keeps the BOM, the line's `\r` and every other line; fails with `checklist has <N> item(s); got <n>` when `n` is out of range.
+fn edit_item(md: &str, n: i64, f: impl Fn(&str, &str, &str) -> String) -> Result<(String, String)> {
     let items = checklist(md);
     if n < 1 || n as usize > items.len() {
         return Err(BoardError::Usage(format!("checklist has {} item(s); got {n}", items.len())));
@@ -203,7 +217,7 @@ pub fn toggle(md: &str, n: i64, done: bool) -> Result<(String, String)> {
     let cr = if line.ends_with('\r') { "\r" } else { "" };
     let body = &line[..line.len() - cr.len()];
     let (prefix, _, rest) = match_item(body).expect("checklist line");
-    raw[idx] = format!("{prefix}[{}]{rest}{cr}", if done { 'x' } else { ' ' });
+    raw[idx] = f(prefix, &body[prefix.len()..prefix.len() + 3], rest) + cr;
     Ok((format!("{bom}{}", raw.join("\n")), text))
 }
 
@@ -220,6 +234,16 @@ mod add_items_tests {
         assert_eq!(add_items("# T\r\n", &items), "# T\r\n\r\n## Checklist\r\n\r\n- [ ] b\r\n- [ ] c\r\n");
         assert_eq!(add_items("# T\n", &["".to_string()]), "# T\n");
         assert_eq!(checklist(&add_items(tpl, &items)).len(), 2);
+    }
+
+    #[test]
+    fn a_new_item_text_keeps_the_tick_and_the_rest() {
+        let md = "\u{feff}# T\r\n\r\n  * [X] olá\r\n- [ ] b\r\n";
+        assert_eq!(retext(md, 1, " ação ").unwrap(), ("\u{feff}# T\r\n\r\n  * [X] ação\r\n- [ ] b\r\n".to_string(), "olá".to_string()));
+        assert_eq!(retext("- [ ]", 1, "a").unwrap().0, "- [ ] a");
+        for (n, text) in [(1, " "), (1, "a\nb"), (3, "a"), (0, "a")] {
+            assert!(retext(md, n, text).is_err(), "{n} {text:?}");
+        }
     }
 }
 
