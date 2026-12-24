@@ -210,6 +210,69 @@ fn where_shows_the_card_of_the_session_or_what_is_free() {
     assert!(!other.contains("Card b · "), "a card another agent of the session holds is not mine: {other}");
 }
 
+/// Checks that every read that leaves something out says how much and the command that shows it, and that the same read in JSON is whole.
+#[test]
+fn a_cut_read_says_what_is_missing_and_json_is_whole() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    let p = |args: &[&str]| {
+        let (out, err, code) = dev(&home, &[args, &["--board", "p"]].concat());
+        assert_eq!(code, 0, "{args:?}: {err}");
+        out
+    };
+    let json = |args: &[&str]| serde_json::from_str::<Value>(&p(&[args, &["--json"]].concat())).unwrap();
+    dev(&home, &["init", "p", "--title", "P"]);
+    p(&["add", "pai", "--title", "Pacote"]);
+    for i in 1..=9 {
+        p(&["add", &format!("s{i}"), "--title", "Parte", "--parent", "pai"]);
+    }
+    p(&["move", "s1", "done"]);
+    assert!(p(&["show", "pai"]).contains("  +1 subtask(s) done: list pai --board p\n"));
+    assert!(p(&["list"]).contains("· 1: list done --board p\n"));
+
+    for i in 1..=6 {
+        p(&["note", "s2", &format!("n{i}")]);
+    }
+    p(&["claim", "s2", "--as", "codex-1", "--sem-checklist", "teste"]);
+    let all = json(&["show", "s2"])["events"].as_array().unwrap().len();
+    let text = p(&["show", "s2"]);
+    let shown = text.split("--- events\n").nth(1).unwrap().lines().filter(|l| !l.contains("left out")).count();
+    assert!(all > 5 && text.contains(&format!("  {} event(s) left out: show s2 --events 0 --board p\n", all - shown)), "{text}");
+
+    p(&["add", "u", "--title", "Escolher o nome", "--for", "user"]);
+    p(&["ask", "s3", "Pode?", "--by", "codex-1"]);
+    let waits = json(&["requests"]);
+    let waits: Vec<(&str, bool)> = waits.as_array().unwrap().iter().map(|w| (w["card"].as_str().unwrap(), w["assigned"] == true)).collect();
+    assert_eq!(waits, [("s3", false), ("u", true)]);
+
+    p(&["ask", "s4", "Qual cor?", "--by", "codex-1"]);
+    p(&["reply", "s4", "1", "azul", "--by", "human"]);
+    p(&["reply", "s4", "1", "ou verde", "--by", "human"]);
+    let inbox = p(&["inbox"]);
+    assert!(inbox.contains("ou verde  (Parte)  +2 before it: show s4 --events 0 --board p\n"), "{inbox}");
+    assert!(!p(&["requests"]).contains("before it"), "a question without answers has nothing before it");
+}
+
+/// Checks that `where` lists every card the session holds, however many.
+#[test]
+fn where_lists_every_held_card() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    let as_session = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_devboard")).args(args).env("DEVBOARD_HOME", &home).env("DEVBOARD_NOTIFY", "0").env("DEVBOARD_AGENT", "claude-t").env("DEVBOARD_SESSION", "s1").output().unwrap();
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    dev(&home, &["init", "p", "--title", "P"]);
+    for i in 1..=5 {
+        let id = i.to_string();
+        dev(&home, &["add", &id, "--title", "Card", "--board", "p"]);
+        as_session(&["claim", &id, "--sem-checklist", "teste", "--board", "p"]);
+    }
+    assert_eq!(as_session(&["where"]).matches("\nCard ").count(), 5);
+    let whole: Value = serde_json::from_str(&as_session(&["where", "--json"])).unwrap();
+    assert_eq!(whole["cards"].as_array().unwrap().len(), 5);
+}
+
 #[test]
 fn deep_search_looks_in_messages_events_and_files_and_says_where() {
     let t = tempfile::tempdir().unwrap();

@@ -9,7 +9,8 @@ use serde_json::{Map, Value};
 
 pub const LIMIT: usize = 1500;
 
-const MAX_CARDS: usize = 3;
+/// How many held cards a hook speaks about.
+pub const MAX_CARDS: usize = 3;
 
 const LAST_CARDS: usize = 5;
 
@@ -57,15 +58,15 @@ fn open_card(db: &Db, session: &str, agent: Option<&str>, bid: &str, cid: &str) 
     Some((b, OwnCard { board: bid.to_string(), view, items }))
 }
 
-/// Returns where agent session `session` works, or, when `agent` is given, that agent of the session: a card another agent holds is then not one of its cards. When it holds cards: up to `MAX_CARDS` of them, the most recently written first, with their boards. Else: the board of its latest event and, among the last `LAST_CARDS` cards it claimed, the latest one it can go on with (see `open_card`), whose board comes second when it is another one. Archived boards are left out. Empty for an empty session id and for a session with no recent event (see `touched_by`).
-pub fn focus(db: &Db, session: &str, agent: Option<&str>) -> crate::error::Result<Focus> {
+/// Returns where agent session `session` works, or, when `agent` is given, that agent of the session: a card another agent holds is then not one of its cards. When it holds cards: up to `max` of them, the most recently written first, with their boards. Else: the board of its latest event and, among the last `LAST_CARDS` cards it claimed, the latest one it can go on with (see `open_card`), whose board comes second when it is another one. Archived boards are left out. Empty for an empty session id and for a session with no recent event (see `touched_by`).
+pub fn focus(db: &Db, session: &str, agent: Option<&str>, max: usize) -> crate::error::Result<Focus> {
     let mut f = Focus::default();
     if session.is_empty() {
         return Ok(f);
     }
     let hidden = archived(Some(db))?;
     for (bid, cid) in held_by(db, session)?.into_iter().filter(|(b, _)| !hidden.contains(b)) {
-        if f.cards.len() == MAX_CARDS {
+        if f.cards.len() == max {
             break;
         }
         if let Some((b, card)) = open_card(db, session, agent, &bid, &cid) {

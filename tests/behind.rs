@@ -639,6 +639,7 @@ fn mcp_keeps_a_hidden_board_out_of_every_tool() {
         ("diverge", json!({"board": "p", "card": card, "text": "a: b"})),
         ("claim", json!({"board": "p", "card": card, "no_checklist": "x"})),
         ("release", json!({"board": "p", "card": card})),
+        ("finish", json!({"board": "p", "card": card, "next": "x"})),
         ("advance", json!({"board": "p", "card": card})),
         ("archive", json!({"board": "p", "card": card})),
         ("restore", json!({"board": "p", "card": card})),

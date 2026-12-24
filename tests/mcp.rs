@@ -272,6 +272,26 @@ fn claim_by_mcp_needs_a_checklist_or_a_reason() {
     assert_eq!(out[1]["result"]["isError"], false, "{}", text(&out[1]));
 }
 
+/// Checks that `next` with claim takes the ready card and `finish` ticks its item, saves the next step and lets it go.
+#[test]
+fn next_and_finish_are_steps_of_run() {
+    let a = session(
+        &[&["init", "p", "--title", "P"], &["add", "1", "--title", "Export", "--board", "p"], &["set", "1", "--item", "opens in Excel", "--item", "keeps accents", "--board", "p"]],
+        &[
+            run(1, "p", json!([
+                {"tool": "next", "arguments": {"claim": true, "by": "claude-m"}},
+                {"tool": "finish", "arguments": {"card": "1", "did": [1], "next": "check the accents", "by": "claude-m"}},
+            ])),
+            call(2, "show", json!({"board": "p", "card": "1"})),
+            write(3, "finish", json!({"board": "p", "card": "1", "did": [2], "by": "claude-m"})),
+        ],
+    );
+    let out = text(&a[0]);
+    assert!(a[0]["result"]["isError"] == false && out.contains("claimed: claude-m") && out.contains("ticked: 1\nnext step: check the accents\ncard 1 released\nstill open: 2. keeps accents"), "{out}");
+    assert!(text(&a[1]).contains("[x] opens in Excel"), "{}", text(&a[1]));
+    assert!(a[2]["result"]["isError"] == true && text(&a[2]).contains("is not claimed"), "{}", text(&a[2]));
+}
+
 #[test]
 fn ask_by_mcp_ends_with_the_question_to_repeat_in_the_chat() {
     let out = session(&[&["init", "p", "--title", "P"], &["add", "1", "--title", "A", "--board", "p"]], &[write(1, "ask", json!({"board": "p", "card": "1", "text": "Ship on Friday?"}))]);
@@ -365,7 +385,7 @@ fn a_removed_tool_points_to_run() {
         .collect();
     names.sort();
     assert_eq!(names, ["boards", "bookmarks", "brief", "column_templates", "columns", "create_board", "inbox", "list", "requests", "run", "search", "show", "summary", "tags", "today", "watch", "where"]);
-    let removed = ["update", "claim", "release", "ask", "reply", "diverge", "verify", "column", "advance", "tag", "archive", "restore", "import", "column_template", "batch"];
+    let removed = ["update", "claim", "release", "finish", "next", "ask", "reply", "diverge", "verify", "column", "advance", "tag", "archive", "restore", "import", "column_template", "batch"];
     let mut msgs: Vec<Value> = removed.iter().enumerate().map(|(i, n)| call(i as i64 + 1, n, json!({"board": "p", "card": "1"}))).collect();
     msgs.push(call(90, "brief", json!({"board": "p", "set": "new brief"})));
     msgs.push(call(91, "bookmarks", json!({"board": "p", "add": "https://example.com"})));

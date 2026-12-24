@@ -19,7 +19,7 @@ command line.
 |---|---|
 | `boards` | List the boards (`all: true` includes archived ones) |
 | `summary` | One line per card of a board |
-| `show` | A card in full: fields, text, messages, latest events |
+| `show` | A card in full: fields, text, messages, latest events (`events`: how many, 0 = all, default 5) |
 | `where` | Where the session is: its board and card, the parent and siblings, the next step and the commands to go on; without a card, the board and the cards free to take. Over AnyBoard Cloud it needs `board` and always gives the board view |
 | `list` | The cards of a column or the subcards of a card (`what`), 20 a page (`page`); `as: column` or `card` when a name is both |
 | `search` | Find cards across boards, the most likely first (id, title, then the rest), 10 a page (`page`), each saying where it was found, with similar cards when nothing matches (`for:user is:blocked is:late tag:x p:1 col:doing claimed:<agent> board:<id> due:<YYYY-MM-DD[THH:MM]>`, free text) |
@@ -37,12 +37,13 @@ Steps of `run`:
 | Step | What it does |
 |---|---|
 | `update` | Write a batch of ops; all apply or none do |
-| `claim` · `release` | Say you are on a card for 2 h · let it go with a note |
+| `claim` · `release` | Say you are on a card for 2 h (refused on a card that is done) · let it go with a note |
+| `finish` (`card`, with `did`, `next` and `note`) · `next` (`claim: true` takes it) | Tick the items done, save the next step and let the card go, all or nothing · the next card ready to start |
 | `ask` · `reply` · `diverge` | Ask the person on a card · answer message *n* · declare a gap with the brief |
 | `brief` (`set` or `replace`) · `bookmarks` (`add`, with `name`, `icon`, `pin`) | Write a brief · add a link |
 | `column` · `advance` · `tag` | Create or change a column · move a card to the next column · set the color of a tag |
 | `archive` · `restore` · `import` · `column_template` · `verify` | Archive or bring back a card or column · import from another tool · add a column from a template · record a comparison of the card's pages with their approved screens |
-| any read above | `summary`, `show`, `where`, `list`, `search`, `inbox`, `requests`, `today`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`, whole lists and never a page (`search` gives `[{board, card}]`, with `found` when `deep`); `brief` answers with its text |
+| any read above | `summary`, `show`, `where`, `list`, `search`, `inbox`, `requests`, `today`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`, whole lists and never a page (`search` gives `[{board, card}]`, with `found` when `deep`); `show` has every event unless `events` says how many; `requests` ends with the cards assigned to the person with no question, as `{card, title, next, updated, assigned: true}`; `brief` answers with its text |
 
 A step argument `{"$ref": n, "path": "/json/pointer"}` takes the value step *n* (from 0) returned, so a
 read can feed a write in the same call:
@@ -54,8 +55,7 @@ read can feed a write in the same call:
 ]}
 ```
 
-A typical round is two calls: `summary`, then `run` with `claim`, `update` (a note) and `update` (status
-done). A write called as a tool of its own answers `unknown tool <name>: writes go through run`.
+A typical round is two calls: `summary`, then `run` with `claim`, `update` (a note) and `finish`. A write called as a tool of its own answers `unknown tool <name>: writes go through run`.
 `board` of the run is the board of every step; over AnyBoard Cloud it is required.
 
 The agent guide is the resource `anyboard://guide`. Writes are signed with the `by` argument, else
@@ -266,7 +266,8 @@ no link to a board the guest cannot open. In `related_cards`, a card of a board 
 `create_board` works when the gateway grants it, by sending the editor role and listing the new id in
 `X-AnyBoard-Boards` (without `repo`), and `verify`, which attaches files of your machine, is refused: run it on your own
 machine and let the sync carry the result. The role decides the rest, checked on every step of `run`: a viewer only reads, a
-commenter also uses the steps `ask` and `reply`, an editor also uses `update`, `claim`, `release`, `column` and `advance`. A
+commenter also uses the steps `ask` and `reply`, an editor also uses `update`, `claim`,
+`release`, `finish`, `next` with `claim`, `column` and `advance`. A
 refused call is a tool result with `isError` set. On AnyBoard Cloud an agent reaches it with its key:
 
 ```bash

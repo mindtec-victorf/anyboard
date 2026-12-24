@@ -204,11 +204,11 @@ impl Texts<'_> {
     }
 }
 
-/// Returns up to `SIMILAR` cards that fit the filters of `q` and whose words are close to its free-text words of 3 letters or more (see `likeness`), the closest first; none when it has no such word.
-fn similar(db: &Db, q: &Query) -> Result<Vec<(String, Card)>> {
+/// Returns how many cards are similar and up to `SIMILAR` of them: cards that fit the filters of `q` and whose words are close to its free-text words of 3 letters or more (see `likeness`), the closest first; none when it has no such word.
+fn similar(db: &Db, q: &Query) -> Result<(usize, Vec<(String, Card)>)> {
     let words: Vec<String> = q.text_words().iter().flat_map(|w| tokens(w)).collect();
     if words.is_empty() {
-        return Ok(Vec::new());
+        return Ok((0, Vec::new()));
     }
     let mut texts = Texts { db, open: None };
     let mut out = Vec::new();
@@ -219,7 +219,7 @@ fn similar(db: &Db, q: &Query) -> Result<Vec<(String, Card)>> {
         }
     }
     out.sort_by_key(|(close, ..)| std::cmp::Reverse(*close));
-    Ok(out.into_iter().take(SIMILAR).map(|(_, b, c)| (b, c)).collect())
+    Ok((out.len(), out.into_iter().take(SIMILAR).map(|(_, b, c)| (b, c)).collect()))
 }
 
 /// Returns the cards that fit the filters of `q` and answer its free-text words with related ones (see `answers`), with the words they answer by, each once, leaving out those of `but` (found by the words themselves) and, unless the query takes them, the done ones; boards in id order and cards in board order, none when the query has no such words.
@@ -310,9 +310,10 @@ pub fn run(mut db: Db, a: &Ask) -> Result<String> {
     if !s.is_empty() {
         return Ok(s + &searched_too(&words));
     }
-    let close = similar(&db, &q)?;
+    let (near, close) = similar(&db, &q)?;
     if !close.is_empty() {
-        return Ok(close.iter().enumerate().fold("nothing found; similar cards:\n".to_string(), |s, (i, (b, c))| s + &hit_text(i + 1, b, c, "")));
+        let s = close.iter().enumerate().fold("nothing found; similar cards:\n".to_string(), |s, (i, (b, c))| s + &hit_text(i + 1, b, c, ""));
+        return Ok(if near > close.len() { format!("{s}{} less similar left out: search with one of their words\n", near - close.len()) } else { s });
     }
     let mut tries = Vec::new();
     if !a.deep && !words.is_empty() {

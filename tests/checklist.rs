@@ -55,6 +55,22 @@ fn sem_checklist_lets_the_claim_through_and_logs_why() {
 }
 
 #[test]
+fn a_done_card_is_not_claimed_until_it_is_reopened() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["set", "1", "--item", "the form opens (open /login)"]).2, 0);
+    assert_eq!(dev(h, &["check", "1", "1"]).2, 0);
+    for force in [&["claim", "1"][..], &["claim", "1", "--force"]] {
+        let (_, err, code) = dev(h, force);
+        assert!(code == 2 && err.contains("card 1 is done") && err.contains("devboard move 1 doing --board p"), "{code} {err}");
+    }
+    assert!(!dev(h, &["history"]).0.contains(" claim"), "nothing was written");
+    assert_eq!(dev(h, &["move", "1", "doing"]).2, 0);
+    let (out, err, code) = dev(h, &["claim", "1"]);
+    assert!(code == 0 && out.contains("claimed: claude-t"), "{out}{err}");
+}
+
+#[test]
 fn final_and_done_refuse_open_items_unless_a_divergence_names_them() {
     let t = board();
     let h = t.path();
