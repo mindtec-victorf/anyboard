@@ -1,12 +1,13 @@
 use crate::error::{BoardError, Result};
 use crate::model::paths::{expand_user, is_within, resolve_path};
 use crate::model::text::quoted;
-use crate::model::time::now_ts;
+use crate::model::text::json_text;
+use crate::model::time::{iso, now_ts, parse_ts};
 use crate::special::AnyBoard;
 use crate::store::board::Board;
-use crate::store::db::{sql_err, Db};
+use crate::store::db::{sql_err, Db, WriteCtx};
 use rusqlite::params;
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -41,6 +42,47 @@ pub fn archived(db: Option<&Db>) -> Result<HashSet<String>> {
         }
     }
     Ok(state.into_iter().filter(|(_, a)| *a).map(|(b, _)| b).collect())
+}
+
+/// Returns what is known of the archiving of board `bid`: (whether the archive log has it archived now, the record that rules as {ts, by, archived}, None when it was never archived). The records are the board's `archive` and `unarchive` events, whichever machine wrote them, and its last line in the archive log (boards archived by 0.x have only that); the newest `ts` rules, and archived rules over active in the same second.
+fn archive_records(conn: &rusqlite::Connection, bid: &str) -> Result<(bool, Option<Map<String, Value>>)> {
+    let lines = |sql: &str, args: &[&str]| -> Result<Vec<Map<String, Value>>> {
+        let mut st = conn.prepare_cached(sql).map_err(sql_err)?;
+        let rows = st.query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(0)).map_err(sql_err)?;
+        Ok(rows.flatten().filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter_map(|v| v.as_object().cloned()).collect())
+    };
+    let last = lines("SELECT line FROM archive_log ORDER BY seq", &[])?.into_iter().rfind(|r| r.get("board").and_then(Value::as_str) == Some(bid) && r.get("archived").is_some_and(Value::is_boolean));
+    let on = |r: &Map<String, Value>| r.get("archived").and_then(Value::as_bool).unwrap_or(false);
+    let now = last.as_ref().is_some_and(on);
+    let mut all: Vec<Map<String, Value>> = last.into_iter().collect();
+    for mut ev in lines("SELECT line FROM events WHERE board = ?1 AND card = '' AND kind IN ('archive', 'unarchive')", &[bid])? {
+        let on = ev.get("kind").and_then(Value::as_str) == Some("archive");
+        ev.insert("archived".into(), json!(on));
+        all.push(ev);
+    }
+    let rules = all.into_iter().max_by(|a, b| written(a).total_cmp(&written(b)).then(on(a).cmp(&on(b))));
+    Ok((now, rules))
+}
+
+/// Returns the time of record `r` (its `ts`) in seconds, 0 when missing or unreadable.
+fn written(r: &Map<String, Value>) -> f64 {
+    r.get("ts").and_then(Value::as_str).and_then(parse_ts).unwrap_or(0.0)
+}
+
+/// Returns the time to write on a new archive or unarchive of board `bid`: now, or one second after the newest one on record when that is not in the past, so the last action always rules (see `archive_records`), also over a machine whose clock runs ahead.
+pub(crate) fn archive_time(ctx: &WriteCtx, bid: &str) -> Result<String> {
+    let last = archive_records(&ctx.tx, bid)?.1.map_or(0.0, |r| written(&r));
+    Ok(iso(now_ts().max(last.floor() + 1.0)))
+}
+
+/// Brings the archive log to what the history of board `bid` says after a sync (see `archive_records`): when the record that rules differs from the log, adds a line with its `ts` and `by`. Writes no event, so nothing goes back to the other side.
+pub(crate) fn settle_archive(ctx: &WriteCtx, bid: &str) -> Result<()> {
+    let (now, Some(r)) = archive_records(&ctx.tx, bid)? else { return Ok(()) };
+    if r["archived"] != json!(now) {
+        let line = json_text(&json!({"ts": r.get("ts"), "by": r.get("by"), "board": bid, "archived": r["archived"]}));
+        ctx.tx.execute("INSERT INTO archive_log (line) VALUES (?1)", [line]).map_err(sql_err)?;
+    }
+    Ok(())
 }
 
 /// Returns the board whose repos (a WSL path in its Windows form, see `expand_user`) contain `cwd` (the folder itself or any folder under it, compared by whole path components): the deepest repo wins, ties go to the first id in sorted order, archived boards and boards that fail to load are skipped; None when no board matches.

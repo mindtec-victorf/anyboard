@@ -289,7 +289,16 @@ devboard sync --board site            # once; offline it exits 1 and keeps the w
 devboard sync --board site --every 30 # keeps going, also through the time offline
 devboard sync --board site --cloud https://<cloud> --key ab_live_…  # flags instead of the environment
 devboard sync --board site --status   # events written here that have not gone out yet, no network
+devboard sync --board old --include-archived  # an archived board the Cloud does not have yet; skipped without the flag
 ```
+
+Archiving or restoring a board travels both ways: the newest of the two rules on every machine, and archived rules in
+the same second. Changes to the cards never bring an archived board back.
+
+`login` and `sync` trust the certificates of the operating system, so they work behind an antivirus or a company proxy
+that inspects TLS once its certificate is installed there; the Cloud's certificate is always validated. On Linux,
+`SSL_CERT_FILE` and `SSL_CERT_DIR` are honoured, and a machine without CA files uses the Mozilla list built into
+devboard.
 
 Instead of an agent key, the sync can sign as you, with your AnyBoard Cloud account:
 

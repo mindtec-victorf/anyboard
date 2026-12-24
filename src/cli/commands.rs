@@ -1101,13 +1101,13 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             Some(url) => out(&format!("signed out of {url}; to end this access on the Cloud too, revoke devboard in Minha conta > Agentes conectados\n")),
             None => out("not signed in to AnyBoard Cloud\n"),
         },
-        Cmd::Sync { c, cloud, key, status, every, drain } => {
+        Cmd::Sync { c, cloud, key, status, every, drain, include_archived } => {
             if drain {
                 crate::sync::drain(&ctx.home);
                 return Ok(());
             }
             let get = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-            let boards = match c.board.clone() {
+            let mut boards = match c.board.clone() {
                 Some(b) => vec![b],
                 None => match crate::store::home::resolve(ctx.ro()?.as_ref(), &ctx.cwd)? {
                     Some(b) => vec![b],
@@ -1125,6 +1125,18 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
 "));
                 }
                 return Ok(());
+            }
+            if !include_archived {
+                let held = ctx.ro()?.as_ref().map(crate::sync::held_back).transpose()?.unwrap_or_default();
+                boards.retain(|b| {
+                    if held.contains(b) {
+                        out(&format!("{b}: archived and not on the Cloud yet, skipped (--include-archived sends it)\n"));
+                    }
+                    !held.contains(b)
+                });
+                if boards.is_empty() {
+                    return Ok(());
+                }
             }
             let login = crate::login::saved(&ctx.home)?;
             let Some(url) = cloud.or_else(|| get("DEVBOARD_CLOUD_URL")).or_else(|| login.as_ref().and_then(|v| v["url"].as_str().map(str::to_string))) else {
