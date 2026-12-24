@@ -268,7 +268,8 @@ fn where_lists_every_held_card() {
         dev(&home, &["add", &id, "--title", "Card", "--board", "p"]);
         as_session(&["claim", &id, "--sem-checklist", "teste", "--board", "p"]);
     }
-    assert_eq!(as_session(&["where"]).matches("\nCard ").count(), 5);
+    let text = as_session(&["where"]);
+    assert!(text.starts_with("5 cards of yours\nBoard p\n") && text.matches(" · Card · ").count() == 5 && text.matches("\nGo to (").count() == 1, "{text}");
     let whole: Value = serde_json::from_str(&as_session(&["where", "--json"])).unwrap();
     assert_eq!(whole["cards"].as_array().unwrap().len(), 5);
 }
