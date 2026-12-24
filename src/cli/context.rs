@@ -149,9 +149,10 @@ pub fn untold(seen: &mut Vec<String>, facts: Vec<(String, String)>) -> Vec<Strin
     out
 }
 
-/// Returns the text that puts a session back on its cards, at most `limit` characters: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, its handoff text, the first lines of it that fit in `HANDOFF` characters shared among the cards, with how to read it whole when they are not all (see `handoff::line`), its place on a card agents divided (see `crew::standing`), what is blocked, waiting, next, brief and situation when set, and each open checklist item with its number, and at the end the command that shows a card whole. A title is cut to 120 characters, a brief to 400 and the other fields to 300, these two shared among the cards. Lines enter whole while they fit, in the order: head, cards, stale and place, blocked, waiting and next, brief and handoff, the first 3 open items of each card, situation, the other items; the last line counts the ones left out.
+/// Returns the text that puts a session back on its cards, at most `limit` characters: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, its handoff text, the first lines of it that fit in `HANDOFF` characters shared among the cards, followed by how many characters stayed out and how to read them when they are not all (see `handoff::cut`), its place on a card agents divided (see `crew::standing`), what is blocked, waiting, next, brief and situation when set, and each open checklist item with its number, and at the end the command that shows a card whole. A title is cut to 120 characters, a brief to 400 and the other fields to 300, these two shared among the cards. Lines enter whole while they fit, in the order: head, cards, stale and place, blocked, waiting and next, brief and handoff, the first 3 open items of each card, situation, the other items; the last line counts the ones left out.
 pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> String {
     let share = cards.len().max(1);
+    let mut ends: Vec<(usize, usize)> = Vec::new();
     let mut lines: Vec<(u8, String)> = vec![(0, head.to_string())];
     for c in cards {
         let get = |k: &str| c.view.get(k).map(plain).unwrap_or_default();
@@ -161,16 +162,13 @@ pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> Strin
         if let Some((_, line)) = stale_line(&c.board, &c.view) {
             lines.push((2, format!("  {line}")));
         }
-        let whole = c.handoff <= HANDOFF / share;
-        if c.handoff > 0 && !whole {
-            lines.push((2, format!("  {}", handoff::line(c.handoff, c.id(), &c.board).trim_end())));
-        }
         lines.extend(c.crew.iter().map(|l| (2, format!("  {}", clip(l, 300)))));
         for (rank, key, max) in [(3, "blocked", 300), (3, "waiting", 300), (3, "next", 300), (4, "brief", 400), (6, "situation", 300)] {
             if truthy(c.view.get(key)) {
                 lines.push((rank, format!("  {key}: {}", clip(&get(key), max / share))));
             }
         }
+        let start = lines.len();
         let mut room = HANDOFF / share;
         for l in &c.told {
             let size = l.chars().count();
@@ -180,6 +178,7 @@ pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> Strin
             room -= size;
             lines.push((4, format!("  handoff: {l}")));
         }
+        ends.push((start, lines.len()));
         for (i, (n, text)) in c.items.iter().enumerate() {
             lines.push((if i < 3 { 5 } else { 7 }, format!("  open item {n}: {}", clip(text, 300))));
         }
@@ -189,19 +188,40 @@ pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> Strin
         _ => format!("{} show <card> --board <board>", cli_invocation()),
     };
     let tail = |left: usize| if left == 0 { format!("See all: {show}") } else { format!("{left} more lines left out. See all: {show}") };
-    let mut room = limit.saturating_sub(tail(lines.len()).chars().count());
     let mut order: Vec<usize> = (0..lines.len()).collect();
     order.sort_by_key(|i| lines[*i].0);
-    let mut keep = vec![false; lines.len()];
-    for i in order {
-        let size = lines[i].1.chars().count() + 1;
-        if size <= room {
-            keep[i] = true;
-            room -= size;
+    let fit = |reserved: usize| {
+        let mut room = limit.saturating_sub(tail(lines.len()).chars().count() + reserved);
+        let mut keep = vec![false; lines.len()];
+        for i in &order {
+            let size = lines[*i].1.chars().count() + 1;
+            if size <= room {
+                keep[*i] = true;
+                room -= size;
+            }
+        }
+        keep
+    };
+    let cuts = |keep: &[bool]| -> Vec<String> {
+        let shown = |(from, to): &(usize, usize)| (*from..*to).filter(|i| keep[*i]).map(|i| lines[i].1.chars().count() - "  handoff: ".len()).sum::<usize>();
+        cards.iter().zip(&ends).map(|(c, e)| handoff::cut(c.handoff - shown(e), c.handoff, c.id(), &c.board)).collect()
+    };
+    let size = |cuts: &[String]| cuts.iter().filter(|l| !l.is_empty()).map(|l| l.chars().count() + 1).sum::<usize>();
+    let mut keep = fit(0);
+    if size(&cuts(&keep)) > 0 {
+        keep = fit(size(&cuts(&vec![false; lines.len()])));
+    }
+    let cut = cuts(&keep);
+    let left = keep.iter().filter(|k| !**k).count();
+    let mut out: Vec<&str> = Vec::new();
+    for (i, (_, l)) in lines.iter().enumerate() {
+        out.extend(ends.iter().zip(&cut).filter(|((_, end), c)| *end == i && !c.is_empty()).map(|(_, c)| c.as_str()));
+        if keep[i] {
+            out.push(l);
         }
     }
-    let left = keep.iter().filter(|k| !**k).count();
-    let mut out: Vec<String> = lines.into_iter().zip(keep).filter(|(_, k)| *k).map(|((_, l), _)| l).collect();
-    out.push(tail(left));
+    out.extend(ends.iter().zip(&cut).filter(|((_, end), c)| *end == lines.len() && !c.is_empty()).map(|(_, c)| c.as_str()));
+    let tail = tail(left);
+    out.push(&tail);
     out.join("\n")
 }

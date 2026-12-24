@@ -536,9 +536,9 @@ fn a_session_starts_with_the_handoff_text_of_its_card() {
     write("The export lives in src/export.rs.\nNever change the separator.");
     let text = context(&home, &repo, "SessionStart");
     assert!(text.contains("handoff: The export lives in src/export.rs.") && text.contains("handoff: Never change the separator."), "{text}");
-    assert!(text.contains("next: open the file") && !text.contains("characters of context"), "{text}");
+    assert!(text.contains("next: open the file") && !text.contains("handoff cut"), "{text}");
     write(&format!("First line.\n{}", "long line ".repeat(200)));
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.contains("handoff: First line.") && text.contains("characters of context in the card text"), "{text}");
+    assert!(text.contains("handoff: First line.") && text.contains("handoff cut: 1999 of 2010 characters not shown") && text.contains(" text 7 --board"), "{text}");
     assert!(text.chars().count() <= 2500, "{text}");
 }

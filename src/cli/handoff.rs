@@ -127,6 +127,11 @@ pub fn line(n: usize, cid: &str, bid: &str) -> String {
     if n == 0 { String::new() } else { format!("handoff: {n} characters of context in the card text, read it before you go on: {} text {} --board {}\n", cli_invocation(), arg(cid), arg(bid)) }
 }
 
+/// Returns the line that says `out` of the `n` characters of the handoff text of card `cid` of board `bid` are not shown, and how to read it whole; empty when `out` is 0.
+pub fn cut(out: usize, n: usize, cid: &str, bid: &str) -> String {
+    if out == 0 { String::new() } else { format!("  handoff cut: {out} of {n} characters not shown, read them before you go on: {} text {} --board {}", cli_invocation(), arg(cid), arg(bid)) }
+}
+
 /// Returns the text that replaces `cur`: `set` as the whole text, or as the content of `section` when given (see `with_section`), or `cur` with its only copy of `replace.0` changed to `replace.1`; None when nothing asks for a change. Fails when the part to replace is not there exactly once, when a whole new text is blank, and when the change would leave a card that has a checklist without one.
 fn rewritten(cur: &str, set: Option<&str>, replace: Option<(&str, &str)>, section: Option<&str>) -> Result<Option<String>> {
     let new = match (set, replace) {
