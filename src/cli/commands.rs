@@ -1101,7 +1101,9 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let mut stdin = String::new();
             let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut stdin);
             if wait {
-                let _ = crate::cli::hook::wake(&ctx.home, &stdin);
+                if crate::cli::hook::wake(&ctx.home, &stdin).unwrap_or(false) {
+                    std::process::exit(2);
+                }
             } else if let Ok(Some(line)) = crate::cli::hook::hook(&ctx.home, &stdin, &ctx.cwd) {
                 out(&format!("{line}\n"));
             }

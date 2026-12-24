@@ -358,14 +358,18 @@ mod tests {
     }
 }
 
-/// Handles the background half of a Claude Code Stop hook, `hook --wait`, from its JSON payload: prints the text that wakes the session when a comment reaches a card it holds (see `notice::wait`), or nothing when there is nothing to wake it for, at most `notice::IDLE` later. Any other event, or no session id, prints nothing at once. It also waits when the turn already went on because of a Stop hook, so the session is never left without one.
-pub fn wake(home: &Path, stdin: &str) -> crate::error::Result<()> {
+/// Handles the background half of a Claude Code Stop hook, `hook --wait`, from its JSON payload: prints on stdout and stderr the text that wakes the session when a comment reaches a card it holds (see `notice::wait`) and returns true, or prints nothing and returns false when there is nothing to wake it for, at most `notice::IDLE` later. Any other event, or no session id, returns false at once. It also waits when the turn already went on because of a Stop hook, so the session is never left without one.
+pub fn wake(home: &Path, stdin: &str) -> crate::error::Result<bool> {
     let payload: Value = serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))?;
     let get = |k: &str| payload.get(k).and_then(Value::as_str).unwrap_or("");
-    if get("hook_event_name") == "Stop" {
-        notice::wait(home, &clean_session(get("session_id")), notice::IDLE, &mut |text| crate::cli::fmt::say(text))?;
+    if get("hook_event_name") != "Stop" {
+        return Ok(false);
     }
-    Ok(())
+    notice::wait(home, &clean_session(get("session_id")), notice::IDLE, &mut |text| {
+        crate::cli::fmt::say(text)?;
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), text.as_bytes());
+        Ok(())
+    })
 }
 
 /// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the session's claims and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet (see `notice::on_stop`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.

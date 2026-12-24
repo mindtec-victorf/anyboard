@@ -452,18 +452,37 @@ fn a_claim_says_how_to_hear_comments_until_a_watch_runs() {
     assert!(!run(&home, &other, &["claim", "7"], &[SESSION[0], SESSION[1], ("CLAUDE_CODE_SESSION_ID", "s1")], "").0.contains("watch`"));
 }
 
-/// Checks the plugin's background Stop command from hooks/hooks.json, run through a POSIX shell with a launcher that ends with `code` after printing `text`: it exits 2, with the text on both outputs, only for a launcher that ends well and prints something, so a failing launcher never wakes the session.
+/// Checks the plugin's background Stop command from hooks/hooks.json, run through a POSIX shell and the launcher with a chosen binary that ends with `code` after printing `text`: it exits 2, with the text on both outputs, only when the binary prints something, so a binary that does not know the wait, or fails, never wakes the session.
 #[test]
 fn only_a_comment_wakes_the_session() {
-    let hooks: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("hooks/hooks.json")).unwrap()).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let hooks: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("hooks/hooks.json")).unwrap()).unwrap();
     let hook = &hooks["hooks"]["Stop"][0]["hooks"][1];
     assert!(hook["asyncRewake"] == true && hook["timeout"].as_u64().unwrap() > 24 * 3600, "the hook outlives its own wait: {hook}");
+    let slashed = |p: &Path| p.to_string_lossy().replace('\\', "/");
     let t = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(t.path().join("scripts")).unwrap();
-    for (text, code, want) in [("a comment", 0, 2), ("", 0, 0), ("", 2, 0), ("usage", 2, 0)] {
-        std::fs::write(t.path().join("scripts/devboard"), format!("printf '%s' '{text}'; echo warning >&2; exit {code}\n")).unwrap();
-        let o = Command::new("sh").args(["-c", hook["command"].as_str().unwrap()]).env("CLAUDE_PLUGIN_ROOT", t.path().to_string_lossy().replace('\\', "/")).output().unwrap();
+    let chosen = t.path().join("chosen");
+    for (text, code, want) in [("a comment", 0, 2), ("a comment", 2, 2), ("", 0, 0), ("", 2, 0)] {
+        std::fs::write(&chosen, format!("#!/bin/sh\nprintf '%s' '{text}'; echo warning >&2; exit {code}\n")).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&chosen, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let o = Command::new("sh").args(["-c", hook["command"].as_str().unwrap()]).env("CLAUDE_PLUGIN_ROOT", slashed(root)).env("DEVBOARD_BINARY", slashed(&chosen)).output().unwrap();
         let shown = if want == 2 { format!("{text}\n") } else { String::new() };
         assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref(), String::from_utf8_lossy(&o.stderr).as_ref()), (Some(want), shown.as_str(), shown.as_str()), "{text:?} {code}");
     }
+}
+
+/// Checks that `hook --wait` ends with 2 and the comment on both outputs when one waits, and with 0 and nothing for a session without a card or an input it cannot read.
+#[test]
+fn the_wait_ends_with_the_code_that_wakes_the_session() {
+    let (t, home, repo) = board("x", &[]);
+    let other = other_board(t.path(), &home, &["opens in Excel"]);
+    let wait = |session: &str| run(&home, &repo, &["hook", "--wait"], &[], &serde_json::json!({"hook_event_name": "Stop", "cwd": repo, "session_id": session}).to_string());
+    assert_eq!(run(&home, &other, &["ask", "7", "When?"], &SESSION, "").2, 0);
+    assert_eq!(run(&home, &other, &["reply", "7", "1", "on Friday", "--by", "human"], &[], "").2, 0);
+    let (out, err, code, _) = wait("s1");
+    assert!(code == 2 && out.contains("on Friday") && out == err, "{code} {out} {err}");
+    let (out, err, code, _) = wait("s9");
+    assert_eq!((out.as_str(), err.as_str(), code), ("", "", 0));
+    assert_eq!(run(&home, &repo, &["hook", "--wait"], &[], "not json").2, 0);
 }

@@ -429,7 +429,7 @@ pub enum Cmd {
     #[command(about = "MCP server on stdin/stdout: the board commands as tools for agents and apps")]
     Mcp { #[command(flatten)] c: Common },
     #[command(about = "SessionStart hook entry point (reads the hook JSON on stdin)")]
-    Hook { #[command(flatten)] c: Common, #[arg(long, help = "for the Stop hook in the background: wait for a comment on a card the session holds and print it")] wait: bool },
+    Hook { #[command(flatten)] c: Common, #[arg(long, help = "for the Stop hook in the background: wait for a comment on a card the session holds, print it and exit 2")] wait: bool },
     #[command(about = "one line about the board of this folder (prints nothing when there is none)")]
     Hint { #[command(flatten)] c: Common, #[arg(long, help = "folder to check (default: the current one)")] cwd: Option<String> },
     #[command(name = "setup-agent", about = "write devboard instructions for another agent (idempotent)")]

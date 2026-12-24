@@ -5,17 +5,19 @@ use crate::error::{BoardError, Result};
 use crate::model::text::{json_text, plain, quoted};
 use crate::model::time::{now_ts, parse_ts};
 use crate::store::board::Board;
-use crate::store::db::{atomic_write, sql_err, Db};
+use crate::store::db::{atomic_write, db_path, sql_err, Db};
 use crate::store::read::messages_of;
 use rusqlite::params;
 use serde_json::{json, Map, Value};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const TICK: Duration = Duration::from_secs(2);
 
 const TICKS_PER_CHECK: u64 = 300;
+
+const RECHECK: Duration = Duration::from_secs(300);
 
 pub const IDLE: Duration = Duration::from_secs(24 * 3600);
 
@@ -230,7 +232,16 @@ fn holds(home: &Path, who: &Who) -> Result<bool> {
     Ok(!held(&db, who)?.is_empty())
 }
 
-/// Waits, for the background Stop hook, until a comment session `session` was not told about reaches one of its cards, gives `sink` the text that wakes the session with it, and returns true. Looks every 2 s and reads the cards only after a new event.
+/// Returns the time of the last change and the size of the database file of `home` and of its `-wal`, None for one that is not there: every write changes one of them, and reading them opens no database.
+fn stamp(home: &Path) -> [Option<(SystemTime, u64)>; 2] {
+    let of = |p: &Path| p.metadata().ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    let db = db_path(home);
+    let mut wal = db.clone().into_os_string();
+    wal.push("-wal");
+    [of(&db), of(Path::new(&wal))]
+}
+
+/// Waits, for the background Stop hook, until a comment session `session` was not told about reaches one of its cards, gives `sink` the text that wakes the session with it, and returns true. Every 2 s it looks at the files of the database (see `stamp`), opens it only when they changed, or 5 minutes after it last did, and reads the cards only after a new event.
 ///
 /// Returns false at once for a session that holds no card, and later when the session holds none any more, when it ends (see `end_watch`), when a newer wait of the same session starts, or after `limit`. The file `<home>/.seen/<session>.wake` names the newest wait, so a session has one at most. A watch of the session may run beside it: each comment is told by only one of them. A comment counts as told only once `sink` took it (see `tell`); a `sink` that fails, because nobody reads the output any more, ends the wait with false. A look that fails is tried again.
 pub fn wait(home: &Path, session: &str, limit: Duration, sink: &mut dyn FnMut(&str) -> std::io::Result<()>) -> Result<bool> {
@@ -243,13 +254,19 @@ pub fn wait(home: &Path, session: &str, limit: Duration, sink: &mut dyn FnMut(&s
     let token = format!("{} {}", std::process::id(), now_ts());
     atomic_write(&file, token.as_bytes())?;
     let (mut last, mut given, mut closed) = (None, Vec::<String>::new(), false);
+    let mut looked: Option<([Option<(SystemTime, u64)>; 2], Instant)> = None;
     while start.elapsed() < limit {
         match std::fs::read_to_string(&file) {
             Ok(t) if t != token => return Ok(!given.is_empty()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(!given.is_empty()),
             _ => {}
         }
-        if let Some(seq) = newest(home).ok().filter(|seq| last != Some(*seq)) {
+        let now = stamp(home);
+        let due = looked.is_none_or(|(at, when)| at != now || when.elapsed() >= RECHECK);
+        let seq = if due { newest(home).ok() } else { None };
+        if seq.is_some() && seq == last {
+            looked = Some((now, Instant::now()));
+        } else if let Some(seq) = seq {
             if !holds(home, &who).unwrap_or(true) {
                 break;
             }
@@ -273,6 +290,7 @@ pub fn wait(home: &Path, session: &str, limit: Duration, sink: &mut dyn FnMut(&s
                     break;
                 }
                 last = Some(seq);
+                looked = Some((now, Instant::now()));
             }
         }
         std::thread::sleep(TICK.min(limit.saturating_sub(start.elapsed())));
@@ -486,6 +504,22 @@ mod tests {
         assert!(!wait(&home, "s1", Duration::from_millis(50), &mut keep).unwrap(), "told once");
         assert!(got.starts_with("New comments on") && got.matches("look here").count() == 1, "{got}");
         assert!(!t.path().join(".seen/s1.wake").exists());
+    }
+
+    #[test]
+    fn a_wait_hears_a_comment_written_while_it_sleeps() {
+        let (t, mut db) = root(&[]);
+        let b = Board::open(&db.conn, &db.home, "p").unwrap();
+        b.hold(&mut db, "1", "a1", "s1").unwrap();
+        let still = stamp(t.path());
+        assert!(still[0].is_some() && still == stamp(t.path()), "nothing written, nothing to look at");
+        let home = t.path().to_path_buf();
+        let run = std::thread::spawn(move || wait(&home, "s1", Duration::from_secs(20), &mut |_| Ok(())).unwrap());
+        std::thread::sleep(Duration::from_millis(2500));
+        db.person = true;
+        b.message(&mut db, "1", "look here", "human", None).unwrap();
+        assert_ne!(still, stamp(t.path()));
+        assert!(run.join().unwrap());
     }
 
     #[test]
