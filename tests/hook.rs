@@ -270,7 +270,7 @@ fn every_event_an_agent_session_writes_leads_back_to_it() {
     assert!(!hist.contains("\"session\""), "{hist}");
 }
 
-/// Adds board `q`, whose folder is not the session's, with card 7 started by session s1 (title "Ship the export") and its checklist `items`; returns that folder.
+/// Adds board `q`, whose folder is not the session's, with card 7 (title "Ship the export") and its checklist `items`, claimed by session s1 when it has items; returns that folder.
 fn other_board(t: &Path, home: &Path, items: &[&str]) -> std::path::PathBuf {
     let other = t.join("other");
     std::fs::create_dir_all(&other).unwrap();
@@ -279,6 +279,9 @@ fn other_board(t: &Path, home: &Path, items: &[&str]) -> std::path::PathBuf {
     for i in items {
         let (_, err, code, _) = run(home, &other, &["set", "7", "--item", i], &SESSION, "");
         assert_eq!(code, 0, "{err}");
+    }
+    if !items.is_empty() {
+        assert_eq!(run(home, &other, &["claim", "7"], &SESSION, "").2, 0);
     }
     other
 }

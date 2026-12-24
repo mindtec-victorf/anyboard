@@ -656,10 +656,10 @@ mod tests {
     #[test]
     fn finish_and_next_become_their_commands() {
         let cmd = |name: &str, a: Value| command(name, a.as_object().unwrap(), "claude-m", false).map(|c| c.0.join(" "));
-        assert_eq!(cmd("finish", json!({"board": "p", "card": 3, "did": [2, 3], "next": "- deploy"})).unwrap(), "finish 3 --board p --did 2,3 --next=- deploy --as claude-m");
+        assert_eq!(cmd("finish", json!({"board": "p", "card": 3, "did": [2, 3], "next": "- deploy"})).unwrap(), "finish 3 --board p --did 2,3 --next=- deploy --as claude-m --by claude-m");
         assert!(cmd("finish", json!({"board": "p", "card": 3, "did": "2"})).unwrap_err().contains("did must be a list"));
-        assert_eq!(cmd("next", json!({"board": "p"})).unwrap(), "next --board p --as claude-m");
-        assert_eq!(cmd("next", json!({"board": "p", "claim": true})).unwrap(), "next --board p --claim --as claude-m");
+        assert_eq!(cmd("next", json!({"board": "p"})).unwrap(), "next --board p --as claude-m --by claude-m");
+        assert_eq!(cmd("next", json!({"board": "p", "claim": true})).unwrap(), "next --board p --claim --as claude-m --by claude-m");
     }
 
     #[test]

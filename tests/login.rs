@@ -435,7 +435,7 @@ fn the_page_connects_syncs_a_board_and_disconnects_with_the_login_of_the_cli() {
     let p = page(t.path(), &url);
     let c = cloud(&p);
     assert_eq!((c["cloud"].as_str(), c["signed"].as_bool(), c["connecting"].as_bool()), (Some(url.as_str()), Some(false), Some(false)));
-    assert_eq!(c["boards"], json!([{"id": "s", "title": "Site", "on": false, "pending": 1, "at": 0}]));
+    assert_eq!(c["boards"], json!([{"id": "s", "title": "Site", "on": false, "pending": 1, "at": 0, "error": null}]));
     assert_eq!(c["account"], Value::Null);
     assert_eq!(ask(&p, "POST", "/api/cloud/login", json!({}), false).0, 403);
     let (code, body) = ask(&p, "POST", "/api/cloud/login", json!({}), true);
