@@ -253,7 +253,7 @@ pub fn overview(db: &Db, b: &AnyBoard, json: bool, at: Option<&str>) -> Result<S
     Ok((2..=30).rev().map(build).find(|s| s.chars().count() <= GLANCE).unwrap_or_else(|| build(1)))
 }
 
-/// Returns a card of the session as `where` answers it: {board, id, title, column, progress, priority, next, handoff: how many characters its handoff text has (see `handoff::size`), as: the name that holds it when it is not `agent`, else null, item: its first open checklist item as {n, text} or null, parent: {id, title} or null, siblings: the cards beside it, under the same parent}.
+/// Returns a card of the session as `where` answers it: {board, id, title, column, progress, priority, next, handoff: how many characters its handoff text has (see `handoff::size`), as: the name that holds it when it is not `agent`, else null, item: its first open checklist item as {n, text} or null, parent: {id, title, handoff: how many characters its text has} or null, siblings: the cards beside it, under the same parent}.
 fn around(db: &Db, card: &OwnCard, agent: Option<&str>) -> Result<Value> {
     let v = Value::Object(card.view.clone());
     let short = |c: &Value| json!({"id": c["id"], "title": c["title"], "column": c["column"], "progress": c["progress"]});
@@ -269,7 +269,9 @@ fn around(db: &Db, card: &OwnCard, agent: Option<&str>) -> Result<Value> {
     if let Some(p) = v.get("parent").and_then(Value::as_str).filter(|p| !p.is_empty()) {
         let cards = Board::open(&db.conn, &db.home, &card.board)?.cards_with(&db.conn, false)?;
         let title = cards.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(p)).and_then(|c| c.get("title").cloned());
-        out["parent"] = json!({"id": p, "title": title});
+        let (_, md, _) = Board::open(&db.conn, &db.home, &card.board)?.read_card(&db.conn, p).unwrap_or_default();
+        let template = Board::open(&db.conn, &db.home, &card.board)?.render_template(title.as_ref().and_then(Value::as_str).unwrap_or(""));
+        out["parent"] = json!({"id": p, "title": title, "handoff": crate::cli::handoff::size(&md, &template)});
         let beside = cards.into_iter().filter(|c| c.get("parent").and_then(Value::as_str) == Some(p) && c.get("id") != v.get("id"));
         out["siblings"] = beside.map(|c| short(&Value::Object(c))).collect();
     }
@@ -330,6 +332,11 @@ fn handoff_line(c: &Value, at: &str) -> String {
     if n == 0 { String::new() } else { format!("  its handoff text {}{at} ({n} characters of context, read it whole)\n", arg(&get(c, "id"))) }
 }
 
+/// Returns the line of `where` with the command that reads the parent of a card from `around` and every open card under it, when that parent has a handoff text; empty otherwise. `at` is the `--board` part.
+fn package_line(c: &Value, at: &str) -> String {
+    if c["parent"]["handoff"].as_u64().unwrap_or(0) == 0 { String::new() } else { format!("  the package  text {} --tree{at}  (its handoff and every open card, one read)\n", arg(&get(&c["parent"], "id"))) }
+}
+
 /// Returns how a card from `around` that was claimed with another name of the session is told: ` · as <name> · to free it: release <card> --as <name>` with the `--board` part `at`; empty for a card of the current name.
 fn other_name(c: &Value, at: &str) -> String {
     let name = get(c, "as");
@@ -384,7 +391,7 @@ pub fn where_text(w: &Value, here: Option<&str>, cli: &str) -> String {
     if cards.len() > 1 {
         let (list, c) = several(cards, &at);
         let (id, parent, at) = (get(c, "id"), get(&c["parent"], "id"), at(&get(c, "board")));
-        let up = if parent.is_empty() { String::new() } else { format!("  its parent  show {}{at}\n", arg(&parent)) };
+        let up = if parent.is_empty() { String::new() } else { format!("  its parent  show {}{at}\n{}", arg(&parent), package_line(c, &at)) };
         return format!("{list}\nCard {id} · {}\n{}Go to ({cli} ...)\n{}  the card    show {}{at}\n{up}  the column  list {}{at}\n", get(c, "title"), next_line(c), handoff_line(c, &at), arg(&id), arg(&get(c, "column")));
     }
     let mut s = String::new();
@@ -397,7 +404,7 @@ pub fn where_text(w: &Value, here: Option<&str>, cli: &str) -> String {
         let parent = get(&c["parent"], "id");
         if !parent.is_empty() {
             s.push_str(&format!("In {parent} · {}\n", get(&c["parent"], "title")));
-            go.push_str(&format!("  its parent  show {}{at}\n", arg(&parent)));
+            go.push_str(&format!("  its parent  show {}{at}\n{}", arg(&parent), package_line(c, &at)));
             let beside: Vec<String> = c["siblings"].as_array().into_iter().flatten().map(|x| get(x, "id")).collect();
             if !beside.is_empty() {
                 let more = if beside.len() > FEW { format!(" · +{} more: list {}{at}", beside.len() - FEW, arg(&parent)) } else { String::new() };

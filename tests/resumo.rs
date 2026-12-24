@@ -122,3 +122,21 @@ fn an_agent_corrects_its_open_question() {
     assert!(out.contains("Azul escuro ou claro?") && !out.contains("Azul?"), "{out}");
     assert_ne!(dev(h, &["ask", "1", "De novo?", "--instead", "1"]).2, 0, "already taken back");
 }
+
+#[test]
+fn where_leads_to_the_whole_package_and_it_tells_the_open_questions() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["add", "3", "--title", "Tela", "--parent", "1"]).2, 0);
+    assert_eq!(dev(h, &["claim", "3", "--as", "codex-1", "--sem-checklist", "test"]).2, 0);
+    assert!(!dev(h, &["where", "--as", "codex-1"]).0.contains("--tree"), "the parent has no text yet");
+    assert_eq!(dev(h, &["text", "1", "--section", "Context", "--set", "tudo em src/login.rs"]).2, 0);
+    let (out, _, _) = dev(h, &["where", "--as", "codex-1"]);
+    assert!(out.contains("the package  text 1 --tree"), "{out}");
+    assert_eq!(dev(h, &["note", "3", "duas opções prontas"]).2, 0);
+    assert_eq!(dev(h, &["ask", "3", "Qual cor?"]).2, 0);
+    let (out, _, _) = dev(h, &["text", "1", "--tree"]);
+    assert!(out.contains("question to the person #1 from ") && out.contains(": Qual cor?"), "{out}");
+    let (out, _, _) = dev(h, &["requests"]);
+    assert!(out.contains("duas opções prontas") && out.matches("Qual cor?").count() == 1, "{out}");
+}
