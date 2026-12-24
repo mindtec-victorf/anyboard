@@ -65,7 +65,7 @@ fn held(home: &Path, session: &str) -> Result<Option<(String, String, String)>> 
     db.conn.busy_timeout(std::time::Duration::from_millis(150)).map_err(sql_err)?;
     db.conn
         .query_row(
-            "SELECT c.board, c.card, c.agent FROM claims c WHERE c.session = ?1 AND c.until_ts > ?2
+            "SELECT c.board, c.card, c.agent FROM holds c WHERE c.session = ?1 AND c.until_ts > ?2
              ORDER BY (SELECT coalesce(max(e.seq), 0) FROM events e WHERE e.board = c.board AND e.card = c.card
                        AND json_extract(e.line, '$.session') = ?1 AND json_extract(e.line, '$.auto') IS NULL
                        AND (e.kind <> 'claim' OR e.ts = c.since)) DESC LIMIT 1",

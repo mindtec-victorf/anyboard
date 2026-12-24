@@ -7,6 +7,7 @@ use crate::store::board::Board;
 use crate::store::db::{home, Db};
 use crate::special::{link_view, AnyBoard};
 use crate::store::home::pick;
+use crate::store::read::agents_on;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
@@ -41,12 +42,12 @@ impl Ctx {
 }
 
 /// Returns the writer name of a command: `--by` when given, else the default (`DEVBOARD_AGENT`, `BOARD_ACTOR`, `agent`).
-fn by_of(c: &Common) -> String {
+pub(super) fn by_of(c: &Common) -> String {
     c.by.clone().unwrap_or_else(default_by)
 }
 
 /// Returns an I/O error on `path` as `BoardError::Io` with the text `<path>: <message>`.
-pub fn os_error(e: &std::io::Error, path: &str) -> BoardError {
+pub(super) fn os_error(e: &std::io::Error, path: &str) -> BoardError {
     BoardError::Io(crate::model::text::io_text(e, path))
 }
 
@@ -155,7 +156,7 @@ pub(super) fn brief_chain(tb: &crate::store::board::Board, db: &Db, cid: &str) -
 fn require_checklist(tb: &Board, db: &mut Db, cid: &str, card: &str, agent: &str, reason: Option<&str>) -> Result<()> {
     let view = tb.view(&db.conn, cid)?;
     let (_, md, _) = tb.read_card(&db.conn, cid)?;
-    let held = view.get("claimed_by").and_then(|c| c.get("agent")).and_then(Value::as_str) == Some(agent);
+    let held = agents_on(&view).contains(&agent);
     let excused = tb.events(&db.conn, cid)?.iter().any(|e| e.get("kind").and_then(Value::as_str) == Some("no_checklist"));
     if !crate::model::derive::checklist(&md).is_empty() || held || excused || !tb.children_ids(&db.conn, cid)?.is_empty() {
         return Ok(());
@@ -194,12 +195,15 @@ pub(super) fn agent_name(as_: Option<&str>) -> Result<String> {
         .ok_or_else(|| BoardError::Usage("say who you are: --as <agent-name> or DEVBOARD_AGENT=<agent-name> (e.g. codex-1)".into()))
 }
 
-/// Prints `warning: card <id> is claimed by <agent> until <short time>[ (<note>)]` to stderr when another agent than `by` holds the card; a missing card prints nothing. Claims coordinate and never block a write.
+/// Prints `warning: card <id> is claimed by <agent> until <short time>[ (<note>)]` to stderr when another agent holds the card and `by` does not, or `warning: card <id> is claimed by <agent> (<item>), ...` when several do; a missing card prints nothing. Claims coordinate and never block a write.
 fn warn_claim(b: &AnyBoard, db: &Db, cid: &str, by: &str) {
     let Ok(view) = b.view(db, cid) else { return };
-    if let Some(Value::Object(c)) = view.get("claimed_by") {
+    let on = agents_on(&view);
+    if on.len() > 1 && !on.contains(&by) {
+        warn(&format!("warning: card {cid} is claimed by {}", crate::cli::crew::claimed(&view).unwrap_or_default()));
+    } else if let Some(Value::Object(c)) = view.get("claimed_by") {
         let agent = c.get("agent").and_then(Value::as_str).unwrap_or("");
-        if agent != by {
+        if !on.contains(&by) {
             let until = crate::model::time::short_time(c.get("until").and_then(Value::as_str).unwrap_or(""));
             let why = c.get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!(" ({n})")).unwrap_or_default();
             warn(&format!("warning: card {cid} is claimed by {agent} until {until}{why}"));
@@ -212,8 +216,7 @@ fn auto_claim(tb: &Board, db: &mut Db, cid: &str, by: &str, work: bool) {
     let Some(session) = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty()) else { return };
     let Ok(view) = tb.view(&db.conn, cid) else { return };
     if crate::store::read::state_of(&view) == Some("done") {
-        let held = view.get("claimed_by").and_then(|c| c.get("agent")).and_then(Value::as_str) == Some(by);
-        if held {
+        if agents_on(&view).contains(&by) {
             let _ = tb.release(db, cid, by, None, None);
         }
     } else if work {
@@ -606,6 +609,9 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let left = news.len() - shown.len();
             d.insert("events".into(), Value::Array(shown));
             let at = c.board.as_deref().filter(|b| !b.is_empty()).map(|b| format!(" --board {}", navigate::arg(b))).unwrap_or_default();
+            if let Some(md) = d.get("md").and_then(Value::as_str).map(|md| crate::cli::crew::marked(md, &d)) {
+                d.insert("md".into(), json!(md));
+            }
             if let Some(md) = d.get("md").and_then(Value::as_str).filter(|_| !full) {
                 let short = navigate::shortened(md, &format!("show {} --full{at}", navigate::arg(&card)));
                 d.insert("md".into(), json!(short));
@@ -745,15 +751,19 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             out(&s);
         }
-        Cmd::Claim { c, card, as_, ttl, note, force, no_checklist } => {
+        Cmd::Claim { c, card, as_, ttl, note, force, item, no_checklist } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, linked) = b.target(&db, &card)?;
             let agent = crate::model::ids::check_agent(&agent_name(as_.as_deref())?)?;
             require_checklist(&tb, &mut db, &tc, &card, &agent, no_checklist.as_deref())?;
-            let view = tb.claim(&mut db, &tc, &agent, &ttl, note.as_deref(), force, None)?;
-            out(&crate::cli::flow::claimed(&ctx, &tb, &db, &tc, view, linked)?);
+            let view = match item {
+                Some(n) => tb.claim_item(&mut db, &tc, &agent, &ttl, note.as_deref(), n, force, None)?,
+                None => tb.claim(&mut db, &tc, &agent, &ttl, note.as_deref(), force, None)?,
+            };
+            out(&crate::cli::flow::claimed(&ctx, &tb, &db, &tc, view, linked, &agent)?);
         }
+        Cmd::Time { what } => crate::cli::worktime::run(&ctx, what)?,
         Cmd::Finish { c, card, did, next, note, as_ } => crate::cli::flow::finish(&ctx, &c, card, &did, next.as_deref(), note.as_deref(), as_.as_deref())?,
         Cmd::Next { c, claim, as_ } => crate::cli::flow::next(&ctx, &c, claim, as_.as_deref())?,
         Cmd::Watch { c: _, once, timeout, as_ } => crate::cli::notice::watch(&ctx.home, &crate::cli::notice::caller(as_.as_deref())?, once, std::time::Duration::from_secs(timeout))?,
@@ -777,7 +787,8 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 let until = crate::model::time::short_time(cl.get("until").and_then(Value::as_str).unwrap_or(""));
                 let why = cl.get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
                 let id = plain(&cl["card"]);
-                s.push_str(&format!("{}{id} {} until {until}{why}  ({})\n", " ".repeat(4usize.saturating_sub(id.chars().count())), plain(&cl["agent"]), plain(&cl["title"])));
+                let at = cl.get("n").and_then(Value::as_i64).map(|n| format!(" item {n}")).unwrap_or_default();
+                s.push_str(&format!("{}{id} {}{at} until {until}{why}  ({})\n", " ".repeat(4usize.saturating_sub(id.chars().count())), plain(&cl["agent"]), plain(&cl["title"])));
             }
             if cs.is_empty() {
                 s.push_str("nobody has claimed a card\n");
@@ -1300,7 +1311,7 @@ fn settled(k: &Value) -> bool {
     k["column"] == "done" || k["progress"].as_i64() == Some(100)
 }
 
-/// Returns the `show` text (of more than `SUBTASKS_LISTED` subtasks, the settled ones are only counted): the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/related/color/kind/url/updated/etag, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`, given once for events in a row from the same session.
+/// Returns the `show` text (of more than `SUBTASKS_LISTED` subtasks, the settled ones are only counted): the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/related/color/kind/url/updated/etag, `time:` with what was measured and typed when it has a minute or more, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`; a message or event an agent session wrote ends with `(back: <way back to it>)`, given once for events in a row from the same session.
 pub fn show_text(d: &Map<String, Value>) -> String {
     let mut s = line(d) + "\n";
     if crate::model::text::truthy(d.get("source_board")) {
@@ -1315,6 +1326,9 @@ pub fn show_text(d: &Map<String, Value>) -> String {
         if crate::model::text::truthy(d.get(key)) {
             s.push_str(&format!("  {key}: {}\n", fmt_value(&d[key])));
         }
+    }
+    if let Some(t) = crate::cli::worktime::total(d) {
+        s.push_str(&format!("  time: {t}\n"));
     }
     if let Some(a) = d.get("advance") {
         let when = a.get("when").and_then(Value::as_str).map(|w| format!(" when: {w}")).unwrap_or_default();

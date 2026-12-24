@@ -167,8 +167,13 @@ command the line gives); `devboard requests` lists what still waits for the pers
   (`forced_from`), and the previous owner sees it in the history.
 - **Writes on someone else's card go through with a warning.** Claims coordinate; they never block a
   person or a fix. If you see the warning, you are probably on the wrong card.
-- **Split work so claims make sense:** one card per piece that one agent can finish. A card two agents
-  need at once should be two cards.
+- **Split work so claims make sense:** one card per piece that one agent can finish. When several agents share one
+  card, each takes one checklist item: `devboard claim <card> --item <n>`. The others see it as yours, and the rest stays
+  free. A refusal lists the free items with the command that takes one. `finish` releases only your item and names who is still there.
+- **A plain `claim <card>` takes the whole card,** so nobody can take an item of it. If your item is rewritten or removed
+  while you hold it, the hook tells you: read the card again and take an item.
+- **Time is measured for you** from the claims; agents working at once count once. Add what was not measured with
+  `devboard time add <card> 1h30 [--day YYYY-MM-DD --note T]`.
 
 ## The cost law
 
@@ -287,11 +292,12 @@ step 0. `run` stops at the first step that fails and says which; the steps befor
 | `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --color #RRGGBB --later/--no-later --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
 | `tags` · `tag <tag> --color #RRGGBB` | the board's tags with their colors · set a tag's color (empty: the automatic one, from its name); give cards tags with `set --tag/--untag` |
 | `templates` · `template <name> [--from B --title T]` · `template <name> --save <column> [--content]` | the column templates of every board · add a column with its cards from one at the end of the board (existing cards stay put) · save a column as one (`--content`: with each card's text and attachments) |
-| `claim <card> [--as NAME --ttl 2h --note T --force --sem-checklist WHY]` · `release <card> [--note T]` · `who` | agent claims (refused on a card without checklist unless `--sem-checklist`) |
+| `claim <card> [--item N --as NAME --ttl 2h --note T --force --sem-checklist WHY]` · `release <card> [--note T]` · `who` | agent claims (refused on a card without checklist unless `--sem-checklist`) |
 | `diverge <card> "<item>: <why>" [--item N]` | declare a gap with the brief; with `--item`, Final and Done accept item N open once the person answers |
 | `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |
 | `ask <card> "text"` · `requests [--all]` | ask the person (card becomes `--for user` until they answer) · what waits for them |
 | `finish [<card>] --did 2,3 --next T [--note T]` · `next [--claim]` | tick, save the next step, release and see the next card · the next card ready, and take it |
+| `time add <card> 1h30 [--day D --note T]` · `time import <file.jsonl>` | add typed time · import time other programs recorded, one `{board, card, day, seconds, how: measured\|typed, source, id, note?}` per line |
 | `watch [--once]` | one line per new comment on the cards you hold · wait for the next one and stop |
 | `open [<card>\|hoje]` | open the app on that card or on Today |
 | `today [--json]` | how things are going on every board: waiting for the person, in progress, behind, finished today; a column with `--later` (ideas and future) stays out |

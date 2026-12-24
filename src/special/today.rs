@@ -91,14 +91,16 @@ fn root_of<'a>(by_id: &HashMap<&'a str, &'a Map<String, Value>>, id: &'a str) ->
     at
 }
 
-/// Returns the names of the agents on the cards a row stands for, each once, the one of card `c` first and then in the order of `members`: the agent holding a card, else the agent it is assigned to (`agent:<name>@<repo>` gives `<name>`). The person is never in it, and `agent`, an assignee that names no one, is in it only when no named agent is.
+/// Returns the names of the agents on the cards a row stands for, each once, the one of card `c` first and then in the order of `members`: the agents holding a card, else the agent it is assigned to (`agent:<name>@<repo>` gives `<name>`). The person is never in it, and `agent`, an assignee that names no one, is in it only when no named agent is.
 fn agents_of(c: &Map<String, Value>, members: &[&Map<String, Value>]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for m in std::iter::once(c).chain(members.iter().copied()) {
-        let raw = m.get("claimed_by").and_then(|v| v.get("agent")).and_then(Value::as_str).unwrap_or(text(m, "assignee"));
-        let name = raw.strip_prefix("agent:").unwrap_or(raw).split('@').next().unwrap_or_default();
-        if !name.is_empty() && name != "user" && !names.iter().any(|n| n == name) {
-            names.push(name.to_string());
+        let held = crate::store::read::agents_on(m);
+        for raw in if held.is_empty() { vec![text(m, "assignee")] } else { held } {
+            let name = raw.strip_prefix("agent:").unwrap_or(raw).split('@').next().unwrap_or_default();
+            if !name.is_empty() && name != "user" && !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
         }
     }
     if names.len() > 1 {

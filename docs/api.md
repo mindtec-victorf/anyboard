@@ -151,12 +151,29 @@ All ops apply or none do. The answer is `{applied, seq, cards: {<id>: <card>}}`;
 `done`) and 405 (read-only board). The ops are those of the `update` step of the MCP `run`, plus an optional `etag` on
 each to refuse writing over a newer card.
 
-The page also sends `message`, `reply`, `unsay`, `resay`, `move`, `detach`, `reattach` and `react`. `{"op": "react", "card": "30", "n": 2,
+The page also sends `message`, `reply`, `unsay`, `resay`, `move`, `detach`, `reattach`, `react`, `free`, `type_time`, `fix_time` and `use_time`. `{"op": "react", "card": "30", "n": 2,
 "emoji": "👍"}` turns the writer's reaction on message 2 on, or off when it was on (`"reply_by"` and `"reply_ts"`, the `by` and `ts` of an
 answer, aim at that answer);
 the card's `messages` (and their `replies`) then list `reactions: [{emoji, by: [writers]}]`. A message or answer
 mentions someone with `@[label](user:<name>)`, `@[label](agent:<name>)` or `@[label](board:<id>)`; one an agent
 writes that mentions a person shows the person a desktop notice.
+
+A card one agent holds whole has it in `claimed_by` (`{agent, since, until, note, session?, host?}`). When several agents are
+on the card, or one holds a checklist item, the card also has `claims`: one entry per agent with the same fields plus `item`
+(the item's text), `n` (its number, missing once the text left the checklist) or `presence: true` for an agent that wrote on the
+card and holds nothing; `claimed_by` is then the first of them. `{"op": "free", "card": "30", "agent": "codex-1"}` ends one agent's claim.
+
+A card with a minute or more of work has `time: {measured, typed}`, in seconds. The card in full also has `times`, its lines, newest day
+first: `{source, id, day, seconds, how: measured|typed|corrected, by, note, was?, off?, agents?, each?, from?, to?}`. Claims are measured
+as source `agents`, one line a day, and agents working at once count once (`each` is the sum of what each did). On a day another
+program measured, its measure counts and the other stays with `off: true`. The page writes them with
+`{"op": "type_time", "card", "day", "seconds", "id"?, "note"?}` (0 seconds removes entry `id`),
+`{"op": "fix_time", "card", "source", "id", "seconds", "note"?}` (corrects a measure and keeps the original in `was`; `null` undoes it) and
+`{"op": "use_time", "card", "day", "source"}` (which measure counts that day).
+
+Other programs send time through `devboard time import <file>`, one JSON object per line:
+`{"board": "anyboard", "card": "30", "day": "2026-12-22", "seconds": 5400, "how": "measured", "source": "my-tracker", "id": "e-1", "note": "review"}`.
+`source` and `id` name the entry: sending it again replaces it, and 0 seconds removes it.
 
 Deleting a message (`unsay`) or detaching a file (`detach`) can be undone. The card then lists `unsaid` (the deleted
 messages as they stood, each with `unsaid: {ts, by}`) and `detached` (the detached files that can come back, each with

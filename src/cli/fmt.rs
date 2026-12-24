@@ -1,6 +1,5 @@
 use crate::model::text::pretty;
 use crate::model::text::truthy;
-use crate::model::time::short_time;
 use crate::store::read::state_of;
 use serde_json::{Map, Value};
 use std::io::Write;
@@ -112,9 +111,8 @@ pub fn line(c: &Map<String, Value>) -> String {
     if truthy(c.get("stale")) {
         s.push_str(" | stale");
     }
-    if let Some(Value::Object(cl)) = c.get("claimed_by") {
-        let until = cl.get("until").map(plain).unwrap_or_default();
-        s.push_str(&format!(" | claimed: {} (until {})", cl.get("agent").map(plain).unwrap_or_default(), short_time(&until)));
+    if let Some(who) = crate::cli::crew::claimed(c) {
+        s.push_str(&format!(" | claimed: {who}"));
     }
     s
 }

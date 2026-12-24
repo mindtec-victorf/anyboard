@@ -225,6 +225,8 @@ Scripts and services use the HTTP API: `GET /api/boards`, `GET /api/b/<board>`, 
 | `move <card> <column>` | Move a card: `todo`, `blocked`, `doing`, `final`, `done` (`--rank` sets its place; lower goes first) |
 | `claim <card>` · `release <card>` · `who` | Claim a card, release it, list claims |
 | `finish [<card>] --did 2,3 --next "text"` | End your work in one step: tick items, save the next step, release the card; shows what is open and the next ready card |
+| `claim <card> --item <n>` | Take one checklist item, so several agents share the card |
+| `time add <card> 1h30` · `time import <file.jsonl>` | Add time you typed · import time other programs recorded |
 | `next` | Show the next card ready to start (`--claim` takes it) |
 | `watch` | Print each new comment on the cards you hold until your session ends (`--once` waits for one); the Claude Code plugin starts it |
 | `inbox` · `reply <card> <n> "text"` | Read messages · answer one (`inbox --watch` keeps printing as messages arrive) |
