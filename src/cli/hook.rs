@@ -411,8 +411,8 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
     }
     let seen_path = seen_file(home, &session);
     let _lock = seen_path.as_deref().and_then(notice::lock);
-    let started = seen_path.as_ref().is_some_and(|p| p.exists());
     let mut seen = seen_path.as_deref().map(load_seen).unwrap_or_default();
+    let started = seen_path.as_ref().is_some_and(|p| p.exists()) && (seen.is_empty() || seen.iter().any(|k| !k.starts_with("brief:")));
     let text = if event == "UserPromptSubmit" {
         if seen_path.is_none() {
             return Ok(None);

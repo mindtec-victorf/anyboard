@@ -27,7 +27,8 @@ your avatar, a message, a question or a history line, and `show` prints `(back: 
 Every card you work on has a checklist that says what delivery means, and you write it before you start. The CLI
 holds you to it.
 
-1. **Read the brief.** `devboard brief <card>` gives the briefs of the board, the parents and the card.
+1. **Read the brief.** `devboard brief <card>` gives the briefs of the board, the parents and the card. `claim` shows
+   them too, those of the board and the parents only once per session.
 2. **Write the checklist.** One item per thing a reviewer will check, each saying how to check it (a command, a
    screenshot or a criterion): `devboard set <card> --item "login refuses a wrong password (cargo test --test login)" --item "..."`.
    - Good: `CSV export keeps accents (open out.csv: "São Paulo")`, `p95 under 300 ms at 200 rps (k6 run load.js)`.

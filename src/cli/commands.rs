@@ -131,24 +131,29 @@ fn warn_long_brief(brief: Option<&str>) {
     }
 }
 
-/// Returns the briefs an agent works from for card `cid` of `tb`, one block per level from the widest: `board: <brief>`, then each ancestor and the card as `#<id> <title>: <brief>`; levels without a brief are left out, and no brief at all gives an empty text.
-pub(super) fn brief_chain(tb: &crate::store::board::Board, db: &Db, cid: &str) -> Result<String> {
-    let mut levels: Vec<String> = Vec::new();
+/// Returns the briefs an agent works from for card `cid` of `tb` (see `brief_levels`) as one text, empty when there is none.
+pub(super) fn brief_chain(tb: &Board, db: &Db, cid: &str) -> Result<String> {
+    Ok(brief_levels(tb, db, cid)?.into_iter().map(|l| l.1).collect())
+}
+
+/// Returns the briefs an agent works from for card `cid` of `tb` as (level, line), from the widest: `board` with `board: <brief>`, then each ancestor and the card, `#<id>` with `#<id> <title>: <brief>`; levels without a brief are left out.
+pub(super) fn brief_levels(tb: &Board, db: &Db, cid: &str) -> Result<Vec<(String, String)>> {
+    let mut levels: Vec<(String, String)> = Vec::new();
     let mut next = Some(cid.to_string());
     let mut seen: Vec<String> = Vec::new();
     while let Some(id) = next.filter(|i| !seen.contains(i)) {
         let v = tb.view(&db.conn, &id)?;
         if let Some(b) = v.get("brief").and_then(Value::as_str).filter(|b| !b.is_empty()) {
-            levels.push(format!("#{id} {}: {b}\n", v.get("title").and_then(Value::as_str).unwrap_or("")));
+            levels.push((format!("#{id}"), format!("#{id} {}: {b}\n", v.get("title").and_then(Value::as_str).unwrap_or(""))));
         }
         next = v.get("parent").and_then(Value::as_str).map(str::to_string);
         seen.push(id);
     }
     if let Some(b) = tb.meta.get("brief").and_then(Value::as_str).filter(|b| !b.is_empty()) {
-        levels.push(format!("board: {b}\n"));
+        levels.push(("board".into(), format!("board: {b}\n")));
     }
     levels.reverse();
-    Ok(levels.concat())
+    Ok(levels)
 }
 
 /// Fails when card `cid` of `tb` (`card` as typed) is in a column that stands for done, saying that it is done and the command that reopens it.

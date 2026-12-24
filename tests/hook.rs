@@ -452,6 +452,27 @@ fn a_claim_says_how_to_hear_comments_until_a_watch_runs() {
     assert!(!run(&home, &other, &["claim", "7"], &[SESSION[0], SESSION[1], ("CLAUDE_CODE_SESSION_ID", "s1")], "").0.contains("watch`"));
 }
 
+/// Checks that a claim shows the brief of the parent once per session and name, then only how to read it, and shows it again when it changes, to another name and after the session starts again.
+#[test]
+fn a_claim_shows_the_brief_of_the_parent_once() {
+    let (_t, home, repo) = board("Pai", &[]);
+    let ok = |args: &[&str]| assert_eq!(run(&home, &repo, args, &[], "").2, 0, "{args:?}");
+    ok(&["set", "1", "--brief", "o pacote"]);
+    for id in ["a", "b", "c", "d", "e"] {
+        ok(&["add", id, "--title", id, "--parent", "1", "--brief", &format!("parte {id}")]);
+    }
+    let claim = |id: &str, more: &[&str]| run(&home, &repo, &[&["claim", id, "--sem-checklist", "teste"][..], more].concat(), &SESSION, "").0;
+    let whole = |out: &str| out.contains("#1 Pai: o pacote\n");
+    assert!(whole(&claim("a", &[])));
+    let second = claim("b", &[]);
+    assert!(!whole(&second) && second.contains("briefs you already read in this session: #1 · again: ") && second.contains(" brief b --board p\n") && second.contains("#b b: parte b\n"), "{second}");
+    assert!(whole(&claim("c", &["--as", "codex-1"])), "another name has not read it");
+    ok(&["set", "1", "--brief", "o pacote novo"]);
+    assert!(claim("d", &[]).contains("#1 Pai: o pacote novo\n"));
+    context(&home, &repo, "SessionStart");
+    assert!(claim("e", &[]).contains("#1 Pai: o pacote novo\n"), "a session that starts again lost what it read");
+}
+
 /// Checks the plugin's background Stop command from hooks/hooks.json, run through a POSIX shell and the launcher with a chosen binary that ends with `code` after printing `text`: it exits 2, with the text on both outputs, only when the binary prints something, so a binary that does not know the wait, or fails, never wakes the session.
 #[test]
 fn only_a_comment_wakes_the_session() {
