@@ -484,6 +484,12 @@ impl Board {
         Ok(state_of(&self.build_view(card, &md, etag, &self.projections(conn)?)) == Some("done"))
     }
 
+    /// Returns the derived state card `cid` would have if its text were `md`.
+    pub(super) fn state_with(&self, conn: &Connection, cid: &str, md: &str) -> Result<Option<String>> {
+        let (card, _, etag) = self.read_card(conn, cid)?;
+        Ok(state_of(&self.build_view(card, md, etag, &self.projections(conn)?)).map(str::to_string))
+    }
+
     /// Returns the views of every card that is not archived (see `build_view`) in display order, reading each card row once, the projections once, and each card text from the cache when its file has not changed (see `file_stamp`).
     pub fn cards(&self, conn: &Connection) -> Result<Vec<Map<String, Value>>> {
         self.cards_with(conn, true)

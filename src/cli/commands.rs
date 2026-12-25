@@ -10,6 +10,7 @@ use crate::store::db::{home, Db};
 use crate::store::flow::Step;
 use crate::special::{link_view, AnyBoard};
 use crate::store::home::pick;
+use crate::store::outside;
 use crate::store::read::agents_on;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -546,11 +547,13 @@ fn move_many(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
     Ok(())
 }
 
-/// Runs one parsed command and prints its output, seeing only the boards of `only` when set.
+/// Runs one parsed command and prints its output, seeing only the boards of `only` when set. A command that reads or writes boards first records the card texts edited without devboard (see `outside::record`), in an agent session only those at least `outside::SETTLE` old; a failure to record them does not stop the command.
 fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
     let ctx = Ctx { only, ..Ctx::from_env() };
     if !matches!(cli.cmd, Cmd::Hook { .. } | Cmd::Hint { .. } | Cmd::Migrate { .. } | Cmd::Version { .. } | Cmd::Commands { .. }) {
         prepare(&ctx)?;
+        let in_session = ["DEVBOARD_SESSION", "CLAUDE_CODE_SESSION_ID"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
+        let _ = outside::record(&ctx.home, if in_session { outside::SETTLE } else { std::time::Duration::ZERO });
     }
     match cli.cmd {
         Cmd::Init { c: _, id, title, repo, template } => {

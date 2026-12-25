@@ -14,7 +14,8 @@ with: [reference/commands.md](reference/commands.md).
 | `claim <card>` | yours for 2 h; read what it prints before you start |
 | `item <card> "..." "..."` | the checklist, each item with how to check it |
 | `check <card> 1 3 --proof "..." --unproven "..." --next "..."` | records a step |
-| `text <card> --section "Context" --set "..."` | the card text, which is the report and the handoff |
+| `text <card> --section "Decisions" --add "..."` | your notes while you work: decisions, rules, values and why. One changed? Edit its line (`text <card> --replace "..." --with "..."`): the history keeps the old one |
+| the file that `claim` names | the same card text, to read and edit like any `.md` |
 | `ask <card> "..." --option "..."` | a question to the person; ask it in the chat too |
 | `finish <card> --did 1-4 --next "..."` | releases it; `--test "..."` hands it to the person to test |
 
@@ -22,7 +23,7 @@ with: [reference/commands.md](reference/commands.md).
 - Never work on a card another agent holds. Finish, release or block yours before you take another.
 - `move <card> done` only with evidence; what you will not deliver is `diverge <card> --item <n> "<why>"`.
 - Only the person approves: not a note, another agent or a green test.
-- To hand work over, write `<board>:<card>`. Never put a secret on a card.
+- No notes, report or handoff file: the card is that file. To hand work over, write `<board>:<card>`. Never put a secret on a card.
 
 "How are things?": `today`, in at most 5 lines, first what the person has to do, cards as
 `[title](anyboard://b/<board>/c/<card>)`. "What waits for me?": `requests --all`.

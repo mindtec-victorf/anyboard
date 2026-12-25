@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 /// Runs `devboard <args>` for `home` from `cwd` with extra env, feeding `stdin`; returns (stdout, stderr, code, elapsed).
 fn run(home: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)], stdin: &str) -> (String, String, i32, Duration) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
-    c.args(args).current_dir(cwd).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").env_remove("DEVBOARD_ROLLOUTS").env_remove("DEVBOARD_LANG").env_remove("DEVBOARD_TEMPLATE").env_remove("BOARD_ACTOR").env_remove("DEVBOARD_AGENT").env_remove("DEVBOARD_SESSION").env_remove("DEVBOARD_BINARY").env_remove("CLAUDE_CODE_SESSION_ID").env_remove("CLAUDE_CODE_HOST_SESSION_ID").env_remove("CLAUDE_CODE_REMOTE_SESSION_ID");
+    c.args(args).current_dir(cwd).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").env_remove("DEVBOARD_ROLLOUTS").env_remove("DEVBOARD_LANG").env_remove("DEVBOARD_TEMPLATE").env_remove("BOARD_ACTOR").env_remove("DEVBOARD_AGENT").env_remove("DEVBOARD_SESSION").env_remove("DEVBOARD_BINARY").env_remove("CLAUDE_CODE_SESSION_ID").env_remove("CLAUDE_CODE_HOST_SESSION_ID").env_remove("CLAUDE_CODE_REMOTE_SESSION_ID").env_remove("CLAUDE_CODE_SESSION_ATTENDED");
     for (k, v) in env {
         c.env(k, v);
     }
@@ -522,7 +522,28 @@ fn only_a_comment_wakes_the_session() {
     }
 }
 
-/// Checks that `hook --wait` ends with 2 and the comment on both outputs when one waits, and with 0 and nothing for a session without a card or an input it cannot read.
+/// Checks the plugin's PostToolUse command for shell calls that edit a card file, from hooks/hooks.json: it hands the call to devboard when it names a file of a `cards` folder, and starts nothing for other calls.
+#[test]
+fn only_a_command_on_a_card_file_reaches_devboard() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let hooks: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("hooks/hooks.json")).unwrap()).unwrap();
+    let hook = hooks["hooks"]["PostToolUse"][0]["hooks"].as_array().unwrap().iter().find(|h| h.get("if").is_none()).unwrap();
+    let slashed = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let t = tempfile::tempdir().unwrap();
+    let chosen = t.path().join("chosen");
+    std::fs::write(&chosen, "#!/bin/sh\ncat\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&chosen, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for (command, reaches) in [("echo a >> /h/p/cards/7.md", true), ("cargo test", false)] {
+        let call = serde_json::json!({"tool_input": {"command": command}}).to_string();
+        let mut sh = Command::new("sh").args(["-c", hook["command"].as_str().unwrap()]).env("CLAUDE_PLUGIN_ROOT", slashed(root)).env("DEVBOARD_BINARY", slashed(&chosen)).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        sh.stdin.take().unwrap().write_all(call.as_bytes()).unwrap();
+        let o = sh.wait_with_output().unwrap();
+        assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()), (Some(0), if reaches { call.as_str() } else { "" }), "{command}");
+    }
+}
+
+/// Checks that `hook --wait` ends with 2 and the comment on both outputs when one waits, and with 0 and nothing for a session nobody attends, a session without a card or an input it cannot read.
 #[test]
 fn the_wait_ends_with_the_code_that_wakes_the_session() {
     let (t, home, repo) = board("x", &[]);
@@ -530,6 +551,9 @@ fn the_wait_ends_with_the_code_that_wakes_the_session() {
     let wait = |session: &str| run(&home, &repo, &["hook", "--wait"], &[], &serde_json::json!({"hook_event_name": "Stop", "cwd": repo, "session_id": session}).to_string());
     assert_eq!(run(&home, &other, &["ask", "7", "When?"], &SESSION, "").2, 0);
     assert_eq!(run(&home, &other, &["reply", "7", "1", "on Friday", "--by", "human"], &[], "").2, 0);
+    let stop = serde_json::json!({"hook_event_name": "Stop", "cwd": repo, "session_id": "s1"}).to_string();
+    let (out, err, code, _) = run(&home, &repo, &["hook", "--wait"], &[("CLAUDE_CODE_SESSION_ATTENDED", "0")], &stop);
+    assert_eq!((out.as_str(), err.as_str(), code), ("", "", 0), "nobody attends the session");
     let (out, err, code, _) = wait("s1");
     assert!(code == 2 && out.contains("on Friday") && out == err, "{code} {out} {err}");
     let (out, err, code, _) = wait("s9");

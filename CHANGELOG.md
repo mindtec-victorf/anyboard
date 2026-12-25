@@ -7,6 +7,9 @@
 - **`text --section X --replace a --with b` works** and looks only inside that section.
 - **The line that asks for a summary comes once per session and card,** and never after `--add`.
 - **`finish --did` with words** says it takes item numbers, with an example. `finish` on a card that is already done says it is closed instead of failing.
+- **An edit made straight in a card's file enters the history.** The file is `<home>/<board>/cards/<card>.md`. An edit by a Claude Code session, with Edit,
+  Write or a command that names the file, is signed by that session. Any other is recorded as `outside` by the next command, the open app or the sync. The entry
+  names the sections and shows the old and the new lines. Ticking the last item in the file takes the card to Final, not Done, as `check` does. The sync now sends these edits; before, the other machine could overwrite them.
 - **`finish` says which column the card is in and why** (`card 7 is in doing (1 of 3 item(s) open); released`). The next card it suggests is under the same
   parent; without one ready there, it suggests nothing.
 - **`move` takes several cards** (`move 3 4 5 done`) or every subcard of a card (`move --under 1 done`). Each card answers on its own, and one that is refused
@@ -34,7 +37,7 @@
 - **A claim that ran out comes back when its session writes on the card,** if nobody took the card.
 - **`text --section` with `##` headings in the content** answers with every section it wrote, not only the first.
 - **Printed commands say `devboard`,** with no version in the path, whenever that command is on the PATH.
-- **The skill fits in one screen,** with seven commands and five rules; the rest is in its references.
+- **The skill fits in one screen,** with a few commands and rules; the rest is in its references.
 - **A subcard archived before it was done no longer counts as pending** in its parent. One archived when done still counts as done.
 - **A question can carry its answers:** `ask <card> "..." --option "..." --option "..." --suggest 1 --meanwhile "..."`, also in the MCP tool.
 - **The answer goes back to the session that asked,** on its next request or when it opens, from any folder. It says when it replaces an earlier answer and
