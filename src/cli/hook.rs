@@ -377,7 +377,7 @@ fn waits_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> Option<String
     (!parts.is_empty()).then(|| if whole.chars().count() <= 125 { whole } else { line })
 }
 
-/// Returns the line about work another session left on board `b`: the card changed last among those started and not done that nobody holds, with its code, title, next step and the command that takes it, and how many more there are, at most `room` characters: the title and the next step are cut to fit. A card that is blocked or waiting, has subcards (they are the work), waits for the person or is for another agent does not count; None without any, and when the rest does not fit in `room`.
+/// Returns the line about work another session left on board `b`: the card changed last among those started and not done that nobody holds, with its code, title, next step and the command that takes it, how many more there are and, when there is room, the one that writes a note on it, at most `room` characters: the title and the next step are cut to fit. A card that is blocked or waiting, has subcards (they are the work), waits for the person or is for another agent does not count; None without any, and when the rest does not fit in `room`.
 fn left_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path, room: usize) -> Option<String> {
     let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty());
     let get = |c: &Map<String, Value>, k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -395,8 +395,12 @@ fn left_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path, room: usize) -> O
     let (id, next) = (get(c, "id"), get(c, "next"));
     let head = format!("Started, and nobody is on it: {}:{id} — ", b.id);
     let more = if left.len() > 1 { format!(" · +{} more", left.len() - 1) } else { String::new() };
-    let tail = format!(" · take it: devboard claim {} --board {}{more}", crate::cli::navigate::arg(&id), b.id);
-    let free = room.checked_sub(head.chars().count() + tail.chars().count()).filter(|n| *n >= 20)?;
+    let cid = crate::cli::navigate::arg(&id);
+    let take = format!(" · take it: devboard claim {cid} --board {}{more}", b.id);
+    let noted = format!("{take} · notes go on it: text {cid} --add \"...\"");
+    let left_by = |tail: &str| room.checked_sub(head.chars().count() + tail.chars().count());
+    let tail = if left_by(&noted).is_some_and(|n| n >= 60) { noted } else { take };
+    let free = left_by(&tail).filter(|n| *n >= 20)?;
     let next = if next.is_empty() || free < 50 { String::new() } else { format!(" · next: {next}") };
     let title = context::clip(&get(c, "title"), if next.is_empty() { free } else { free / 2 });
     let next = if next.is_empty() { next } else { format!(" {}", context::clip(&next, free - title.chars().count() - 1)) };
@@ -418,8 +422,9 @@ fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<Stri
         if i == 0 {
             waits = waits_line(b, &cs, cwd);
             let room = 300 - wrapped("").chars().count();
-            let used = waits.as_ref().map_or(0, |w| w.chars().count() + 1);
-            let both = left_line(b, &cs, cwd, room - used).map(|l| waits.iter().cloned().chain([l]).collect::<Vec<_>>().join("\n"));
+            let brief = waits.as_ref().map(|w| w.split(" — devboard today").next().unwrap_or(w).to_string());
+            let used = brief.as_ref().map_or(0, |w| w.chars().count() + 1);
+            let both = left_line(b, &cs, cwd, room - used).map(|l| brief.into_iter().chain([l]).collect::<Vec<_>>().join("\n"));
             waits = both.or_else(|| left_line(b, &cs, cwd, room)).or(waits);
         }
         seen.extend(news(db, b, &cs, cwd)?.into_iter().map(|(k, _)| format!("{}/{k}", b.id)).filter(|k| !waiting.contains(k)));

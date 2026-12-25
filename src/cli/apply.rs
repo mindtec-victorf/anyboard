@@ -24,7 +24,7 @@ pub enum Op {
     Check { card: String, item: i64, done: bool },
     Relate { card: String, to: String, on: bool },
     Text { card: String, md: String },
-    Append { card: String, section: Option<String>, text: String },
+    Append { card: String, section: Option<String>, text: String, near: Option<(bool, String)> },
     Move { card: String, status: String, rank: Option<Value>, force: bool },
     MoveBoard { card: String, to: String },
     Message { card: String, text: String },
@@ -447,8 +447,13 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
                     }
                     let text = need_text(o, "text", "add")?;
                     let section = o.get("section").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-                    known.insert(cid.clone(), crate::cli::handoff::added(&md, section.as_deref(), &text)?);
-                    Ok(Op::Append { card: cid, section, text })
+                    let at = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_string);
+                    let near = match (at("after"), at("before")) {
+                        (Some(_), Some(_)) => return Err(BoardError::Usage("text takes after or before, not both".into())),
+                        (after, before) => after.map(|t| (true, t)).or(before.map(|t| (false, t))),
+                    };
+                    known.insert(cid.clone(), crate::cli::handoff::put(&md, section.as_deref(), &text, near.as_ref().map(|n| (n.0, n.1.as_str())))?);
+                    Ok(Op::Append { card: cid, section, text, near })
                 }
                 Some("text") => {
                     let Some(md) = o.get("md").and_then(Value::as_str) else { return Err(BoardError::Usage("text needs md or add".into())) };
@@ -571,8 +576,8 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             (Op::Relate { to, on, .. }, Some((tb, tc))) => {
                 tb.relate(db, &tc, &to, on, by, src)?;
             }
-            (Op::Append { section, text, .. }, Some((tb, tc))) => {
-                tb.rewrite_with(db, &tc, by, src, |md| crate::cli::handoff::added(md, section.as_deref(), &text))?;
+            (Op::Append { section, text, near, .. }, Some((tb, tc))) => {
+                tb.rewrite_with(db, &tc, by, src, |md| crate::cli::handoff::put(md, section.as_deref(), &text, near.as_ref().map(|n| (n.0, n.1.as_str()))))?;
             }
             (Op::Text { md, .. }, Some((tb, tc))) => {
                 tb.rewrite(db, &tc, &md, by, src)?;

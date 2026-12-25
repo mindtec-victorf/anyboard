@@ -4,6 +4,16 @@
 - **Writing on a card costs the same as in a file.** `text <card> --section "Decisions" --add "..."` puts a line at the end of the section, creates it when
   missing and answers in one short line; `--add -` reads stdin, and without `--section` it goes at the end of the text. Two sessions that add at the same time
   lose nothing. In the MCP `update`, the `text` op takes `add` and `section`. The help, `claim` and `check` teach the gesture.
+- **A line can go in the middle:** `--add "..." --after "<excerpt>"` or `--before "<excerpt>"`, by the line that has the excerpt. When none or several have it,
+  the error shows the candidate lines with number and section.
+- **The text says what holds today.** A new fact is `--add`; a decision that changed is edited in its place, and the history keeps the old one. The help,
+  `claim`, `where`, `show` and `check` say so. `--add` tells how many lines the section has.
+- **The card is a file you can edit.** `claim`, `where <card>` and the short screen of `show` give its path, as your shell takes it. `where` and `show` tell
+  where to write notes before you take the card, once per session and card.
+- **`text <card> --find "word"`** prints only the lines that have it, with number and section; `search` says the section of the line it found.
+- **A session that comes back to its card,** also after a compaction, reads the brief and the goal in the original words, the decisions, the last notes whole
+  and only the next open item, with how many more there are. Older reports stay in the index.
+- **`check <card> <n> --note "..."`** ticks and logs what was decided and why, in one call.
 - **`text --section X --replace a --with b` works** and looks only inside that section.
 - **The line that asks for a summary comes once per session and card,** and never after `--add`.
 - **`finish --did` with words** says it takes item numbers, with an example. `finish` on a card that is already done says it is closed instead of failing.

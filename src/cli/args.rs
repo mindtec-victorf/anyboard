@@ -25,12 +25,14 @@ Find and read
 Work
   claim <card>              tell others you are on it (needs a checklist: set <card> --item \"...\")
   item <card> \"...\"         add a checklist item
-  check <card> <n>          tick checklist item n
-  note <card> \"...\"         log a milestone
+  check <card> <n> --note \"...\"
+                            tick checklist item n, and say what you decided on the way and why
   set <card> --next \"...\"   change fields
   text <card> --section \"Decisions\" --add \"...\"
-                            write there what holds, as you work: decisions, rules, values (--add - reads stdin)
-  text <card>               its whole text
+                            your notes while you work: decisions, rules, values and why; --add appends a line
+                            a decision changed: edit its line (--replace \"old\" --with \"new\"), the history keeps the old one
+  text <card>               its whole text; --find \"word\" only the lines that have it
+  note <card> \"...\"         what happened, in the history
   ask <card> \"...\"          ask the user for something
   todo \"...\"                leave something for the user that has no board; no need to ask first
   finish <card>             tick, save the next step and release, in one step
@@ -194,13 +196,14 @@ pub enum Cmd {
     Todo { #[arg(long, hide = true)] board: Option<String>, #[arg(long, help = "who writes (default: $DEVBOARD_AGENT, else agent)")] by: Option<String>, #[arg(long, help = "machine-readable output")] json: bool, #[arg(help = "what it is, in one line; the user reads only this")] text: String, #[arg(long, help = "the details, in Markdown")] note: Option<String> },
     #[command(about = "log a milestone on a card, or correct a note of yours with --instead; the history keeps the old one")]
     Note { #[command(flatten)] c: Common, card: String, #[arg(long, value_name = "WORDS", num_args = 0..=1, require_equals = true, default_missing_value = "", help = "the text takes the place of your last note, or of the one that has WORDS in it (--instead=\"words\")")] instead: Option<String>, #[arg(required_unless_present = "said")] text: Option<String>, #[arg(long = "text", id = "said", value_name = "TEXT", conflicts_with = "text", help = "the note, as a flag")] said: Option<String> },
-    #[command(about = "record a step without leaving the card: tick checklist items (1-based), all of them or none, with --proof, --unproven and --next; the last item takes the card to Final, and `move <card> done` closes it")]
+    #[command(about = "record a step without leaving the card: tick checklist items (1-based), all of them or none, with --proof, --unproven, --note (what was decided and why) and --next; the last item takes the card to Final, and `move <card> done` closes it")]
     Check {
         #[command(flatten)] c: Common,
         card: String,
         #[arg(required_unless_present_any = ["proof", "unproven", "proves"], value_name = "ITEM", allow_negative_numbers = true, help = "numbers and ranges: 1 3 5-7")] items: Vec<String>,
         #[arg(long, conflicts_with_all = ["proof", "unproven", "proves"], help = "untick instead")] undo: bool,
         #[arg(long, help = "the next step now, saved with the ticks")] next: Option<String>,
+        #[arg(long, help = "a note in the same call: what was decided on the way and why")] note: Option<String>,
         #[arg(long, value_name = "TEXT|FILE", help = "what proves the step: a command and its result, a commit, or a file, which is attached; repeat it")] proof: Vec<String>,
         #[arg(long, value_name = "TEXT", help = "what nobody proved; it shows on the card until --proves; repeat it")] unproven: Vec<String>,
         #[arg(long, value_name = "N,N", help = "with --proof: the points not proven yet that it covers, by the number show gives")] proves: Option<String>,
@@ -227,14 +230,17 @@ pub enum Cmd {
         #[arg(long, requires = "with")] replace: Option<String>,
         #[arg(long, requires = "replace")] with: Option<String>,
     },
-    #[command(about = "the card's text, its handoff: print it whole, or write it: --add lines at its end, or at the end of one --section, as you work; --set all of it, or of one --section (- reads stdin); --replace a part --with its new text; --tree prints the open cards under it too, to take up a whole package in one read")]
+    #[command(about = "the card's text, its handoff: print it whole, or write it: --add lines at its end, or at the end of one --section, as you work; a decision that changed is edited in its place, the history keeps the old one; --find the lines with a word; --set all of it, or of one --section (- reads stdin); --replace a part --with its new text; --tree prints the open cards under it too, to take up a whole package in one read")]
     Text {
         #[command(flatten)] c: Common,
         card: String,
         #[arg(long, allow_hyphen_values = true, conflicts_with = "replace", help = "the new text; - reads it from stdin")] set: Option<String>,
         #[arg(long, allow_hyphen_values = true, conflicts_with_all = ["set", "replace"], help = "lines for the end of the text or of --section; what is there stays; - reads them from stdin")] add: Option<String>,
+        #[arg(long, allow_hyphen_values = true, value_name = "EXCERPT", requires = "add", conflicts_with = "before", help = "put --add on the line after the one that has this text")] after: Option<String>,
+        #[arg(long, allow_hyphen_values = true, value_name = "EXCERPT", requires = "add", help = "put --add on the line before the one that has this text")] before: Option<String>,
+        #[arg(long, value_name = "WORDS", conflicts_with_all = ["set", "add", "replace", "summary", "next", "tree"], help = "print only the lines that have these words, with their number in the file and their section")] find: Option<String>,
         #[arg(long, num_args = 0..=1, default_missing_value = "", help = "the summary, up to 600 characters: what a session that takes up the card reads first, whole; without a text, prints it")] summary: Option<String>,
-        #[arg(long, help = "read or write only what is under the heading ## NAME, created when missing by --set and --add")] section: Option<String>,
+        #[arg(long, help = "read, search or write only what is under the heading ## NAME, created when missing by --set and --add")] section: Option<String>,
         #[arg(long, allow_hyphen_values = true, requires = "with", help = "a part of the text, exactly as it is and found only once, to change for the text of --with")] replace: Option<String>,
         #[arg(long, allow_hyphen_values = true, requires = "replace", help = "what takes the place of the --replace part; empty removes it")] with: Option<String>,
         #[arg(long, allow_hyphen_values = true, help = "with a new text, set the card's next step in the same call")] next: Option<String>,

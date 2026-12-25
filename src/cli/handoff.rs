@@ -138,6 +138,86 @@ fn within(md: &str, name: &str) -> Result<Range<usize>> {
     })
 }
 
+pub struct Row<'a> {
+    pub n: usize,
+    pub at: Range<usize>,
+    pub section: &'a str,
+    pub line: &'a str,
+}
+
+/// Returns the lines of card text `md`, each with its number in the file (1 for the first), its bytes, the `## ` heading it is under (empty before the first; the heading itself is in its section) and its text; headings inside fenced code blocks do not count.
+pub fn rows(md: &str) -> Vec<Row<'_>> {
+    let (mut at, mut fenced, mut section) = (0, false, "");
+    md.split_inclusive('\n')
+        .enumerate()
+        .map(|(i, l)| {
+            if l.trim_start().starts_with("```") {
+                fenced = !fenced;
+            } else if let Some(title) = l.strip_prefix("## ").filter(|_| !fenced) {
+                section = title.trim();
+            }
+            at += l.len();
+            Row { n: i + 1, at: at - l.len()..at, section, line: l.trim_end() }
+        })
+        .collect()
+}
+
+/// Returns the lines of `md`, only those of section `name` when given, that have every word of `said`, case and accents aside. Fails without that section and for a blank `said`.
+fn having<'a>(md: &'a str, name: Option<&str>, said: &str) -> Result<Vec<Row<'a>>> {
+    let range = name.map_or(Ok(0..md.len()), |n| within(md, n))?;
+    let words: Vec<String> = said.split_whitespace().map(fold).collect();
+    if words.is_empty() {
+        return Err(BoardError::Usage("say what the line has in it".into()));
+    }
+    let has = |r: &Row| {
+        let line = fold(r.line);
+        words.iter().all(|w| line.contains(w.as_str()))
+    };
+    Ok(rows(md).into_iter().filter(|r| range.contains(&r.at.start) && has(r)).collect())
+}
+
+/// Returns `list` on one line, at most 6 lines of the text, each as `<number> [<section>] <line, cut to 80>`.
+fn told_rows(list: &[Row]) -> String {
+    let one = |r: &Row| format!("{} [{}] {}", r.n, r.section, crate::cli::context::clip(r.line, 80));
+    let more = if list.len() > 6 { format!("; +{} more", list.len() - 6) } else { String::new() };
+    list.iter().take(6).map(one).collect::<Vec<_>>().join("; ") + &more
+}
+
+/// Returns the lines of `md`, inside section `name` when given, that have some word of `said` with 3 letters or more, the ones with the most first.
+fn closest<'a>(md: &'a str, name: Option<&str>, said: &str) -> Result<Vec<Row<'a>>> {
+    let range = name.map_or(Ok(0..md.len()), |n| within(md, n))?;
+    let words: Vec<String> = said.split_whitespace().map(fold).filter(|w| w.chars().count() > 2).collect();
+    let score = |r: &Row| words.iter().filter(|w| fold(r.line).contains(w.as_str())).count();
+    let mut near: Vec<Row> = rows(md).into_iter().filter(|r| range.contains(&r.at.start) && score(r) > 0).collect();
+    near.sort_by_key(|r| std::cmp::Reverse(score(r)));
+    Ok(near)
+}
+
+/// Returns the error of a line of `md` that nobody finds by `said`, with the closest ones (see `closest`).
+fn no_line(md: &str, name: Option<&str>, said: &str) -> BoardError {
+    let near = closest(md, name, said).map(|n| told_rows(&n)).unwrap_or_default();
+    BoardError::NotFound(format!("no line has {said:?}{}", if near.is_empty() { String::new() } else { format!("; closest: {near}") }))
+}
+
+/// Returns card text `md` with `body` as `added` puts it or, with `near`, as lines of its own right after (true) or before (false) the only line that has the text `near.1`, looked for in section `name` when given. Fails with the candidate lines, their number and section, when no line or more than one has it.
+pub fn put(md: &str, name: Option<&str>, body: &str, near: Option<(bool, &str)>) -> Result<String> {
+    let Some((after, said)) = near else { return added(md, name, body) };
+    let body = body.trim_matches(['\r', '\n']).trim_end();
+    if body.is_empty() || said.trim().is_empty() {
+        return Err(BoardError::Usage("there is nothing to add, or no line named: the text is blank".into()));
+    }
+    let range = name.map_or(Ok(0..md.len()), |n| within(md, n))?;
+    let found: Vec<Row> = rows(md).into_iter().filter(|r| range.contains(&r.at.start) && r.line.contains(said.trim())).collect();
+    let r = match found.as_slice() {
+        [one] => one,
+        [] => return Err(no_line(md, name, said)),
+        many => return Err(BoardError::Usage(format!("{} lines have {said:?}, name one with more of its text: {}", many.len(), told_rows(many)))),
+    };
+    let at = if after { r.at.end } else { r.at.start };
+    let gap = if md[..at].is_empty() || md[..at].ends_with('\n') { "" } else { "\n" };
+    Ok(format!("{}{gap}{body}\n{}", &md[..at], &md[at..]))
+}
+
 /// Returns what kind of row `line` is: 1 for a table row, 2 for a list entry, 3 for a numbered one, 0 for anything else.
 fn row(line: &str) -> u8 {
     let l = line.trim_start();
@@ -258,9 +338,32 @@ pub fn whole(md: &str, view: &Map<String, Value>, template: &str) -> String {
     if size(md, template) == 0 { String::new() } else { format!("{}\n", numbered(&crate::cli::crew::marked(&tidy(md, template), view)).trim()) }
 }
 
-/// Returns the line that says what one decides while working on card `cid` of board `bid` goes in the card text, with the command that adds a line to a section and leaves the rest as it is.
-pub fn place(cid: &str, bid: &str) -> String {
-    format!("decisions, rules and values go here now, not in a file: {} text {} --section \"Decisions\" --add \"...\" --board {}", cli_invocation(), arg(cid), arg(bid))
+/// Returns the file with the text of card `cid` of `b`, as the shell of the caller takes the path.
+pub fn path(b: &Board, cid: &str) -> String {
+    crate::model::paths::in_shell(&b.md_path(cid), std::env::var("DEVBOARD_WSL_DISTRO").ok().as_deref())
+}
+
+/// Returns the line that says where the text of card `cid` of `b` is, as the shell of the caller takes the path.
+pub fn file_line(b: &Board, cid: &str) -> String {
+    format!("the card is this file, edit it like any .md: {}", path(b, cid))
+}
+
+/// Returns what tells someone who has not taken card `cid` of `b` yet where to write, for `where` and `show`: the line of `place` the first time in the session, and after it only `file_line` with `file`; empty for a card that is done, for a reader limited to some boards and, but for the file, outside a session (see `notice::once`).
+pub fn hint(db: &Db, b: &Board, cid: &str, file: bool) -> String {
+    if db.only.is_some() || b.view(&db.conn, cid).map_or(true, |v| state_of(&v) == Some("done")) {
+        return String::new();
+    }
+    match crate::cli::notice::once(&db.home, &format!("add:here:{}:{cid}", b.id)) {
+        Some(true) => place(b, cid, true) + "\n",
+        _ if file => file_line(b, cid) + "\n",
+        _ => String::new(),
+    }
+}
+
+/// Returns the line that says what one decides while working on card `cid` of `b` goes in the card text, with the command that adds a line to a section, what to do when a decision changes and, for a `local` caller, the file of the card (see `file_line`).
+pub fn place(b: &Board, cid: &str, local: bool) -> String {
+    let file = if local { format!(". {}", file_line(b, cid).replacen('t', "T", 1)) } else { String::new() };
+    format!("write decisions, rules and values here as you work, each with why: {} text {} --section \"Decisions\" --add \"...\" --board {}; one changed: edit its line, the history keeps the old one{file}", cli_invocation(), arg(cid), arg(&b.id))
 }
 
 /// Returns the text that replaces `cur`: `set` as the whole text, or as the content of `section` when given (see `with_section`), or `cur` with its only copy of `replace.0`, looked for only inside `section` when given, changed to `replace.1`; None when nothing asks for a change. Fails when the part to replace is not there exactly once, when a whole new text is blank, and when the change would leave a card that has a checklist without one.
@@ -295,9 +398,9 @@ fn written(name: &str, body: &str) -> Vec<String> {
     sections(&text).into_iter().map(|(n, b)| format!("section {n:?} ({} characters)", b.trim().chars().count())).collect()
 }
 
-/// Runs `text`: prints the text of a card without what nobody wrote (see `tidy`), or its section `part` as it is, or with `under` the card and the open ones under it (see `tree`); a card whose text hands nothing over yet starts with its brief. Or writes the text as `rewritten` says, or with `add` puts those lines at the end of the text or of `part` (see `added`), `set` or `add` being `-` for the text on stdin, and with `next` the card's next step too. A write logs a `text` event that keeps the text before it (see `Board::rewrite`). With a blank `short` and nothing to write, prints the summary and its `tail`. With any other `short` it also writes the summary of the card, up to `SUMMARY` characters, in the section the text has for it or a new one; the answer to a write is one line that names every section it wrote, with its size: a `## ` heading inside the new content makes one of its own. After a write other than `add` that leaves a text longer than that without a summary, or with an older one, the line says how to write it, each once per session and card. The text is read and written in one transaction. Fails when the section to read does not exist, naming the ones there are, and for `next` without a text to write.
+/// Runs `text`: with `find`, prints the lines that have every word of it, each as `<number in the file> · <section> · <line>`; else prints the text of a card without what nobody wrote (see `tidy`), or its section `part` as it is, or with `under` the card and the open ones under it (see `tree`); a card whose text hands nothing over yet starts with its brief. Or writes the text as `rewritten` says, or with `add` puts those lines at the end of the text or of `part` (see `put`, for `near`), `set` or `add` being `-` for the text on stdin, and with `next` the card's next step too. A write logs a `text` event that keeps the text before it (see `Board::rewrite`). With a blank `short` and nothing to write, prints the summary and its `tail`. With any other `short` it also writes the summary of the card, up to `SUMMARY` characters, in the section the text has for it or a new one; the answer to a write is one line that names every section it wrote, with its size: a `## ` heading inside the new content makes one of its own. After a write other than `add` that leaves a text longer than that without a summary, or with an older one, the line says how to write it, each once per session and card. The text is read and written in one transaction. Fails when the section to read does not exist, naming the ones there are, and for `next` without a text to write.
 #[allow(clippy::too_many_arguments)]
-pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<String>, replace: Option<(String, String)>, part: Option<&str>, next: Option<&str>, under: bool, short: Option<&str>) -> Result<()> {
+pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<String>, near: Option<(bool, String)>, replace: Option<(String, String)>, part: Option<&str>, next: Option<&str>, under: bool, short: Option<&str>, find: Option<&str>) -> Result<()> {
     if let Some(n) = short.map(|s| s.trim().chars().count()).filter(|n| *n > SUMMARY) {
         return Err(BoardError::Usage(format!("a summary has up to {SUMMARY} characters, got {n}: what was decided and why, where it stands, what to avoid; the detail stays in its sections")));
     }
@@ -311,6 +414,14 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
         return Ok(());
     }
     let (fields, cur, _) = tb.read_card(&db.conn, &tc)?;
+    if let Some(said) = find {
+        let found = having(&cur, part, said)?;
+        if found.is_empty() {
+            return Err(no_line(&cur, part, said));
+        }
+        out(&found.iter().map(|r| format!("{} · {}{}\n", r.n, if r.section.is_empty() { String::new() } else { format!("{} · ", r.section) }, r.line)).collect::<String>());
+        return Ok(());
+    }
     if short.is_some_and(|s| s.trim().is_empty()) && set.is_none() && add.is_none() && replace.is_none() {
         let told = summary(&cur).unwrap_or_else(|| "no summary yet; write one: --summary \"...\"".into());
         out(&format!("{told}\n{}\n", tail(&format!("{} --board {}", arg(&tc), arg(&tb.id)))));
@@ -327,7 +438,7 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
     if set.is_some() || add.is_some() || replace.is_some() || short.is_some() {
         let (cur, new) = tb.rewrite_with(&mut db, &tc, &by_of(c), None, |cur| {
             let new = match add.as_deref() {
-                Some(body) => added(cur, part, body)?,
+                Some(body) => put(cur, part, body, near.as_ref().map(|(after, said)| (*after, said.as_str())))?,
                 None => rewritten(cur, set.as_deref(), replace, part)?.unwrap_or_else(|| cur.to_string()),
             };
             Ok(short.map(|s| with_section(&new, &summed(&new), s)).unwrap_or(new))
@@ -339,7 +450,11 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
         crate::cli::commands::auto_claim(&tb, &mut db, &tc, &by_of(c), false);
         let wrote = match (part, set.as_deref(), add.as_deref()) {
             (Some(p), Some(body), _) => written(p, body),
-            (Some(p), _, Some(body)) => vec![format!("added to {}", written(p, body).join(", "))],
+            (Some(p), _, Some(body)) => {
+                let lines = |md: &str| section(md, p).map_or(0, |r| md[r].lines().filter(|l| !l.trim().is_empty()).count());
+                let there = if lines(&cur) > 0 { format!(", {} lines there now", lines(&new)) } else { String::new() };
+                vec![format!("added to section {p:?} ({} characters{there})", body.trim().chars().count())]
+            }
             (None, _, Some(body)) => vec![format!("added to the text ({} characters)", body.trim().chars().count())],
             (Some(p), ..) if replace.is_some() => vec![format!("section {p:?}")],
             _ if set.is_some() || replace.is_some() => vec!["text".into()],
@@ -399,6 +514,20 @@ mod tests {
         assert_eq!(added("- [ ] a\n", None, "plain").unwrap(), "- [ ] a\n\nplain\n");
         assert_eq!(added("", None, "x").unwrap(), "x\n");
         assert!(added(MD, None, " \n").is_err());
+    }
+
+    #[test]
+    fn a_line_goes_right_by_the_one_named() {
+        let md = "## A\n\n- one\n- two\n\n## B\n\n- one more";
+        assert_eq!(put(md, None, "- x", Some((true, "two"))).unwrap(), md.replace("- two\n", "- two\n- x\n"));
+        assert_eq!(put(md, Some("a"), "- x", Some((false, "- one"))).unwrap(), md.replace("- one\n- two", "- x\n- one\n- two"));
+        assert_eq!(put(md, Some("B"), "- x", Some((true, "one"))).unwrap(), format!("{md}\n- x\n"));
+        let err = put(md, None, "- x", Some((true, "one"))).unwrap_err().render();
+        assert!(err.contains("2 lines have \"one\"") && err.contains("3 [A] - one; 8 [B] - one more"), "{err}");
+        let err = put(md, None, "- x", Some((true, "more than one"))).unwrap_err().render();
+        assert!(err.contains("no line has") && err.contains("closest: 8 [B] - one more; 3 [A] - one"), "{err}");
+        assert!(put(md, Some("C"), "- x", Some((true, "one"))).is_err());
+        assert_eq!(having(md, None, "ONE more").unwrap().iter().map(|r| (r.n, r.section)).collect::<Vec<_>>(), [(8, "B")]);
     }
 
     #[test]
