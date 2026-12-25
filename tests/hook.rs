@@ -546,13 +546,13 @@ fn a_session_starts_with_the_handoff_text_of_its_card() {
     let (out, ..) = run(&home, &other, &["text", "7", "--summary", "Comma stays.\nExcel needs the BOM."], &SESSION, "");
     assert!(out.starts_with("section \"Summary\" (") && !out.contains("no summary") && !out.contains("older"), "{out}");
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.contains("summary: Comma stays.\\n    Excel needs the BOM.") && text.contains("Context (2010)") && !text.contains("brief:"), "{text}");
+    assert!(text.contains("summary: Comma stays.\n    Excel needs the BOM.") && text.contains("Context (2010)") && !text.contains("brief:"), "{text}");
     let db = rusqlite::Connection::open(home.join("devboard.db")).unwrap();
     db.execute("UPDATE events SET ts = '2026-01-01T10:00:00-03:00' WHERE card = '7'", []).unwrap();
     let (out, ..) = run(&home, &other, &["text", "7", "--section", "Report", "--set", "It opens in Excel."], &SESSION, "");
     assert!(out.contains("has a summary older than this") && out.contains(" text 7 --summary "), "{out}");
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.contains("summary (section \\\"Report\\\" is newer): Comma stays."), "{text}");
+    assert!(text.contains("summary (section \"Report\" is newer): Comma stays."), "{text}");
 }
 
 /// Runs the hook for `event` of session `session` in `repo` with the extra payload fields `more` and returns what it prints.
