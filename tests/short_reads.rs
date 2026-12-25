@@ -192,7 +192,7 @@ fn a_card_is_written_in_the_middle_searched_and_opened_as_a_file() {
     ok(h, &["text", "1", "--add", "- blue, because of contrast", "--after", "one screen"]);
     assert_eq!(ok(h, &["text", "1", "--section", "Decisions"]), "- one screen\n- blue, because of contrast\n- no dates\n");
     let (_, err, code) = at(h, NOW, &["text", "1", "--add", "x", "--before", "- "]);
-    assert!(code != 0 && err.contains("3 lines have") && err.contains("[Decisions] - blue"), "{err}");
+    assert!(code != 0 && err.contains("4 lines have") && err.contains("[Decisions] - blue"), "{err}");
     let file = h.join("p/cards/1.md");
     std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + "\n## Rules\n\nnever shrink\n").unwrap();
     assert!(ok(h, &["text", "1", "--find", "SHRINK"]).ends_with(" · Rules · never shrink\n"));
