@@ -614,6 +614,20 @@ fn a_note_says_what_was_saved_and_that_the_next_step_got_old() {
     assert_eq!(run(&home, &repo, &["check", "1", "1"], &SESSION, "").2, 0);
     assert!(note(&["d"]).0.contains("for new work, add an item"));
     assert_eq!(note(&[]).2, 2);
+    let d = |args: &[&str]| run(&home, &repo, args, &SESSION, "").0;
+    d(&["text", "1", "--section", "Decisions", "--set", "keep it"]);
+    assert!(d(&["show", "1"]).contains("text Decisions"), "{}", d(&["show", "1"]));
+    d(&["set", "1", "--next", "ship it", "--item", "two"]);
+    for n in ["e", "f"] {
+        note(&[n]);
+    }
+    let old = note(&["g"]).0;
+    assert!(old.contains("older than the last") && old.contains("text of the card is as old"), "{old}");
+    d(&["text", "1", "--section", "Decisions", "--set", "changed"]);
+    note(&["h"]);
+    note(&["i"]);
+    let fresh = note(&["j"]).0;
+    assert!(fresh.contains("older than the last") && !fresh.contains("text of the card is as old"), "{fresh}");
 }
 
 #[test]

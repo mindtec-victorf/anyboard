@@ -63,6 +63,25 @@ fn finish_writes_all_or_nothing() {
 }
 
 #[test]
+fn a_claim_whose_time_ran_out_still_finishes_until_someone_takes_the_card() {
+    let (_t, mut db, b) = root();
+    let lapse = |db: &Db| db.conn.execute("UPDATE events SET line = json_set(line, '$.until_ts', 1.0) WHERE kind = 'claim'", []).unwrap();
+    for id in ["1", "2", "3"] {
+        card(&mut db, &b, id, json!({}), 2);
+        b.claim(&mut db, id, "a1", "2h", None, false, None).unwrap();
+    }
+    lapse(&db);
+    assert_eq!(b.finish(&mut db, "1", "a1", &[1], Some("go on"), None, None).unwrap()["next"], "go on");
+    assert!(b.finish(&mut db, "1", "a1", &[2], None, None, None).unwrap_err().render().contains("is not claimed"));
+    b.release(&mut db, "3", "a1", Some("later"), None).unwrap();
+    assert!(b.finish(&mut db, "2", "a2", &[1], None, None, None).unwrap_err().render().contains("is not claimed"));
+    b.claim(&mut db, "2", "a2", "2h", None, false, None).unwrap();
+    assert_eq!(b.finish(&mut db, "2", "a1", &[1], None, None, None).unwrap_err().exit_code(), 3);
+    lapse(&db);
+    assert!(b.finish(&mut db, "2", "a1", &[1], None, None, None).unwrap_err().render().contains("is not claimed"));
+}
+
+#[test]
 fn finish_leaves_a_done_card_without_a_next_step() {
     let (_t, mut db, b) = root();
     card(&mut db, &b, "1", json!({"next": "old"}), 2);

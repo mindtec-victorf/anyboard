@@ -8,18 +8,24 @@ use crate::store::read::messages_of;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-/// Returns whether plain `devboard` runs the plugin that owns `launcher` in the commands of an agent: its `bin` folder, which Claude Code adds to the PATH of the commands it runs, is in `path`, or `in_plugin` says this is a process of the plugin itself (a hook or an MCP server, whose own PATH may not have it) and the folder has the command.
+/// Returns whether plain `devboard` runs the plugin that owns `launcher` in the commands of an agent: its `bin` folder, which Claude Code adds to the PATH of the commands it runs, or that of another installed version of it (a folder beside it named as a version, for a session older than the last update) is in `path`, or `in_plugin` says this is a process of the plugin itself (a hook or an MCP server, whose own PATH may not have it) and the folder has the command.
 fn short_name_works(launcher: &str, path: Option<&std::ffi::OsStr>, in_plugin: bool) -> bool {
-    let Some(bin) = Path::new(launcher).parent().and_then(Path::parent).map(|root| root.join("bin")) else { return false };
+    let Some(root) = Path::new(launcher).parent().and_then(Path::parent) else { return false };
+    let bin = root.join("bin");
     let same = |p: &Path| {
         let text = p.to_string_lossy().replace('\\', "/");
         let text = text.trim_end_matches('/');
         if cfg!(windows) { text.to_lowercase() } else { text.to_string() }
     };
-    path.is_some_and(|all| std::env::split_paths(all).any(|d| same(&d) == same(&bin))) || (in_plugin && bin.join("devboard").is_file())
+    let version = |p: &Path| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains('.') && n.split('.').all(|x| x.parse::<u32>().is_ok()));
+    let other = |d: &Path| {
+        let Some(at) = d.parent().filter(|at| d.ends_with("bin") && version(at) && version(root)) else { return false };
+        at.parent().zip(root.parent()).is_some_and(|(a, b)| same(a) == same(b)) && d.join("devboard").is_file()
+    };
+    path.is_some_and(|all| std::env::split_paths(all).any(|d| same(&d) == same(&bin) || other(&d))) || (in_plugin && bin.join("devboard").is_file())
 }
 
-/// Returns the command people and agents should type to run devboard: when started through the plugin launcher (DEVBOARD_LAUNCHER), `devboard` when that is enough (see `short_name_works`; CLAUDE_PLUGIN_ROOT marks a process of the plugin) and else `bash <launcher>`, quoted when it has spaces; started otherwise, `devboard` when this program is a `devboard` binary sitting in a PATH folder, else this program's own path. No PATH folder is read, so slow ones (network or Windows drives) cost nothing.
+/// Returns the command people and agents should type to run devboard: when started through the plugin launcher (DEVBOARD_LAUNCHER), `devboard` when that is enough (see `short_name_works`; CLAUDE_PLUGIN_ROOT marks a process of the plugin) and else `bash <launcher>`, quoted when it has spaces; started otherwise, `devboard` when this program is a `devboard` binary sitting in a PATH folder, else this program's own path. No PATH folder is read but those of the plugin itself, so slow ones (network or Windows drives) cost nothing.
 pub fn cli_invocation() -> String {
     let quote = |p: &str| if p.chars().any(char::is_whitespace) { format!("\"{p}\"") } else { p.to_string() };
     if let Some(l) = std::env::var("DEVBOARD_LAUNCHER").ok().filter(|l| !l.is_empty()) {
@@ -395,6 +401,12 @@ mod tests {
         std::fs::create_dir(&bin).unwrap();
         std::fs::write(bin.join("devboard"), "").unwrap();
         assert!(short_name_works(&launcher, None, true) && !short_name_works(&launcher, None, false));
+        let newer = dir.path().join("1.16.0/scripts/devboard").to_string_lossy().into_owned();
+        let old = dir.path().join("1.15.0/bin");
+        std::fs::create_dir_all(&old).unwrap();
+        assert!(!short_name_works(&newer, Some(&path(&old)), false), "the folder has no command");
+        std::fs::write(old.join("devboard"), "").unwrap();
+        assert!(short_name_works(&newer, Some(&path(&old)), false) && !short_name_works(&launcher, Some(&path(&old)), false));
     }
 
     #[test]
