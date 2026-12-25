@@ -61,8 +61,8 @@ fn the_card_text_is_the_handoff_and_claim_gives_it_whole() {
     assert_eq!(dev(h, &["set", "1", "--item", "entra (abrir a tela)"]).2, 0);
     let (out, _, _) = dev(h, &["claim", "1", "--as", "codex-1"]);
     assert!(!out.contains("handoff:"), "an untouched text has nothing to hand over: {out}");
-    assert!(out.contains("not in a file") && out.contains(" text 1 --section \"Report\" --set - --board p"), "{out}");
-    let (_, err, code) = dev(h, &["text", "1", "--section", "Decisions", "--set", "- passkey, porque a senha vaza"]);
+    assert!(out.contains("not in a file") && out.contains(" text 1 --section \"Decisions\" --add \"...\" --board p"), "{out}");
+    let (_, err, code) = dev(h, &["text", "1", "--section", "Decisions", "--add", "- passkey, porque a senha vaza"]);
     assert_eq!(code, 0, "{err}");
     let (out, _, _) = dev(h, &["text", "1"]);
     assert!(out.contains("## Decisions\n\n- passkey, porque a senha vaza") && out.contains("- [ ] entra"), "{out}");

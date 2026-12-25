@@ -130,6 +130,46 @@ pub fn with_section(md: &str, name: &str, body: &str) -> String {
     }
 }
 
+/// Returns the bytes of section `name` of card text `md` (see `section`); fails with `the card has no section <name>; it has: ...` without it.
+fn within(md: &str, name: &str) -> Result<Range<usize>> {
+    section(md, name).ok_or_else(|| {
+        let there: Vec<&str> = md.lines().filter_map(|l| l.strip_prefix("## ")).map(str::trim).collect();
+        BoardError::NotFound(format!("the card has no section {name:?}; it has: {}", if there.is_empty() { "none".into() } else { there.join(", ") }))
+    })
+}
+
+/// Returns what kind of row `line` is: 1 for a table row, 2 for a list entry, 3 for a numbered one, 0 for anything else.
+fn row(line: &str) -> u8 {
+    let l = line.trim_start();
+    let rest = l.trim_start_matches(|c: char| c.is_ascii_digit());
+    match l {
+        _ if l.starts_with('|') => 1,
+        _ if ["- ", "* ", "+ "].iter().any(|m| l.starts_with(m)) => 2,
+        _ if rest.len() < l.len() && [". ", ") "].iter().any(|m| rest.starts_with(m)) => 3,
+        _ => 0,
+    }
+}
+
+/// Returns card text `md` with `body` after the last line of section `name`, which is created at the end when there is none, or after the last line of the text without a `name`; everything that was there stays. A list entry goes right under one of the same kind, and a table row under a table row (see `row`); anything else starts a paragraph. Fails when `body` is blank.
+pub fn added(md: &str, name: Option<&str>, body: &str) -> Result<String> {
+    let body = body.trim_matches(['\r', '\n']).trim_end();
+    if body.is_empty() {
+        return Err(BoardError::Usage("there is nothing to add: the text is blank".into()));
+    }
+    let at = match name {
+        Some(n) => match section(md, n) {
+            Some(r) => r.end,
+            None => return Ok(with_section(md, n, body)),
+        },
+        None => md.len(),
+    };
+    let (before, rest) = (md[..at].trim_end(), &md[at..]);
+    let kind = |l: Option<&str>| l.map_or(0, row);
+    let last = kind(before.lines().last());
+    let gap = if before.is_empty() { "" } else if last > 0 && last == kind(body.lines().next()) { "\n" } else { "\n\n" };
+    Ok(format!("{before}{gap}{body}\n{}{rest}", if rest.is_empty() { "" } else { "\n" }))
+}
+
 /// Returns the lines of card text `md` that hand something over, trimmed: those that are neither blank, a heading, a checklist item nor a line of `template`, the text a card of its board starts with.
 pub fn prose(md: &str, template: &str) -> Vec<String> {
     let items: Vec<usize> = checklist(md).into_iter().map(|i| i.0).collect();
@@ -218,12 +258,12 @@ pub fn whole(md: &str, view: &Map<String, Value>, template: &str) -> String {
     if size(md, template) == 0 { String::new() } else { format!("{}\n", numbered(&crate::cli::crew::marked(&tidy(md, template), view)).trim()) }
 }
 
-/// Returns the line that says a report or a handoff about card `cid` of board `bid` goes in the card text, with the command that writes one section and leaves the rest as it is.
+/// Returns the line that says what one decides while working on card `cid` of board `bid` goes in the card text, with the command that adds a line to a section and leaves the rest as it is.
 pub fn place(cid: &str, bid: &str) -> String {
-    format!("a report or handoff goes in the card text, not in a file: {} text {} --section \"Report\" --set - --board {} < file", cli_invocation(), arg(cid), arg(bid))
+    format!("decisions, rules and values go here now, not in a file: {} text {} --section \"Decisions\" --add \"...\" --board {}", cli_invocation(), arg(cid), arg(bid))
 }
 
-/// Returns the text that replaces `cur`: `set` as the whole text, or as the content of `section` when given (see `with_section`), or `cur` with its only copy of `replace.0` changed to `replace.1`; None when nothing asks for a change. Fails when the part to replace is not there exactly once, when a whole new text is blank, and when the change would leave a card that has a checklist without one.
+/// Returns the text that replaces `cur`: `set` as the whole text, or as the content of `section` when given (see `with_section`), or `cur` with its only copy of `replace.0`, looked for only inside `section` when given, changed to `replace.1`; None when nothing asks for a change. Fails when the part to replace is not there exactly once, when a whole new text is blank, and when the change would leave a card that has a checklist without one.
 fn rewritten(cur: &str, set: Option<&str>, replace: Option<(&str, &str)>, section: Option<&str>) -> Result<Option<String>> {
     let new = match (set, replace) {
         (Some(t), _) => match section {
@@ -232,11 +272,13 @@ fn rewritten(cur: &str, set: Option<&str>, replace: Option<(&str, &str)>, sectio
             None => format!("{}\n", t.trim_end()),
         },
         (None, Some((old, with))) => {
-            let n = if old.is_empty() { 0 } else { cur.matches(old).count() };
+            let at = section.map_or(Ok(0..cur.len()), |name| within(cur, name))?;
+            let n = if old.is_empty() { 0 } else { cur[at.clone()].matches(old).count() };
             if n != 1 {
-                return Err(BoardError::Usage(format!("the text has {n} copies of {old:?}; --replace needs exactly one")));
+                let place = section.map_or("the text".to_string(), |name| format!("section {name:?}"));
+                return Err(BoardError::Usage(format!("{place} has {n} copies of {old:?}; --replace needs exactly one")));
             }
-            cur.replacen(old, with, 1)
+            format!("{}{}{}", &cur[..at.start], cur[at.clone()].replacen(old, with, 1), &cur[at.end..])
         }
         (None, None) => return Ok(None),
     };
@@ -253,14 +295,14 @@ fn written(name: &str, body: &str) -> Vec<String> {
     sections(&text).into_iter().map(|(n, b)| format!("section {n:?} ({} characters)", b.trim().chars().count())).collect()
 }
 
-/// Runs `text`: prints the text of a card without what nobody wrote (see `tidy`), or its section `part` as it is, or with `under` the card and the open ones under it (see `tree`); a card whose text hands nothing over yet starts with its brief. Or writes the text as `rewritten` says, `set` being `-` for the text on stdin, and with `next` the card's next step too. A write logs a `text` event that keeps the text before it (see `Board::rewrite`). With a blank `short` and nothing to write, prints the summary and its `tail`. With any other `short` it also writes the summary of the card, up to `SUMMARY` characters, in the section the text has for it or a new one; the answer to a write is one line that names every section it wrote, with its size: a `## ` heading inside the new content makes one of its own. After any write that leaves a text longer than that without a summary, or with an older one, the line says how to write it. Fails when the section to read does not exist, naming the ones there are, and for `next` without a text to write.
+/// Runs `text`: prints the text of a card without what nobody wrote (see `tidy`), or its section `part` as it is, or with `under` the card and the open ones under it (see `tree`); a card whose text hands nothing over yet starts with its brief. Or writes the text as `rewritten` says, or with `add` puts those lines at the end of the text or of `part` (see `added`), `set` or `add` being `-` for the text on stdin, and with `next` the card's next step too. A write logs a `text` event that keeps the text before it (see `Board::rewrite`). With a blank `short` and nothing to write, prints the summary and its `tail`. With any other `short` it also writes the summary of the card, up to `SUMMARY` characters, in the section the text has for it or a new one; the answer to a write is one line that names every section it wrote, with its size: a `## ` heading inside the new content makes one of its own. After a write other than `add` that leaves a text longer than that without a summary, or with an older one, the line says how to write it, each once per session and card. The text is read and written in one transaction. Fails when the section to read does not exist, naming the ones there are, and for `next` without a text to write.
 #[allow(clippy::too_many_arguments)]
-pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, replace: Option<(String, String)>, part: Option<&str>, next: Option<&str>, under: bool, short: Option<&str>) -> Result<()> {
+pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<String>, replace: Option<(String, String)>, part: Option<&str>, next: Option<&str>, under: bool, short: Option<&str>) -> Result<()> {
     if let Some(n) = short.map(|s| s.trim().chars().count()).filter(|n| *n > SUMMARY) {
         return Err(BoardError::Usage(format!("a summary has up to {SUMMARY} characters, got {n}: what was decided and why, where it stands, what to avoid; the detail stays in its sections")));
     }
-    if next.is_some() && set.is_none() && replace.is_none() && short.is_none() {
-        return Err(BoardError::Usage("--next goes with a new text (--set, --replace or --summary); alone, use set <card> --next".into()));
+    if next.is_some() && set.is_none() && add.is_none() && replace.is_none() && short.is_none() {
+        return Err(BoardError::Usage("--next goes with a new text (--add, --set, --replace or --summary); alone, use set <card> --next".into()));
     }
     let mut db = ctx.rw()?;
     let (tb, tc, _) = board_of(ctx, Some(&db), c)?.target(&db, card)?;
@@ -269,36 +311,51 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, replace: Opt
         return Ok(());
     }
     let (fields, cur, _) = tb.read_card(&db.conn, &tc)?;
-    if short.is_some_and(|s| s.trim().is_empty()) && set.is_none() && replace.is_none() {
+    if short.is_some_and(|s| s.trim().is_empty()) && set.is_none() && add.is_none() && replace.is_none() {
         let told = summary(&cur).unwrap_or_else(|| "no summary yet; write one: --summary \"...\"".into());
         out(&format!("{told}\n{}\n", tail(&format!("{} --board {}", arg(&tc), arg(&tb.id)))));
         return Ok(());
     }
     let short = short.filter(|s| !s.trim().is_empty());
-    let set = match set.as_deref() {
-        Some("-") => Some(std::io::read_to_string(std::io::stdin()).map_err(|e| BoardError::Io(e.to_string()))?),
-        _ => set,
+    let typed = |t: Option<String>| match t.as_deref() {
+        Some("-") => std::io::read_to_string(std::io::stdin()).map(Some).map_err(|e| BoardError::Io(e.to_string())),
+        _ => Ok(t),
     };
+    let (set, add) = (typed(set)?, typed(add)?);
     let replace = replace.as_ref().map(|(old, with)| (old.as_str(), with.as_str()));
-    let named = short.map(|_| sections(&cur).into_iter().map(|s| s.0.to_string()).find(|n| is_summary(n)).unwrap_or_else(|| if std::env::var("DEVBOARD_LANG").is_ok_and(|l| l.starts_with("pt")) { "Resumo".into() } else { "Summary".into() }));
-    let changed = rewritten(&cur, set.as_deref(), replace, part)?;
-    let new = match (&named, short) {
-        (Some(name), Some(s)) => Some(with_section(changed.as_deref().unwrap_or(&cur), name, s)),
-        _ => changed,
-    };
-    if let Some(new) = new {
-        tb.rewrite(&mut db, &tc, &new, &by_of(c), None)?;
+    let summed = |md: &str| sections(md).into_iter().map(|s| s.0.to_string()).find(|n| is_summary(n)).unwrap_or_else(|| if std::env::var("DEVBOARD_LANG").is_ok_and(|l| l.starts_with("pt")) { "Resumo".into() } else { "Summary".into() });
+    if set.is_some() || add.is_some() || replace.is_some() || short.is_some() {
+        let (cur, new) = tb.rewrite_with(&mut db, &tc, &by_of(c), None, |cur| {
+            let new = match add.as_deref() {
+                Some(body) => added(cur, part, body)?,
+                None => rewritten(cur, set.as_deref(), replace, part)?.unwrap_or_else(|| cur.to_string()),
+            };
+            Ok(short.map(|s| with_section(&new, &summed(&new), s)).unwrap_or(new))
+        })?;
+        let named = short.map(|_| summed(&new));
         if let Some(n) = next {
             tb.set(&mut db, &tc, Map::from_iter([("next".to_string(), json!(n))]), None, &by_of(c), None, None)?;
         }
         crate::cli::commands::auto_claim(&tb, &mut db, &tc, &by_of(c), false);
-        let wrote = part.zip(set.as_deref()).map(|(p, body)| written(p, body)).unwrap_or_else(|| if set.is_some() || replace.is_some() { vec!["text".into()] } else { Vec::new() });
+        let wrote = match (part, set.as_deref(), add.as_deref()) {
+            (Some(p), Some(body), _) => written(p, body),
+            (Some(p), _, Some(body)) => vec![format!("added to {}", written(p, body).join(", "))],
+            (None, _, Some(body)) => vec![format!("added to the text ({} characters)", body.trim().chars().count())],
+            (Some(p), ..) if replace.is_some() => vec![format!("section {p:?}")],
+            _ if set.is_some() || replace.is_some() => vec!["text".into()],
+            _ => Vec::new(),
+        };
         let mut told: Vec<String> = wrote.into_iter().chain(named.as_deref().zip(short).into_iter().flat_map(|(n, s)| written(n, s))).collect();
         told.extend(next.map(|n| format!("next: {}", crate::cli::context::clip(n, 60))));
+        if add.is_some() {
+            out(&format!("saved · card {card} · {}\n", told.join(" · ")));
+            return Ok(());
+        }
         let template = tb.render_template(fields.get("title").and_then(Value::as_str).unwrap_or(""));
         let all = parts(&new, &template);
-        if all.iter().map(|p| p.1).sum::<usize>() > SUMMARY && (summary(&new).is_none() || newer(&db, &tb.id, &tc, &new, &template).is_some()) {
-            let why = if summary(&new).is_none() { "has no summary" } else { "has a summary older than this" };
+        let none = summary(&new).is_none();
+        if all.iter().map(|p| p.1).sum::<usize>() > SUMMARY && (none || newer(&db, &tb.id, &tc, &new, &template).is_some()) && crate::cli::notice::once(&ctx.home, &format!("sum:{}:{}:{tc}", if none { "none" } else { "old" }, tb.id)) != Some(false) {
+            let why = if none { "has no summary" } else { "has a summary older than this" };
             told.push(format!("the card {why}; write it, up to {SUMMARY} characters: text {} --summary \"...\" --board {}", arg(&tc), arg(&tb.id)));
         }
         out(&format!("saved · card {card} · {}\n{}", told.join(" · "), unlisted(&cur, &new, &tc, &tb.id)));
@@ -311,11 +368,7 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, replace: Opt
             let brief = Some(field("brief")).filter(|b| !b.is_empty() && size(&cur, &template) == 0);
             brief.map(|b| format!("brief: {b}\n\n")).unwrap_or_default() + &tidy(&cur, &template)
         }
-        Some(name) => cur[section(&cur, name).ok_or_else(|| {
-            let there: Vec<&str> = cur.lines().filter_map(|l| l.strip_prefix("## ")).map(str::trim).collect();
-            BoardError::NotFound(format!("card {card} has no section {name:?}; it has: {}", if there.is_empty() { "none".into() } else { there.join(", ") }))
-        })?]
-        .to_string(),
+        Some(name) => cur[within(&cur, name)?].to_string(),
     };
     out(&format!("{}\n", shown.trim_end().trim_start_matches(['\r', '\n'])));
     Ok(())
@@ -334,6 +387,26 @@ mod tests {
         assert_eq!(with_section(MD, "END", "z"), MD.replace("\nx\n", "\nz\n"));
         assert_eq!(with_section("# T\n", "Paths", "src/a.rs"), "# T\n\n## Paths\n\nsrc/a.rs\n");
         assert_eq!(with_section("", "Paths", "src/a.rs"), "## Paths\n\nsrc/a.rs\n");
+    }
+
+    #[test]
+    fn a_line_is_added_and_the_rest_stays() {
+        let one = added(MD, Some("decisoes"), "- a").unwrap();
+        assert_eq!(one, MD.replace("a heading\n```\n", "a heading\n```\n\n- a\n"));
+        assert_eq!(added(&one, Some("Decisões"), "- b\n").unwrap(), one.replace("\n- a\n", "\n- a\n- b\n"));
+        assert_eq!(added("# T\n", Some("Rules"), "keep it").unwrap(), "# T\n\n## Rules\n\nkeep it\n");
+        assert_eq!(added("## A\n\n## B\n", Some("A"), "x").unwrap(), "## A\n\nx\n\n## B\n");
+        assert_eq!(added("- [ ] a\n", None, "plain").unwrap(), "- [ ] a\n\nplain\n");
+        assert_eq!(added("", None, "x").unwrap(), "x\n");
+        assert!(added(MD, None, " \n").is_err());
+    }
+
+    #[test]
+    fn a_part_is_replaced_only_inside_its_section() {
+        let md = "## A\n\none\n\n## B\n\none\n";
+        assert_eq!(rewritten(md, None, Some(("one", "two")), Some("b")).unwrap().unwrap(), "## A\n\none\n\n## B\n\ntwo\n");
+        assert!(rewritten(md, None, Some(("one", "two")), None).is_err());
+        assert!(rewritten(md, None, Some(("one", "two")), Some("C")).unwrap_err().render().contains("no section \"C\"; it has: A, B"));
     }
 
     #[test]

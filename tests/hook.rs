@@ -753,6 +753,26 @@ fn a_folder_with_nothing_for_the_session_opens_in_silence() {
 }
 
 #[test]
+fn work_another_session_left_is_named_when_a_new_one_opens() {
+    let (_t, home, repo) = board("x", &[]);
+    let ok = |args: &[&str], env: &[(&str, &str)], at: &str| {
+        let env = [env, &[("DEVBOARD_NOW", at)]].concat();
+        let (_, err, code, _) = run(&home, &repo, args, &env, "");
+        assert_eq!(code, 0, "{args:?} {err}");
+    };
+    for (id, at) in [("20", "2026-12-01T10:00:00-03:00"), ("21", "2026-12-01T11:00:00-03:00")] {
+        ok(&["add", id, "--title", &format!("Export {id} {}", "of the whole ledger ".repeat(9)), "--board", "p"], &[], at);
+        ok(&["set", id, "--item", "opens", "--start", "--next", &"run it in staging and compare ".repeat(9), "--board", "p"], &[], at);
+    }
+    let text = context(&home, &repo, "SessionStart");
+    assert!(text.contains("nobody is on it: p:21 — Export 21") && text.contains("next: run it in staging") && text.contains("devboard claim 21 --board p · +1 more"), "{text}");
+    assert!(text.contains("assigned here") && text.chars().count() <= 300, "{}: {text}", text.chars().count());
+    ok(&["claim", "21", "--board", "p"], &[("DEVBOARD_SESSION", "s2"), ("DEVBOARD_AGENT", "claude-s2")], "2026-12-01T11:00:00-03:00");
+    let (out, ..) = run(&home, &repo, &["hook"], &[("DEVBOARD_NOW", "2026-12-01T11:05:00-03:00")], &serde_json::json!({"session_id": "s3", "hook_event_name": "SessionStart", "cwd": repo}).to_string());
+    assert!(out.contains("p:20") && !out.contains("p:21") && !out.contains("more"), "{out}");
+}
+
+#[test]
 fn an_answer_reaches_who_asked_from_any_folder_once_and_says_what_it_replaces() {
     let (t, home, repo) = board("x", &[]);
     let far = t.path().join("far");

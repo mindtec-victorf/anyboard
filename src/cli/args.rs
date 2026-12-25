@@ -28,7 +28,9 @@ Work
   check <card> <n>          tick checklist item n
   note <card> \"...\"         log a milestone
   set <card> --next \"...\"   change fields
-  text <card>               its report and handoff, in Markdown: --section \"Report\" --set - < file
+  text <card> --section \"Decisions\" --add \"...\"
+                            write there what holds, as you work: decisions, rules, values (--add - reads stdin)
+  text <card>               its whole text
   ask <card> \"...\"          ask the user for something
   todo \"...\"                leave something for the user that has no board; no need to ask first
   finish <card>             tick, save the next step and release, in one step
@@ -225,17 +227,18 @@ pub enum Cmd {
         #[arg(long, requires = "with")] replace: Option<String>,
         #[arg(long, requires = "replace")] with: Option<String>,
     },
-    #[command(about = "the card's text, its handoff: print it whole, or write it: --set all of it (- reads stdin), --section only what is under one heading, --replace a part --with its new text; --tree prints the open cards under it too, to take up a whole package in one read")]
+    #[command(about = "the card's text, its handoff: print it whole, or write it: --add lines at its end, or at the end of one --section, as you work; --set all of it, or of one --section (- reads stdin); --replace a part --with its new text; --tree prints the open cards under it too, to take up a whole package in one read")]
     Text {
         #[command(flatten)] c: Common,
         card: String,
         #[arg(long, allow_hyphen_values = true, conflicts_with = "replace", help = "the new text; - reads it from stdin")] set: Option<String>,
+        #[arg(long, allow_hyphen_values = true, conflicts_with_all = ["set", "replace"], help = "lines for the end of the text or of --section; what is there stays; - reads them from stdin")] add: Option<String>,
         #[arg(long, num_args = 0..=1, default_missing_value = "", help = "the summary, up to 600 characters: what a session that takes up the card reads first, whole; without a text, prints it")] summary: Option<String>,
-        #[arg(long, conflicts_with = "replace", help = "read or write only what is under the heading ## NAME, created when missing")] section: Option<String>,
+        #[arg(long, help = "read or write only what is under the heading ## NAME, created when missing by --set and --add")] section: Option<String>,
         #[arg(long, allow_hyphen_values = true, requires = "with", help = "a part of the text, exactly as it is and found only once, to change for the text of --with")] replace: Option<String>,
         #[arg(long, allow_hyphen_values = true, requires = "replace", help = "what takes the place of the --replace part; empty removes it")] with: Option<String>,
         #[arg(long, allow_hyphen_values = true, help = "with a new text, set the card's next step in the same call")] next: Option<String>,
-        #[arg(long, conflicts_with_all = ["set", "section", "replace", "next"], help = "also the brief and text of every open card under it, with the items numbered")] tree: bool,
+        #[arg(long, conflicts_with_all = ["set", "add", "section", "replace", "next"], help = "also the brief and text of every open card under it, with the items numbered")] tree: bool,
     },
     #[command(about = "declare where the delivery differs from the brief or a reference (\"<item>: <why>\"); it asks the person, and the card cannot enter Final or Done until they answer")]
     Diverge { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, help = "the checklist item (1-based) the delivery leaves open; Final and Done then accept it open")] item: Option<i64> },

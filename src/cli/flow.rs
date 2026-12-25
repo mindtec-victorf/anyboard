@@ -1,4 +1,4 @@
-use crate::cli::args::Common;
+use crate::cli::args::{numbers, Common};
 use crate::cli::commands::{agent_name, board_of, brief_levels, require_checklist, require_open, shown, some, step_told, Ctx};
 use crate::cli::fmt::{line, out, plain};
 use crate::cli::{crew, handoff};
@@ -124,7 +124,12 @@ fn take(b: &Board, db: &mut Db, card: &str, agent: &str) -> Result<(Board, Strin
     Ok((tb, tc, new))
 }
 
-/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints one line with the column the card is in and why (see `placed`), the release with the agents still on the card, what was ticked, the next step and the items still open, and under it only what is to be done next: the free item to take there, what a card waiting in Final needs (see `to_close`) and the next ready card under the same parent, nothing when the card has no parent or no such card is ready. Fails with `nothing to finish with: ...` when neither items, nor a step (see `commands::step_of`), nor a next step are given; the files among the proofs are attached once the work ended. With `then`, takes that card of the same board as well (see `take`) before anything else, so nothing changes when it cannot be taken, and drops it again when the work on `card` cannot end; its claim and checklist are printed in place of the next ready card. With `test`, the card goes to the person to test instead (see `Board::hand_over`), and the answer says so, with the items that wait for their ok and the message to send them.
+/// Returns the item numbers `--did` names (see `args::numbers`); fails with what it takes and an example, since words about the work go in `--note`.
+pub fn ticks(did: &[String]) -> Result<Vec<i64>> {
+    numbers(did).map_err(|_| BoardError::Usage(format!("--did takes the numbers of the items done, such as --did 1-4,6, not {:?}; what you did in words goes in --note \"...\"", clip(&did.join(" "), 60))))
+}
+
+/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints one line with the column the card is in and why (see `placed`), the release with the agents still on the card, what was ticked, the next step and the items still open, and under it only what is to be done next: the free item to take there, what a card waiting in Final needs (see `to_close`) and the next ready card under the same parent, nothing when the card has no parent or no such card is ready. Fails with `nothing to finish with: ...` when neither items, nor a step (see `commands::step_of`), nor a next step are given; the files among the proofs are attached once the work ended. A card that is done already and that `agent` does not hold any more, as after `move <card> done`, is no error: the answer says it is closed, the step and the note are logged, and `did` and `next` change nothing. With `then`, takes that card of the same board as well (see `take`) before anything else, so nothing changes when it cannot be taken, and drops it again when the work on `card` cannot end; its claim and checklist are printed in place of the next ready card. With `test`, the card goes to the person to test instead (see `Board::hand_over`), and the answer says so, with the items that wait for their ok and the message to send them.
 #[allow(clippy::too_many_arguments)]
 pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Option<&str>, test: Option<&str>, (step, files): (Step, Vec<String>), note: Option<&str>, then: Option<&str>, as_: Option<&str>) -> Result<()> {
     if step.is_empty() && did.is_empty() && next.is_none_or(|n| n.trim().is_empty()) && test.is_none() && then.is_none() {
@@ -141,12 +146,23 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
     if then == Some(tc.as_str()) {
         return Err(BoardError::Usage(format!("--then {tc} is the card you are finishing; name the next one")));
     }
+    let closed = state_of(&tb.view(&db.conn, &tc)?) == Some("done") && !tb.holds(&db.conn, &tc, &agent)?;
+    if closed && test.is_some() {
+        return Err(BoardError::Usage(format!("card {tc} is done: there is nothing left to test")));
+    }
     let taken = then.map(|t| take(&tb, &mut db, t, &agent)).transpose()?;
     let item = crew::item_of(&tb.view(&db.conn, &tc)?, &agent);
     if test.is_some_and(|t| t.trim().is_empty()) {
         return Err(BoardError::Usage("say what to test".into()));
     }
-    let ended = tb.end(&mut db, &tc, &agent, did, test.or(next), test.is_some(), note, &step, None);
+    let ended = if closed {
+        tb.log_step(&mut db, &tc, &agent, &step, None).and_then(|_| match note.filter(|n| !n.trim().is_empty()) {
+            Some(n) => tb.note(&mut db, &tc, n, &agent, None),
+            None => tb.view(&db.conn, &tc),
+        })
+    } else {
+        tb.end(&mut db, &tc, &agent, did, test.or(next), test.is_some(), note, &step, None)
+    };
     let view = match (ended, &taken) {
         (Err(e), Some((to, id, true))) => {
             to.release(&mut db, id, &agent, None, None)?;
@@ -161,13 +177,16 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
     let mut s = String::new();
     let still = tb.open_items(&db.conn, &tc)?;
     let at = placed(&view);
-    let told = if did.is_empty() { String::new() } else { format!("ticked: {}", did.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")) };
+    let told = if did.is_empty() || closed { String::new() } else { format!("ticked: {}", did.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")) };
     if let Some(t) = test {
         first.extend([format!("card {tc} waits for the user to test it, in {}; released", plain(&view["column"])), told]);
         if !still.is_empty() {
             first.push(format!("closes after their ok, not counted as behind: {}", some(still.iter().map(|(n, text)| format!("{n}. {}", clip(text, 60))).collect()).join("; ")));
         }
         s.push_str(&format!("Mensagem pronta para enviar: {}:{tc} está pronto. Teste: {}\n", tb.id, t.split_whitespace().collect::<Vec<_>>().join(" ")));
+    } else if closed {
+        first.push(format!("card {tc} is already closed, in {at}: nothing to release"));
+        first.extend(next.map(|_| "no next step on a closed card".to_string()));
     } else if state_of(&view) == Some("done") {
         first.extend([format!("card {tc} is in {at}; released"), told]);
     } else {
