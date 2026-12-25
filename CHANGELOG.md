@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.14.0
+A survey of eight agent sessions: writing on the board was easy, remembering to was not.
+- **A session starts on the card its request names.** When the first request has `<board>:<card>`, the session shows as
+  working there and gets its brief, next step and handoff text.
+- **A reminder at the end of a long stretch.** After about 30 minutes of work with nothing written, the turn ends with the
+  command that records the state. It counts only the time inside turns, and also reaches a session with no card.
+- **`note` answers with what it saved,** and says when the card is already complete and needs an item for new work.
+- **An old next step shows.** Every three entries after it last changed, `note` and `check` ask whether it still holds.
+- **Search goes by priority** among cards that match equally, so the most severe findings come first.
+- **Work without ticks shows too.** Every three entries with no item ticked, it says how many are and how to tick them.
+- **`show <board> <card>` and `card <id>` open a card,** the first tries of a session that did not know the command.
+- **No false "claimed by" warning** when the holder is the same session under another name.
+- **Text goes through Git Bash untouched.** `/api/users` in a note no longer turns into a Windows path.
+- **`note <card> --text "..."` works too.**
+- **A list of findings in a Markdown file becomes cards.** `import findings.md --section "..." --parent <card>` makes one
+  card per row, with owner, severity and type as tags to search by. Importing it again updates them by their code.
+- **The start of a session says how much of the handoff text was left out,** after what it shows.
+
 ## 1.13.3
 What the same three sessions said after a first use of 1.13.2.
 - **`where` leads to the whole package.** When the parent of your card has a handoff text, it gives `text <parent> --tree`.

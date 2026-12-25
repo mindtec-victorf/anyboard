@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 /// Returns the bytes of card text `md` under the heading `## <name>`, up to the next `## ` heading or the end; None without that heading. Case and accents of the name do not matter, and headings inside fenced code blocks do not count.
-fn section(md: &str, name: &str) -> Option<Range<usize>> {
+pub fn section(md: &str, name: &str) -> Option<Range<usize>> {
     let name = fold(name.trim_start_matches('#').trim());
     let (mut at, mut fenced, mut start) = (0, false, None);
     for line in md.split_inclusive('\n') {
@@ -34,7 +34,7 @@ fn section(md: &str, name: &str) -> Option<Range<usize>> {
 }
 
 /// Returns card text `md` with `body` as the whole content of section `name` (see `section`), which is created at the end when there is none; everything else stays as it is.
-fn with_section(md: &str, name: &str, body: &str) -> String {
+pub fn with_section(md: &str, name: &str, body: &str) -> String {
     let body = body.trim_matches(['\r', '\n']).trim_end();
     match section(md, name) {
         Some(r) => {
@@ -125,6 +125,11 @@ fn tree(db: &Db, b: &Board, cid: &str) -> Result<String> {
 /// Returns the line that says card `cid` of board `bid` has a handoff text of `n` characters and how to read it whole; empty when `n` is 0.
 pub fn line(n: usize, cid: &str, bid: &str) -> String {
     if n == 0 { String::new() } else { format!("handoff: {n} characters of context in the card text, read it before you go on: {} text {} --board {}\n", cli_invocation(), arg(cid), arg(bid)) }
+}
+
+/// Returns the line that says `out` of the `n` characters of the handoff text of card `cid` of board `bid` are not shown, and how to read it whole; empty when `out` is 0.
+pub fn cut(out: usize, n: usize, cid: &str, bid: &str) -> String {
+    if out == 0 { String::new() } else { format!("  handoff cut: {out} of {n} characters not shown, read them before you go on: {} text {} --board {}", cli_invocation(), arg(cid), arg(bid)) }
 }
 
 /// Returns the text that replaces `cur`: `set` as the whole text, or as the content of `section` when given (see `with_section`), or `cur` with its only copy of `replace.0` changed to `replace.1`; None when nothing asks for a change. Fails when the part to replace is not there exactly once, when a whole new text is blank, and when the change would leave a card that has a checklist without one.

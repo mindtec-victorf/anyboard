@@ -1,5 +1,5 @@
 use crate::cli::context::{self, Focus};
-use crate::cli::notice;
+use crate::cli::{notice, remember};
 use crate::model::ids::assignee_for;
 use crate::store::board::Board;
 use crate::store::db::Db;
@@ -240,6 +240,37 @@ fn tend(home: &Path, session: &str, end: bool) -> crate::error::Result<()> {
     Ok(())
 }
 
+/// Puts agent session `session`, when it has written on no board yet, on the first card its request `prompt` names (see `remember::named`): marks it as present there for 2 h, signed as the session's agent (see `name_session`), when nobody is on the card. Returns the line that tells it so, or that others are on that card; None when the session already wrote or the request names no card.
+fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Option<String>> {
+    let Some(ro) = Db::open_quick(home)? else { return Ok(None) };
+    if !crate::store::home::touched_by(&ro, session)?.is_empty() {
+        return Ok(None);
+    }
+    let Some((bid, cid)) = remember::named(&ro, prompt)? else { return Ok(None) };
+    drop(ro);
+    let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty()).unwrap_or_else(|| format!("claude-{}", session.chars().take(8).collect::<String>()));
+    let mut db = Db::open_rw(home)?;
+    let b = Board::open(&db.conn, &db.home, &bid)?;
+    if b.hold(&mut db, &cid, &agent, session)? {
+        return Ok(Some(format!("Your request names card {bid}:{cid}: you now show as working on it. Record there as you go; if it is not your work: {} release {cid} --board {bid}", cli_invocation())));
+    }
+    let who = crate::cli::crew::claimed(&b.view(&db.conn, &cid)?).unwrap_or_default();
+    Ok(Some(format!("Your request names card {bid}:{cid}, where {who} already works. Take one item of it: {0} claim {cid} --item <n> --board {bid}, or record on it with: {0} note {cid} \"...\" --board {bid}", cli_invocation())))
+}
+
+/// Returns what the Stop hook of session `session` in folder `cwd` reminds it to record (see `remember::ask`), keeping the count in its seen-file; None without a seen-file, a turn it keeps or a board.
+fn unrecorded(home: &Path, session: &str, cwd: &Path) -> crate::error::Result<Option<String>> {
+    let Some(mark) = seen_file(home, session).filter(|m| load_seen(m).iter().any(|k| k.starts_with("turn:"))) else { return Ok(None) };
+    let Some(db) = open_quiet(home)? else { return Ok(None) };
+    let folder = resolve(Some(&db), cwd)?;
+    let f = place(&db, session, folder.as_deref());
+    let _lock = notice::lock(&mark);
+    let mut seen = load_seen(&mark);
+    let text = remember::ask(&db, session, &f, &mut seen, crate::model::time::now_ts() as i64)?;
+    notice::save(&mark, seen)?;
+    Ok(text)
+}
+
 /// Returns the set of keys stored in a seen-file (empty when missing or unreadable).
 pub fn load_seen(path: &Path) -> Vec<String> {
     std::fs::read_to_string(path)
@@ -312,7 +343,7 @@ fn prompt_text(db: &Db, f: &Focus, session: &str, cwd: &Path, folder: Option<&st
 fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<String>) -> crate::error::Result<Option<String>> {
     let mut head = None;
     let waiting = if session.is_empty() { Vec::new() } else { notice::waiting_keys(db, session, seen).unwrap_or_default() };
-    seen.retain(|k| k.starts_with("s:") || notice::is_talk(k));
+    seen.retain(|k| k.starts_with("s:") || notice::is_talk(k) || remember::is_clock(k));
     for b in &f.boards {
         seen.push(format!("b:{}", b.id));
         let cs = b.cards_with(&db.conn, false)?;
@@ -395,7 +426,7 @@ pub fn wake(home: &Path, stdin: &str) -> crate::error::Result<bool> {
     })
 }
 
-/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the claims the session still works on and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet (see `notice::on_stop`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.
+/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the claims the session still works on and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet and, after a long stretch of work with nothing written on a board, the reminder to record it (see `notice::on_stop` and `unrecorded`). The first request of a session that names a card puts it on that card and answers like SessionStart (see `adopt`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.
 pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Result<Option<String>> {
     let payload: Value = if stdin.trim().is_empty() { json!({}) } else { serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))? };
     let event = payload.get("hook_event_name").and_then(Value::as_str).filter(|e| !e.is_empty()).unwrap_or("SessionStart").to_string();
@@ -422,10 +453,14 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
     if event == "SessionEnd" {
         return Ok(None);
     }
-    if event == "Stop" {
-        return notice::on_stop(home, &session, payload.get("stop_hook_active").and_then(Value::as_bool) == Some(true));
-    }
     let cwd = payload.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map(PathBuf::from).unwrap_or_else(|| process_cwd.to_path_buf());
+    if event == "Stop" {
+        let again = payload.get("stop_hook_active").and_then(Value::as_bool) == Some(true);
+        let remind = if again { None } else { unrecorded(home, &session, &cwd).unwrap_or_default() };
+        return notice::on_stop(home, &session, again, remind);
+    }
+    let prompt = payload.get("prompt").and_then(Value::as_str).filter(|_| event == "UserPromptSubmit" && !session.is_empty());
+    let adopted = prompt.and_then(|p| adopt(home, &session, p).unwrap_or_default());
     let Some(db) = open_quiet(home)? else { return Ok(None) };
     let folder = resolve(Some(&db), &cwd)?;
     let f = place(&db, &session, folder.as_deref());
@@ -440,7 +475,12 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
         if seen_path.is_none() {
             return Ok(None);
         }
-        prompt_text(&db, &f, &session, &cwd, folder.as_deref(), &mut seen, started)?
+        let text = match adopted {
+            Some(line) => start_text(&db, &f, &session, &cwd, &mut seen)?.map(|t| format!("{line}\n{t}")).or(Some(line)),
+            None => prompt_text(&db, &f, &session, &cwd, folder.as_deref(), &mut seen, started)?,
+        };
+        remember::began(&mut seen, crate::model::time::now_ts() as i64);
+        text
     } else {
         start_text(&db, &f, &session, &cwd, &mut seen)?
     };

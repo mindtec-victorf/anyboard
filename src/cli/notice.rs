@@ -191,8 +191,8 @@ pub fn tell(home: &Path, who: &Who, sink: &mut dyn FnMut(&[String]) -> std::io::
     Ok(told)
 }
 
-/// Answers the Stop hook of session `session`: when comments on its cards were not told yet, the JSON `{"decision": "block", "reason": <text>}` that gives them to the agent before the turn ends, and records them as told; None when there are none, or when `again` says the turn already goes on because of a Stop hook.
-pub fn on_stop(home: &Path, session: &str, again: bool) -> Result<Option<String>> {
+/// Answers the Stop hook of session `session`: when comments on its cards were not told yet, the JSON `{"decision": "block", "reason": <text>}` that gives them to the agent before the turn ends, and records them as told, followed by `remind` (see `remember::ask`), also given alone; None when there is neither, or when `again` says the turn already goes on because of a Stop hook.
+pub fn on_stop(home: &Path, session: &str, again: bool, remind: Option<String>) -> Result<Option<String>> {
     if again || session.is_empty() {
         return Ok(None);
     }
@@ -201,10 +201,11 @@ pub fn on_stop(home: &Path, session: &str, again: bool) -> Result<Option<String>
         lines.extend(l.iter().map(|x| format!("- {x}")));
         Ok(())
     })?;
-    if lines.is_empty() {
+    let said = (!lines.is_empty()).then(|| format!("Comments reached your cards while you worked. Read them and answer before you stop:\n{}", lines.join("\n")));
+    let reason = said.into_iter().chain(remind).collect::<Vec<_>>().join("\n\n");
+    if reason.is_empty() {
         return Ok(None);
     }
-    let reason = format!("Comments reached your cards while you worked. Read them and answer before you stop:\n{}", lines.join("\n"));
     Ok(Some(crate::model::text::ascii_json(&json!({"decision": "block", "reason": reason}))))
 }
 
@@ -453,7 +454,7 @@ mod tests {
             .unwrap();
         }
         assert!(got.len() == 1 && got[0].contains("look here"), "{got:?}");
-        assert_eq!(on_stop(t.path(), "s1", false).unwrap(), None);
+        assert_eq!(on_stop(t.path(), "s1", false, None).unwrap(), None);
     }
 
     #[test]
@@ -479,10 +480,10 @@ mod tests {
         b.hold(&mut db, "1", "a1", "s1").unwrap();
         db.person = true;
         b.message(&mut db, "1", "look here", "human", None).unwrap();
-        assert_eq!(on_stop(t.path(), "s1", true).unwrap(), None);
-        let out: Value = serde_json::from_str(&on_stop(t.path(), "s1", false).unwrap().unwrap()).unwrap();
+        assert_eq!(on_stop(t.path(), "s1", true, None).unwrap(), None);
+        let out: Value = serde_json::from_str(&on_stop(t.path(), "s1", false, None).unwrap().unwrap()).unwrap();
         assert!(out["decision"] == "block" && out["reason"].as_str().unwrap().contains("look here"), "{out}");
-        assert_eq!(on_stop(t.path(), "s1", false).unwrap(), None);
+        assert_eq!(on_stop(t.path(), "s1", false, None).unwrap(), None);
     }
 
     #[test]

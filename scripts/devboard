@@ -13,12 +13,22 @@ self=$(readlink -f "$self" 2>/dev/null || echo "$self")
 DEVBOARD_LAUNCHER="$self"
 export DEVBOARD_LAUNCHER
 
+run() {
+  case "${2:-} $*" in
+    set\ *agent@*|set\ *--ref*) ;;
+    note\ *|reply\ *|ask\ *|finish\ *|release\ *|claim\ *|diverge\ *|brief\ *|text\ *|search\ *|set\ *)
+      MSYS_NO_PATHCONV=1
+      export MSYS_NO_PATHCONV ;;
+  esac
+  exec "$@"
+}
+
 case "${DEVBOARD_BINARY:-}" in
   */plugins/data/devboard*/devboard-[0-9]*)
     data="${DEVBOARD_BINARY%/*}"
     case "$DEVBOARD_BINARY" in *.exe) own="$data/devboard-$VERSION.exe" ;; *) own="$data/devboard-$VERSION" ;; esac
     if [ "$DEVBOARD_BINARY" != "$own" ]; then unset DEVBOARD_BINARY; fi
-    if [ -x "$own" ]; then exec "$own" "$@"; fi
+    if [ -x "$own" ]; then run "$own" "$@"; fi
     if [ -z "${DEVBOARD_BINARY:-}" ]; then
       CLAUDE_PLUGIN_DATA="${CLAUDE_PLUGIN_DATA:-$data}"
       export CLAUDE_PLUGIN_DATA
@@ -36,7 +46,7 @@ if [ "${1:-} ${2:-}" = "hook --wait" ]; then
   fi
 fi
 if [ -n "${DEVBOARD_BINARY:-}" ]; then
-  exec "$DEVBOARD_BINARY" "$@"
+  run "$DEVBOARD_BINARY" "$@"
 fi
 
 case "$(uname -m)" in
@@ -127,4 +137,4 @@ if [ ! -x "$bin" ]; then
   fi
   fetch || { code=$?; [ "$code" -eq 2 ] || echo "devboard: download failed; install from https://github.com/mindtec-victorf/anyboard/releases/tag/v$VERSION" >&2; exit 2; }
 fi
-exec "$bin" "$@"
+run "$bin" "$@"
