@@ -363,7 +363,7 @@ pub fn hint(db: &Db, b: &Board, cid: &str, file: bool) -> String {
 /// Returns the line that says what one decides while working on card `cid` of `b` goes in the card text, with the command that adds a line to a section, what to do when a decision changes and, for a `local` caller, the file of the card (see `file_line`).
 pub fn place(b: &Board, cid: &str, local: bool) -> String {
     let file = if local { format!(". {}", file_line(b, cid).replacen('t', "T", 1)) } else { String::new() };
-    format!("write decisions, rules and values here as you work, each with why: {} text {} --section \"Decisions\" --add \"...\" --board {}; one changed: edit its line, the history keeps the old one{file}", cli_invocation(), arg(cid), arg(&b.id))
+    format!("write decisions, rules and values here as you work, each with its why: {} text {} --section \"Decisions\" --add \"<rule>, because <why>\" --board {}; one changed: edit its line, the history keeps the old one{file}", cli_invocation(), arg(cid), arg(&b.id))
 }
 
 /// Returns the text that replaces `cur`: `set` as the whole text, or as the content of `section` when given (see `with_section`), or `cur` with its only copy of `replace.0`, looked for only inside `section` when given, changed to `replace.1`; None when nothing asks for a change. Fails when the part to replace is not there exactly once, when a whole new text is blank, and when the change would leave a card that has a checklist without one.

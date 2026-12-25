@@ -276,17 +276,21 @@ fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Optio
     Ok(Some(format!("Your request names card {bid}:{cid}, where {who} already works. Take one item of it: {0} claim {cid} --item <n> --board {bid}, or record on it with: {0} note {cid} \"...\" --board {bid}", cli_invocation())))
 }
 
-/// Returns what the Stop hook of session `session` in folder `cwd` reminds it to record (see `remember::ask`), keeping the count in its seen-file; None without a seen-file, a turn it keeps or a board.
-fn unrecorded(home: &Path, session: &str, cwd: &Path) -> crate::error::Result<Option<String>> {
+/// Returns what the Stop hook of session `session` in folder `cwd` reminds it to record (see `remember::ask`), and `transcript` is the file with its conversation, keeping the count in its seen-file; in a session with no person (see `attended`), whose only output is the last answer, the reminder asks for that answer again. None without a seen-file, a turn it keeps or a board.
+fn unrecorded(home: &Path, session: &str, cwd: &Path, transcript: &Path) -> crate::error::Result<Option<String>> {
     let Some(mark) = seen_file(home, session).filter(|m| load_seen(m).iter().any(|k| k.starts_with("turn:"))) else { return Ok(None) };
     let Some(db) = open_quiet(home)? else { return Ok(None) };
     let folder = resolve(Some(&db), cwd)?;
     let f = place(&db, session, folder.as_deref());
     let _lock = notice::lock(&mark);
     let mut seen = load_seen(&mark);
-    let text = remember::ask(&db, session, &f, &mut seen, crate::model::time::now_ts() as i64)?;
+    let text = match remember::left(&db, session, &f, cwd, transcript, &mut seen)? {
+        Some(text) => Some(text),
+        None => remember::ask(&db, session, &f, &mut seen, crate::model::time::now_ts() as i64)?,
+    };
     notice::save(&mark, seen)?;
-    Ok(text)
+    let alone = !attended(std::env::var("CLAUDE_CODE_SESSION_ATTENDED").ok().as_deref());
+    Ok(text.map(|t| if alone { t + "\nThen give your whole answer again: only the last one is printed." } else { t }))
 }
 
 /// Returns the set of keys stored in a seen-file (empty when missing or unreadable).
@@ -378,7 +382,7 @@ fn waits_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> Option<String
 }
 
 /// Returns the cards of `cs` that another session left, the one changed last first: those started and not done that nobody holds. A card that is blocked or waiting, has subcards (they are the work), waits for the person or is for another agent does not count.
-fn left_cards<'a>(cs: &'a [Map<String, Value>], cwd: &Path) -> Vec<&'a Map<String, Value>> {
+pub fn left_cards<'a>(cs: &'a [Map<String, Value>], cwd: &Path) -> Vec<&'a Map<String, Value>> {
     let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty());
     let get = |c: &Map<String, Value>, k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let mut left: Vec<&Map<String, Value>> = cs
@@ -394,7 +398,7 @@ fn left_cards<'a>(cs: &'a [Map<String, Value>], cwd: &Path) -> Vec<&'a Map<Strin
     left
 }
 
-const CLAIM_IT: &str = "If your task continues this work, claim it first: that is part of the task, no need to ask";
+pub const CLAIM_IT: &str = "If your task continues this work, claim it first: that is part of the task, no need to ask";
 
 /// Returns the line about the cards `left` of board `b` (see `left_cards`): the first one with its code, title and next step, how many more there are, the command that takes it, with the words that taking it needs no leave, and, when there is room, the one that writes a note on it, at most `room` characters: the title and the next step are cut to fit; None without any, and when the rest does not fit in `room`.
 fn left_line(b: &Board, left: &[&Map<String, Value>], room: usize) -> Option<String> {
@@ -442,7 +446,7 @@ fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<Stri
     let waiting = if session.is_empty() { Vec::new() } else { notice::waiting_keys(db, session, seen).unwrap_or_default() };
     let version = format!("v:{}", env!("CARGO_PKG_VERSION"));
     let fresh = seen.iter().any(|k| k.starts_with("b:")) && !seen.contains(&version);
-    seen.retain(|k| k.starts_with("s:") || k.starts_with("sum:") || notice::is_talk(k) || remember::is_clock(k));
+    seen.retain(|k| k.starts_with("s:") || k.starts_with("sum:") || notice::is_talk(k) || remember::is_clock(k) || k == remember::LEFT);
     for (i, b) in f.boards.iter().enumerate() {
         seen.push(format!("b:{}", b.id));
         let cs = b.cards_with(&db.conn, false)?;
@@ -600,7 +604,7 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
     let cwd = payload.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map(PathBuf::from).unwrap_or_else(|| process_cwd.to_path_buf());
     if event == "Stop" {
         let again = payload.get("stop_hook_active").and_then(Value::as_bool) == Some(true);
-        let remind = if again { None } else { unrecorded(home, &session, &cwd).unwrap_or_default() };
+        let remind = if again { None } else { unrecorded(home, &session, &cwd, Path::new(payload["transcript_path"].as_str().unwrap_or(""))).unwrap_or_default() };
         return notice::on_stop(home, &session, again, remind);
     }
     let prompt = payload.get("prompt").and_then(Value::as_str).filter(|_| event == "UserPromptSubmit" && !session.is_empty());

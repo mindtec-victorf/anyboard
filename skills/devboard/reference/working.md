@@ -25,7 +25,7 @@ your avatar, a message, a question or a history line, and `show` prints `(back: 
 
 After about 30 minutes of work with nothing written on any board, the hook asks you, at the end of the turn, to leave the
 state, the next step and a note on your card, or to find the card when you hold none. Work that belongs on no card needs
-nothing.
+nothing. If you edited files without writing on a card, and one started card there has nobody on it, the hook names it once.
 
 ## The commands of the day
 

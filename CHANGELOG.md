@@ -38,6 +38,9 @@
   only one, the opening gives its goal, decisions and limits, next step, open items and file, in at most 1,200 characters. A decision comes whole or is counted
   as left out. When there are several, one line names the last one, in at most 400. The opening says that taking the card is part of the task and needs no
   leave. The card is not taken on its own.
+- **Who edits files without writing on a card hears about the one left there,** once per session, at the end of the turn: which card, how to write on it and how to
+  take it. Only when there is a single one, and never in a session that only read. Edits made through the shell are not noticed.
+- **The commands that teach `--add` ask for the why** of each rule.
 - **A long card opens as a short screen.** `claim`, a request that names a card and a session that comes back give the card whole up to 1,500 characters. A longer
   one gives its goal in the original words, decisions and limits, open items, what is not proven, open questions, the next step, and the other sections by name
   and size. Decisions and limits are never cut. Ticking the last item still gives the whole text.
