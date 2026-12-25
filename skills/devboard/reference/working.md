@@ -47,9 +47,10 @@ nothing.
 | `devboard attach <card> a.png b.pdf` | evidence, one or more files |
 | `devboard note <card> "..."` · `note <card> "..." --instead` | a milestone in the history · corrects your last note (`--instead="words"`: the one with those words) |
 | `devboard set <card> --next "..." --situation "..."` | where it stands and the next step |
-| `devboard ask <card> "..."` | a question to the person; `--instead <n>` corrects one still open |
+| `devboard ask <card> "..."` | a question to the person; `--option "..."` (repeatable) gives answers to pick, `--suggest <n>` the one you recommend, `--meanwhile "..."` what holds until then; `--instead <n>` corrects one still open. The answer reaches you on your next request, in any folder |
 | `devboard todo "..."` | something for the person that has no board: goes to their inbox, no need to ask first |
 | `devboard finish <card> --did 1-4,6 --next "..." --then <card>` | ticks items, saves the next step, releases the card, says the column it is in and why and, with `--then`, takes the next one |
+| `devboard finish <card> --did 1-7 --test "..."` | hands the card to the person: Final, assigned to them, with what to test. The items still open wait for their ok |
 | `devboard list <card>` · `move --under <card> done` | the subcards counted by column and situation, with the last note of each · moves them all at once |
 | `devboard show <card> --mine` | only the items this session holds, added, corrected or ticked |
 

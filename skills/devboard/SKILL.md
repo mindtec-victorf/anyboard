@@ -17,8 +17,8 @@ Claude Code: [reference/commands.md](reference/commands.md).
 | `devboard check <card> 1 3 --next "..."` | items done, and the next step |
 | `devboard note <card> "..."` | a milestone in the history |
 | `devboard text <card> --section "Context" --set "..."` | writes one part of the card text, which is the handoff |
-| `devboard ask <card> "..."` | a question to the person |
-| `devboard finish <card> --did 1-4,6 --next "..."` | ticks, saves the next step and releases; says the column and why |
+| `devboard ask <card> "..." --option "..."` | a question to the person, with the answers to pick |
+| `devboard finish <card> --did 1-4,6 --next "..."` | ticks, saves the next step and releases; `--test "..."` instead of `--next` hands it to the person to test |
 
 1. **Never work on a card another agent holds.** Answer `devboard inbox` before your own plan.
 2. **Record as you go,** one command per fact, only through the CLI. Commits record themselves.

@@ -225,13 +225,13 @@ Scripts and services use the HTTP API: `GET /api/boards`, `GET /api/b/<board>`, 
 | `item <card> "text"` | Add a checklist item (`--remove <n>` takes it out; the history keeps it) |
 | `move <card>... <column>` | Move one or more cards, or every subcard of one with `--under <card>`: `todo`, `blocked`, `doing`, `final`, `done` (`--rank` sets its place; lower goes first) |
 | `claim <card>` · `release <card>` · `who` | Claim a card, release it, list claims |
-| `finish [<card>] --did 2,3 --next "text"` | End your work in one step: tick items, save the next step, release the card; shows the column with its reason, what is open and the next ready card under the same parent |
+| `finish [<card>] --did 2,3 --next "text"` | End your work in one step: tick items, save the next step, release the card; shows the column with its reason, what is open and the next ready card under the same parent. `--test "text"` instead of `--next` hands it to the person to test |
 | `claim <card> --item <n>` | Take one checklist item, so several agents share the card |
 | `time add <card> 1h30` · `time import <file.jsonl>` | Add time you typed · import time other programs recorded |
 | `next` | Show the next card ready to start (`--claim` takes it) |
 | `watch` | Print each new comment on the cards you hold until your session ends (`--once` waits for one). In Claude Code the plugin does it for you: a comment wakes a session that stopped with the card |
 | `inbox` · `reply <card> <n> "text"` | Read messages · answer one (`inbox --watch` keeps printing as messages arrive) |
-| `ask <card> "text"` · `requests` | Ask the person for something · list what waits for them (`--all`: every board) |
+| `ask <card> "text"` · `requests` | Ask the person for something (`--option` gives answers to pick, `--suggest` the recommended one, `--meanwhile` what holds until then) · list what waits for them (`--all`: every board) |
 | `attach <card> <file>` · `files <card>` · `detach <card> <name>` | Attachments (`--link` keeps the file where it is) |
 | `summary` · `show <card>` · `history` · `pending` | Read the board (`--json` for scripts; `summary --watch` reprints on every change) |
 | `where` · `list <column or card>` | Your board and card with what is around it, or what is free to take · the cards of a column, or the subcards of a card with their count by column and situation, a page at a time |

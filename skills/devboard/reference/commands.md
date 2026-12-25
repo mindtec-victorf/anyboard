@@ -44,8 +44,8 @@ for Codex, Gemini, Cursor or Copilot,
 | `diverge <card> "<item>: <why>" [--item N]` | declare a gap with the brief; with `--item`, Final and Done accept item N open once the person answers |
 | `time add <card> 1h30 [--day D --note T]` · `time import <file.jsonl>` | add typed time · import time other programs recorded, one `{board, card, day, seconds, how: measured\|typed, source, id, note?}` per line |
 | `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |
-| `ask <card> "text" [--instead N]` · `requests [--all]` | ask the person (card becomes `--for user` until they answer; `--instead` takes back your open question N) · what waits for them |
-| `finish [<card>] --did 1-4,6 --next T [--note T] [--then <card>]` · `next [--claim]` | tick, save the next step, release, see the column with its reason and the next card under the same parent · the next card ready, and take it |
+| `ask <card> "text" [--option T]... [--suggest N] [--meanwhile T] [--instead N]` · `requests [--all]` | ask the person (card becomes `--for user` until they answer; `--option` gives an answer to pick, `--suggest` the recommended one, `--meanwhile` what holds until then; `--instead` takes back your open question N) · what waits for them |
+| `finish [<card>] --did 1-4,6 --next T [--note T] [--then <card>]` or `--test T` · `next [--claim]` | tick, save the next step, release, see the column with its reason and the next card under the same parent; `--test` hands it to the person to test, its open items waiting for their ok · the next card ready, and take it |
 | `watch [--once]` | one line per new comment on the cards you hold · wait for the next one and stop |
 | `open [<card>\|hoje]` | open the app on that card or on Today |
 | `today [--json]` | how things are going on every board: waiting for the person, in progress, behind, finished today; a column with `--later` (ideas and future) stays out |

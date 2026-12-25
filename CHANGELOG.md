@@ -15,6 +15,13 @@
 - **Printed commands say `devboard`,** with no version in the path, whenever that command is on the PATH.
 - **The skill fits in one screen,** with eight commands; the rest is in its references.
 - **A subcard archived before it was done no longer counts as pending** in its parent. One archived when done still counts as done.
+- **A question can carry its answers:** `ask <card> "..." --option "..." --option "..." --suggest 1 --meanwhile "..."`, also in the MCP tool.
+- **The answer goes back to the session that asked,** on its next request or when it opens, from any folder. It says when it replaces an earlier answer and
+  which cards still cite that one. The session also hears when you close, move or archive a card it created.
+- **`finish --test "..."` hands a card to you to test:** it goes to Final, assigned to you, with what to test as its next step. Items that only close after
+  your ok do not count as behind.
+- **A new summary is asked for only when it fell behind:** a new section, or more than 600 characters changed since it was written.
+- **A numbered list on a card with no checklist** gets one line that says how to make each entry an item.
 
 ## 1.19.0
 - **A card has a summary, and its text is never cut.** `text <card> --summary "..."` keeps up to 600 characters on what was decided, where it stands and what
