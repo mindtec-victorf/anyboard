@@ -583,7 +583,7 @@ fn call_as(name: &str, a: &Map<String, Value>, session: &Session, json: bool) ->
     let (r, mut out) = match command(name, a, &by, json) {
         Ok((cmd, file)) => {
             let ran = std::thread::Builder::new()
-                .stack_size(32 << 20)
+                .stack_size(args::STACK)
                 .spawn(move || fmt::capture(|| args::parse_from(&cmd).and_then(|c| commands::run_as(c, only))))
                 .map_err(|e| e.to_string())
                 .and_then(|t| t.join().map_err(|_| "the command crashed".to_string()))

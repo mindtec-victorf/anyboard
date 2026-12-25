@@ -1,5 +1,7 @@
 use clap::{Args, CommandFactory, Parser, Subcommand};
 
+pub const STACK: usize = 32 << 20;
+
 pub const ABOUT: &str = "devboard — local project board (cards + checklist + history) for agents and humans.
 
 Data: $DEVBOARD_HOME/<board>/ (default ~/.devboard). Never inside a repo.
@@ -569,11 +571,16 @@ pub fn default_by() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{dashed, Cli, HELP};
+    use super::{dashed, Cli, HELP, STACK};
     use clap::CommandFactory;
 
     #[test]
     fn the_help_and_the_skill_teach_only_what_the_commands_take() {
+        std::thread::Builder::new().stack_size(STACK).spawn(teach_only_what_exists).unwrap().join().unwrap();
+    }
+
+    /// Checks every command and option the help and the skill name against the clap tree, which needs the stack the program runs with (`STACK`).
+    fn teach_only_what_exists() {
         let mut cli = Cli::command();
         cli.build();
         let docs = [include_str!("../../skills/devboard/SKILL.md"), include_str!("../../skills/devboard/reference/working.md"), include_str!("../../skills/devboard/reference/commands.md")];
