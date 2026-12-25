@@ -127,6 +127,11 @@ pub fn line(n: usize, cid: &str, bid: &str) -> String {
     if n == 0 { String::new() } else { format!("handoff: {n} characters of context in the card text, read it before you go on: {} text {} --board {}\n", cli_invocation(), arg(cid), arg(bid)) }
 }
 
+/// Returns the line that says a report or a handoff about card `cid` of board `bid` goes in the card text, with the command that writes one section and leaves the rest as it is.
+pub fn place(cid: &str, bid: &str) -> String {
+    format!("report or handoff for others: in the card text (Markdown), not in a separate file: {} text {} --section \"Report\" --set - --board {} < file", cli_invocation(), arg(cid), arg(bid))
+}
+
 /// Returns the line that says `out` of the `n` characters of the handoff text of card `cid` of board `bid` are not shown, and how to read it whole; empty when `out` is 0.
 pub fn cut(out: usize, n: usize, cid: &str, bid: &str) -> String {
     if out == 0 { String::new() } else { format!("  handoff cut: {out} of {n} characters not shown, read them before you go on: {} text {} --board {}", cli_invocation(), arg(cid), arg(bid)) }

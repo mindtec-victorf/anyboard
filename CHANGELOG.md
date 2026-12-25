@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- **The help, `claim` and the start of a session say where a report or a handoff goes:** in the card text, with
+  `text <card> --section "Report" --set - < file`. A session wrote a separate `.md` because nothing it saw named the command.
+
 ## 1.16.0
 What the sessions asked for after 1.15.0.
 - **`finish` and `release` work after the claim ran out.** On a long stretch the 2 hours passed and `finish` refused with

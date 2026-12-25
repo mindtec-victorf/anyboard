@@ -149,7 +149,7 @@ pub fn untold(seen: &mut Vec<String>, facts: Vec<(String, String)>) -> Vec<Strin
     out
 }
 
-/// Returns the text that puts a session back on its cards, at most `limit` characters: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, its handoff text, the first lines of it that fit in `HANDOFF` characters shared among the cards, followed by how many characters stayed out and how to read them when they are not all (see `handoff::cut`), its place on a card agents divided (see `crew::standing`), what is blocked, waiting, next, brief and situation when set, and each open checklist item with its number, and at the end the command that shows a card whole. A title is cut to 120 characters, a brief to 400 and the other fields to 300, these two shared among the cards. Lines enter whole while they fit, in the order: head, cards, stale and place, blocked, waiting and next, brief and handoff, the first 3 open items of each card, situation, the other items; the last line counts the ones left out.
+/// Returns the text that puts a session back on its cards, at most `limit` characters: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, its handoff text, the first lines of it that fit in `HANDOFF` characters shared among the cards, followed by how many characters stayed out and how to read them when they are not all (see `handoff::cut`), its place on a card agents divided (see `crew::standing`), what is blocked, waiting, next, brief and situation when set, and each open checklist item with its number, and at the end, for a single card held, where a report about it goes (see `handoff::place`), then the command that shows a card whole. A title is cut to 120 characters, a brief to 400 and the other fields to 300, these two shared among the cards. Lines enter whole while they fit, in the order: head, cards, stale and place, blocked, waiting and next, brief and handoff, the first 3 open items of each card, situation, the other items; the last line counts the ones left out.
 pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> String {
     let share = cards.len().max(1);
     let mut ends: Vec<(usize, usize)> = Vec::new();
@@ -187,7 +187,11 @@ pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> Strin
         [c] => format!("{} show {} --board {}", cli_invocation(), c.id(), c.board),
         _ => format!("{} show <card> --board <board>", cli_invocation()),
     };
-    let tail = |left: usize| if left == 0 { format!("See all: {show}") } else { format!("{left} more lines left out. See all: {show}") };
+    let place = match cards {
+        [c] if held => format!("{}\n", handoff::place(c.id(), &c.board)),
+        _ => String::new(),
+    };
+    let tail = |left: usize| if left == 0 { format!("{place}See all: {show}") } else { format!("{place}{left} more lines left out. See all: {show}") };
     let mut order: Vec<usize> = (0..lines.len()).collect();
     order.sort_by_key(|i| lines[*i].0);
     let fit = |reserved: usize| {

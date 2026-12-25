@@ -203,11 +203,11 @@ fn briefs(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, agent: &str) -> Result<Stri
     Ok(s)
 }
 
-/// Returns what a claim of `agent` prints: the item it took, when it took one, the card line, the briefs to work from (see `briefs`), that the card has a handoff text and how to read it (see `handoff::line`), the checklist (with the owner of each open item on a card agents divided) and, for an agent session no watch serves, how to start one (see `how_to_watch`).
+/// Returns what a claim of `agent` prints: the item it took, when it took one, the card line, the briefs to work from (see `briefs`), that the card has a handoff text and how to read it (see `handoff::line`), where a report goes (see `handoff::place`), the checklist (with the owner of each open item on a card agents divided) and, for an agent session no watch serves, how to start one (see `how_to_watch`).
 pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Value>, linked: bool, agent: &str) -> Result<String> {
     let (_, md, _) = tb.read_card(&db.conn, cid)?;
     let title = view.get("title").and_then(Value::as_str).unwrap_or("");
     let told = handoff::line(handoff::size(&md, &tb.render_template(title)), cid, &tb.id);
     let (first, md) = (crew::confirmed(&view, agent), crew::marked(&md, &view));
-    Ok(format!("{first}{}\n{}{told}{}{}", line(&shown(tb, linked, view)), briefs(ctx, tb, db, cid, agent)?, checklist_text(&md), how_to_watch(&ctx.home)))
+    Ok(format!("{first}{}\n{}{told}{}\n{}{}", line(&shown(tb, linked, view)), briefs(ctx, tb, db, cid, agent)?, handoff::place(cid, &tb.id), checklist_text(&md), how_to_watch(&ctx.home)))
 }

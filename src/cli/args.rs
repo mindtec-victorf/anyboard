@@ -25,6 +25,7 @@ Work
   check <card> <n>          tick checklist item n
   note <card> \"...\"         log a milestone
   set <card> --next \"...\"   change fields
+  text <card>               its report and handoff, in Markdown: --section \"Report\" --set - < file
   ask <card> \"...\"          ask the user for something
   finish <card>             tick, save the next step and release, in one step
 
