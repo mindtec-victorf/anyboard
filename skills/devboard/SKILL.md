@@ -28,7 +28,7 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
 | `devboard inbox` | messages for you: handle them first, then `reply <card> <n> "what you did"` |
 | `devboard where` | your cards and the next step; without one, what is free to take |
 | `devboard search <words>` | finds a card on every board; `show <card>` reads it |
-| `devboard set <card> --item "..."` | writes the checklist; repeat `--item` for each |
+| `devboard item <card> "..." "..."` | writes the checklist, one text per item |
 | `devboard claim <card>` | the card is yours for 2 h, with its brief and checklist |
 | `devboard text <card>` | the handoff, whole: rules, decisions and why, paths |
 | `devboard text <card> --tree` | the same for the card and every open one under it: one read to resume a package |

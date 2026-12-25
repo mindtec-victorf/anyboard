@@ -73,7 +73,7 @@ fn worked(seen: &mut Vec<String>, wrote: Option<f64>, now: i64) -> Option<i64> {
     None
 }
 
-/// Returns the text that asks agent session `session` to record its work before it stops, or None while it has worked less than `UNTOLD` seconds since it last wrote on a board (see `worked`): for each card of `f` it holds, one command that saves the state, the next step and a note, or, when every item of the card is ticked, that adds an item for the new work; for a session on no card, how to find or create the one of this work on the board of `f`, with leave to go on when the work belongs to none; in a folder of many projects it lists their boards (see `hook::several`).
+/// Returns the text that asks agent session `session` to record its work before it stops, or None while it has worked less than `UNTOLD` seconds since it last wrote on a board (see `worked`): for each card of `f` it holds, one command that saves the state, the next step and a note, or, when every item of the card is ticked, that adds an item for the new work; for a session on no card, the commands that update the card it last wrote on, when there is one (see `context::wrote_on`), and how to find or create the one of this work on the board of `f`, with leave to go on when the work belongs to none; in a folder of many projects it lists their boards (see `hook::several`).
 pub fn ask(db: &Db, session: &str, f: &Focus, seen: &mut Vec<String>, now: i64) -> Result<Option<String>> {
     let Some(board) = f.boards.first() else { return Ok(None) };
     let Some(seconds) = worked(seen, last_write(db, session)?, now) else { return Ok(None) };
@@ -83,6 +83,10 @@ pub fn ask(db: &Db, session: &str, f: &Focus, seen: &mut Vec<String>, now: i64) 
         let many = crate::cli::hook::several(db, &board.id)?;
         let at = if many.is_some() { "<board>".to_string() } else { arg(&board.id) };
         let search = if many.is_some() { String::new() } else { format!(" --board {at}") };
+        if let Some((b, id)) = crate::cli::context::wrote_on(db, session)? {
+            let (b, id) = (arg(&b), arg(&id));
+            s.push_str(&format!("\n- you last wrote on {b}:{id}; what is true now goes in a section of its text, in place of the old one: {cli} text {id} --section \"<heading>\" --set \"...\" --board {b}\n  a milestone goes in a note: {cli} note {id} \"...\" --board {b}\n- only waited for others and nothing changed: nothing to record"));
+        }
         s.push_str(&many.map_or(String::new(), |list| format!("\n- the board of your subject, one of: {list}")));
         s.push_str(&format!(
             "\n- find the card of this work: {cli} search \"<words>\"{search}, then {cli} claim <card> --board {at}\n- no card yet: {cli} add <id> --title \"<deliverable>\" --next \"<next step>\" --board {at}\n- if this work belongs on no card, go on: nothing to record"

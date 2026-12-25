@@ -61,6 +61,7 @@ fn the_card_text_is_the_handoff_and_claim_says_so() {
     assert_eq!(dev(h, &["set", "1", "--item", "entra (abrir a tela)"]).2, 0);
     let (out, _, _) = dev(h, &["claim", "1", "--as", "codex-1"]);
     assert!(!out.contains("handoff:"), "an untouched text has nothing to hand over: {out}");
+    assert!(out.contains("not in a separate file") && out.contains(" text 1 --section \"Report\" --set - --board p"), "{out}");
     let (_, err, code) = dev(h, &["text", "1", "--section", "Decisions", "--set", "- passkey, porque a senha vaza"]);
     assert_eq!(code, 0, "{err}");
     let (out, _, _) = dev(h, &["text", "1"]);
@@ -72,6 +73,18 @@ fn the_card_text_is_the_handoff_and_claim_says_so() {
     assert!(out.contains("handoff: 34 characters") && out.contains(" text 1 --board p"), "{out}");
     let (out, _, _) = dev(h, &["where", "--as", "codex-1"]);
     assert!(out.contains("  its handoff text 1") && out.contains("read it whole"), "{out}");
+}
+
+#[test]
+fn item_and_update_work_like_set() {
+    let t = board();
+    let h = t.path();
+    let (out, err, code) = dev(h, &["add-item", "1", "abre (ver a tela)", "salva (recarregar)"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("new item 1: abre (ver a tela)") && out.contains("new item 2: salva (recarregar)"), "{out}");
+    let (out, err, code) = dev(h, &["update", "1", "--next", "testar"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("next: testar") && !out.contains("new item"), "{out}");
 }
 
 #[test]
