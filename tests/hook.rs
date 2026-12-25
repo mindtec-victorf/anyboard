@@ -512,6 +512,27 @@ fn only_a_comment_wakes_the_session() {
     }
 }
 
+/// Checks the plugin's PostToolUse command for shell calls that edit a card file, from hooks/hooks.json: it hands the call to devboard when it names a file of a `cards` folder, and starts nothing for other calls.
+#[test]
+fn only_a_command_on_a_card_file_reaches_devboard() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let hooks: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("hooks/hooks.json")).unwrap()).unwrap();
+    let hook = hooks["hooks"]["PostToolUse"][0]["hooks"].as_array().unwrap().iter().find(|h| h.get("if").is_none()).unwrap();
+    let slashed = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let t = tempfile::tempdir().unwrap();
+    let chosen = t.path().join("chosen");
+    std::fs::write(&chosen, "#!/bin/sh\ncat\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&chosen, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for (command, reaches) in [("echo a >> /h/p/cards/7.md", true), ("cargo test", false)] {
+        let call = serde_json::json!({"tool_input": {"command": command}}).to_string();
+        let mut sh = Command::new("sh").args(["-c", hook["command"].as_str().unwrap()]).env("CLAUDE_PLUGIN_ROOT", slashed(root)).env("DEVBOARD_BINARY", slashed(&chosen)).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        sh.stdin.take().unwrap().write_all(call.as_bytes()).unwrap();
+        let o = sh.wait_with_output().unwrap();
+        assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()), (Some(0), if reaches { call.as_str() } else { "" }), "{command}");
+    }
+}
+
 /// Checks that `hook --wait` ends with 2 and the comment on both outputs when one waits, and with 0 and nothing for a session nobody attends, a session without a card or an input it cannot read.
 #[test]
 fn the_wait_ends_with_the_code_that_wakes_the_session() {

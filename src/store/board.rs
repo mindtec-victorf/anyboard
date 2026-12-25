@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 pub const ROLLOUT_PREFIX: &str = "rollout-";
 pub const USER_BOARD: &str = "user";
 
+/// The writer name of a card text edited without devboard by nobody it can name (see `Board::record_edit`).
+pub const OUTSIDE: &str = "outside";
+
 #[derive(Debug, Clone)]
 pub struct Board {
     pub id: String,
@@ -161,19 +164,72 @@ impl Board {
         Ok((self.move_(db, cid, &next, by, None, src, None)?, lane.when.clone()))
     }
 
-    /// Writes a card's text file atomically inside the transaction (restored if it fails) and records it in the text cache.
+    /// Writes a card's text file atomically inside the transaction (restored if it fails) and records it in the text cache. An edit the file got without devboard and that no event tells yet is logged first (see `log_edit`), so replacing the text never loses it from the history.
     pub fn write_card_md(&self, ctx: &mut WriteCtx, cid: &str, text: &str) -> Result<()> {
+        self.log_edit(ctx, cid, OUTSIDE, None)?;
         let path = self.md_path(cid);
         ctx.write_md(&path, text)?;
-        if let Some((mtime, size)) = file_stamp(&path) {
-            ctx.tx
-                .execute(
-                    "INSERT OR REPLACE INTO md_cache (board, card, mtime_ns, size, text) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![self.id, cid, mtime, size, text.as_bytes()],
-                )
-                .map_err(sql_err)?;
+        match raw_stamp(&path) {
+            Some(stamp) => self.cache_md(ctx, cid, stamp, text.as_bytes()),
+            None => Ok(()),
         }
+    }
+
+    /// Records `text`, read from or written to the file of card `cid` when its stamp was `stamp` (see `raw_stamp`), in the text cache: the last text of the card that devboard knows.
+    fn cache_md(&self, ctx: &WriteCtx, cid: &str, stamp: (i64, i64), text: &[u8]) -> Result<()> {
+        ctx.tx
+            .execute(
+                "INSERT OR REPLACE INTO md_cache (board, card, mtime_ns, size, text) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![self.id, cid, stamp.0, stamp.1, text],
+            )
+            .map_err(sql_err)?;
         Ok(())
+    }
+
+    /// Returns the last text of card `cid` that devboard knows (see `cache_md`), None when it knows none.
+    fn known_md(&self, conn: &Connection, cid: &str) -> Result<Option<Vec<u8>>> {
+        conn.query_row("SELECT text FROM md_cache WHERE board = ?1 AND card = ?2", params![self.id, cid], |r| r.get(0)).optional().map_err(sql_err)
+    }
+
+    /// Logs the edit the text file of card `cid` got without devboard, in the open transaction, and returns whether there was one: a `text` event by `by`, from agent session `session` when given, like the one of `rewrite` (`md`, `was`), whose note names the sections that changed and has the old and the new lines (see `derive::edit_note`). The text before is the last one devboard knows (see `cache_md`); the file's becomes that one, so an edit is logged once. Logs nothing when both are the same, when no text is known yet, and for a card or a file that does not exist.
+    fn log_edit(&self, ctx: &WriteCtx, cid: &str, by: &str, session: Option<&str>) -> Result<bool> {
+        let path = self.md_path(cid);
+        let Some(stamp) = raw_stamp(&path) else { return Ok(false) };
+        let stored: Option<i64> = ctx.tx.query_row("SELECT 1 FROM cards WHERE board = ?1 AND id = ?2", params![self.id, cid], |r| r.get(0)).optional().map_err(sql_err)?;
+        if stored.is_none() {
+            return Ok(false);
+        }
+        let known = self.known_md(&ctx.tx, cid)?;
+        let text = std::fs::read(&path)?;
+        self.cache_md(ctx, cid, stamp, &text)?;
+        let Some(was) = known.filter(|k| *k != text) else { return Ok(false) };
+        let (was, md) = (String::from_utf8_lossy(&was).into_owned(), String::from_utf8_lossy(&text).into_owned());
+        let parts = derive::edit_note(&was, &md);
+        let mut extra = vec![("md", json!(md)), ("was", json!(was))];
+        if let Some(s) = session {
+            extra.push(("session", json!(s)));
+            extra.extend(host_session().map(|h| ("host", json!(h))));
+        }
+        self.append_event(ctx, cid, by, "text", None, Some(&parts), extra, None)?;
+        Ok(true)
+    }
+
+    /// Records the edit the text file of card `cid` got without devboard, as `by` (`OUTSIDE` when nobody knows who), from agent session `session` when given: the event of `log_edit`, then what `rewrite` does after a new text (`updated`, Final instead of Done, `next`). Returns whether there was one; the file is never written.
+    pub fn record_edit(&self, db: &mut Db, cid: &str, by: &str, session: Option<&str>) -> Result<bool> {
+        let by = check_by(by)?;
+        db.write(|ctx| {
+            let before = self.state(&ctx.tx, cid).unwrap_or_default();
+            if !self.log_edit(ctx, cid, &by, session)? {
+                return Ok(false);
+            }
+            let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
+            card.insert("updated".into(), json!(now()));
+            self.store_card(ctx, &card)?;
+            let pin = self.hold_final(ctx, cid, before.as_deref())?;
+            self.log_pin(ctx, cid, pin, &by, None)?;
+            self.carry_next(ctx, cid, before.as_deref(), &by, None)?;
+            Ok(true)
+        })
     }
 
     /// Returns a card's text bytes: the cached copy when the file's size and nanosecond modification time still match it, else the file itself (also when its time has whole seconds only), empty when missing.
@@ -228,7 +284,7 @@ impl Board {
         Ok(())
     }
 
-    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, the agent session, src (when given), and updates the message, claim and file projections from it. The agent session is added when an agent writes (`WriteCtx::person` false), the extra keys carry no `session` and `DEVBOARD_SESSION` is set: `session` from it, and `host` as `host_session` gives it.
+    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, the agent session, src (when given), and updates the message, claim and file projections from it. The agent session is added when an agent writes (`WriteCtx::person` false), `by` is not `OUTSIDE`, the extra keys carry no `session` and `DEVBOARD_SESSION` is set: `session` from it, and `host` as `host_session` gives it.
     #[allow(clippy::too_many_arguments)]
     pub fn append_event(
         &self,
@@ -254,7 +310,7 @@ impl Board {
         for (k, v) in extra {
             ev.insert(k.into(), v);
         }
-        if !ctx.person && !ev.contains_key("session") {
+        if !ctx.person && by != OUTSIDE && !ev.contains_key("session") {
             if let Some(s) = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty()) {
                 ev.insert("session".into(), json!(s));
                 if let Some(h) = host_session() {
@@ -514,9 +570,12 @@ impl Board {
         Ok(())
     }
 
-    /// Returns the derived state of card `cid` (todo, blocked, doing, final or done) as read on `conn`.
+    /// Returns the derived state of card `cid` (todo, blocked, doing, final or done) as read on `conn`, with the last text devboard knows: ticks made straight in the file count only once their edit is logged (see `record_edit`), so no write takes them for the state the card already had.
     pub(super) fn state(&self, conn: &Connection, cid: &str) -> Result<Option<String>> {
-        Ok(crate::store::read::state_of(&self.view(conn, cid)?).map(str::to_string))
+        match self.known_md(conn, cid)? {
+            Some(md) => self.state_with(conn, cid, &String::from_utf8_lossy(&md)),
+            None => Ok(crate::store::read::state_of(&self.view(conn, cid)?).map(str::to_string)),
+        }
     }
 
     /// Returns the references of card `cid` (see `is_ref`, in card order) with no passing `verified` event logged after the card's last change, a change being its `create`, `set`, `check` or `items` event.
@@ -1039,12 +1098,17 @@ pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value
 
 /// Returns (modification time in nanoseconds, size) of a file usable as a cache key, or None when the file is missing or its filesystem keeps whole-second times only (a change within the same second could not be told apart).
 pub fn file_stamp(path: &Path) -> Option<(i64, i64)> {
-    let m = std::fs::metadata(path).ok()?;
-    let ns = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i64;
-    if ns % 1_000_000_000 == 0 {
-        return None;
-    }
-    Some((ns, m.len() as i64))
+    raw_stamp(path).filter(|(ns, _)| ns % 1_000_000_000 != 0)
+}
+
+/// Returns (modification time in nanoseconds, size) of a file, whatever precision its filesystem keeps, or None when it is missing.
+pub fn raw_stamp(path: &Path) -> Option<(i64, i64)> {
+    stamp_of(&std::fs::metadata(path).ok()?)
+}
+
+/// Returns the stamp of `raw_stamp` from a file's metadata.
+pub fn stamp_of(m: &std::fs::Metadata) -> Option<(i64, i64)> {
+    Some((m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i64, m.len() as i64))
 }
 
 /// Returns the id under which the app running this agent session shows it: `CLAUDE_CODE_HOST_SESSION_ID` (a `local_…` session of the Claude desktop app), else `CLAUDE_CODE_REMOTE_SESSION_ID` (a `session_…` cloud session of claude.ai/code), else None; empty values count as unset.

@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod outside;
 pub mod board;
 pub mod bookmarks;
 pub mod claims;

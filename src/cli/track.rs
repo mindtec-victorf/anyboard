@@ -5,14 +5,18 @@ use crate::cli::context::focus;
 use crate::cli::remember::all_named;
 use crate::model::text::truthy;
 use crate::store::db::{sql_err, Db};
+use crate::store::outside;
 use crate::store::read::state_of;
 use regex::Regex;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 const LINE: usize = 200;
+
+const LATE: Duration = Duration::from_secs(10);
 
 static COMMIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\bgit(?:\.exe)?["']?(?:\s+(?:(?:-[Cc]|--git-dir|--work-tree)\s+(?:"[^"]*"|'[^']*'|\S+)|-\S+))*\s+commit\b"#).expect("commit pattern")
@@ -28,8 +32,11 @@ struct Entry {
     sha: Option<String>,
 }
 
-/// Records on the card that agent session `session` holds what a Claude Code hook call tells: for `PostToolUse`, one entry per commit a `git commit` command made (see `commits_in`), leaving out a sha the card already has; for `SubagentStop`, one line about the subagent (see `subagent_line`), and nothing when the call names no `agent_type`, which is how Claude Code reports its own internal agents. Each entry is a `note` event signed by the agent of the claim, with `auto` (`commit`, plus `sha`, or `subagent`), `session` and, when known, `host`; the card's fields, text, column, progress, etag and claim stay as they are. The card is the one `held` returns. A commit goes too on each card its subject names (see `cited`), signed by the same agent, else by `claude-` and the first 8 characters of the session; there, the situation of the card becomes the entry, once per sha, and nothing else changes: whether the commit solved it is for whoever checks it to say. Does nothing for another event, for an empty session, when there is nothing to record or when there is no card to write on; the database is opened only when there is something to record, and for writing only when there is a card.
+/// Records the card texts a `PostToolUse` call edited without devboard, signed by agent session `session` (see `edits`; its failure does not stop the rest), and on the card that session holds what a Claude Code hook call tells: for `PostToolUse`, one entry per commit a `git commit` command made (see `commits_in`), leaving out a sha the card already has; for `SubagentStop`, one line about the subagent (see `subagent_line`), and nothing when the call names no `agent_type`, which is how Claude Code reports its own internal agents. Each entry is a `note` event signed by the agent of the claim, with `auto` (`commit`, plus `sha`, or `subagent`), `session` and, when known, `host`; the card's fields, text, column, progress, etag and claim stay as they are. The card is the one `held` returns. A commit goes too on each card its subject names (see `cited`), signed by the same agent, else by `claude-` and the first 8 characters of the session; there, the situation of the card becomes the entry, once per sha, and nothing else changes: whether the commit solved it is for whoever checks it to say. Does nothing for another event, for an empty session, when there is nothing to record or when there is no card to write on; the database is opened only when there is something to record, and for writing only when there is a card.
 pub fn on_event(home: &Path, event: &str, payload: &Value, session: &str) -> Result<()> {
+    if event == "PostToolUse" {
+        let _ = edits(home, payload, session);
+    }
     let entries = match event {
         "PostToolUse" => commits_in(payload),
         "SubagentStop" => subagent_line(payload).map(|text| Entry { text, sha: None }).into_iter().collect(),
@@ -39,7 +46,7 @@ pub fn on_event(home: &Path, event: &str, payload: &Value, session: &str) -> Res
         return Ok(());
     }
     let own = held(home, session)?;
-    let agent = own.as_ref().map_or_else(|| format!("claude-{}", session.chars().take(8).collect::<String>()), |o| o.2.clone());
+    let agent = name_of(own.as_ref(), session);
     let own = own.map(|o| (o.0, o.1));
     let named = match Db::open_quick(home)? {
         Some(db) => entries.iter().filter(|e| e.sha.is_some()).map(|e| Ok((cited(&db, session, &e.text)?, e.clone()))).collect::<Result<Vec<_>>>()?,
@@ -62,6 +69,52 @@ pub fn on_event(home: &Path, event: &str, payload: &Value, session: &str) -> Res
         }
     }
     Ok(())
+}
+
+/// Returns the name agent session `session` signs with: the agent of the claim `own` it holds, else `claude-` and the first 8 characters of the session.
+fn name_of(own: Option<&(String, String, String)>, session: &str) -> String {
+    own.map_or_else(|| format!("claude-{}", session.chars().take(8).collect::<String>()), |o| o.2.clone())
+}
+
+/// Records, signed by agent session `session`, the card texts that tool call `payload` edited without devboard (see `Board::record_edit`): the file that `tool_input.file_path` (Edit, Write) names, or each card file that `tool_input.command` (Bash, PowerShell) names (see `names`) and that changed while the call ran, up to `LATE` before it started. Other changed files are left for `outside::record`.
+fn edits(home: &Path, payload: &Value, session: &str) -> Result<()> {
+    let input = &payload["tool_input"];
+    let (file, command) = (input["file_path"].as_str(), input["command"].as_str().unwrap_or(""));
+    if session.is_empty() || !file.unwrap_or(command).contains(".md") {
+        return Ok(());
+    }
+    let Some(db) = Db::open_quick(home)? else { return Ok(()) };
+    let cwd = payload["cwd"].as_str().unwrap_or("");
+    let file = file.and_then(|f| Path::new(cwd).join(f).canonicalize().ok());
+    let ran = LATE + Duration::from_millis(payload["duration_ms"].as_u64().unwrap_or(0));
+    let mine: Vec<_> = outside::edited(&db, None)?
+        .into_iter()
+        .filter(|e| match &file {
+            Some(f) => home.join(&e.board).join("cards").join(format!("{}.md", e.card)).canonicalize().is_ok_and(|p| p == *f),
+            None => names(command, cwd, &e.board, &e.card) && !e.older(ran),
+        })
+        .collect();
+    drop(db);
+    if mine.is_empty() {
+        return Ok(());
+    }
+    let agent = name_of(held(home, session)?.as_ref(), session);
+    let mut db = Db::open_rw(home)?;
+    for e in mine {
+        Board::open(&db.conn, &db.home, &e.board)?.record_edit(&mut db, &e.card, &agent, Some(session))?;
+    }
+    Ok(())
+}
+
+/// Returns whether shell command `command`, run in folder `cwd`, names the text file of card `card` of board `board`: the word `<card>.md`, with the folder `<board>/cards` in the command or as `cwd`. Both kinds of slash count.
+fn names(command: &str, cwd: &str, board: &str, card: &str) -> bool {
+    let (command, cwd) = (command.replace('\\', "/"), cwd.replace('\\', "/"));
+    let word = |text: &str, w: &str| {
+        let part = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+        text.match_indices(w).any(|(i, _)| !text[..i].ends_with(part) && !text[i + w.len()..].starts_with(part))
+    };
+    let folder = format!("{board}/cards");
+    word(&command, &format!("{card}.md")) && (word(&command, &folder) || (cwd.trim_end_matches('/').ends_with(&folder) && word(&cwd, &folder)))
 }
 
 /// Returns the open cards the subject of a commit made in agent session `session` names: each `<board>:<card>`, and each code in capitals and digits, such as `M03`, that starts the title of exactly one open card (`M03 = U08 · ...`, any of its codes) on the boards the session works on (see `context::focus`). A code of several open cards names none.
@@ -191,6 +244,21 @@ mod tests {
         assert_eq!(texts("cd /x && git add -A && git commit -m a", out), ["commit 1a2b3c4: feat: one", "commit 5d6e7f8: two", "commit 9a8b7c6: three"]);
         for command in ["git -C /x/y commit -m a", "git -C \"/x y\" -c user.name=a commit -m a", "git --no-pager commit --amend", "git.exe commit -m a"] {
             assert_eq!(texts(command, "[main 1a2b3c4] one"), ["commit 1a2b3c4: one"], "{command}");
+        }
+    }
+
+    #[test]
+    fn a_command_names_a_card_file_by_its_folder_and_name() {
+        for (command, cwd) in [
+            ("cat >> ~/.devboard/site/cards/7.md <<'E'", "/x"),
+            ("Add-Content C:\\Users\\a\\.devboard\\site\\cards\\7.md b", "C:\\x"),
+            ("cd /h/site/cards && echo a >> 7.md", "/x"),
+            ("echo a >> 7.md", "C:\\h\\site\\cards"),
+        ] {
+            assert!(names(command, cwd, "site", "7"), "{command}");
+        }
+        for (command, cwd) in [("echo a >> /h/site/cards/17.md", "/x"), ("echo a >> /h/my-site/cards/7.md", "/x"), ("echo a >> 7.md", "/x"), ("ls /h/site/cards", "/x")] {
+            assert!(!names(command, cwd, "site", "7"), "{command}");
         }
     }
 
