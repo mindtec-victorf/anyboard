@@ -82,6 +82,41 @@ fn bound(body: &str) -> Vec<&str> {
     out
 }
 
+/// Returns the decisions, limits or rules of `text`, each whole: a list item with what is indented under it or goes on with it, a paragraph, or a line that starts as one of `bound`. A paragraph that ends in a colon keeps the list after it, and a heading goes with what follows it.
+fn rules(text: &str) -> Vec<String> {
+    let bullet = |l: &str| ["- ", "* ", "+ "].iter().any(|m| l.starts_with(m)) || l.split_once(['.', ')']).is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    let mut out: Vec<String> = Vec::new();
+    let (mut blank, mut glued, mut intro, mut listed) = (true, false, false, false);
+    for l in text.lines().map(str::trim_end) {
+        if l.is_empty() {
+            blank = true;
+            intro &= !listed;
+            continue;
+        }
+        let inner = l.starts_with([' ', '\t']);
+        let starts = BINDS.is_match(&fold(l)) || (!inner && (blank || bullet(l)));
+        let joins = glued || (intro && (inner || bullet(l))) || !starts;
+        match out.last_mut().filter(|_| joins) {
+            Some(last) => {
+                last.push('\n');
+                last.push_str(l);
+                listed |= bullet(l.trim_start());
+            }
+            None => {
+                out.push(l.to_string());
+                listed = false;
+                intro = false;
+            }
+        }
+        if !bullet(l.trim_start()) && l.trim_end_matches(['*', '_']).ends_with(':') {
+            (intro, listed) = (true, false);
+        }
+        glued = l.starts_with('#');
+        blank = false;
+    }
+    out
+}
+
 /// Returns the text before the first `## ` heading of `md`, without the title.
 fn lead(md: &str, template: &str) -> String {
     let head: String = md.split_inclusive('\n').take_while(|l| !l.starts_with("## ")).collect();
@@ -252,6 +287,58 @@ impl<'a> Sheet<'a> {
         (before + &items + &pending + &next + if fits { &summary } else { "" } + &self.index(&left, resumed), out)
     }
 
+    /// Returns what who has not taken the card reads of it, in at most `room` characters, and whether some decision is in it: the brief and the goal, cut to what the rest leaves; the decisions, limits and answers of the person, each whole (see `rules`), as many as fit in the order of the text, with how many stayed out and the command that has them all; the next step, cut to 300; and how many items are open.
+    pub fn left(&self, room: usize) -> (String, bool) {
+        let count = |s: &str| s.chars().count();
+        let kept = handoff::tidy(self.md, &self.template);
+        let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(_, body)| handoff::size(body, &self.template) > 0).collect();
+        let mut held: Vec<String> = all.iter().filter(|s| binds(s.0) && !asks(s.0)).flat_map(|(_, body)| rules(&crate::cli::context::without_items(body))).collect();
+        held.extend(all.iter().filter(|s| !binds(s.0) && !asks(s.0)).flat_map(|(_, body)| rules(&bound(body).join("\n"))));
+        held.extend(self.answered());
+        let next = self.detail.get("next").filter(|n| truthy(Some(n))).map(|n| format!("next step: {}\n", clip(&plain(n), 300))).unwrap_or_default();
+        let items = checklist(self.md);
+        let open = items.iter().filter(|i| !i.1).count();
+        let end = next + &if items.is_empty() { String::new() } else { format!("open items: {open} of {}\n", items.len()) };
+        let mut free = room.saturating_sub(count(&end));
+        let head = "decisions and limits:\n";
+        let out = |n: usize| format!("{n} of {} decisions or limits left out, too long for here: {} text {}\n", held.len(), cli_invocation(), self.at());
+        let mut told = String::new();
+        let mut some = false;
+        if !held.is_empty() {
+            let whole = count(head) + held.iter().map(|r| count(r) + 1).sum::<usize>() <= free;
+            free = free.saturating_sub(count(head) + if whole { 0 } else { count(&out(held.len())) });
+            let mut missing = 0;
+            for r in &held {
+                if count(r) < free {
+                    free -= count(r) + 1;
+                    told.push_str(&format!("{r}\n"));
+                } else {
+                    missing += 1;
+                }
+            }
+            some = !told.is_empty();
+            told = if some { format!("{head}{told}") } else { told };
+            if missing > 0 {
+                told.push_str(&out(missing));
+            }
+        }
+        let mut goal: Vec<String> = Vec::new();
+        if truthy(self.detail.get("brief")) {
+            goal.push(format!("brief: {}", plain(&self.detail["brief"])));
+        }
+        goal.extend(all.iter().filter(|s| asks(s.0)).map(|(n, body)| format!("{n}: {}", body.trim())));
+        let mut start = String::new();
+        for g in goal {
+            if free < 60 {
+                break;
+            }
+            let g = if count(&g) < free { g } else { clip(&g, free - 1) };
+            free = free.saturating_sub(count(&g) + 1);
+            start.push_str(&format!("{g}\n"));
+        }
+        (start + &told + &end, some)
+    }
+
     /// Returns what one reads of a card one takes or takes up again, in about `room` characters, `over` of them used by what comes before: the whole text when it has up to `room` characters or the short screen would be no shorter, with the answers to questions for the person and what is pending (see `pending`), or the short screen, with the command that gives the whole text. A card that is `resumed` always comes as the short screen, with its brief, and `handoff::tail` gives the commands. A card whose text says nothing beyond its items gives those, whole while they fit.
     pub fn opening(&self, room: usize, over: usize, resumed: bool) -> String {
         if resumed {
@@ -314,6 +401,29 @@ mod tests {
     fn a_decision_in_another_section_comes_with_its_whole_paragraph() {
         let body = "intro\n**Decisão:** abre pela\npergunta respondida\n- other\n- Limites:\n\n- one\n- two\n\n- [ ] Decidir a cor\nend";
         assert_eq!(bound(body), ["**Decisão:** abre pela", "pergunta respondida", "- Limites:", "- one", "- two"]);
+    }
+
+    #[test]
+    fn a_rule_is_a_whole_item_paragraph_or_list_with_its_opening() {
+        let md = "- one, because\n  of this\n- two\n\nA paragraph\nin two lines.\n\nNever:\n\n- shrink\n- blink\n\n### Later\n\n1. three\n2. four";
+        assert_eq!(rules(md), ["- one, because\n  of this", "- two", "A paragraph\nin two lines.", "Never:\n- shrink\n- blink", "### Later\n1. three", "2. four"]);
+        assert_eq!(rules("Decision: a\ngoes on\nLimit: b"), ["Decision: a\ngoes on", "Limit: b"]);
+    }
+
+    #[test]
+    fn a_card_nobody_took_tells_its_rules_whole_or_counts_them() {
+        let mut d = Map::new();
+        let md = "# T\n\n## Goal\n\nONE screen\n\n## Decisions\n\n- one tab, because two hide the total\n- no dates\n\n## Checklist\n\n- [x] a\n- [ ] b\n";
+        let (s, some) = sheet(&mut d, md, json!({"brief": "in my words", "next": "ship"})).left(900);
+        assert!(some);
+        assert_eq!(s, "brief: in my words\nGoal: ONE screen\ndecisions and limits:\n- one tab, because two hide the total\n- no dates\nnext step: ship\nopen items: 1 of 2\n");
+        let long: String = (1..=20).map(|n| format!("- rule {n} {}\n", "stays whole ".repeat(n * 2))).collect();
+        let mut d = Map::new();
+        let (s, some) = sheet(&mut d, &format!("# T\n\n## Goal\n\n{}\n\n## Decisions\n\n{long}", "far ".repeat(400)), json!({"next": "x".repeat(900)})).left(900);
+        assert!(some && s.chars().count() <= 900, "{}: {s}", s.chars().count());
+        let told: Vec<&str> = s.lines().filter(|l| l.starts_with("- rule")).collect();
+        assert!(!told.is_empty() && told.iter().all(|l| long.lines().any(|r| r.trim_end() == *l)), "{s}");
+        assert!(s.contains(&format!("{} of 20 decisions or limits left out, too long for here: ", 20 - told.len())), "{s}");
     }
 
     #[test]

@@ -29,7 +29,7 @@ Work
                             tick checklist item n, and say what you decided on the way and why
   set <card> --next \"...\"   change fields
   text <card> --section \"Decisions\" --add \"...\"
-                            your notes while you work: decisions, rules, values and why; --add appends a line
+                            your notes while you work: decisions, rules and values, each with its why; --add appends a line
                             a decision changed: edit its line (--replace \"old\" --with \"new\"), the history keeps the old one
   text <card>               its whole text; --find \"word\" only the lines that have it
   note <card> \"...\"         what happened, in the history
@@ -235,7 +235,7 @@ pub enum Cmd {
         #[command(flatten)] c: Common,
         card: String,
         #[arg(long, allow_hyphen_values = true, conflicts_with = "replace", help = "the new text; - reads it from stdin")] set: Option<String>,
-        #[arg(long, allow_hyphen_values = true, conflicts_with_all = ["set", "replace"], help = "lines for the end of the text or of --section; what is there stays; - reads them from stdin")] add: Option<String>,
+        #[arg(long, allow_hyphen_values = true, conflicts_with_all = ["set", "replace"], help = "lines for the end of the text or of --section, each rule with its why; what is there stays; - reads them from stdin")] add: Option<String>,
         #[arg(long, allow_hyphen_values = true, value_name = "EXCERPT", requires = "add", conflicts_with = "before", help = "put --add on the line after the one that has this text")] after: Option<String>,
         #[arg(long, allow_hyphen_values = true, value_name = "EXCERPT", requires = "add", help = "put --add on the line before the one that has this text")] before: Option<String>,
         #[arg(long, value_name = "WORDS", conflicts_with_all = ["set", "add", "replace", "summary", "next", "tree"], help = "print only the lines that have these words, with their number in the file and their section")] find: Option<String>,

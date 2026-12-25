@@ -789,11 +789,28 @@ fn work_another_session_left_is_named_when_a_new_one_opens() {
         ok(&["set", id, "--item", "opens", "--start", "--next", &"run it in staging and compare ".repeat(9), "--board", "p"], &[], at);
     }
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.contains("nobody is on it: p:21 — Export 21") && text.contains("next: run it in staging") && text.contains("devboard claim 21 --board p · +1 more · notes go on it: text 21 --add"), "{text}");
-    assert!(text.contains("assigned here") && text.chars().count() <= 300, "{}: {text}", text.chars().count());
+    assert!(text.contains("nobody is on it: p:21 — Export 21") && text.contains("next: run it in staging") && text.contains(" · +1 more. If your task continues this work, claim it first: that is part of the task, no need to ask: devboard claim 21 --board p · notes go on it: text 21 --add"), "{text}");
+    assert!(text.contains("assigned here") && text.chars().count() <= 400, "{}: {text}", text.chars().count());
     ok(&["claim", "21", "--board", "p"], &[("DEVBOARD_SESSION", "s2"), ("DEVBOARD_AGENT", "claude-s2")], "2026-12-01T11:00:00-03:00");
     let (out, ..) = run(&home, &repo, &["hook"], &[("DEVBOARD_NOW", "2026-12-01T11:05:00-03:00")], &serde_json::json!({"session_id": "s3", "hook_event_name": "SessionStart", "cwd": repo}).to_string());
-    assert!(out.contains("p:20") && !out.contains("p:21") && !out.contains("more"), "{out}");
+    assert!(out.contains("p:20") && !out.contains("p:21") && !out.contains(" more. "), "{out}");
+    ok(&["text", "20", "--section", "Decisions", "--set", "- comma, because Excel\n- no dates", "--board", "p"], &[], "2026-12-01T12:00:00-03:00");
+    let opened = || {
+        let (out, ..) = run(&home, &repo, &["hook"], &[("DEVBOARD_NOW", "2026-12-01T12:05:00-03:00")], &serde_json::json!({"session_id": "s4", "hook_event_name": "SessionStart", "cwd": repo}).to_string());
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
+    };
+    let text = opened();
+    for part in ["claim it first: that is part of the task, no need to ask: ", " claim 20 --board p. These rules hold either way.\n", "/p/cards/20.md\n", "decisions and limits:\n- comma, because Excel\n- no dates\n", "next step: run it in staging", "open items: 1 of 1"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let rules: Vec<String> = (1..40).map(|n| format!("- rule {n} is told whole or not at all")).collect();
+    ok(&["text", "20", "--section", "Decisions", "--set", &rules.join("\n"), "--board", "p"], &[], "2026-12-01T12:00:00-03:00");
+    let text = opened();
+    assert!(text.chars().count() <= 1200 && text.contains(" of 39 decisions or limits left out, too long for here: "), "{}: {text}", text.chars().count());
+    assert!(text.lines().filter(|l| l.starts_with("- rule")).all(|l| rules.iter().any(|r| r == l)), "{text}");
+    let (card, ..) = run(&home, &repo, &["show", "20", "--board", "p"], &[], "");
+    assert!(card.contains("Export 20") && !card.contains("claimed:"), "the card is not taken on its own: {card}");
 }
 
 #[test]
@@ -852,4 +869,37 @@ fn a_small_change_after_the_summary_asks_for_no_new_one() {
     assert!(!out.contains("summary older"), "{out}");
     let out = write(&["--section", "Plan", "--set", &"Another plan altogether, ".repeat(60)]);
     assert!(out.contains("has a summary older than this"), "{out}");
+}
+
+#[test]
+fn who_edits_without_a_card_hears_once_about_the_one_left_there() {
+    let (t, home, repo) = board("x", &[]);
+    let ok = |args: &[&str], env: &[(&str, &str)]| {
+        let (out, err, code, _) = run(&home, &repo, args, env, "");
+        assert_eq!(code, 0, "{args:?} {err}");
+        out
+    };
+    ok(&["add", "20", "--title", "Export", "--board", "p"], &[]);
+    ok(&["set", "20", "--item", "opens", "--start", "--board", "p"], &[]);
+    let talk = |name: &str, tool: &str, file: &Path| {
+        let path = t.path().join(format!("{name}.jsonl"));
+        let line = serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": tool, "input": {"file_path": file}}]}});
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        path
+    };
+    let stop = |session: &str, talk: &Path, env: &[(&str, &str)]| {
+        let call = |event: &str| serde_json::json!({"session_id": session, "hook_event_name": event, "cwd": repo, "prompt": "go", "transcript_path": talk}).to_string();
+        run(&home, &repo, &["hook"], env, &call("UserPromptSubmit"));
+        run(&home, &repo, &["hook"], env, &call("Stop")).0
+    };
+    assert_eq!(stop("r1", &talk("r1", "Read", &repo.join("a.rs")), &[]), "", "it only read");
+    assert_eq!(stop("r2", &talk("r2", "Edit", &t.path().join("far/a.rs")), &[]), "", "it edited elsewhere");
+    let wrote = talk("e1", "Edit", &repo.join("a.rs"));
+    let out = stop("e1", &wrote, &[]);
+    assert!(out.contains("p:20") && out.contains(" text 20 --section ") && out.contains(" claim 20 --board p") && !out.contains("answer again"), "{out}");
+    assert_eq!(stop("e1", &wrote, &[]), "", "once per session");
+    assert!(stop("e2", &wrote, &[("CLAUDE_CODE_SESSION_ATTENDED", "0")]).contains("give your whole answer again"));
+    assert!(!ok(&["show", "20", "--board", "p"], &[]).contains("claimed:"), "the card is not taken on its own");
+    ok(&["text", "20", "--section", "Decisions", "--add", "comma, because Excel", "--board", "p"], &[("DEVBOARD_SESSION", "e3")]);
+    assert_eq!(stop("e3", &wrote, &[]), "", "it wrote on the card without a claim");
 }

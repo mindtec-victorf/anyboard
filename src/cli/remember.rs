@@ -6,11 +6,13 @@ use crate::model::text::plain;
 use crate::model::time::parse_ts;
 use crate::store::board::Board;
 use crate::store::db::{sql_err, Db};
-use crate::store::home::{list_boards, archived, session_mark};
+use crate::store::home::{list_boards, archived, resolve, session_mark};
 use crate::store::read::state_of;
 use regex::Regex;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{Map, Value};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 const UNTOLD: i64 = 30 * 60;
@@ -76,6 +78,64 @@ fn worked(seen: &mut Vec<String>, wrote: Option<f64>, now: i64) -> Option<i64> {
     }
     seen.push(format!("work:{total}"));
     None
+}
+
+/// The seen-file key of a session that was told once about the card nobody is on (see `left`).
+pub const LEFT: &str = "left-card";
+
+/// Most bytes of the end of a conversation read to know what its session edited.
+const TAIL: u64 = 8 << 20;
+
+/// Returns the files the tool calls Edit, Write, MultiEdit and NotebookEdit name in `talk`, the lines of a Claude Code conversation, the last one first and each folder once. Lines that cannot be read count for nothing.
+fn edited(talk: &str) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for l in talk.lines().rev().filter(|l| l.contains("\"tool_use\"") && l.contains("_path\"")) {
+        let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+        for t in v["message"]["content"].as_array().into_iter().flatten() {
+            if t["type"] != "tool_use" || !matches!(t["name"].as_str(), Some("Edit" | "Write" | "MultiEdit" | "NotebookEdit")) {
+                continue;
+            }
+            let file = ["file_path", "notebook_path"].iter().find_map(|k| t["input"][*k].as_str()).map(PathBuf::from);
+            out.extend(file.filter(|f| !out.iter().any(|o| o.parent() == f.parent())));
+        }
+    }
+    out
+}
+
+/// Returns the last `TAIL` bytes of the file `transcript` as text, empty when it cannot be read.
+fn talk(transcript: &Path) -> String {
+    let mut bytes = Vec::new();
+    if let Ok(mut f) = std::fs::File::open(transcript) {
+        let from = f.metadata().map_or(0, |m| m.len().saturating_sub(TAIL));
+        let _ = f.seek(SeekFrom::Start(from)).and_then(|_| f.read_to_end(&mut bytes));
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Returns the text that tells agent session `session` of folder `cwd`, once, about the only card of the board of `f` that another session left (see `hook::left_cards`), with the command that writes on it and the one that takes it, when the session wrote on no board and its conversation, the file `transcript`, says it edited files of that board (see `edited`); it leaves `LEFT` in `seen` and starts the count of `ask` again. None in any other case, such as a session that only read.
+pub fn left(db: &Db, session: &str, f: &Focus, cwd: &Path, transcript: &Path, seen: &mut Vec<String>) -> Result<Option<String>> {
+    let Some(b) = f.boards.first().filter(|_| f.cards.is_empty() && !seen.iter().any(|k| k == LEFT)) else { return Ok(None) };
+    if last_write(db, session)?.is_some() {
+        return Ok(None);
+    }
+    let cards = b.cards_with(&db.conn, false)?;
+    let [c] = crate::cli::hook::left_cards(&cards, cwd)[..] else { return Ok(None) };
+    let here = |file: &PathBuf| file.parent().is_some_and(|p| matches!(resolve(Some(db), &cwd.join(p)), Ok(Some(bid)) if bid == b.id));
+    if !edited(&talk(transcript)).iter().any(here) {
+        return Ok(None);
+    }
+    seen.push(LEFT.to_string());
+    take(seen, "turn");
+    take(seen, "work");
+    let get = |k: &str| c.get(k).map(plain).unwrap_or_default();
+    let (cli, id, at) = (cli_invocation(), arg(&get("id")), arg(&b.id));
+    Ok(Some(format!(
+        "You changed files here and wrote on no card. {}:{} — {} is started, and nobody is on it.\n- if your work goes on with it, leave what the next session needs, each rule with its why: {cli} text {id} --section \"Decisions\" --add \"<rule>, because <why>\" --board {at}\n- {}: {cli} claim {id} --board {at}\n- if it does not, go on: nothing to record",
+        b.id,
+        get("id"),
+        clip(&get("title"), 120),
+        crate::cli::hook::CLAIM_IT
+    )))
 }
 
 /// Returns the text that asks agent session `session` to record its work before it stops, or None while it has worked less than `UNTOLD` seconds since it last wrote on a board (see `worked`): for each card of `f` it holds, one command that saves the state, the next step and a note, or, when every item of the card is ticked, that adds an item for the new work; for a session on no card, the commands that update the card it last wrote on, when there is one (see `context::wrote_on`), and how to find or create the one of this work on the board of `f`, how to leave in the inbox what has no board, with leave to go on when the work belongs to none; in a folder of many projects it lists their boards (see `hook::several`).
@@ -181,6 +241,15 @@ mod tests {
         began(&mut seen, 98_000);
         assert_eq!(worked(&mut seen, Some(95_500.0), 98_001), Some(1800));
         assert_eq!(seen, ["b:p"], "told once, then counted from zero");
+    }
+
+    #[test]
+    fn only_a_tool_that_writes_counts_as_an_edit() {
+        let call = |name: &str, key: &str, file: &str| serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "x"}, {"type": "tool_use", "name": name, "input": {key: file}}]}}).to_string();
+        assert!(edited(&call("Read", "file_path", "/r/a.rs")).is_empty());
+        assert!(edited("half a line \"tool_use\" \"file_path\"\n").is_empty());
+        let talk = [call("Edit", "file_path", "/r/a.rs"), call("Write", "file_path", "/r/b.rs"), call("NotebookEdit", "notebook_path", "/n/c.ipynb")].join("\n");
+        assert_eq!(edited(&talk), [PathBuf::from("/n/c.ipynb"), PathBuf::from("/r/b.rs")]);
     }
 
     #[test]
