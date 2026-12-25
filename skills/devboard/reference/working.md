@@ -55,12 +55,15 @@ moves the card on the page gets a warning instead of a refusal.
 A session that starts cold reads one text and goes on. That text is the card's, not a `.md` in the repo and not the
 notes, which are the history. `claim`, `where` and the start of the session say when a card has one.
 
-- Read it whole: `devboard text <card>`. For a whole package, `text <card> --tree` adds every open card under it. The start
-  of the session already brings the first 1,200 characters of the cards you hold.
+- Read it whole: `devboard text <card>`. For a whole package, `text <card> --tree` adds every open card under it. `claim`
+  gives it whole, and so does ticking the last item, to compare with what you did.
+- Keep a summary on top: `devboard text <card> --summary "..."`, up to 600 characters: what was decided and why, where it
+  stands, what to avoid. A session that comes back reads it first, whole, then the sections by name and size; no text is ever
+  cut. Whoever just wrote the text writes the summary: the answer of `text` says when it is missing or old.
 - Write one part, by its heading, created when missing: `devboard text <card> --section "Decisions" --set "..."`. For
   several lines, `--set -` reads them from stdin (`<<'EOF'`), and `--next "..."` saves the next step in the same call.
 - A long report goes there too, since the text is Markdown of any length. From a file: `devboard text <card> --section
-  "Report" --set - < report.md`. `show` cuts the text at 2,500 characters; `text <card>` prints all of it.
+  "Report" --set - < report.md`. `show` prints it whole up to 8,000 characters; `text <card>` always does.
 - Change a sentence: `devboard text <card> --replace "old" --with "new"`.
 - What goes in it: the rules the person gave, each decision with its reason, the paths and commands that matter, what was
   tried and failed. The next step goes in `--next`, what delivery means in the brief and the checklist.

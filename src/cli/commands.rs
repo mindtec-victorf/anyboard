@@ -425,7 +425,17 @@ pub fn run(cli: Cli) -> Result<()> {
 
 /// Runs one parsed command like `run`, seeing only the boards of `only` when set: a remote MCP caller behind AnyBoard Cloud (see `Db::only`). When the card it names is not on its board but is on others, the command may go to the board that has it, saying so on the first line, and anything else fails naming those boards (see `navigate::elsewhere`).
 pub fn run_as(mut cli: Cli, only: Option<Vec<String>>) -> Result<()> {
-    navigate::board_first(&mut cli.cmd)?;
+    if navigate::board_first(&mut cli.cmd, |b| Ok(Ctx { only: only.clone(), ..Ctx::from_env() }.ro()?.is_some_and(|db| Board::open(&db.conn, &db.home, b).is_ok())))? {
+        let Cmd::Show { at, .. } = &cli.cmd else { return Ok(()) };
+        for card in at {
+            let mut one = cli.clone();
+            if let Cmd::Show { at, .. } = &mut one.cmd {
+                *at = vec![card.clone()];
+            }
+            run_as(one, only.clone())?;
+        }
+        return Ok(());
+    }
     let Some(asked) = navigate::asked(&cli.cmd) else { return execute(cli, only) };
     if !asked.read && only.is_none() {
         navigate::sign(&mut cli.cmd, &asked)?;
@@ -521,11 +531,15 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 out(&format!("  new item {}: {}\n", i + 1, now.2));
             }
         }
-        Cmd::Todo { c, text, note } => {
+        Cmd::Todo { board, by, json, text, note } => {
+            let c = Common { board, by, json };
+            if let Some(b) = c.board.as_deref().filter(|b| !b.is_empty() && *b != crate::cli::inbox::BOARD) {
+                warn(&format!("todo always goes to the inbox; a card of board {b} is made with: {} add <card> --title \"...\" --board {}", crate::cli::hook::cli_invocation(), navigate::arg(b)));
+            }
             let mut db = ctx.rw()?;
             let (id, view) = crate::cli::inbox::keep(&mut db, &text, note.as_deref(), &by_of(&c), &ctx.cwd)?;
             let id = format!("{}:{id}", crate::cli::inbox::BOARD);
-            out(&if c.json { json_out(&Value::Object(view)) } else { format!("in the inbox of the user as {id}\n") });
+            out(&if c.json { json_out(&Value::Object(view)) } else { format!("in the inbox of the user as {id}; see it all: {} list --board {}\n", crate::cli::hook::cli_invocation(), crate::cli::inbox::BOARD) });
         }
         Cmd::Item { c, card, items } => {
             let cmd = Cmd::Set { c, card, title: None, note: None, items, item_text: Vec::new(), no_checklist: None, f: Default::default() };
@@ -540,7 +554,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
             out(&format!("{}\n{}", line(&view), crate::cli::remember::noted(&tb, &db, &tc, &text)?));
         }
-        Cmd::Check { c, card, items, undo } => {
+        Cmd::Check { c, card, items, undo, next } => {
             let items = crate::cli::args::numbers(&items)?;
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
@@ -550,9 +564,14 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let (was, from) = (read(&db), plain(&tb.view(&db.conn, &tc)?["column"]));
             let view = shown(&tb, linked, tb.check_all(&mut db, &tc, &items, !undo, &by_of(&c), None, None)?);
             auto_claim(&tb, &mut db, &tc, &by_of(&c), true);
+            let view = match &next {
+                Some(n) => shown(&tb, linked, tb.set(&mut db, &tc, Map::from_iter([("next".to_string(), json!(n))]), None, &by_of(&c), None, None)?.0),
+                None => view,
+            };
+            let step = if undo || next.is_some() { String::new() } else { crate::cli::remember::step(&view, &card) };
             let moved = [from, plain(&view["column"])];
             let left = crate::cli::flow::to_close(&tb, &db, &tc)?;
-            out(&format!("{}\n{}{left}{}", line(&view), crate::cli::flow::ticked(&was, &read(&db), &items, !undo, &moved), crate::cli::remember::old_next(&tb, &db, &tc)?));
+            out(&format!("{}\n{}{left}{}", line(&view), crate::cli::flow::ticked(&was, &read(&db), &items, !undo, &moved), Some(crate::cli::remember::old_next(&tb, &db, &tc)?).filter(|o| !o.is_empty()).unwrap_or(step)));
         }
         Cmd::Move { c, card, status, rank } => {
             let mut db = ctx.rw()?;
@@ -764,7 +783,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 None => out(&brief_chain(&tb, &db, &tc)?),
             }
         }
-        Cmd::Text { c, card, set, section, replace, with, next, tree } => crate::cli::handoff::text(&ctx, &c, &card, set, replace.zip(with), section.as_deref(), next.as_deref(), tree)?,
+        Cmd::Text { c, card, set, section, replace, with, next, tree, summary } => crate::cli::handoff::text(&ctx, &c, &card, set, replace.zip(with), section.as_deref(), next.as_deref(), tree, summary.as_deref())?,
         Cmd::Diverge { c, card, text, item } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
@@ -900,7 +919,12 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let board = c.board.as_deref().filter(|b| !b.is_empty());
             out(&crate::cli::find::run(ctx.ro()?.expect("ro always opens"), &crate::cli::find::Ask { query: &query, board, deep, page, json: c.json })?);
         }
-        Cmd::Where { c, as_ } => {
+        Cmd::Where { c, card: Some(card), .. } => {
+            let db = ctx.ro()?.expect("ro always opens");
+            let b = board_of(&ctx, Some(&db), &c)?;
+            out(&navigate::surroundings(&db, &b, &card, c.json)?);
+        }
+        Cmd::Where { c, as_, card: None } => {
             let board = c.board.as_deref().filter(|b| !b.is_empty());
             out(&navigate::whereabouts(ctx.ro()?.as_ref().expect("db"), board, &ctx.cwd, c.json, as_.as_deref())?);
         }

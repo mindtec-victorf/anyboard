@@ -112,6 +112,12 @@ fn full(view: &Map<String, Value>) -> bool {
     view.get("checklist").and_then(Value::as_array).is_some_and(|c| c.len() == 2 && c[0] == c[1] && c[1].as_i64() != Some(0))
 }
 
+/// Returns the line `check` prints on a card view that still has open items: the next step as it stands and how to change it with the ticks, `card` being the id as typed; empty for a card without a next step or with every item ticked.
+pub fn step(view: &Map<String, Value>, card: &str) -> String {
+    let next = view.get("next").filter(|n| !n.is_null() && !full(view)).map(plain);
+    next.map(|n| format!("  next step is still \"{}\"; if it changed: check {} <n> --next \"...\"\n", clip(&n, 80), arg(card))).unwrap_or_default()
+}
+
 /// Returns the lines about what got old on card `cid`, or nothing, for a card that is not done. Counting its notes, ticks and attachments, automatic records left out: when those written after the next step last changed are a multiple of `NEXT_EVERY`, one line asks whether the step still holds, and a second one says when the text of the card, if it hands something over, was not written since then either; when the items are open and the entries since the last tick (or since the card began) are a multiple of `NEXT_EVERY`, one line says how many are ticked and how to tick more.
 pub fn old_next(b: &Board, db: &Db, cid: &str) -> Result<String> {
     let view = b.view(&db.conn, cid)?;

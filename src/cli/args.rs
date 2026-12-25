@@ -182,7 +182,7 @@ pub enum Cmd {
     #[command(about = "add checklist items to a card, like set --item", visible_alias = "add-item")]
     Item { #[command(flatten)] c: Common, card: String, #[arg(required = true, value_name = "TEXT", help = "what delivery means and how to check it; one or more")] items: Vec<String> },
     #[command(about = "leave something for the user that has no board: it goes to the inbox board, made on first use, and the user files it later; no need to ask first")]
-    Todo { #[command(flatten)] c: Common, #[arg(help = "what it is, in one line; the user reads only this")] text: String, #[arg(long, help = "the details, in Markdown")] note: Option<String> },
+    Todo { #[arg(long, hide = true)] board: Option<String>, #[arg(long, help = "who writes (default: $DEVBOARD_AGENT, else agent)")] by: Option<String>, #[arg(long, help = "machine-readable output")] json: bool, #[arg(help = "what it is, in one line; the user reads only this")] text: String, #[arg(long, help = "the details, in Markdown")] note: Option<String> },
     #[command(about = "log a milestone on a card")]
     Note { #[command(flatten)] c: Common, card: String, #[arg(required_unless_present = "said")] text: Option<String>, #[arg(long = "text", id = "said", value_name = "TEXT", conflicts_with = "text", help = "the note, as a flag")] said: Option<String> },
     #[command(about = "tick checklist items (1-based), all of them or none; the last one takes the card to Final, and `move <card> done` closes it")]
@@ -191,13 +191,14 @@ pub enum Cmd {
         card: String,
         #[arg(required = true, value_name = "ITEM", allow_negative_numbers = true, help = "numbers and ranges: 1 3 5-7")] items: Vec<String>,
         #[arg(long, help = "untick instead")] undo: bool,
+        #[arg(long, help = "the next step now, saved with the ticks")] next: Option<String>,
     },
     #[command(about = "one line per card; past 10 done cards, those are counted and left out (list done)")]
     Summary { #[command(flatten)] c: Common, #[arg(long)] column: Option<String>, #[arg(long)] watch: bool },
-    #[command(about = "card + .md (its first 2,500 characters and the open items after them) + last events", alias = "card")]
+    #[command(about = "card + its whole text (over 8,000 characters: its summary, sections and open items) + last events", alias = "card")]
     Show {
         #[command(flatten)] c: Common,
-        #[arg(value_name = "CARD", num_args = 1..=2, required = true, help = "the card id, or the board and the card id")] at: Vec<String>,
+        #[arg(value_name = "CARD", num_args = 1.., required = true, help = "one or more card ids; the board id may come before them")] at: Vec<String>,
         #[arg(long, allow_negative_numbers = true, help = "how many events, 0 = all (default 5; all with --json)")] events: Option<i64>,
         #[arg(long, help = "the whole card text, however long")] full: bool,
     },
@@ -218,6 +219,7 @@ pub enum Cmd {
         #[command(flatten)] c: Common,
         card: String,
         #[arg(long, allow_hyphen_values = true, conflicts_with = "replace", help = "the new text; - reads it from stdin")] set: Option<String>,
+        #[arg(long, num_args = 0..=1, default_missing_value = "", help = "the summary, up to 600 characters: what a session that takes up the card reads first, whole; without a text, prints it")] summary: Option<String>,
         #[arg(long, conflicts_with = "replace", help = "read or write only what is under the heading ## NAME, created when missing")] section: Option<String>,
         #[arg(long, allow_hyphen_values = true, requires = "with", help = "a part of the text, exactly as it is and found only once, to change for the text of --with")] replace: Option<String>,
         #[arg(long, allow_hyphen_values = true, requires = "replace", help = "what takes the place of the --replace part; empty removes it")] with: Option<String>,
@@ -361,9 +363,10 @@ pub enum Cmd {
         #[arg(long, help = "also look in messages and replies, events and attachment names, and say where each card was found")] deep: bool,
         #[arg(long, default_value_t = 1, help = "page of the results (--json has them all)")] page: usize,
     },
-    #[command(about = "where you are: your board and card, its parent and siblings, the next step and the commands to go on; without a card, what is free to take")]
+    #[command(about = "where you are: your board and card, its parent and siblings, the next step and the commands to go on; without a card of yours, what is free to take; with a card named, what is around it: its parent, subcards, related cards, the others of its column and every column")]
     Where {
         #[command(flatten)] c: Common,
+        #[arg(help = "a card, to see what is around it")] card: Option<String>,
         #[arg(long = "as", help = "the cards this agent name holds, in any session (default: those of this session)")] as_: Option<String>,
     },
     #[command(about = "the whole board at a glance, column by column; with a name, the cards of a column or the subcards of a card, 20 a page")]

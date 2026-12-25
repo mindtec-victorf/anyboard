@@ -68,7 +68,7 @@ pub fn ticked(was: &str, now: &str, ns: &[i64], done: bool, moved: &[String; 2])
     }
 }
 
-/// Returns the line that says what card `cid` of `tb` still needs when every item of its checklist is ticked and it waits in Final: the proof (`verify` when a reference of the card has none since its last change, else an attachment) and the move to Done. Returns nothing for any other card.
+/// Returns what card `cid` of `tb` still needs when every item of its checklist is ticked and it waits in Final: its whole text, to compare the work with, when it says more than its items (see `handoff::whole`), then a line with the proof (`verify` when a reference of the card has none since its last change, else an attachment) and the move to Done. Returns nothing for any other card.
 pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
     let v = tb.view(&db.conn, cid)?;
     let full = v.get("checklist").and_then(Value::as_array).is_some_and(|c| c[0] == c[1]);
@@ -78,7 +78,10 @@ pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
     let at = format!("--board {}", arg(&tb.id));
     let id = arg(cid);
     let proof = if tb.unproven(&db.conn, cid)?.is_empty() { format!("devboard attach {id} <file> {at}") } else { format!("devboard verify {id} --proof <file> {at}") };
-    Ok(format!("  card {cid} is in final, not done: add the proof ({proof}), then close it: devboard move {id} done {at}\n"))
+    let (_, md, _) = tb.read_card(&db.conn, cid)?;
+    let whole = crate::cli::handoff::whole(&md, &v, &tb.render_template(v.get("title").and_then(Value::as_str).unwrap_or("")));
+    let check = if whole.is_empty() { String::new() } else { format!("  every item is ticked; compare what you did with the card, whole:\n{whole}---\n") };
+    Ok(format!("{check}  card {cid} is in final, not done: add the proof ({proof}), then close it: devboard move {id} done {at}\n"))
 }
 
 /// Claims card `card` of board `b` for `agent` for 2h, as `claim` does, and returns (its board, its id there, whether `agent` was not on it before). Fails, writing nothing, when the card does not exist, is done, has no checklist or another agent holds it.
@@ -203,11 +206,11 @@ fn briefs(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, agent: &str) -> Result<Stri
     Ok(s)
 }
 
-/// Returns what a claim of `agent` prints: the item it took, when it took one, the card line, the briefs to work from (see `briefs`), that the card has a handoff text and how to read it (see `handoff::line`), where a report goes (see `handoff::place`), the checklist (with the owner of each open item on a card agents divided) and, for an agent session no watch serves, how to start one (see `how_to_watch`).
+/// Returns what a claim of `agent` prints: the item it took, when it took one, the card line, the briefs to work from (see `briefs`), where a report goes (see `handoff::place`), the whole text of the card with its items numbered (see `handoff::whole`), or only its checklist when it has nothing else (with the owner of each open item on a card agents divided) and, for an agent session no watch serves, how to start one (see `how_to_watch`).
 pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Value>, linked: bool, agent: &str) -> Result<String> {
     let (_, md, _) = tb.read_card(&db.conn, cid)?;
     let title = view.get("title").and_then(Value::as_str).unwrap_or("");
-    let told = handoff::line(handoff::size(&md, &tb.render_template(title)), cid, &tb.id);
+    let whole = Some(handoff::whole(&md, &view, &tb.render_template(title))).filter(|t| !t.is_empty()).map(|t| format!("the card, whole:\n{t}---\n"));
     let (first, md) = (crew::confirmed(&view, agent), crew::marked(&md, &view));
-    Ok(format!("{first}{}\n{}{told}{}\n{}{}", line(&shown(tb, linked, view)), briefs(ctx, tb, db, cid, agent)?, handoff::place(cid, &tb.id), checklist_text(&md), how_to_watch(&ctx.home)))
+    Ok(format!("{first}{}\n{}{}\n{}{}", line(&shown(tb, linked, view)), briefs(ctx, tb, db, cid, agent)?, handoff::place(cid, &tb.id), whole.unwrap_or_else(|| checklist_text(&md)), how_to_watch(&ctx.home)))
 }

@@ -137,7 +137,7 @@ fn a_move_to_the_same_column_says_the_card_did_not_move() {
     assert!(!said(&["move", "1", "doing", "--rank", "2"]).contains("did not move"));
 }
 
-/// Checks that `--version`, `-V` and `version` print the version that runs, and that help and usage errors say `devboard` whatever the file is called.
+/// Checks that `--version`, `-V` and `version` print the version that runs, and that help and usage errors say `devboard` whatever the file is called; the copy is started again while the system still holds it open for writing (another test starting a program at that moment).
 #[test]
 fn the_version_is_told_and_the_help_says_devboard() {
     let t = tempfile::tempdir().unwrap();
@@ -148,7 +148,14 @@ fn the_version_is_told_and_the_help_says_devboard() {
     let named = t.path().join(format!("devboard-9.9.9{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(env!("CARGO_BIN_EXE_devboard"), &named).unwrap();
     let run = |args: &[&str]| {
-        let o = Command::new(&named).args(args).env("DEVBOARD_HOME", t.path()).output().unwrap();
+        let start = || Command::new(&named).args(args).env("DEVBOARD_HOME", t.path()).output();
+        let o = (0..50).find_map(|_| match start() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                None
+            }
+            done => Some(done.unwrap()),
+        }).expect("the copy stays busy");
         String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).to_string()
     };
     for a in [&["show", "--help"][..], &["show", "--nada"], &["--nada"]] {

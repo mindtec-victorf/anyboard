@@ -41,6 +41,10 @@ fn subtasks_sum_into_the_parent() {
     dev(h, &["move", "2", "done"]);
     let p = card(h, "1");
     assert_eq!((p["progress"].as_i64(), p["children"].clone()), (Some(75), serde_json::json!([2, 1])));
+    assert_eq!(p.get("to_check"), None);
+    dev(h, &["set", "3", "--situation", "commit 1a2b3c4: fix B"]);
+    assert_eq!(card(h, "1")["to_check"], 1);
+    assert!(dev(h, &["show", "1"]).0.contains("subtasks: 1/2 done, 1 delivered and to be checked"));
     assert_eq!(dev(h, &["search", "parent:1"]).0.matches(" · doing").count(), 1);
     assert_eq!(dev(h, &["search", "parent:1 is:done"]).0.matches(" · done").count(), 1);
 }
