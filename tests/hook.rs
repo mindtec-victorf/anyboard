@@ -326,7 +326,7 @@ fn a_session_hears_about_the_card_it_holds_not_about_the_folder() {
     let text = context(&home, &repo, "UserPromptSubmit");
     assert_eq!(text, "", "its card was just taken, and p stays quiet");
     let text = context(&home, &repo, "SessionStart");
-    for part in ["You hold q:7 — Ship the export", "brief: CSV with accents", "next step: run it in staging", "open items: 1 of 2 (1 done)\n  2. keeps accents", "/q/cards/7.md", "text 7 --board q"] {
+    for part in ["You hold q:7 — Ship the export", "brief: CSV with accents", "next step, written before the last change: run it in staging", "open items: 1 of 2 (1 done)\n  2. keeps accents", "/q/cards/7.md", "text 7 --board q"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(!text.contains("Board ") && !text.contains("open item 1"), "only what is of the card: {text}");
@@ -801,14 +801,13 @@ fn work_another_session_left_is_named_when_a_new_one_opens() {
         v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
     };
     let text = opened();
-    for part in ["claim it first: that is part of the task, no need to ask: ", " claim 20 --board p. These rules hold either way.\n", "/p/cards/20.md\n", "decisions and limits:\n- comma, because Excel\n- no dates\n", "next step: run it in staging", "open items: 1 of 1"] {
+    for part in ["claim it first: that is part of the task, no need to ask: ", " claim 20 --board p. These rules hold either way.\n", "/p/cards/20.md\n", "decisions and limits:\n- comma, because Excel\n- no dates\n", "next step, written before the last change: run it in staging", "open items: 1 of 1"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     let rules: Vec<String> = (1..40).map(|n| format!("- rule {n} is told whole or not at all")).collect();
     ok(&["text", "20", "--section", "Decisions", "--set", &rules.join("\n"), "--board", "p"], &[], "2026-12-01T12:00:00-03:00");
     let text = opened();
-    assert!(text.chars().count() <= 1200 && text.contains(" of 39 decisions or limits left out, too long for here: "), "{}: {text}", text.chars().count());
-    assert!(text.lines().filter(|l| l.starts_with("- rule")).all(|l| rules.iter().any(|r| r == l)), "{text}");
+    assert!(text.chars().count() <= 1200 && text.contains("39 decision(s) and rule(s) are on it; `claim` prints them whole.") && !text.contains("- rule") && !text.contains("These rules hold"), "{}: {text}", text.chars().count());
     let (card, ..) = run(&home, &repo, &["show", "20", "--board", "p"], &[], "");
     assert!(card.contains("Export 20") && !card.contains("claimed:"), "the card is not taken on its own: {card}");
 }

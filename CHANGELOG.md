@@ -20,6 +20,10 @@
 - **What comes back is shorter.** A write answers with what is new, such as `saved · Decisions, 9 lines` or `saved · ticked 9 of 18 · next item 10: ...`, without the card
   id, the percentage or the proof you just typed. The opening skips the notes that only repeat a proof, ends with only the command of the whole text and, on a
   card with a section of decisions, leaves the ones of other sections in the index.
+- **A card nobody holds opens with all of its decisions or with none.** When they do not fit, the opening says how many there are and that `claim` prints them
+  whole, instead of the oldest ones.
+- **A next step older than the work says so:** `next step, written before the last 5 changes: ...` counts the edits of the text and the ticks after it.
+- `release` says when you wrote on the card and ticked nothing since you took it, with the command that ticks.
 - **A loose line added to an empty section, or to one of list entries, becomes a list entry.**
 - **An item is ticked by its text too:** `check <card> "opens in Excel"` and `finish --did "opens in Excel"` take a text only one item has. When several have
   it, the error lists them with their numbers.

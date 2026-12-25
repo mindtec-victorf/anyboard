@@ -361,3 +361,19 @@ fn an_item_named_by_text_a_test_with_a_next_step_and_a_repeated_board() {
     let card = dev(h, &["show", "1", "--json"]).0;
     assert!(card.contains("\"next\": \"open the sheet\"") && card.contains("next, after the test: ship it"), "{card}");
 }
+
+#[test]
+fn a_release_after_writing_with_no_tick_says_so() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["set", "1", "--item", "a", "--item", "b"]).2, 0);
+    let round = |step: &[&str]| {
+        assert_eq!(dev(h, &["claim", "1"]).2, 0);
+        assert_eq!(dev(h, step).2, 0, "{step:?}");
+        dev(h, &["release", "1"]).0
+    };
+    let out = round(&["text", "1", "--section", "Decisions", "--add", "comma, because Excel"]);
+    assert!(out.contains("0 of 2 items ticked, none since you took it; what is done: check 1 <n> <n>"), "{out}");
+    assert!(!round(&["note", "1", "looked at it"]).contains("none since"));
+    assert!(!round(&["check", "1", "1"]).contains("none since"));
+}

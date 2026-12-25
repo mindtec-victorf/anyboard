@@ -160,7 +160,12 @@ pub fn ask(db: &Db, session: &str, f: &Focus, seen: &mut Vec<String>, now: i64) 
         let (id, at) = (arg(c.id()), arg(&c.board));
         let next = c.view.get("next").filter(|n| !n.is_null()).map(|n| format!(" (next step on it now: {})", clip(&plain(n), 160))).unwrap_or_default();
         let item = if full(&c.view) { " --item \"<what this new work delivers>\"" } else { "" };
-        s.push_str(&format!("\n- {}:{}{next}: {cli} set {id} --situation \"<where it stands>\" --next \"<next step>\" --note \"<what you did>\"{item} --board {at}", c.board, c.id()));
+        let who = c.view.get("claimed_by").and_then(|v| v.get("agent")).and_then(Value::as_str).unwrap_or("");
+        let unticked = match f.boards.iter().find(|b| b.id == c.board) {
+            Some(b) => unticked(b, db, c.id(), who)?.map(|t| format!("; {t}: {cli} check {id} <n> <n> --board {at}")).unwrap_or_default(),
+            None => String::new(),
+        };
+        s.push_str(&format!("\n- {}:{}{next}: {cli} set {id} --situation \"<where it stands>\" --next \"<next step>\" --note \"<what you did>\"{item} --board {at}{unticked}", c.board, c.id()));
     }
     Ok(Some(s))
 }
@@ -208,6 +213,18 @@ pub fn old_next(b: &Board, db: &Db, cid: &str) -> Result<Vec<String>> {
         }
     }
     Ok(s)
+}
+
+/// Returns how many items of card `cid` are ticked and that none was since `agent` took it, when it wrote in the text of the card in that time and items are open; None in any other case. The time starts at the first claim of `agent` after its last release.
+pub fn unticked(b: &Board, db: &Db, cid: &str, agent: &str) -> Result<Option<String>> {
+    let items = crate::model::derive::checklist(&b.read_card(&db.conn, cid)?.1);
+    let done = items.iter().filter(|i| i.1).count();
+    let events = b.events(&db.conn, cid)?;
+    let own = |e: &Map<String, Value>, kind: &str, key: &str| e.get("kind").and_then(Value::as_str) == Some(kind) && e.get(key).and_then(Value::as_str) == Some(agent);
+    let since = &events[events.iter().rposition(|e| own(e, "release", "agent")).map_or(0, |i| i + 1)..];
+    let since = since.iter().position(|e| own(e, "claim", "agent")).map_or(&[][..], |i| &since[i..]);
+    let wrote = since.iter().any(|e| own(e, "text", "by")) && !since.iter().any(|e| own(e, "check", "by"));
+    Ok((wrote && done < items.len()).then(|| format!("{done} of {} items ticked, none since you took it", items.len())))
 }
 
 /// Returns what `note` answers with, as the parts of one line: the size of the text as it was saved; for a card with every item ticked, how to add an item for new work; and that the next step got old, when it did (see `old_next`).

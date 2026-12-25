@@ -148,6 +148,19 @@ impl<'a> Sheet<'a> {
         format!("{} --board {}", arg(&self.card), arg(&self.board))
     }
 
+    /// Returns the line of the next step, cut to `most` characters when given, empty without one; when the text was edited or items were ticked after the step was written, by anyone, it says how many of these changes there were. A step whose writing is not in the events of the detail counts as up to date.
+    fn next(&self, most: Option<usize>) -> String {
+        let Some(next) = self.detail.get("next").filter(|n| truthy(Some(n))).map(plain) else { return String::new() };
+        let events = self.detail.get("events").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let after = events.iter().rposition(|e| e["changes"].get("next").is_some()).map_or(0, |i| events[i..].iter().filter(|e| matches!(e["kind"].as_str(), Some("text" | "check"))).count());
+        let old = match after {
+            0 => String::new(),
+            1 => ", written before the last change".into(),
+            n => format!(", written before the last {n} changes"),
+        };
+        format!("next step{old}: {}\n", most.map_or(next.clone(), |m| clip(&next, m)))
+    }
+
     /// Returns the whole text of the card as `handoff::whole` gives it.
     pub fn text(&self) -> String {
         handoff::whole(self.md, self.detail, &self.template)
@@ -276,7 +289,7 @@ impl<'a> Sheet<'a> {
         if !answered.is_empty() {
             limits.push(format!("answers to questions for the user:\n{}\n", answered.join("\n")));
         }
-        let next = self.detail.get("next").filter(|n| truthy(Some(n))).map(|n| format!("next step: {}\n", plain(n))).unwrap_or_default();
+        let next = self.next(None);
         let summary = left.iter().find(|s| handoff::is_summary(s.0)).map(|(_, body)| format!("summary{}: {}\n", self.newer.as_ref().map(|n| format!(" (section \"{}\" is newer)", clip(n, 60))).unwrap_or_default(), body.trim())).unwrap_or_default();
         let count = |s: &str| s.chars().count();
         let (before, pending) = (goal.concat() + &limits.concat(), self.pending());
@@ -293,7 +306,7 @@ impl<'a> Sheet<'a> {
         (before + &items + &pending + &next + if fits { &summary } else { "" } + &self.index(&left, resumed), out)
     }
 
-    /// Returns what who has not taken the card reads of it, in at most `room` characters, and whether some decision is in it: the brief and the goal, cut to what the rest leaves; the decisions, limits and answers of the person, each whole (see `rules`), as many as fit in the order of the text, with how many stayed out and the command that has them all; the next step, cut to 300; and how many items are open.
+    /// Returns what who has not taken the card reads of it, in at most `room` characters, and whether some decision is in it: the brief and the goal, cut to what the rest leaves; the decisions, limits and answers of the person, each whole (see `rules`), when all of them fit, else none of them, only how many there are and that `claim` prints them; the next step, cut to 300; and how many items are open.
     pub fn left(&self, room: usize) -> (String, bool) {
         let count = |s: &str| s.chars().count();
         let kept = handoff::tidy(self.md, &self.template);
@@ -302,33 +315,19 @@ impl<'a> Sheet<'a> {
         let decided = all.iter().any(|s| decides(s.0));
         held.extend(all.iter().filter(|s| !decided && !binds(s.0) && !asks(s.0)).flat_map(|(_, body)| rules(&bound(body).join("\n"))));
         held.extend(self.answered());
-        let next = self.detail.get("next").filter(|n| truthy(Some(n))).map(|n| format!("next step: {}\n", clip(&plain(n), 300))).unwrap_or_default();
+        let next = self.next(Some(300));
         let items = checklist(self.md);
         let open = items.iter().filter(|i| !i.1).count();
         let end = next + &if items.is_empty() { String::new() } else { format!("open items: {open} of {}\n", items.len()) };
         let mut free = room.saturating_sub(count(&end));
         let head = "decisions and limits:\n";
-        let out = |n: usize| format!("{n} of {} decisions or limits left out, too long for here: {} text {}\n", held.len(), cli_invocation(), self.at());
-        let mut told = String::new();
-        let mut some = false;
-        if !held.is_empty() {
-            let whole = count(head) + held.iter().map(|r| count(r) + 1).sum::<usize>() <= free;
-            free = free.saturating_sub(count(head) + if whole { 0 } else { count(&out(held.len())) });
-            let mut missing = 0;
-            for r in &held {
-                if count(r) < free {
-                    free -= count(r) + 1;
-                    told.push_str(&format!("{r}\n"));
-                } else {
-                    missing += 1;
-                }
-            }
-            some = !told.is_empty();
-            told = if some { format!("{head}{told}") } else { told };
-            if missing > 0 {
-                told.push_str(&out(missing));
-            }
-        }
+        let some = !held.is_empty() && count(head) + held.iter().map(|r| count(r) + 1).sum::<usize>() <= free;
+        let told = match held.len() {
+            0 => String::new(),
+            _ if some => format!("{head}{}\n", held.join("\n")),
+            n => format!("{n} decision(s) and rule(s) are on it; `claim` prints them whole. Read them before you do anything.\n"),
+        };
+        free = free.saturating_sub(count(&told));
         let mut goal: Vec<String> = Vec::new();
         if truthy(self.detail.get("brief")) {
             goal.push(format!("brief: {}", plain(&self.detail["brief"])));
@@ -418,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn a_card_nobody_took_tells_its_rules_whole_or_counts_them() {
+    fn a_card_nobody_took_tells_all_its_rules_or_only_how_many() {
         let mut d = Map::new();
         let md = "# T\n\n## Goal\n\nONE screen\n\n## Decisions\n\n- one tab, because two hide the total\n- no dates\n\n## Checklist\n\n- [x] a\n- [ ] b\n";
         let (s, some) = sheet(&mut d, md, json!({"brief": "in my words", "next": "ship"})).left(900);
@@ -427,10 +426,18 @@ mod tests {
         let long: String = (1..=20).map(|n| format!("- rule {n} {}\n", "stays whole ".repeat(n * 2))).collect();
         let mut d = Map::new();
         let (s, some) = sheet(&mut d, &format!("# T\n\n## Goal\n\n{}\n\n## Decisions\n\n{long}", "far ".repeat(400)), json!({"next": "x".repeat(900)})).left(900);
-        assert!(some && s.chars().count() <= 900, "{}: {s}", s.chars().count());
-        let told: Vec<&str> = s.lines().filter(|l| l.starts_with("- rule")).collect();
-        assert!(!told.is_empty() && told.iter().all(|l| long.lines().any(|r| r.trim_end() == *l)), "{s}");
-        assert!(s.contains(&format!("{} of 20 decisions or limits left out, too long for here: ", 20 - told.len())), "{s}");
+        assert!(!some && s.chars().count() <= 900, "{}: {s}", s.chars().count());
+        assert!(!s.contains("- rule") && s.contains("\n20 decision(s) and rule(s) are on it; `claim` prints them whole. Read them before you do anything.\n"), "{s}");
+    }
+
+    #[test]
+    fn a_next_step_older_than_the_text_or_a_tick_says_so() {
+        let set = json!({"kind": "set", "changes": {"next": [null, "ship"]}});
+        let step = |events: Value| sheet(&mut Map::new(), "# T\n", json!({"next": "ship", "events": events})).next(None);
+        assert_eq!(step(json!([{"kind": "text"}, set, {"kind": "note"}, {"kind": "claim"}])), "next step: ship\n");
+        assert_eq!(step(json!([set, {"kind": "text"}])), "next step, written before the last change: ship\n");
+        assert_eq!(step(json!([set, {"kind": "text"}, {"kind": "check"}, {"kind": "set", "changes": {"priority": [1, 2]}}])), "next step, written before the last 2 changes: ship\n");
+        assert_eq!(step(json!([{"kind": "text"}])), "next step: ship\n");
     }
 
     #[test]

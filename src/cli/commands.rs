@@ -623,7 +623,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             auto_claim(&tb, &mut db, &tc, &by_of(&c), work);
             let now = items_of(&db);
-            let mut more: Vec<String> = before.iter().zip(&now).enumerate().filter(|(_, (was, now))| was.2 != now.2).map(|(i, (was, now))| format!("item {} changed", i + 1)).collect();
+            let mut more: Vec<String> = before.iter().zip(&now).enumerate().filter(|(_, (was, now))| was.2 != now.2).map(|(i, _)| format!("item {} changed", i + 1)).collect();
             let new: Vec<i64> = (had as i64 + 1..=now.len() as i64).collect();
             if !new.is_empty() {
                 more.push(format!("new item {}", crate::cli::flow::spans(&new)));
@@ -1069,10 +1069,12 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 return Ok(());
             }
             let old = shown(&tb, linked, tb.view(&db.conn, &tc)?);
+            let unticked = crate::cli::remember::unticked(&tb, &db, &tc, &me)?;
             let view = shown(&tb, linked, tb.release(&mut db, &tc, &me, note.as_deref(), None)?);
             let mut more = vec!["released".to_string()];
             more.extend(note.as_deref().filter(|n| !n.trim().is_empty()).map(|_| "note saved".to_string()));
             more.extend(crate::cli::crew::others(&view, &me).map(|who| format!("still on the card: {who}")));
+            more.extend(unticked.map(|t| format!("{t}; what is done: check {} <n> <n>", navigate::arg(&tc))));
             out(&answer(&c, &old, &view, &more));
         }
         Cmd::Who { c } => {
@@ -1568,7 +1570,7 @@ fn archive_part(ctx: &Ctx, c: &Common, card: Option<String>, column: Option<Stri
         ch.insert("archived".into(), json!(on));
         let old = shown(&tb, linked, tb.view(&db.conn, &tc)?);
         let (view, _) = tb.set(&mut db, &tc, ch, None, &by, None, None)?;
-        out(&answer(c, &card, &old, &shown(&tb, linked, view), &[]));
+        out(&answer(c, &old, &shown(&tb, linked, view), &[]));
         return Ok(());
     }
     let key = column.unwrap_or_default();
