@@ -1,6 +1,9 @@
 # Changelog
 
 ## 1.20.0
+- **For you is one list of what waits for you:** Answer, Test and Do. A question with options is answered in one click, and one the agent goes on without says what
+  holds meanwhile. **Clean-up,** beside it, lists the old pending cards with the reason each looks settled, and archives the ones you mark.
+- **An open card shows its question first,** with the options and the paragraph the agent wrote about it.
 - **Writing on a card costs the same as in a file.** `text <card> --section "Decisions" --add "..."` puts a line at the end of the section, creates it when
   missing and answers in one short line; `--add -` reads stdin, and without `--section` it goes at the end of the text. Two sessions that add at the same time
   lose nothing. In the MCP `update`, the `text` op takes `add` and `section`. The help, `claim` and `check` teach the gesture.
