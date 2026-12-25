@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- **`claude -p` ends when its answer does,** even while it holds a card. Only a session with a person, in the terminal or in the app, stays waiting for
+  comments on its cards.
 - **`finish` says which column the card is in and why** (`card 7 is in doing (1 of 3 item(s) open); released`). The next card it suggests is under the same
   parent; without one ready there, it suggests nothing.
 - **`move` takes several cards** (`move 3 4 5 done`) or every subcard of a card (`move --under 1 done`). Each card answers on its own, and one that is refused

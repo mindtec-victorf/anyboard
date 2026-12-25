@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 /// Runs `devboard <args>` for `home` from `cwd` with extra env, feeding `stdin`; returns (stdout, stderr, code, elapsed).
 fn run(home: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)], stdin: &str) -> (String, String, i32, Duration) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
-    c.args(args).current_dir(cwd).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").env_remove("DEVBOARD_ROLLOUTS").env_remove("DEVBOARD_LANG").env_remove("DEVBOARD_TEMPLATE").env_remove("BOARD_ACTOR").env_remove("DEVBOARD_AGENT").env_remove("DEVBOARD_SESSION").env_remove("DEVBOARD_BINARY").env_remove("CLAUDE_CODE_SESSION_ID").env_remove("CLAUDE_CODE_HOST_SESSION_ID").env_remove("CLAUDE_CODE_REMOTE_SESSION_ID");
+    c.args(args).current_dir(cwd).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").env_remove("DEVBOARD_ROLLOUTS").env_remove("DEVBOARD_LANG").env_remove("DEVBOARD_TEMPLATE").env_remove("BOARD_ACTOR").env_remove("DEVBOARD_AGENT").env_remove("DEVBOARD_SESSION").env_remove("DEVBOARD_BINARY").env_remove("CLAUDE_CODE_SESSION_ID").env_remove("CLAUDE_CODE_HOST_SESSION_ID").env_remove("CLAUDE_CODE_REMOTE_SESSION_ID").env_remove("CLAUDE_CODE_SESSION_ATTENDED");
     for (k, v) in env {
         c.env(k, v);
     }
@@ -512,7 +512,7 @@ fn only_a_comment_wakes_the_session() {
     }
 }
 
-/// Checks that `hook --wait` ends with 2 and the comment on both outputs when one waits, and with 0 and nothing for a session without a card or an input it cannot read.
+/// Checks that `hook --wait` ends with 2 and the comment on both outputs when one waits, and with 0 and nothing for a session nobody attends, a session without a card or an input it cannot read.
 #[test]
 fn the_wait_ends_with_the_code_that_wakes_the_session() {
     let (t, home, repo) = board("x", &[]);
@@ -520,6 +520,9 @@ fn the_wait_ends_with_the_code_that_wakes_the_session() {
     let wait = |session: &str| run(&home, &repo, &["hook", "--wait"], &[], &serde_json::json!({"hook_event_name": "Stop", "cwd": repo, "session_id": session}).to_string());
     assert_eq!(run(&home, &other, &["ask", "7", "When?"], &SESSION, "").2, 0);
     assert_eq!(run(&home, &other, &["reply", "7", "1", "on Friday", "--by", "human"], &[], "").2, 0);
+    let stop = serde_json::json!({"hook_event_name": "Stop", "cwd": repo, "session_id": "s1"}).to_string();
+    let (out, err, code, _) = run(&home, &repo, &["hook", "--wait"], &[("CLAUDE_CODE_SESSION_ATTENDED", "0")], &stop);
+    assert_eq!((out.as_str(), err.as_str(), code), ("", "", 0), "nobody attends the session");
     let (out, err, code, _) = wait("s1");
     assert!(code == 2 && out.contains("on Friday") && out == err, "{code} {out} {err}");
     let (out, err, code, _) = wait("s9");
