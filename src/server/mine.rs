@@ -115,14 +115,14 @@ fn base(db: &Db, b: &Board, c: &Fields) -> Value {
     r
 }
 
-/// Returns the question `m` as a row over `r` (see `base`): n, text, by, ts, stopped (its asker has no active claim on any board, `working` being the agents that do), and options, suggest and meanwhile when it has them.
+/// Returns the question `m` as a row over `r` (see `base`): n, text, by, ts, stopped (its asker said nothing that holds meanwhile and has no active claim on any board, `working` being the agents that do), and options, suggest and meanwhile when it has them.
 fn question(mut r: Value, m: &Fields, working: &HashSet<String>) -> Value {
     for k in ["n", "text", "by", "ts", "options", "suggest", "meanwhile"] {
         if let Some(v) = m.get(k).filter(|v| !v.is_null()) {
             r[k] = v.clone();
         }
     }
-    r["stopped"] = json!(!working.contains(text(m, "by")));
+    r["stopped"] = json!(!truthy(m.get("meanwhile")) && !working.contains(text(m, "by")));
     r
 }
 
@@ -377,6 +377,15 @@ mod tests {
         assert_eq!(back(&evs, None), "agent:claude");
         assert_eq!(back(&evs[..1], None), "agent:agent-b");
         assert_eq!(back(&[ev(json!({"by": "ana"}))], Some("ana")), "agent");
+    }
+
+    #[test]
+    fn an_agent_with_something_that_holds_meanwhile_did_not_stop() {
+        let stopped = |m: Value, working: &[&str]| question(json!({}), &ev(m), &working.iter().map(|w| w.to_string()).collect())["stopped"].clone();
+        assert_eq!(stopped(json!({"by": "a", "text": "Azul?"}), &[]), true);
+        assert_eq!(stopped(json!({"by": "a", "text": "Azul?", "meanwhile": ""}), &[]), true);
+        assert_eq!(stopped(json!({"by": "a", "text": "Azul?", "meanwhile": "sigo com azul"}), &[]), false);
+        assert_eq!(stopped(json!({"by": "a", "text": "Azul?"}), &["a"]), false);
     }
 
     #[test]
