@@ -25,6 +25,7 @@ pub struct OwnCard {
     pub names: Vec<String>,
     pub handoff: usize,
     pub told: Vec<String>,
+    pub older: bool,
 }
 
 impl OwnCard {
@@ -51,6 +52,18 @@ impl Focus {
     }
 }
 
+/// Returns whether the text of card `cid` of board `bid` was last written, or the card created, more than a minute before its next step last changed; false when either has no record.
+fn text_is_older(db: &Db, bid: &str, cid: &str) -> bool {
+    db.conn
+        .query_row(
+            "SELECT (SELECT max(julianday(ts)) FROM events WHERE board = ?1 AND card = ?2 AND kind = 'set' AND json_type(line, '$.changes.next') IS NOT NULL)
+                  - (SELECT max(julianday(ts)) FROM events WHERE board = ?1 AND card = ?2 AND kind IN ('create', 'text')) > 1.0 / 1440",
+            [bid, cid],
+            |r| r.get::<_, Option<bool>>(0),
+        )
+        .is_ok_and(|older| older == Some(true))
+}
+
 /// Returns a card one can go on with and its board, or None when the board or card cannot be read, the card is done or archived, or others hold it and no claim on it is of `who`, by the field `key` of the claims (`session` or `agent`).
 fn open_card(db: &Db, key: &str, who: &str, bid: &str, cid: &str) -> Option<(Board, OwnCard)> {
     let b = Board::open(&db.conn, &db.home, bid).ok()?;
@@ -68,7 +81,8 @@ fn open_card(db: &Db, key: &str, who: &str, bid: &str, cid: &str) -> Option<(Boa
     let title = view.get("title").and_then(Value::as_str).unwrap_or("");
     let told = b.read_card(&db.conn, cid).map(|(_, md, _)| handoff::prose(&md, &b.render_template(title))).unwrap_or_default();
     let handoff = told.iter().map(|l| l.chars().count()).sum();
-    Some((b, OwnCard { board: bid.to_string(), view, items, crew, names, handoff, told }))
+    let older = !told.is_empty() && truthy(view.get("next")) && text_is_older(db, bid, cid);
+    Some((b, OwnCard { board: bid.to_string(), view, items, crew, names, handoff, told, older }))
 }
 
 /// Returns the cards agent `agent` holds now, from any session, with their boards, by board and card (see `notice::held` and `open_card`). Archived boards are left out.
@@ -157,7 +171,7 @@ pub fn untold(seen: &mut Vec<String>, facts: Vec<(String, String)>) -> Vec<Strin
     out
 }
 
-/// Returns the text that puts a session back on its cards, at most `limit` characters: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, its handoff text, the first lines of it that fit in `HANDOFF` characters shared among the cards, followed by how many characters stayed out and how to read them when they are not all (see `handoff::cut`), its place on a card agents divided (see `crew::standing`), what is blocked, waiting, next, brief and situation when set, and each open checklist item with its number, and at the end, for a single card held, where a report about it goes (see `handoff::place`), then the command that shows a card whole. A title is cut to 120 characters, a brief to 400 and the other fields to 300, these two shared among the cards. Lines enter whole while they fit, in the order: head, cards, stale and place, blocked, waiting and next, brief and handoff, the first 3 open items of each card, situation, the other items; the last line counts the ones left out.
+/// Returns the text that puts a session back on its cards, at most `limit` characters: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, whether its handoff text is older than the next step (see `text_is_older`), that text, the first lines of it that fit in `HANDOFF` characters shared among the cards, followed by how many characters stayed out and how to read them when they are not all (see `handoff::cut`), its place on a card agents divided (see `crew::standing`), what is blocked, waiting, next, brief and situation when set, and each open checklist item with its number, and at the end, for a single card held, where a report about it goes (see `handoff::place`), then the command that shows a card whole. A title is cut to 120 characters, a brief to 400 and the other fields to 300, these two shared among the cards. Lines enter whole while they fit, in the order: head, cards, stale and place, blocked, waiting and next, brief and handoff, the first 3 open items of each card, situation, the other items; the last line counts the ones left out.
 pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> String {
     let share = cards.len().max(1);
     let mut ends: Vec<(usize, usize)> = Vec::new();
@@ -175,6 +189,9 @@ pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> Strin
             if truthy(c.view.get(key)) {
                 lines.push((rank, format!("  {key}: {}", clip(&get(key), max / share))));
             }
+        }
+        if c.older {
+            lines.push((4, "  the handoff text is older than the next step; where they differ, the next step is right (then correct the text)".to_string()));
         }
         let start = lines.len();
         let mut room = HANDOFF / share;

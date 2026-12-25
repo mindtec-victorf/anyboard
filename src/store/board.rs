@@ -108,7 +108,7 @@ impl Board {
     }
 
     /// Fails with `status must be one of <column keys> (or null for automatic)` when `status` is text that is neither a base status nor a column of the board.
-    fn check_status(&self, status: Option<&Value>) -> Result<()> {
+    pub fn check_status(&self, status: Option<&Value>) -> Result<()> {
         let Some(s) = status.and_then(Value::as_str) else { return Ok(()) };
         let ls = self.lanes();
         if COLUMNS.contains(&s) || ls.iter().any(|l| l.key == s) {

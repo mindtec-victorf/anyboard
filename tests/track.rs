@@ -79,6 +79,26 @@ fn a_commit_is_recorded_once_on_the_held_card() {
 }
 
 #[test]
+fn a_commit_that_names_a_card_updates_its_situation() {
+    let (t, mut db, b) = root();
+    for (id, title) in [("1-m03", "M03 = U08 · Two tabs make two meetings"), ("1-l02", "L02 · A secret in the log"), ("a-f31", "F31 · one"), ("b-f31", "F31 · other")] {
+        b.add(&mut db, id, title, obj(json!({"next": "fix it"})), Some(String::new()), "ana", None).unwrap();
+    }
+    let say = |session: &str, sha: &str, subject: &str| on_event(t.path(), "PostToolUse", &bash("git commit -m x", &format!("[main {sha}] {subject}\n")), session).unwrap();
+    say("s1", "1111111", "fix M03");
+    assert!(autos(&db, &b, "1-m03").is_empty(), "a code alone needs a board the session works on");
+    say("s1-long-name", "2222222", "fix p:1-l02");
+    assert_eq!((&autos(&db, &b, "1-l02")[0]["by"], &b.view(&db.conn, "1-l02").unwrap()["situation"]), (&json!("claude-s1-long-"), &json!("commit 2222222: fix p:1-l02")));
+    b.hold(&mut db, "1", "claude-s1", "s1").unwrap();
+    say("s1", "3333333", "fix(meetings): U08 and F31");
+    say("s1", "3333333", "fix(meetings): U08 and F31");
+    let v = b.view(&db.conn, "1-m03").unwrap();
+    assert_eq!((&v["situation"], &v["next"], &v["column"]), (&json!("commit 3333333: fix(meetings): U08 and F31"), &json!("fix it"), &json!("todo")));
+    assert_eq!((autos(&db, &b, "1-m03").len(), autos(&db, &b, "1").len()), (1, 1));
+    assert!(autos(&db, &b, "a-f31").is_empty() && autos(&db, &b, "b-f31").is_empty(), "a code of two open cards names none");
+}
+
+#[test]
 fn several_commits_and_git_dash_c_are_recorded() {
     let (t, mut db, b) = root();
     b.hold(&mut db, "1", "claude-s1", "s1").unwrap();

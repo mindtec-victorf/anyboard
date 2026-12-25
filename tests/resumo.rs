@@ -76,6 +76,27 @@ fn the_card_text_is_the_handoff_and_claim_says_so() {
 }
 
 #[test]
+fn todo_keeps_one_card_for_the_user_in_the_inbox() {
+    let t = board();
+    let run = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+        c.args(args).current_dir(t.path()).env("DEVBOARD_HOME", t.path()).env("DEVBOARD_NOTIFY", "0").env("DEVBOARD_AGENT", "codex-1").env_remove("DEVBOARD_LANG").env_remove("DEVBOARD_SESSION").env_remove("DEVBOARD_TEMPLATE");
+        let o = c.output().unwrap();
+        (String::from_utf8_lossy(&o.stdout).to_string(), o.status.code())
+    };
+    for _ in 0..2 {
+        assert_eq!(run(&["todo", "Settle the bills with Ana", "--note", "two are late"]), ("in the inbox of the user as inbox:1\n".to_string(), Some(0)));
+    }
+    assert_eq!(run(&["todo", "Clean the old boards"]).0, "in the inbox of the user as inbox:2\n");
+    let shown = run(&["show", "1", "--board", "inbox"]).0;
+    assert!(shown.contains("for: user") && shown.contains("two are late"), "{shown}");
+    assert_eq!(run(&["archive", "inbox"]).1, Some(0));
+    assert_eq!(run(&["todo", "Third"]).0, "in the inbox of the user as inbox:3\n");
+    assert!(run(&["boards"]).0.contains("inbox"));
+    assert_eq!(run(&["todo", " "]).1, Some(2));
+}
+
+#[test]
 fn item_and_update_work_like_set() {
     let t = board();
     let h = t.path();

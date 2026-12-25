@@ -1,7 +1,11 @@
 use crate::error::Result;
 use crate::model::time::now_ts;
 use crate::store::board::{host_session, Board};
+use crate::cli::context::focus;
+use crate::cli::remember::all_named;
+use crate::model::text::truthy;
 use crate::store::db::{sql_err, Db};
+use crate::store::read::state_of;
 use regex::Regex;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
@@ -14,14 +18,17 @@ static COMMIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\bgit(?:\.exe)?["']?(?:\s+(?:(?:-[Cc]|--git-dir|--work-tree)\s+(?:"[^"]*"|'[^']*'|\S+)|-\S+))*\s+commit\b"#).expect("commit pattern")
 });
 
+static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[A-Z]{1,4}-?\d{1,4}\b").expect("code pattern"));
+
 static MADE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[.+? ([0-9a-f]{7,40})\] (.+)$").expect("commit line pattern"));
 
+#[derive(Clone)]
 struct Entry {
     text: String,
     sha: Option<String>,
 }
 
-/// Records on the card that agent session `session` holds what a Claude Code hook call tells: for `PostToolUse`, one entry per commit a `git commit` command made (see `commits_in`), leaving out a sha the card already has; for `SubagentStop`, one line about the subagent (see `subagent_line`), and nothing when the call names no `agent_type`, which is how Claude Code reports its own internal agents. Each entry is a `note` event signed by the agent of the claim, with `auto` (`commit`, plus `sha`, or `subagent`), `session` and, when known, `host`; the card's fields, text, column, progress, etag and claim stay as they are. The card is the one `held` returns. Does nothing for another event, for an empty session, when there is nothing to record or when the session holds no card; the database is opened only when there is something to record, and for writing only when a card is held.
+/// Records on the card that agent session `session` holds what a Claude Code hook call tells: for `PostToolUse`, one entry per commit a `git commit` command made (see `commits_in`), leaving out a sha the card already has; for `SubagentStop`, one line about the subagent (see `subagent_line`), and nothing when the call names no `agent_type`, which is how Claude Code reports its own internal agents. Each entry is a `note` event signed by the agent of the claim, with `auto` (`commit`, plus `sha`, or `subagent`), `session` and, when known, `host`; the card's fields, text, column, progress, etag and claim stay as they are. The card is the one `held` returns. A commit goes too on each card its subject names (see `cited`), signed by the same agent, else by `claude-` and the first 8 characters of the session; there, the situation of the card becomes the entry, once per sha, and nothing else changes: whether the commit solved it is for whoever checks it to say. Does nothing for another event, for an empty session, when there is nothing to record or when there is no card to write on; the database is opened only when there is something to record, and for writing only when there is a card.
 pub fn on_event(home: &Path, event: &str, payload: &Value, session: &str) -> Result<()> {
     let entries = match event {
         "PostToolUse" => commits_in(payload),
@@ -31,15 +38,72 @@ pub fn on_event(home: &Path, event: &str, payload: &Value, session: &str) -> Res
     if session.is_empty() || entries.is_empty() {
         return Ok(());
     }
-    let Some((bid, cid, agent)) = held(home, session)? else { return Ok(()) };
+    let own = held(home, session)?;
+    let agent = own.as_ref().map_or_else(|| format!("claude-{}", session.chars().take(8).collect::<String>()), |o| o.2.clone());
+    let own = own.map(|o| (o.0, o.1));
+    let named = match Db::open_quick(home)? {
+        Some(db) => entries.iter().filter(|e| e.sha.is_some()).map(|e| Ok((cited(&db, session, &e.text)?, e.clone()))).collect::<Result<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    if own.is_none() && named.iter().all(|(cards, _)| cards.is_empty()) {
+        return Ok(());
+    }
     let mut db = Db::open_rw(home)?;
-    let board = Board::open(&db.conn, &db.home, &bid)?;
+    if let Some((bid, cid)) = &own {
+        record(&mut db, bid, cid, &agent, session, entries)?;
+    }
+    for (cards, e) in named {
+        for (bid, cid) in cards {
+            let new = own.as_ref() == Some(&(bid.clone(), cid.clone())) || record(&mut db, &bid, &cid, &agent, session, vec![e.clone()])? > 0;
+            let board = Board::open(&db.conn, &db.home, &bid)?;
+            if new && board.view(&db.conn, &cid)?.get("situation").and_then(Value::as_str) != Some(e.text.as_str()) {
+                board.set(&mut db, &cid, [("situation".to_string(), json!(e.text))].into_iter().collect(), None, &agent, None, None)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Returns the open cards the subject of a commit made in agent session `session` names: each `<board>:<card>`, and each code in capitals and digits, such as `M03`, that starts the title of exactly one open card (`M03 = U08 · ...`, any of its codes) on the boards the session works on (see `context::focus`). A code of several open cards names none.
+fn cited(db: &Db, session: &str, subject: &str) -> Result<Vec<(String, String)>> {
+    let mut out = all_named(db, subject)?;
+    let codes: Vec<&str> = CODE.find_iter(subject).map(|m| m.as_str()).collect();
+    if codes.is_empty() {
+        return Ok(out);
+    }
+    let boards = focus(db, session, 8)?.boards;
+    for code in codes {
+        let mut found = Vec::new();
+        for b in &boards {
+            let mut st = db.conn.prepare_cached("SELECT id, json_extract(json, '$.title') FROM cards WHERE board = ?1 AND instr(json, ?2) > 0").map_err(sql_err)?;
+            let rows: Vec<(String, Option<String>)> = st.query_map(params![b.id, code], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.flatten().collect();
+            for (cid, title) in rows {
+                let title = title.unwrap_or_default();
+                let starts = title.split_once(" · ").is_some_and(|(head, _)| head.split(['=', '+', ',', '/']).any(|c| c.trim() == code));
+                if starts && b.view(&db.conn, &cid).is_ok_and(|v| state_of(&v) != Some("done") && !truthy(v.get("archived"))) {
+                    found.push((b.id.clone(), cid));
+                }
+            }
+        }
+        if let [one] = found.as_slice() {
+            if !out.contains(one) {
+                out.push(one.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Writes `entries` on card `cid` of board `bid` as automatic notes of `agent` in session `session` (see `on_event`), leaving out a sha the card already has, and returns how many it wrote.
+fn record(db: &mut Db, bid: &str, cid: &str, agent: &str, session: &str, entries: Vec<Entry>) -> Result<usize> {
+    let board = Board::open(&db.conn, &db.home, bid)?;
     db.write(|ctx| {
         let mut known: Vec<String> = ctx
             .tx
             .prepare("SELECT json_extract(line, '$.sha') FROM events WHERE board = ?1 AND card = ?2 AND kind = 'note' AND json_extract(line, '$.auto') = 'commit' AND json_extract(line, '$.sha') IS NOT NULL")
             .and_then(|mut st| st.query_map(params![bid, cid], |r| r.get(0)).and_then(|rows| rows.collect()))
             .map_err(sql_err)?;
+        let mut wrote = 0;
         for e in entries {
             let mut extra = vec![("auto", json!(if e.sha.is_some() { "commit" } else { "subagent" }))];
             if let Some(sha) = e.sha {
@@ -53,9 +117,10 @@ pub fn on_event(home: &Path, event: &str, payload: &Value, session: &str) -> Res
             if let Some(h) = host_session() {
                 extra.push(("host", json!(h)));
             }
-            board.append_event(ctx, &cid, &agent, "note", None, Some(&e.text), extra, None)?;
+            board.append_event(ctx, cid, agent, "note", None, Some(&e.text), extra, None)?;
+            wrote += 1;
         }
-        Ok(())
+        Ok(wrote)
     })
 }
 

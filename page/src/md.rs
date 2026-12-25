@@ -216,7 +216,34 @@ fn list_item(l: &str) -> Option<(bool, &str)> {
     r.strip_prefix(". ").or_else(|| r.strip_prefix(") ")).map(|x| (true, x))
 }
 
-/// Renders markdown as plain elements: headings (as `h3`), bullet and numbered lists, `>` quotes, fenced code, paragraphs and the inline marks of `inline`; with `card` it leaves out the title line, the checklist (shown on its own) and headings with nothing under them. Nothing is read as HTML.
+/// Returns the cells of a table line, trimmed, or None when `l` does not start with `|`; the last `|` may be missing, and `\\|` is a bar inside a cell.
+fn cells(l: &str) -> Option<Vec<String>> {
+    let t = l.trim().strip_prefix('|')?;
+    let t = t.strip_suffix('|').filter(|r| !r.ends_with('\\')).unwrap_or(t);
+    Some(t.replace("\\|", "\u{1}").split('|').map(|c| c.trim().replace('\u{1}', "|")).collect())
+}
+
+/// Returns whether `l` is the line of dashes under the heading of a table (`|---|:--:|`).
+fn table_rule(l: &str) -> bool {
+    cells(l).is_some_and(|c| c.iter().all(|x| x.contains('-') && x.chars().all(|ch| matches!(ch, '-' | ':'))))
+}
+
+/// Returns the table that starts at line `i` of `lines` as its rows of cells, the heading first and each row with as many cells as the heading, and how many lines it takes; None when no table starts there.
+fn table_at(lines: &[&str], i: usize) -> Option<(Vec<Vec<String>>, usize)> {
+    let head = cells(lines[i])?;
+    if !lines.get(i + 1).is_some_and(|l| table_rule(l)) {
+        return None;
+    }
+    let n = head.len();
+    let body: Vec<Vec<String>> = lines[i + 2..].iter().map_while(|l| cells(l)).map(|mut r| {
+        r.resize(n, String::new());
+        r
+    }).collect();
+    let took = body.len() + 2;
+    Some((std::iter::once(head).chain(body).collect(), took))
+}
+
+/// Renders markdown as plain elements: headings (as `h3`), bullet and numbered lists, `>` quotes, fenced code, tables (scrolling sideways when wider than the text), paragraphs and the inline marks of `inline`; with `card` it leaves out the title line, the checklist (shown on its own) and headings with nothing under them. Nothing is read as HTML.
 pub fn render_md(md: &str, card: bool) -> Element {
     let out = el("div.md").e();
     let mut para: Vec<String> = Vec::new();
@@ -232,7 +259,12 @@ pub fn render_md(md: &str, card: bool) -> Element {
         *list = None;
         *quote_el = None;
     };
-    for (i, l) in md.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).enumerate() {
+    let lines: Vec<&str> = md.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    let mut from = 0;
+    for (i, l) in lines.iter().copied().enumerate() {
+        if i < from {
+            continue;
+        }
         if let Some(c) = code.as_mut() {
             if l.starts_with("```") {
                 put(el("pre").c(c.join("\n")).into());
@@ -249,6 +281,14 @@ pub fn render_md(md: &str, card: bool) -> Element {
         }
         if card && (check_item(l).is_some() || (i == 0 && l.starts_with("# "))) {
             flush(&mut para, &mut list, &mut quote_el);
+            continue;
+        }
+        if let Some((rows, took)) = table_at(&lines, i) {
+            flush(&mut para, &mut list, &mut quote_el);
+            let row = |tag: &str, r: &[String]| r.iter().fold(el("tr"), |tr, c| tr.c(el(tag).c(inline(c))));
+            let body = rows[1..].iter().fold(el("tbody"), |b, r| b.c(row("td", r)));
+            put(el("div.md-table").a("tabindex", "0").c(el("table").c(el("thead").c(row("th", &rows[0]))).c(body)).into());
+            from = i + took;
             continue;
         }
         if let Some(h) = heading(l) {
@@ -341,6 +381,14 @@ mod tests {
         assert_eq!(inline_tokens("![p](/api/b/x/cards/1/files/p.png)"), vec![Tok::Image("p".into(), "/api/b/x/cards/1/files/p.png".into())]);
         assert_eq!(inline_tokens("a@[b](card:1)"), vec![Tok::Text("a@[b](card:1)".into())]);
         assert_eq!(inline_tokens("![x](https://e.f/t.png)"), vec![Tok::Text("!".into()), Tok::Link("x".into(), "https://e.f/t.png".into())]);
+    }
+
+    #[test]
+    fn a_table_is_read_with_its_heading_and_even_rows() {
+        let lines = ["| Ficha | Nota |", "|---|:-:|", "| M01 | a \\| b | extra |", "| M02", "", "| x |"];
+        let row = |a: &str, b: &str| vec![a.to_string(), b.to_string()];
+        assert_eq!(table_at(&lines, 0), Some((vec![row("Ficha", "Nota"), row("M01", "a | b"), row("M02", "")], 4)));
+        assert!(table_at(&lines, 2).is_none() && table_at(&lines, 5).is_none() && !table_rule("| - x |") && !table_rule("---"));
     }
 
     #[test]

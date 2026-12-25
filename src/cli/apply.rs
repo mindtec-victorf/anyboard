@@ -300,7 +300,7 @@ pub fn load(path: &str) -> Result<(Map<String, Value>, String)> {
     Ok((spec.as_object().cloned().unwrap_or_default(), format!("apply:{src}")))
 }
 
-/// Validates one op against the board plus the earlier ops (`known` maps card ids to their text as it will be); the card id is checked before the op kind.
+/// Validates one op against the board plus the earlier ops (`known` maps card ids to their text as it will be); the card id is checked before the op kind. Outside the page, `move` takes only the card and its `status`, a base status or a column of the board.
 fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut HashMap<String, String>, set: OpSet) -> Result<Op> {
     let Some(o) = op.as_object() else { return Err(BoardError::Usage("must be an object".into())) };
     if let Some(k @ ("archive" | "unarchive" | "background" | "column" | "bookmark" | "unbookmark" | "tag_color")) = o.get("op").and_then(Value::as_str).filter(|_| set == OpSet::Page) {
@@ -365,6 +365,14 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
         }
         return plan_page_card(k, cid, o);
+    }
+    if kind.as_str() == Some("move") {
+        if !known.contains_key(&cid) {
+            return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
+        }
+        let status = need_text(o, "move", "status")?;
+        board.check_status(Some(&json!(status)))?;
+        return Ok(Op::Move { card: cid, status, rank: None, force: false });
     }
     let has_checklist = |md: &str| !derive::checklist(md).is_empty();
     let no_checklist = o.get("no_checklist").and_then(Value::as_str).map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
@@ -458,7 +466,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, move_board, message, reply, unsay, resay, react, detach, reattach, type_time, fix_time, use_time, free, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template, save_board_template)",
             json_text(&kind)
         ))),
-        _ => Err(BoardError::Usage(format!("unknown op {} (add, set, note, check, ask)", json_text(&kind)))),
+        _ => Err(BoardError::Usage(format!("unknown op {} (add, set, move, note, check, ask, relate, unrelate, text)", json_text(&kind)))),
     }
 }
 

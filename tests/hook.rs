@@ -540,7 +540,12 @@ fn a_session_starts_with_the_handoff_text_of_its_card() {
     write(&format!("First line.\n{}", "long line ".repeat(200)));
     let text = context(&home, &repo, "SessionStart");
     assert!(text.contains("handoff: First line.") && text.contains("handoff cut: 1999 of 2010 characters not shown") && text.contains(" text 7 --board"), "{text}");
-    assert!(text.chars().count() <= 2500, "{text}");
+    assert!(text.chars().count() <= 2500 && !text.contains("older than the next step"), "{text}");
+    let db = rusqlite::Connection::open(home.join("devboard.db")).unwrap();
+    db.execute("UPDATE events SET ts = '2026-01-01T10:00:00-03:00' WHERE card = '7'", []).unwrap();
+    assert_eq!(run(&home, &other, &["set", "7", "--next", "ask for the file"], &SESSION, "").2, 0);
+    let text = context(&home, &repo, "SessionStart");
+    assert!(text.find("older than the next step").is_some_and(|i| text.find("handoff: First line.").is_some_and(|j| i < j)), "{text}");
 }
 
 /// Runs the hook for `event` of session `session` in `repo` with the extra payload fields `more` and returns what it prints.

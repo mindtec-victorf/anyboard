@@ -174,13 +174,21 @@ fn a_card_the_page_adds_is_for_the_person_and_a_cli_card_for_no_one() {
 }
 
 #[test]
-fn apply_cli_unchanged() {
+fn an_apply_file_moves_many_cards_and_takes_no_page_op() {
     let s = start();
     let f = s._t.path().join("ops.json");
-    std::fs::write(&f, json!({"board": "p", "ops": [{"op": "move", "card": "1", "status": "done"}]}).to_string()).unwrap();
-    let (out, code) = dev(&s.home, &["apply", &f.to_string_lossy()]);
-    assert_eq!(code, 2);
-    assert!(out.contains("op 1: unknown op \"move\" (add, set, note, check, ask)"), "{out}");
+    let apply = |ops: Value| {
+        std::fs::write(&f, json!({"board": "p", "ops": ops}).to_string()).unwrap();
+        dev(&s.home, &["apply", &f.to_string_lossy()])
+    };
+    let (out, code) = apply(json!([{"op": "move", "card": "1", "status": "doing"}, {"op": "move", "card": "2", "status": "nowhere"}]));
+    assert!(code == 2 && out.contains("op 2: ") && card(&s, "1")["column"] == "todo", "{out}");
+    let (out, code) = apply(json!([{"op": "move", "card": "9", "status": "done"}]));
+    assert!(code == 2 && out.contains("op 1: card \"9\" not found"), "{out}");
+    let (out, code) = apply(json!([{"op": "move", "card": "1", "status": "doing"}, {"op": "move", "card": "2", "status": "blocked"}]));
+    assert_eq!((code, &card(&s, "1")["column"], &card(&s, "2")["column"]), (0, &json!("doing"), &json!("blocked")), "{out}");
+    let (out, code) = apply(json!([{"op": "message", "card": "1", "text": "hi"}]));
+    assert!(code == 2 && out.contains("op 1: unknown op \"message\" (add, set, move, note"), "{out}");
 }
 
 #[test]

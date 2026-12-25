@@ -39,6 +39,7 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
 | `devboard note <card> "..."` | a milestone in the history |
 | `devboard set <card> --next "..." --situation "..."` | where it stands and the next step |
 | `devboard ask <card> "..."` | a question to the person; `--instead <n>` corrects one still open |
+| `devboard todo "..."` | something for the person that has no board: goes to their inbox, no need to ask first |
 | `devboard finish <card> --did 1-4,6 --next "..." --then <card>` | ticks items, saves the next step, releases the card and, with `--then`, takes the next one |
 
 ## Rules that prevent mistakes
@@ -47,7 +48,8 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
    (cargo test --test login)`, never `tests`. Only a card that needs none passes, with `--sem-checklist "<why>"`.
 2. **One holder.** Never work on a card another agent holds; `--force` only when a person tells you to. A done card is
    reopened first: `move <card> doing`.
-3. **Record as you go,** one command per fact.
+3. **Record as you go,** one command per fact. Commits record themselves: on the card you hold, and as the
+   situation of a card the subject names (`fix M03`, `fix shop:7`). Do not copy hashes into the next step.
 4. **Prove it.** With every item ticked, the card waits in Final. Close it with `move <card> done`, only with evidence in a
    note or an attachment. A screen with a `--ref` needs your
    comparison: `verify <card> --proof <file>`. AnyBoard runs nothing for you.

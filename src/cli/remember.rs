@@ -19,14 +19,19 @@ const NEXT_EVERY: usize = 3;
 
 static NAMED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[^\w:/.\-])([a-z0-9][a-z0-9_-]*):([A-Za-z0-9](?:[\w.-]*[A-Za-z0-9])?)").expect("card name pattern"));
 
-/// Returns the first card that `text` names as `<board>:<card>`, as (board, card): the board exists here and is not archived, and the card exists and is neither done nor archived. None when it names no such card.
+/// Returns the first card of `all_named`, or None when `text` names no card.
 pub fn named(db: &Db, text: &str) -> Result<Option<(String, String)>> {
+    Ok(all_named(db, text)?.into_iter().next())
+}
+
+/// Returns the cards that `text` names as `<board>:<card>`, as (board, card), in order: the board exists here and is not archived, and the card exists and is neither done nor archived.
+pub fn all_named(db: &Db, text: &str) -> Result<Vec<(String, String)>> {
     let hidden = archived(Some(db))?;
     let boards: Vec<String> = list_boards(Some(db))?.into_iter().filter(|(b, kind)| kind == "board" && !hidden.contains(b)).map(|(b, _)| b).collect();
-    Ok(NAMED.captures_iter(text).map(|m| (m[1].to_string(), m[2].to_string())).find(|(bid, cid)| {
+    Ok(NAMED.captures_iter(text).map(|m| (m[1].to_string(), m[2].to_string())).filter(|(bid, cid)| {
         let view = boards.contains(bid).then(|| Board::open(&db.conn, &db.home, bid).ok()?.view(&db.conn, cid).ok()).flatten();
         view.is_some_and(|v| state_of(&v) != Some("done") && !crate::model::text::truthy(v.get("archived")))
-    }))
+    }).collect())
 }
 
 /// Returns when agent session `session` last wrote something itself, on any board, in epoch seconds: events an automatic record made (`auto`) do not count. None when it wrote nothing.
@@ -73,7 +78,7 @@ fn worked(seen: &mut Vec<String>, wrote: Option<f64>, now: i64) -> Option<i64> {
     None
 }
 
-/// Returns the text that asks agent session `session` to record its work before it stops, or None while it has worked less than `UNTOLD` seconds since it last wrote on a board (see `worked`): for each card of `f` it holds, one command that saves the state, the next step and a note, or, when every item of the card is ticked, that adds an item for the new work; for a session on no card, the commands that update the card it last wrote on, when there is one (see `context::wrote_on`), and how to find or create the one of this work on the board of `f`, with leave to go on when the work belongs to none; in a folder of many projects it lists their boards (see `hook::several`).
+/// Returns the text that asks agent session `session` to record its work before it stops, or None while it has worked less than `UNTOLD` seconds since it last wrote on a board (see `worked`): for each card of `f` it holds, one command that saves the state, the next step and a note, or, when every item of the card is ticked, that adds an item for the new work; for a session on no card, the commands that update the card it last wrote on, when there is one (see `context::wrote_on`), and how to find or create the one of this work on the board of `f`, how to leave in the inbox what has no board, with leave to go on when the work belongs to none; in a folder of many projects it lists their boards (see `hook::several`).
 pub fn ask(db: &Db, session: &str, f: &Focus, seen: &mut Vec<String>, now: i64) -> Result<Option<String>> {
     let Some(board) = f.boards.first() else { return Ok(None) };
     let Some(seconds) = worked(seen, last_write(db, session)?, now) else { return Ok(None) };
@@ -89,7 +94,7 @@ pub fn ask(db: &Db, session: &str, f: &Focus, seen: &mut Vec<String>, now: i64) 
         }
         s.push_str(&many.map_or(String::new(), |list| format!("\n- the board of your subject, one of: {list}")));
         s.push_str(&format!(
-            "\n- find the card of this work: {cli} search \"<words>\"{search}, then {cli} claim <card> --board {at}\n- no card yet: {cli} add <id> --title \"<deliverable>\" --next \"<next step>\" --board {at}\n- if this work belongs on no card, go on: nothing to record"
+            "\n- find the card of this work: {cli} search \"<words>\"{search}, then {cli} claim <card> --board {at}\n- no card yet: {cli} add <id> --title \"<deliverable>\" --next \"<next step>\" --board {at}\n- something for the user that has no board: {cli} todo \"<what it is>\"; no need to ask first\n- if this work belongs on no card, go on: nothing to record"
         ));
         return Ok(Some(s));
     }

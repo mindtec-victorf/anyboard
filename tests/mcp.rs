@@ -148,6 +148,7 @@ fn every_op_the_update_tool_describes_applies() {
     let shapes = [
         ("add", json!({"op": "add", "card": "2", "title": "Two", "fields": {"priority": 2}})),
         ("set", json!({"op": "set", "card": "1", "changes": {"status": "doing"}, "note": "moved", "item_text": {"1": "the first step"}})),
+        ("move", json!({"op": "move", "card": "1", "status": "todo"})),
         ("note", json!({"op": "note", "card": "1", "text": "hello"})),
         ("check", json!({"op": "check", "card": "1", "item": 1})),
         ("ask", json!({"op": "ask", "card": "1", "text": "Ship it?"})),
