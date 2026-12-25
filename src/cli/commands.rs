@@ -696,7 +696,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             more.extend(old_next);
             let close = crate::cli::flow::to_close(&tb, &db, &tc)?;
             if close.is_empty() && !undo && crate::cli::notice::once(&ctx.home, &format!("add:{}:{tc}", tb.id)) == Some(true) {
-                more.push(format!("decided something? text {} --section \"Decisions\" --add \"...\"", crate::cli::navigate::arg(&card)));
+                more.push(format!("new fact or decision, with why: text {} --section \"Decisions\" --add \"...\"; one changed: edit its line", crate::cli::navigate::arg(&card)));
             }
             out(&format!("{}{close}", answer(&c, &card, &old, &view, &more)));
         }
@@ -875,8 +875,10 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 AnyBoard::User => card.split_once(':').and_then(|(bid, cid)| Some((Board::open(&db.conn, &db.home, bid).ok()?, cid.to_string()))),
                 AnyBoard::Rollout(_) => None,
             };
-            let Some((own, tc)) = own.filter(|_| !full && size > READING) else {
-                out(&format!("{told}{commit}{more}"));
+            let long = !full && size > READING;
+            let hint = own.as_ref().map(|(b, id)| crate::cli::handoff::hint(db, b, id, long)).unwrap_or_default();
+            let Some((own, tc)) = own.filter(|_| long) else {
+                out(&format!("{told}{commit}{hint}{more}"));
                 return Ok(());
             };
             let mut head = d.clone();
@@ -884,10 +886,10 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 head.remove(k);
             }
             let (head, events) = (show_text(&head, &at), events_text(&d, &at));
-            let tail = format!("{commit}{events}{more}");
+            let tail = format!("{commit}{events}{hint}{more}");
             let (body, out_of) = Sheet::new(db, &own, &tc, &sheet).short(READING.saturating_sub(head.chars().count() + tail.chars().count() + 200), true, false);
             if body.chars().count() + head.chars().count() + events.chars().count() >= told.chars().count() {
-                out(&format!("{told}{commit}{more}"));
+                out(&format!("{told}{commit}{hint}{more}"));
                 return Ok(());
             }
             let out_of = if out_of.is_empty() { String::new() } else { format!("left out: {}; ", out_of.join(", ")) };
@@ -945,7 +947,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 None => out(&brief_chain(&tb, &db, &tc)?),
             }
         }
-        Cmd::Text { c, card, set, add, section, replace, with, next, tree, summary } => crate::cli::handoff::text(&ctx, &c, &card, set, add, replace.zip(with), section.as_deref(), next.as_deref(), tree, summary.as_deref())?,
+        Cmd::Text { c, card, set, add, after, before, find, section, replace, with, next, tree, summary } => crate::cli::handoff::text(&ctx, &c, &card, set, add, after.map(|t| (true, t)).or(before.map(|t| (false, t))), replace.zip(with), section.as_deref(), next.as_deref(), tree, summary.as_deref(), find.as_deref())?,
         Cmd::Diverge { c, card, text, item } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
@@ -1089,7 +1091,8 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
         Cmd::Where { c, card: Some(card), .. } => {
             let db = ctx.ro()?.expect("ro always opens");
             let b = board_of(&ctx, Some(&db), &c)?;
-            out(&navigate::surroundings(&db, &b, &card, c.json)?);
+            let hint = b.target(&db, &card).ok().filter(|_| !c.json).map(|(tb, tc, _)| crate::cli::handoff::hint(&db, &tb, &tc, true)).unwrap_or_default();
+            out(&(navigate::surroundings(&db, &b, &card, c.json)? + &hint));
         }
         Cmd::Where { c, as_, card: None } => {
             let board = c.board.as_deref().filter(|b| !b.is_empty());

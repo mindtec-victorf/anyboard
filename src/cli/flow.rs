@@ -6,7 +6,7 @@ use crate::cli::context::clip;
 use crate::cli::hook::{cli_invocation, load_seen, seen_file};
 use crate::cli::navigate::arg;
 use crate::cli::screen::{Sheet, OPENING};
-use crate::cli::notice::{caller, held, how_to_watch, lock, save, Who};
+use crate::cli::notice::{caller, held, how_to_watch, lock, once, save, Who};
 use crate::model::derive::checklist;
 use crate::error::{BoardError, Result};
 use crate::model::ids::check_agent;
@@ -286,7 +286,8 @@ pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Valu
     if !sheet.fits(OPENING) {
         card.remove("next");
     }
-    let head = format!("{first}{}\n{}{}\n", line(&card), briefs(ctx, tb, db, cid, agent)?, handoff::place(cid, &tb.id));
+    let head = format!("{first}{}\n{}{}\n", line(&card), briefs(ctx, tb, db, cid, agent)?, handoff::place(tb, cid, ctx.only.is_none()));
+    once(&ctx.home, &format!("add:here:{}:{cid}", tb.id));
     let watch = how_to_watch(&ctx.home);
     Ok(format!("{head}{}{watch}", sheet.opening(OPENING, head.chars().count() + watch.chars().count(), false)))
 }

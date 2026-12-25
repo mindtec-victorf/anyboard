@@ -165,3 +165,23 @@ fn finish_says_what_did_takes_and_that_a_done_card_is_closed() {
     assert!(out.contains("card 1 is already closed") && out.contains("nothing to release"), "{out}");
     assert!(ok(h, &["show", "1", "--full"]).contains("abc1234"));
 }
+
+#[test]
+fn a_card_is_written_in_the_middle_searched_and_opened_as_a_file() {
+    let t = board();
+    let h = t.path();
+    let show = ok(h, &["show", "1"]);
+    assert!(show.contains("write decisions, rules and values here") && show.contains("/p/cards/1.md"), "before the claim: {show}");
+    assert!(!ok(h, &["show", "1"]).contains("write decisions"), "once per session and card");
+    let near = ok(h, &["where", "1"]);
+    assert!(near.contains("the card is this file") && !near.contains("write decisions"), "{near}");
+    ok(h, &["text", "1", "--section", "Decisions", "--add", "- one screen"]);
+    assert!(ok(h, &["text", "1", "--section", "Decisions", "--add", "- no dates"]).contains(", 2 lines there now)"));
+    ok(h, &["text", "1", "--add", "- blue, because of contrast", "--after", "one screen"]);
+    assert_eq!(ok(h, &["text", "1", "--section", "Decisions"]), "- one screen\n- blue, because of contrast\n- no dates\n");
+    let (_, err, code) = at(h, NOW, &["text", "1", "--add", "x", "--before", "- "]);
+    assert!(code != 0 && err.contains("3 lines have") && err.contains("[Decisions] - blue"), "{err}");
+    let file = h.join("p/cards/1.md");
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + "\n## Rules\n\nnever shrink\n").unwrap();
+    assert!(ok(h, &["text", "1", "--find", "SHRINK"]).ends_with(" · Rules · never shrink\n"));
+}

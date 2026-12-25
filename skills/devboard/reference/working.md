@@ -41,7 +41,8 @@ nothing.
 | `devboard text <card>` | the text again, whole; `--section "<name>"` reads one part |
 | `devboard text <card> --summary "..."` | up to 600 characters, read first by whoever comes back: decided and why, where it stands, what to avoid |
 | `devboard text <card> --tree` | the same for the card and every open one under it: one read to resume a package |
-| `devboard text <card> --section "Decisions" --add "..."` | puts a line at the end of that part, as you work: decisions, rules, values. `--add -` reads stdin; without `--section`, the end of the text |
+| `devboard text <card> --section "Decisions" --add "..."` | puts a line at the end of that part, as you work: decisions, rules, values. `--add -` reads stdin; without `--section`, the end of the text; `--after "<excerpt>"` or `--before "<excerpt>"`, by the line that has it |
+| `devboard text <card> --find "..."` | only the lines that have these words, with number and section |
 | `devboard text <card> --section "Context" --set "..." --next "..."` | writes one part and the next step; `--set -` reads stdin; `--replace "<old>" --with "<new>"` changes a piece, of one part with `--section` |
 | `devboard check <card> 1 3 --next "..."` | items done, and the next step; the last one gives the whole text to compare with, in Final, still yours |
 | `devboard check <card> 2 --proof "..." --unproven "..."` | what proves the step (a text, a commit or a file, which is attached) and what nobody proved, which shows on the card until `check <card> --proves <n> --proof "..."`. `finish` takes the same |
@@ -76,7 +77,8 @@ nothing.
 8. **Write only through the CLI.** Never edit `cards/*.json` or the database. Many changes go in one `apply` file.
 9. **The card text is the handoff.** Keep in it what you would write in a handoff `.md`: rules the person gave, decisions
    with the reason, paths, traps. Notes are the history, not the handoff. Write each as you work, not at the end:
-   `text <card> --section "Decisions" --add "..."`. Change the part that changed, when it changes.
+   `text <card> --section "Decisions" --add "..."`. The text is what holds today: when a decision changes, edit its line, with
+   the reason in it, and add no second one. The history keeps the old one.
    Create no handoff or report file: a long finding goes in it too, `text <card> --section "Report" --set - < file`.
 10. **Handing work to another session or subagent?** Give each its own card and write `<board>:<card>` in the request. In
     Claude Code a new session starts on the first card its request names, with the brief and the handoff text.
@@ -122,6 +124,7 @@ notes, which are the history. `claim`, `where` and the start of the session say 
   cut. Whoever just wrote the text writes the summary: the answer of `text` says when it is missing or old.
 - Add a line, as you would with `>>` in a file: `devboard text <card> --section "Decisions" --add "..."`. The part is created
   when missing and nothing there is written again, even with two sessions at once.
+- The card is also a file, `<home>/<board>/cards/<card>.md`: `claim`, `where <card>` and `show` give the path. Edit it like any `.md`.
 - Write one part whole, by its heading, created when missing: `devboard text <card> --section "Decisions" --set "..."`. For
   several lines, `--set -` reads them from stdin (`<<'EOF'`), and `--next "..."` saves the next step in the same call.
 - A long report goes there too, since the text is Markdown of any length. From a file: `devboard text <card> --section
