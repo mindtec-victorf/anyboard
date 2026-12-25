@@ -76,23 +76,29 @@ fn placed(v: &Map<String, Value>) -> String {
     format!("{} ({why})", v.get("column").map(plain).unwrap_or_default())
 }
 
-/// Returns what `check` did to the items `ns` (1 for the first) of a card whose text went from `was` to `now`, as the parts of a one-line answer (see `commands::some`): each item with its text cut to 60 characters (`already` when it had that state), then the next open item with how many more are open, or that none is; nothing of these on a card with no items.
+/// Returns the numbers `ns`, in order and joined by commas, with each run of three or more as a range: `1-4, 6`.
+pub fn spans(ns: &[i64]) -> String {
+    let mut ns = ns.to_vec();
+    ns.sort_unstable();
+    let runs = ns.chunk_by(|a, b| a + 1 == *b).flat_map(|r| match r {
+        [a, .., b] if b - a > 1 => vec![format!("{a}-{b}")],
+        r => r.iter().map(i64::to_string).collect(),
+    });
+    runs.collect::<Vec<_>>().join(", ")
+}
+
+/// Returns what `check` did to the items `ns` (1 for the first) of a card whose text went from `was` to `now`, as the parts of a one-line answer: the numbers of the items out of how many there are (`already` for those that had that state), then the next open item with its text cut to 60 characters, or that none is open; nothing of these on a card with no items.
 pub fn ticked(was: &str, now: &str, ns: &[i64], done: bool) -> Vec<String> {
     let items = checklist(now);
-    let name = |i: usize| items.get(i).map(|x| clip(&x.2, 60)).unwrap_or_default();
     let before = checklist(was);
-    let lines = ns.iter().map(|n| {
-        let i = usize::try_from(*n).unwrap_or(0).saturating_sub(1);
-        let already = if before.get(i).is_some_and(|x| x.1 == done) { "already " } else { "" };
-        format!("{already}{} {n}: {}", if done { "ticked" } else { "unticked" }, name(i))
-    });
-    let mut parts = some(lines.collect());
-    let open: Vec<usize> = (0..items.len()).filter(|i| !items[*i].1).collect();
-    parts.extend(match open.as_slice() {
-        [] if items.is_empty() => None,
-        [] => Some("every item is ticked".to_string()),
-        [i] => Some(format!("last open item {}: {}", i + 1, name(*i))),
-        [i, rest @ ..] => Some(format!("next open item {}: {} (+{} more)", i + 1, name(*i), rest.len())),
+    let had = |n: &i64| usize::try_from(*n - 1).ok().and_then(|i| before.get(i)).is_some_and(|x| x.1 == done);
+    let (same, new): (Vec<i64>, Vec<i64>) = ns.iter().copied().partition(had);
+    let state = if done { "ticked" } else { "unticked" };
+    let mut parts: Vec<String> = [(new, ""), (same, "already ")].iter().filter(|l| !l.0.is_empty()).map(|(l, already)| format!("{already}{state} {} of {}", spans(l), items.len())).collect();
+    parts.extend(match items.iter().position(|i| !i.1) {
+        None if items.is_empty() => None,
+        None => Some("every item is ticked".to_string()),
+        Some(i) => Some(format!("next item {}: {}", i + 1, clip(&items[i].2, 60))),
     });
     parts
 }
@@ -343,7 +349,7 @@ pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Valu
 
 #[cfg(test)]
 mod tests {
-    use super::{after_test, items, ticks};
+    use super::{after_test, items, spans, ticked, ticks};
 
     #[test]
     fn an_item_is_named_by_its_number_or_by_a_text_only_it_has() {
@@ -355,6 +361,14 @@ mod tests {
         assert_eq!(of(&["exporta"]).unwrap_err(), "2 items have \"exporta\"; give the number: 2. exporta, com acentuação; 4. exporta em PDF");
         assert!(of(&["18 steps"]).unwrap_err().starts_with("no checklist item has \"18 steps\""));
         assert!(ticks(&["18 steps".to_string()], md).unwrap_err().message().contains("--did 1-4,6"));
+    }
+
+    #[test]
+    fn a_tick_answers_with_numbers_and_the_next_item() {
+        let (was, now) = ("- [x] a\n- [ ] b\n- [ ] c\n- [ ] d\n- [ ] e\n", "- [x] a\n- [x] b\n- [x] c\n- [x] d\n- [ ] e\n");
+        assert_eq!(ticked(was, now, &[4, 1, 2, 3], true), ["ticked 2-4 of 5", "already ticked 1 of 5", "next item 5: e"]);
+        assert_eq!(ticked(now, &now.replace("[ ]", "[x]"), &[5], true), ["ticked 5 of 5", "every item is ticked"]);
+        assert_eq!((spans(&[6, 1, 2]), ticked("", "", &[], true).len()), ("1, 2, 6".to_string(), 0));
     }
 
     #[test]

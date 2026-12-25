@@ -230,9 +230,22 @@ fn row(line: &str) -> u8 {
     }
 }
 
-/// Returns card text `md` with `body` after the last line of section `name`, which is created at the end when there is none, or after the last line of the text without a `name`; everything that was there stays. A list entry goes right under one of the same kind, and a table row under a table row (see `row`); anything else starts a paragraph. Fails when `body` is blank.
+/// Returns whether section content `body` has nothing but list entries that are no checklist items, with what is indented under them; true for an empty one.
+fn listed(body: &str) -> bool {
+    body.lines().filter(|l| !l.trim().is_empty() && !l.starts_with([' ', '\t'])).all(|l| row(l) == 2 && !l[2..].starts_with('['))
+}
+
+/// Returns whether `body` is a single line of plain words: no list entry, table row, heading, quote or code.
+fn loose(body: &str) -> bool {
+    !body.trim().is_empty() && body.lines().count() == 1 && row(body) == 0 && !body.trim_start().starts_with(['#', '>', '`'])
+}
+
+/// Returns card text `md` with `body` after the last line of section `name`, which is created at the end when there is none, or after the last line of the text without a `name`; everything that was there stays. A loose line for a section that is empty or has only list entries, other than the summary, becomes one of them (see `listed`). A list entry goes right under one of the same kind, and a table row under a table row (see `row`); anything else starts a paragraph. Fails when `body` is blank.
 pub fn added(md: &str, name: Option<&str>, body: &str) -> Result<String> {
     let body = body.trim_matches(['\r', '\n']).trim_end();
+    let there = name.map(|n| section(md, n).map_or("", |r| &md[r]));
+    let item = format!("- {}", body.trim_start());
+    let body = if name.is_some_and(|n| !is_summary(n)) && there.is_some_and(listed) && loose(body) { item.as_str() } else { body };
     if body.is_empty() {
         return Err(BoardError::Usage("there is nothing to add: the text is blank".into()));
     }
@@ -245,7 +258,7 @@ pub fn added(md: &str, name: Option<&str>, body: &str) -> Result<String> {
     };
     let (before, rest) = (md[..at].trim_end(), &md[at..]);
     let kind = |l: Option<&str>| l.map_or(0, row);
-    let last = kind(before.lines().last());
+    let last = kind(before.lines().rev().find(|l| !l.trim().is_empty() && !l.starts_with([' ', '\t'])));
     let gap = if before.is_empty() { "" } else if last > 0 && last == kind(body.lines().next()) { "\n" } else { "\n\n" };
     Ok(format!("{before}{gap}{body}\n{}{rest}", if rest.is_empty() { "" } else { "\n" }))
 }
@@ -327,10 +340,9 @@ fn tree(db: &Db, b: &Board, cid: &str) -> Result<String> {
     Ok(out.iter().map(|p| p.trim_end()).collect::<Vec<_>>().join("\n\n"))
 }
 
-/// Returns the line that ends every summary of a card: that it is one, the command that gives the whole text, or one part of it, the one that shows what is around the card, and that a report goes in that text; `at` is the card and its board as the commands take them.
+/// Returns the line that ends every summary of a card, with the command that gives the whole text; `at` is the card and its board as the commands take them.
 pub fn tail(at: &str) -> String {
-    let cli = cli_invocation();
-    format!("This is a summary. Whole text: {cli} text {at} (one part: --section \"<name>\"). Around it (parent, subcards, related, columns): {cli} where {at}. A report goes in that text, not in a file: --section \"Report\" --set - < file")
+    format!("whole text: {} text {at}", cli_invocation())
 }
 
 /// Returns the whole text `md` of a card as one reads it to start or to close the work: without what nobody wrote (see `tidy`), its items with their numbers (see `numbered`) and, on a card agents divided, their owners, by the card view `view`; empty when it hands nothing over beyond its items (see `size`).
@@ -392,6 +404,12 @@ fn rewritten(cur: &str, set: Option<&str>, replace: Option<(&str, &str)>, sectio
     Ok(Some(new))
 }
 
+/// Returns how many lines that are not blank `body`, the content of `name`, has, as `<name>, <n> lines`.
+pub fn counted(name: &str, body: &str) -> String {
+    let n = body.lines().filter(|l| !l.trim().is_empty()).count();
+    format!("{name}, {n} line{}", if n == 1 { "" } else { "s" })
+}
+
 /// Returns the sections that writing `body` under the heading `name` leaves in a card text, each as `section "<heading>" (<n> characters)`: the one of `name` and one more for each `## ` heading of `body` (see `derive::sections`).
 fn written(name: &str, body: &str) -> Vec<String> {
     let text = format!("## {}\n{body}", name.trim_start_matches('#').trim());
@@ -450,20 +468,18 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
         crate::cli::commands::auto_claim(&tb, &mut db, &tc, &by_of(c), false);
         let wrote = match (part, set.as_deref(), add.as_deref()) {
             (Some(p), Some(body), _) => written(p, body),
-            (Some(p), _, Some(body)) => {
-                let lines = |md: &str| section(md, p).map_or(0, |r| md[r].lines().filter(|l| !l.trim().is_empty()).count());
-                let there = if lines(&cur) > 0 { format!(", {} lines there now", lines(&new)) } else { String::new() };
-                vec![format!("added to section {p:?} ({} characters{there})", body.trim().chars().count())]
+            (Some(p), _, Some(_)) => {
+                vec![counted(p.trim_start_matches('#').trim(), &new[section(&new, p).unwrap_or_default()])]
             }
-            (None, _, Some(body)) => vec![format!("added to the text ({} characters)", body.trim().chars().count())],
+            (None, _, Some(_)) => vec![counted("text", &new)],
             (Some(p), ..) if replace.is_some() => vec![format!("section {p:?}")],
             _ if set.is_some() || replace.is_some() => vec!["text".into()],
             _ => Vec::new(),
         };
         let mut told: Vec<String> = wrote.into_iter().chain(named.as_deref().zip(short).into_iter().flat_map(|(n, s)| written(n, s))).collect();
-        told.extend(next.map(|n| format!("next: {}", crate::cli::context::clip(n, 60))));
+        told.extend(next.map(|_| "next".to_string()));
         if add.is_some() {
-            out(&format!("saved · card {card} · {}\n", told.join(" · ")));
+            out(&format!("saved · {}\n", told.join(" · ")));
             return Ok(());
         }
         let template = tb.render_template(fields.get("title").and_then(Value::as_str).unwrap_or(""));
@@ -473,7 +489,7 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
             let why = if none { "has no summary" } else { "has a summary older than this" };
             told.push(format!("the card {why}; write it, up to {SUMMARY} characters: text {} --summary \"...\" --board {}", arg(&tc), arg(&tb.id)));
         }
-        out(&format!("saved · card {card} · {}\n{}", told.join(" · "), unlisted(&cur, &new, &tc, &tb.id)));
+        out(&format!("saved · {}\n{}", told.join(" · "), unlisted(&cur, &new, &tc, &tb.id)));
         return Ok(());
     }
     let shown = match part {
@@ -509,8 +525,13 @@ mod tests {
         let one = added(MD, Some("decisoes"), "- a").unwrap();
         assert_eq!(one, MD.replace("a heading\n```\n", "a heading\n```\n\n- a\n"));
         assert_eq!(added(&one, Some("Decisões"), "- b\n").unwrap(), one.replace("\n- a\n", "\n- a\n- b\n"));
-        assert_eq!(added("# T\n", Some("Rules"), "keep it").unwrap(), "# T\n\n## Rules\n\nkeep it\n");
-        assert_eq!(added("## A\n\n## B\n", Some("A"), "x").unwrap(), "## A\n\nx\n\n## B\n");
+        assert_eq!(added("# T\n", Some("Rules"), "keep it").unwrap(), "# T\n\n## Rules\n\n- keep it\n");
+        assert_eq!(added("## A\n\n## B\n", Some("A"), "x").unwrap(), "## A\n\n- x\n\n## B\n");
+        assert_eq!(added("## A\n\n- x\n  because\n", Some("A"), "y").unwrap(), "## A\n\n- x\n  because\n- y\n");
+        assert_eq!(added("## A\n\nwords\n", Some("A"), "y").unwrap(), "## A\n\nwords\n\ny\n");
+        assert_eq!(added("## A\n\n- [ ] x\n", Some("A"), "y").unwrap(), "## A\n\n- [ ] x\n\ny\n");
+        assert_eq!(added("## Summary\n", Some("Summary"), "y").unwrap(), "## Summary\n\ny\n");
+        assert_eq!(added("# T\n", Some("A"), "y\nz").unwrap(), "# T\n\n## A\n\ny\nz\n");
         assert_eq!(added("- [ ] a\n", None, "plain").unwrap(), "- [ ] a\n\nplain\n");
         assert_eq!(added("", None, "x").unwrap(), "x\n");
         assert!(added(MD, None, " \n").is_err());

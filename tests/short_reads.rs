@@ -71,20 +71,20 @@ fn a_step_keeps_what_is_not_proven_until_a_proof_covers_it() {
     let h = t.path();
     ok(h, &["item", "1", "a", "b"]);
     let out = ok(h, &["check", "1", "1", "--proof", "cargo check: 0 errors", "--unproven", "offline copy", "--unproven", "Excel", "--next", "open it"]);
-    assert!(out.lines().count() == 1 && out.starts_with("saved · card 1 · ") && out.contains("ticked 1: a") && out.contains("proof: cargo check: 0 errors") && out.contains("not proven yet: 1. offline copy; 2. Excel") && out.contains("next: open it"), "{out}");
+    assert!(out.lines().count() == 1 && out.starts_with("saved · ") && out.contains("ticked 1 of 2") && !out.contains("cargo check") && out.contains("2 not proven yet") && out.contains("next: open it"), "{out}");
     let doubts = |out: &str| (out.contains("1. offline copy"), out.contains("2. Excel"), out.contains("1. Excel"));
     assert_eq!(doubts(&ok(h, &["show", "1"])), (true, true, false));
     assert_eq!(at(h, NOW, &["check", "1", "--proves", "1"]).2, 2, "a proof says what it is");
     assert_eq!(at(h, NOW, &["check", "1", "2", "--proof", "x", "--proves", "9"]).2, 2);
     assert!(!ok(h, &["show", "1", "--json"]).contains("[x] b"), "a wrong number writes nothing");
     let out = ok(h, &["check", "1", "--proof", "a commit"]);
-    assert!(out.contains("not proven yet: 1. offline copy; 2. Excel"), "a proof alone clears nothing: {out}");
+    assert_eq!(doubts(&ok(h, &["show", "1"])), (true, true, false), "a proof alone clears nothing: {out}");
     let out = ok(h, &["check", "1", "--proof", "ran it with no network", "--proves", "1"]);
-    assert!(out.contains("1 point(s) now proven") && out.contains("not proven yet: 1. Excel"), "{out}");
+    assert!(out.contains("1 point(s) now proven") && out.contains("1 not proven yet"), "{out}");
     assert_eq!(doubts(&ok(h, &["claim", "1"])), (false, false, true));
     std::fs::write(h.join("proof.txt"), "ok").unwrap();
     let out = ok(h, &["finish", "1", "--did", "2", "--proof", h.join("proof.txt").to_str().unwrap(), "--unproven", "print"]);
-    assert!(out.contains("proof: proof.txt") && out.contains("2. print"), "{out}");
+    assert!(out.contains("2. print"), "{out}");
     let show = ok(h, &["show", "1"]);
     assert!(show.contains("1. Excel") && show.contains("2. print") && show.contains("proof.txt"), "{show}");
 }
@@ -125,10 +125,10 @@ fn a_line_goes_on_the_card_like_in_a_file() {
     ok(h, &["item", "1", "one", "two"]);
     let long = "Plain words. ".repeat(80);
     let out = ok(h, &["text", "1", "--section", "Decisions", "--add", "- one screen, because of X", "--next", "draw it"]);
-    assert_eq!(out, "saved · card 1 · added to section \"Decisions\" (26 characters) · next: draw it\n");
+    assert_eq!(out, "saved · Decisions, 1 line · next\n");
     ok(h, &["text", "1", "--section", "decisions", "--add", "- no dates"]);
     let out = ok(h, &["text", "1", "--add", &long]);
-    assert!(out.starts_with("saved · card 1 · added to the text (") && out.lines().count() == 1 && !out.contains("summary"), "{out}");
+    assert!(out.starts_with("saved · text, ") && out.lines().count() == 1 && !out.contains("summary"), "{out}");
     assert_eq!(ok(h, &["text", "1", "--section", "Decisions"]).lines().take(2).collect::<Vec<_>>(), ["- one screen, because of X", "- no dates"]);
     assert!(ok(h, &["text", "1"]).contains("- [ ] two"));
     ok(h, &["text", "1", "--section", "Rules", "--set", "no dates, ever"]);
@@ -145,7 +145,7 @@ fn a_tick_takes_a_note_in_the_same_call() {
     let h = t.path();
     ok(h, &["item", "1", "one", "two"]);
     let out = ok(h, &["check", "1", "1", "--note", "kept one tab, because two hide the total"]);
-    assert!(out.contains("ticked 1: one") && out.contains("note: kept one tab"), "{out}");
+    assert!(out.contains("ticked 1 of 2") && out.contains("note saved"), "{out}");
     assert!(ok(h, &["show", "1"]).contains("kept one tab, because two hide the total"));
     assert_eq!(at(h, NOW, &["check", "1", "2", "--note", " "]).2, 2);
     assert!(ok(h, &["show", "1"]).contains("- [ ] #2 two"), "a blank note ticks nothing");
@@ -188,7 +188,7 @@ fn a_card_is_written_in_the_middle_searched_and_opened_as_a_file() {
     let near = ok(h, &["where", "1"]);
     assert!(near.contains("the card is this file") && !near.contains("write decisions"), "{near}");
     ok(h, &["text", "1", "--section", "Decisions", "--add", "- one screen"]);
-    assert!(ok(h, &["text", "1", "--section", "Decisions", "--add", "- no dates"]).contains(", 2 lines there now)"));
+    assert!(ok(h, &["text", "1", "--section", "Decisions", "--add", "- no dates"]).contains("saved · Decisions, 2 lines"));
     ok(h, &["text", "1", "--add", "- blue, because of contrast", "--after", "one screen"]);
     assert_eq!(ok(h, &["text", "1", "--section", "Decisions"]), "- one screen\n- blue, because of contrast\n- no dates\n");
     let (_, err, code) = at(h, NOW, &["text", "1", "--add", "x", "--before", "- "]);

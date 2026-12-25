@@ -105,7 +105,7 @@ fn where_with_a_card_shows_what_is_around_it() {
     assert!(out.contains("same column (1):\n  2 · Free") && out.contains("todo 3 · ") && out.contains("whole card: show 1 --board p"), "{out}");
     assert!(dev(h, &["where", "3"]).0.contains("parent:\n  1 · Login"));
     let (out, _, _) = dev(h, &["text", "1", "--summary"]);
-    assert!(out.starts_with("no summary yet") && out.contains("This is a summary. Whole text: ") && out.contains(" where 1 --board p"), "{out}");
+    assert!(out.starts_with("no summary yet") && out.contains("\nwhole text: ") && out.contains(" text 1 --board p"), "{out}");
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn item_and_update_work_like_set() {
     let h = t.path();
     let (out, err, code) = dev(h, &["add-item", "1", "abre (ver a tela)", "salva (recarregar)"]);
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains("new item 1: abre (ver a tela)") && out.contains("new item 2: salva (recarregar)"), "{out}");
+    assert!(out.contains("new item 1, 2"), "{out}");
     let (out, err, code) = dev(h, &["update", "1", "--next", "testar"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("next: testar") && !out.contains("new item"), "{out}");

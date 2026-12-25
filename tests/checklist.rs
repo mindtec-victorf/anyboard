@@ -233,13 +233,13 @@ fn an_item_is_taken_out_and_the_history_keeps_it() {
 fn a_write_answers_with_what_changed() {
     let t = board();
     let h = t.path();
-    assert_eq!(dev(h, &["set", "1", "--next", "ship", "--priority", "2"]).0, "saved · card 1 · next: ship · priority: 2\n");
-    assert_eq!(dev(h, &["set", "1", "--next", "ship"]).0, "card 1 · nothing changed\n");
-    assert_eq!(dev(h, &["set", "1", "--next", ""]).0, "saved · card 1 · next: —\n");
-    assert!(dev(h, &["item", "1", "a", "b"]).0.starts_with("saved · card 1 · "));
+    assert_eq!(dev(h, &["set", "1", "--next", "ship", "--priority", "2"]).0, "saved · next: ship · priority: 2\n");
+    assert_eq!(dev(h, &["set", "1", "--next", "ship"]).0, "nothing changed\n");
+    assert_eq!(dev(h, &["set", "1", "--next", ""]).0, "saved · next: —\n");
+    assert!(dev(h, &["item", "1", "a", "b"]).0.starts_with("saved · new item 1, 2"));
     let out = dev(h, &["check", "1", "1"]).0;
-    assert!(out.starts_with("saved · card 1 · column todo → doing · progress 0% → 50% · ticked 1: a · "), "{out}");
-    assert_eq!(dev(h, &["move", "1", "blocked"]).0, "saved · card 1 · column doing → blocked\n");
+    assert!(out.starts_with("saved · column todo → doing · ticked 1 of 2 · next item 2: b"), "{out}");
+    assert_eq!(dev(h, &["move", "1", "blocked"]).0, "saved · column doing → blocked\n");
     assert!(dev(h, &["move", "1", "doing", "--json"]).0.contains("doing    50%"), "scripts get the card line");
 }
 
@@ -286,9 +286,9 @@ fn check_and_attach_take_several_at_once_and_a_wrong_one_writes_none() {
     assert!(code != 0 && err.contains("got 9"), "{err}");
     assert!(!dev(h, &["show", "1", "--json"]).0.contains("[x]"), "nothing was written");
     let (out, err, code) = dev(h, &["check", "1", "1", "3"]);
-    assert!(code == 0 && out.contains("ticked 1: a · ticked 3: c") && out.contains("next open item 2: b (+1 more)"), "{out}{err}");
+    assert!(code == 0 && out.contains("ticked 1, 3 of 4 · next item 2: b"), "{out}{err}");
     let (out, _, _) = dev(h, &["check", "1", "3", "2"]);
-    assert!(out.contains("already ticked 3: c · ticked 2: b"), "{out}");
+    assert!(out.contains("ticked 2 of 4 · already ticked 3 of 4 · next item 4: d"), "{out}");
     for (dir, name) in [("x", "a.png"), ("y", "a.png"), ("x", "b.png")] {
         std::fs::create_dir_all(h.join(dir)).unwrap();
         std::fs::write(h.join(dir).join(name), name).unwrap();

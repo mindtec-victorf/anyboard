@@ -10,13 +10,17 @@
 - **A line can go in the middle:** `--add "..." --after "<excerpt>"` or `--before "<excerpt>"`, by the line that has the excerpt. When none or several have it,
   the error shows the candidate lines with number and section.
 - **The text says what holds today.** A new fact is `--add`; a decision that changed is edited in its place, and the history keeps the old one. The help,
-  `claim`, `where`, `show` and `check` say so. `--add` tells how many lines the section has.
+  `claim`, `where`, `show` and `check` say so. `--add` answers with how many lines the section has.
 - **The card is a file you can edit.** `claim`, `where <card>` and the short screen of `show` give its path, as your shell takes it. `where` and `show` tell
   where to write notes before you take the card, once per session and card.
 - **`text <card> --find "word"`** prints only the lines that have it, with number and section; `search` says the section of the line it found.
 - **A session that comes back to its card,** also after a compaction, reads the brief and the goal in the original words, the decisions, the last notes whole
   and only the next open item, with how many more there are. Older reports stay in the index.
 - **`check <card> <n> --note "..."`** ticks and logs what was decided and why, in one call.
+- **What comes back is shorter.** A write answers with what is new, such as `saved · Decisions, 9 lines` or `saved · ticked 9 of 18 · next item 10: ...`, without the card
+  id, the percentage or the proof you just typed. The opening skips the notes that only repeat a proof, ends with only the command of the whole text and, on a
+  card with a section of decisions, leaves the ones of other sections in the index.
+- **A loose line added to an empty section, or to one of list entries, becomes a list entry.**
 - **An item is ticked by its text too:** `check <card> "opens in Excel"` and `finish --did "opens in Excel"` take a text only one item has. When several have
   it, the error lists them with their numbers.
 - **`finish --test "..." --next "..."` keeps both:** the card shows what to test, and the step that comes after goes in the handoff note.
@@ -34,7 +38,7 @@
 - **`list <card>` counts the subcards by column and by situation** and shows the last note of each.
 - **`item <card> --remove <n>` takes an item out, and `note <card> "..." --instead` corrects your last note** (`--instead="words"`: the one with those words).
   The history keeps the old text.
-- **A write answers in one line with what changed** (`saved · card 7 · next: ship · column todo → doing`) instead of the whole card line. An error is always the last line. With `--json` it is as before.
+- **A write answers in one line with what changed** (`saved · next: ship · column todo → doing`) instead of the whole card line. An error is always the last line. With `--json` it is as before.
 - **`show` keeps checklist changes out of the events,** where they hid the notes; `--events 0` has them. `show <card> --mine` lists only the items this session
   holds, added, corrected or ticked.
 - **A session with a card hears only about that card,** at the start and during the work. Without a card, it opens with one line of at most 150 characters, and

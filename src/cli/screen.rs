@@ -58,6 +58,11 @@ fn binds(name: &str) -> bool {
     has(name, &["decis", "decid", "limit", "restri", "constrain", "rule", "regra"])
 }
 
+/// Returns whether the section `name` is the one of the decisions: a word of its heading starts with decis or decid.
+pub fn decides(name: &str) -> bool {
+    has(name, &["decis", "decid"])
+}
+
 /// Returns whether the section `name` is a report: a word of its heading starts with report or relatorio.
 fn reports(name: &str) -> bool {
     has(name, &["report", "relatorio"])
@@ -212,10 +217,10 @@ impl<'a> Sheet<'a> {
         s
     }
 
-    /// Returns the last notes of the card, whole, the oldest first, each as `  <day and time> <who>: <note>` under a line of its own: the last one always, and up to `NOTES` while they fit in `room` characters. What the board records on its own (`auto`) is no note.
+    /// Returns the last notes of the card, whole, the oldest first, each as `  <day and time> <who>: <note>` under a line of its own: the last one always, and up to `NOTES` while they fit in `room` characters. What the board records on its own (`auto`) and what only repeats the proof of a ticked item are no notes.
     fn notes(&self, room: usize) -> String {
         let events = self.detail.get("events").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object).cloned().collect();
-        let said = |e: &Map<String, Value>| e.get("kind").and_then(Value::as_str) == Some("note") && !truthy(e.get("auto")) && truthy(e.get("note"));
+        let said = |e: &Map<String, Value>| e.get("kind").and_then(Value::as_str) == Some("note") && !truthy(e.get("auto")) && truthy(e.get("note")) && (!e.contains_key("proof") || e.contains_key("proves") || e.contains_key("unproven"));
         let mut told: Vec<String> = Vec::new();
         for e in crate::store::read::with_fixes(events).iter().rev().filter(|e| said(e)).take(NOTES) {
             let get = |k: &str| e.get(k).map(plain).unwrap_or_default();
@@ -245,7 +250,7 @@ impl<'a> Sheet<'a> {
         format!("sections, in characters: {}{more}\n{how}", names.join(" · "))
     }
 
-    /// Returns the short screen of a card whose text is too long to come whole, and what it leaves out, as parts of a line. In this order: the goal and the request, in their own words; the decisions and limits, which are the sections `binds` names, the lines elsewhere that start as one (see `bound`), and the answers to questions for the person; the open items; what nobody proved; the open questions; the next step; the summary, when there is room; and the index of the other sections. With `brief`, the brief of the card comes with the goal; with `resumed`, for who had the card already, the last notes come whole after the decisions (see `notes`), of the open items only the first with how many more there are, a text with up to `room` characters keeps its other sections but the reports, without their items, and how to open a section is left for whoever prints the screen to say. `room` bounds the items and the summary; nothing else is cut, so the screen may pass it.
+    /// Returns the short screen of a card whose text is too long to come whole, and what it leaves out, as parts of a line. In this order: the goal and the request, in their own words; the decisions and limits, which are the sections `binds` names, the lines elsewhere that start as one when the card has no section of decisions (see `bound` and `decides`), and the answers to questions for the person; the open items; what nobody proved; the open questions; the next step; the summary, when there is room; and the index of the other sections. With `brief`, the brief of the card comes with the goal; with `resumed`, for who had the card already, the last notes come whole after the decisions (see `notes`), of the open items only the first with how many more there are, a text with up to `room` characters keeps its other sections but the reports, without their items, and how to open a section is left for whoever prints the screen to say. `room` bounds the items and the summary; nothing else is cut, so the screen may pass it.
     pub fn short(&self, room: usize, brief: bool, resumed: bool) -> (String, Vec<String>) {
         let kept = handoff::tidy(self.md, &self.template);
         let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(_, body)| handoff::size(body, &self.template) > 0).collect();
@@ -262,7 +267,8 @@ impl<'a> Sheet<'a> {
             goal.push(if size <= handoff::SUMMARY { format!("{start}\n") } else { format!("text before the first section ({size} characters): {} text {}\n", cli_invocation(), self.at()) });
         }
         let mut limits: Vec<String> = told.iter().filter(|s| !asks(s.0)).map(|(n, body)| format!("{n}:\n{}\n", prose(body))).collect();
-        let loose: Vec<String> = left.iter().flat_map(|(_, body)| bound(body)).map(|l| format!("  {l}\n")).collect();
+        let decided = told.iter().any(|s| decides(s.0));
+        let loose: Vec<String> = left.iter().filter(|_| !decided).flat_map(|(_, body)| bound(body)).map(|l| format!("  {l}\n")).collect();
         if !loose.is_empty() {
             limits.push(format!("decided or limited in other sections:\n{}", loose.concat()));
         }
@@ -293,7 +299,8 @@ impl<'a> Sheet<'a> {
         let kept = handoff::tidy(self.md, &self.template);
         let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(_, body)| handoff::size(body, &self.template) > 0).collect();
         let mut held: Vec<String> = all.iter().filter(|s| binds(s.0) && !asks(s.0)).flat_map(|(_, body)| rules(&crate::cli::context::without_items(body))).collect();
-        held.extend(all.iter().filter(|s| !binds(s.0) && !asks(s.0)).flat_map(|(_, body)| rules(&bound(body).join("\n"))));
+        let decided = all.iter().any(|s| decides(s.0));
+        held.extend(all.iter().filter(|s| !decided && !binds(s.0) && !asks(s.0)).flat_map(|(_, body)| rules(&bound(body).join("\n"))));
         held.extend(self.answered());
         let next = self.detail.get("next").filter(|n| truthy(Some(n))).map(|n| format!("next step: {}\n", clip(&plain(n), 300))).unwrap_or_default();
         let items = checklist(self.md);
@@ -434,6 +441,30 @@ mod tests {
         let md = "# T\n\n## Decisions\n\n- one tab\n\n## Goal\n\nONE screen\n\n## Context\n\nwhy\n\n- [x] a\n- [ ] b\n- [ ] c\n\n## Report\n\nold report\n";
         let s = sheet(&mut d, md, json!({"brief": "in my words", "events": events})).opening(OPENING, 0, true);
         assert_eq!(s, "brief: in my words\nGoal: ONE screen\nDecisions:\n- one tab\nContext:\nwhy\nlast notes:\n  2026-12-01 10:00 ana: first\n  2026-12-01 11:00 ana: chose the tab, because of X\nopen items: 2 of 3 (1 done)\n  2. b\n  +1 more open: ".to_string() + &cli_invocation() + " show 7 --full --board p\nsections, in characters: Report (10)\n");
+    }
+
+    #[test]
+    fn a_section_of_decisions_leaves_the_old_ones_of_a_report_in_the_index() {
+        let report = "## Report\n\nNovember.\nDecisions of November:\n- cut at 6000\n";
+        let mut d = Map::new();
+        let s = sheet(&mut d, &format!("# T\n\n## Decisions\n\n- cut at 5000\n\n{report}"), json!({})).short(OPENING, false, true).0;
+        assert!(s.contains("- cut at 5000") && !s.contains("6000") && s.contains("Report ("), "{s}");
+        let mut d = Map::new();
+        let s = sheet(&mut d, &format!("# T\n\n## Limits\n\n- two screens\n\n{report}"), json!({})).short(OPENING, false, true).0;
+        assert!(s.contains("decided or limited in other sections:") && s.contains("cut at 6000"), "{s}");
+    }
+
+    #[test]
+    fn a_note_that_only_repeats_a_proof_is_not_among_the_last_ones() {
+        let mut d = Map::new();
+        let note = |more: Value| {
+            let mut e = json!({"kind": "note", "ts": "2026-12-01T10:00:00-03:00", "by": "ana"});
+            e.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap());
+            e
+        };
+        let events = json!([note(json!({"note": "chose the tab"})), note(json!({"note": "proof: ok · not proven: offline", "proof": ["ok"], "unproven": ["offline"]})), note(json!({"note": "proof: 02.txt", "proof": ["02.txt"]}))]);
+        let s = sheet(&mut d, "# T\n", json!({"events": events})).notes(500);
+        assert_eq!(s, "last notes:\n  2026-12-01 10:00 ana: chose the tab\n  2026-12-01 10:00 ana: proof: ok · not proven: offline\n");
     }
 
     #[test]

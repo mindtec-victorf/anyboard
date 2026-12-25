@@ -170,10 +170,11 @@ fn full(view: &Map<String, Value>) -> bool {
     view.get("checklist").and_then(Value::as_array).is_some_and(|c| c.len() == 2 && c[0] == c[1] && c[1].as_i64() != Some(0))
 }
 
-/// Returns what `check` says of the next step of a card view that still has open items: the step as it stands; None for a card without a next step or with every item ticked.
-pub fn step(view: &Map<String, Value>) -> Option<String> {
+/// Returns what `check` says of the next step of a card view of board `bid` that still has open items: the step as it stands, once per session and step (see `notice::once`); None for a card without a next step or with every item ticked.
+pub fn step(home: &Path, bid: &str, view: &Map<String, Value>) -> Option<String> {
     let next = view.get("next").filter(|n| !n.is_null() && !full(view)).map(plain);
-    next.map(|n| format!("next step is still \"{}\"", clip(&n, 60)))
+    let first = |n: &String| crate::cli::notice::once(home, &format!("add:next:{bid}:{}:{}", view.get("id").map(plain).unwrap_or_default(), clip(n, 40))) != Some(false);
+    next.filter(first).map(|n| format!("next step is still \"{}\"", clip(&n, 60)))
 }
 
 /// Returns what got old on card `cid`, as parts of a one-line answer (none for a card that is done or up to date). Counting its notes, ticks and attachments, automatic records left out: when those written after the next step last changed are a multiple of `NEXT_EVERY`, one part asks whether the step still holds, and a second one says when the text of the card, if it hands something over, was not written since then either; when the items are open and the entries since the last tick (or since the card began) are a multiple of `NEXT_EVERY`, one part says how many are ticked and how to tick more.
@@ -209,10 +210,10 @@ pub fn old_next(b: &Board, db: &Db, cid: &str) -> Result<Vec<String>> {
     Ok(s)
 }
 
-/// Returns what `note` answers with, as the parts of one line: the text as it was saved, cut to 80 characters, with its size; for a card with every item ticked, how to add an item for new work; and that the next step got old, when it did (see `old_next`).
+/// Returns what `note` answers with, as the parts of one line: the size of the text as it was saved; for a card with every item ticked, how to add an item for new work; and that the next step got old, when it did (see `old_next`).
 pub fn noted(b: &Board, db: &Db, cid: &str, text: &str) -> Result<Vec<String>> {
     let text = text.trim();
-    let mut s = vec![format!("note ({} characters): {}", text.chars().count(), clip(text, 80))];
+    let mut s = vec![format!("note, {} characters", text.chars().count())];
     if full(&b.view(&db.conn, cid)?) {
         s.push(format!("every item is ticked; for new work, add an item: item {} \"...\" --board {}", arg(cid), arg(&b.id)));
     }

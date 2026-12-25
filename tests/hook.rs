@@ -572,12 +572,12 @@ fn a_session_starts_with_the_handoff_text_of_its_card() {
     assert!(text.contains("next step: open the file") && !text.contains("its text has") && !text.contains(" — run: "), "{text}");
     write(&format!("First line.\n{}", "long line ".repeat(200)));
     let text = context(&home, &repo, "SessionStart");
-    assert!(!text.contains("First line.") && text.contains("sections, in characters: Context (2011)") && text.contains("This is a summary. Whole text: ") && text.contains(" text 7 --board") && text.contains(" where 7 --board"), "a long text comes by name, never cut: {text}");
+    assert!(!text.contains("First line.") && text.contains("sections, in characters: Context (2011)") && text.lines().last().is_some_and(|l| l.starts_with("whole text: ") && l.contains(" text 7 --board") && l.chars().count() <= 130), "a long text comes by name, never cut: {text}");
     assert!(text.chars().count() <= 2000, "{text}");
     let (out, _, code, _) = run(&home, &other, &["text", "7", "--summary", &"x".repeat(601)], &SESSION, "");
     assert!(code == 2 && out.is_empty(), "{code} {out}");
     let (out, ..) = run(&home, &other, &["text", "7", "--summary", "Comma stays.\nExcel needs the BOM."], &SESSION, "");
-    assert!(out.starts_with("saved · card 7 · section \"Summary\" (") && !out.contains("no summary") && !out.contains("older"), "{out}");
+    assert!(out.starts_with("saved · section \"Summary\" (") && !out.contains("no summary") && !out.contains("older"), "{out}");
     let text = context(&home, &repo, "SessionStart");
     assert!(text.contains("summary: Comma stays.\nExcel needs the BOM.") && text.contains("Context (2011)"), "{text}");
     let db = rusqlite::Connection::open(home.join("devboard.db")).unwrap();
@@ -650,7 +650,7 @@ fn work_with_nothing_written_is_asked_for_once_at_the_end_of_the_turn() {
 fn a_note_says_what_was_saved_and_that_the_next_step_got_old() {
     let (_t, home, repo) = board("x", &[]);
     let note = |args: &[&str]| run(&home, &repo, &[&["note", "1"][..], args].concat(), &SESSION, "");
-    assert!(note(&["the /api/x answers"]).0.contains("note (18 characters): the /api/x answers"));
+    assert!(note(&["the /api/x answers"]).0.contains("saved · note, 18 characters"));
     assert_eq!(run(&home, &repo, &["set", "1", "--next", "ship", "--item", "one"], &SESSION, "").2, 0);
     let (one, _, code, _) = note(&["--text", "as a flag"]);
     assert!(code == 0 && one.contains("as a flag") && !one.contains("older"), "{one}");
