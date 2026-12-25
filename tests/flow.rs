@@ -226,6 +226,9 @@ fn a_blocked_or_done_card_is_not_handed_over() {
     b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
     assert!(b.hand_over(&mut db, "1", "a1", &[1], "open it", None, None).unwrap_err().render().contains("needs proof before final"));
     assert_eq!(b.view(&db.conn, "1").unwrap()["checklist"], json!([2, 0]), "nothing was written");
+    card(&mut db, &b, "3", json!({"blocked": "no key"}), 1);
+    b.claim(&mut db, "3", "a1", "2h", None, false, None).unwrap();
+    assert!(b.hand_over(&mut db, "3", "a1", &[1], "open it", None, None).unwrap_err().render().contains("is blocked"));
     card(&mut db, &b, "2", json!({}), 1);
     b.claim(&mut db, "2", "a1", "2h", None, false, None).unwrap();
     b.set(&mut db, "2", Map::from_iter([("status".to_string(), json!("done"))]), None, "human", None, None).unwrap();

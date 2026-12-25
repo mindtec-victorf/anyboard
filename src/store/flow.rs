@@ -25,7 +25,7 @@ impl Board {
         self.end(db, cid, agent, did, next, false, note, src)
     }
 
-    /// Ends `agent`'s work on card `cid` like `finish` and hands it to the person to test, all of it or nothing: the ticks, one `set` event with `status` the column where Final cards land, `assignee` `user` and `next` the text `test`, then the release. The items still open stay open, waiting for the person's ok (see `read::to_test`). Fails with `say what to test` for a blank text, for a card that is done, while other agents are on the card, while a divergence waits for the person, when a reference has no proof for a card that enters Final, and when a block or something it waits for keeps the card out of Final.
+    /// Ends `agent`'s work on card `cid` like `finish` and hands it to the person to test, all of it or nothing: the ticks, one `set` event with `status` the column where Final cards land, `assignee` `user` and `next` the text `test`, then the release. The items still open stay open, waiting for the person's ok (see `read::to_test`). Fails with `say what to test` for a blank text, for a card that is done, while other agents are on the card, while a divergence waits for the person, when a reference has no proof for a card that enters Final, and for a card that is blocked or waits for something.
     #[allow(clippy::too_many_arguments)]
     pub fn hand_over(&self, db: &mut Db, cid: &str, agent: &str, did: &[i64], test: &str, note: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         if test.trim().is_empty() {
@@ -105,6 +105,9 @@ impl Board {
     #[allow(clippy::too_many_arguments)]
     fn store_test(&self, ctx: &mut WriteCtx, cid: &str, before: Option<&str>, had_open: bool, ticks: Vec<Tick>, next: Option<Value>, by: &str, src: Option<&str>) -> Result<()> {
         let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
+        if ["blocked", "waiting"].iter().any(|k| truthy(card.get(*k))) {
+            return Err(BoardError::Usage(format!("card {cid} is blocked or waits for something: clear it before the person tests it")));
+        }
         let mut changes = Map::new();
         for (k, new) in [("status", json!(landing(&self.lanes(), "final"))), ("assignee", json!("user")), ("next", next.unwrap_or(Value::Null))] {
             let old = card.get(k).cloned().unwrap_or(Value::Null);
@@ -115,9 +118,6 @@ impl Board {
         }
         card.insert("updated".into(), json!(now()));
         self.store_card(ctx, &card)?;
-        if self.state(&ctx.tx, cid)?.as_deref() != Some("final") {
-            return Err(BoardError::Usage(format!("card {cid} is blocked or waits for something: clear it first (devboard set {cid} --unblock)")));
-        }
         self.require_answered(&ctx.tx, cid)?;
         if before != Some("final") || (had_open && self.open_items(&ctx.tx, cid)?.is_empty()) {
             self.require_proven(&ctx.tx, cid, "final")?;
