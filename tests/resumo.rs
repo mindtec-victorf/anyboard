@@ -85,13 +85,15 @@ fn todo_keeps_one_card_for_the_user_in_the_inbox() {
         (String::from_utf8_lossy(&o.stdout).to_string(), o.status.code())
     };
     for _ in 0..2 {
-        assert_eq!(run(&["todo", "Settle the bills with Ana", "--note", "two are late"]), ("in the inbox of the user as inbox:1\n".to_string(), Some(0)));
+        let (said, code) = run(&["todo", "Settle the bills with Ana", "--note", "two are late"]);
+        assert!(code == Some(0) && said.starts_with("in the inbox of the user as inbox:1; see it all: ") && said.ends_with(" list --board inbox\n"), "{said}");
     }
-    assert_eq!(run(&["todo", "Clean the old boards"]).0, "in the inbox of the user as inbox:2\n");
+    assert!(run(&["todo", "Clean the old boards", "--board", "p"]).0.starts_with("in the inbox of the user as inbox:2;"));
+    assert!(!run(&["todo", "--help"]).0.contains("--board") && run(&["list", "--board", "inbox"]).0.contains("Settle the bills with Ana"));
     let shown = run(&["show", "1", "--board", "inbox"]).0;
     assert!(shown.contains("for: user") && shown.contains("two are late"), "{shown}");
     assert_eq!(run(&["archive", "inbox"]).1, Some(0));
-    assert_eq!(run(&["todo", "Third"]).0, "in the inbox of the user as inbox:3\n");
+    assert!(run(&["todo", "Third"]).0.starts_with("in the inbox of the user as inbox:3;"));
     assert!(run(&["boards"]).0.contains("inbox"));
     assert_eq!(run(&["todo", " "]).1, Some(2));
 }

@@ -521,11 +521,15 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 out(&format!("  new item {}: {}\n", i + 1, now.2));
             }
         }
-        Cmd::Todo { c, text, note } => {
+        Cmd::Todo { board, by, json, text, note } => {
+            let c = Common { board, by, json };
+            if let Some(b) = c.board.as_deref().filter(|b| !b.is_empty() && *b != crate::cli::inbox::BOARD) {
+                warn(&format!("todo always goes to the inbox; a card of board {b} is made with: {} add <card> --title \"...\" --board {}", crate::cli::hook::cli_invocation(), navigate::arg(b)));
+            }
             let mut db = ctx.rw()?;
             let (id, view) = crate::cli::inbox::keep(&mut db, &text, note.as_deref(), &by_of(&c), &ctx.cwd)?;
             let id = format!("{}:{id}", crate::cli::inbox::BOARD);
-            out(&if c.json { json_out(&Value::Object(view)) } else { format!("in the inbox of the user as {id}\n") });
+            out(&if c.json { json_out(&Value::Object(view)) } else { format!("in the inbox of the user as {id}; see it all: {} list --board {}\n", crate::cli::hook::cli_invocation(), crate::cli::inbox::BOARD) });
         }
         Cmd::Item { c, card, items } => {
             let cmd = Cmd::Set { c, card, title: None, note: None, items, item_text: Vec::new(), no_checklist: None, f: Default::default() };

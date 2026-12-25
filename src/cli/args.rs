@@ -182,7 +182,7 @@ pub enum Cmd {
     #[command(about = "add checklist items to a card, like set --item", visible_alias = "add-item")]
     Item { #[command(flatten)] c: Common, card: String, #[arg(required = true, value_name = "TEXT", help = "what delivery means and how to check it; one or more")] items: Vec<String> },
     #[command(about = "leave something for the user that has no board: it goes to the inbox board, made on first use, and the user files it later; no need to ask first")]
-    Todo { #[command(flatten)] c: Common, #[arg(help = "what it is, in one line; the user reads only this")] text: String, #[arg(long, help = "the details, in Markdown")] note: Option<String> },
+    Todo { #[arg(long, hide = true)] board: Option<String>, #[arg(long, help = "who writes (default: $DEVBOARD_AGENT, else agent)")] by: Option<String>, #[arg(long, help = "machine-readable output")] json: bool, #[arg(help = "what it is, in one line; the user reads only this")] text: String, #[arg(long, help = "the details, in Markdown")] note: Option<String> },
     #[command(about = "log a milestone on a card")]
     Note { #[command(flatten)] c: Common, card: String, #[arg(required_unless_present = "said")] text: Option<String>, #[arg(long = "text", id = "said", value_name = "TEXT", conflicts_with = "text", help = "the note, as a flag")] said: Option<String> },
     #[command(about = "tick checklist items (1-based), all of them or none; the last one takes the card to Final, and `move <card> done` closes it")]

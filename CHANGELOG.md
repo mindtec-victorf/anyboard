@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **`todo` no longer offers `--board`,** which it did not use, and its answer says how to see the whole inbox.
+
 ## 1.18.0
 What the sessions asked for after 1.16.0, part two.
 - **A commit updates the cards its subject names:** `fix M03` or `fix shop:7` writes the commit as the situation of that
