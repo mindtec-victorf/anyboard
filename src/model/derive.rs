@@ -145,6 +145,35 @@ pub fn column(card: &Map<String, Value>, prog: Option<i64>) -> &'static str {
     }
 }
 
+/// Returns the `## ` sections of card text `md` in order, as (heading, content); headings inside fenced code blocks do not count, and the text before the first heading is left out.
+fn sections(md: &str) -> Vec<(&str, String)> {
+    let (mut fenced, mut out) = (false, Vec::<(&str, String)>::new());
+    for line in md.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        match line.strip_prefix("## ").filter(|_| !fenced) {
+            Some(name) => out.push((name.trim(), String::new())),
+            None => {
+                if let Some((_, body)) = out.last_mut() {
+                    body.push_str(line.trim_end());
+                    body.push('\n');
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Returns the headings of the `## ` sections that differ between card texts `was` and `now`, blank lines around a section aside: the new and changed ones in the order of `now`, then those that are gone, as `<heading> (removed)`.
+pub fn changed_sections(was: &str, now: &str) -> Vec<String> {
+    let (old, new) = (sections(was), sections(now));
+    let same = |a: &(&str, String), b: &(&str, String)| a.0 == b.0 && a.1.trim() == b.1.trim();
+    let changed = new.iter().filter(|n| !old.iter().any(|o| same(o, n))).map(|n| n.0.to_string());
+    let gone = old.iter().filter(|o| !new.iter().any(|n| n.0 == o.0)).map(|o| format!("{} (removed)", o.0));
+    changed.chain(gone).collect()
+}
+
 /// Returns card text with one `- [ ] <item>` line per item (trimmed; blank items are skipped) added to its checklist: right after the last checklist item when the text has one, else at the end of the first `## Checklist` section (any case; after a blank line when the section has other text), else in a new `## Checklist` section at the end. Keeps the BOM and writes `\r\n` line ends when the text has any; returns the text unchanged when there is no item to add.
 pub fn add_items(md: &str, items: &[String]) -> String {
     let new: Vec<String> = items.iter().map(|i| i.trim()).filter(|i| !i.is_empty()).map(|i| format!("- [ ] {i}")).collect();
@@ -241,6 +270,14 @@ fn edit_item(md: &str, n: i64, f: impl Fn(&str, &str, &str) -> String) -> Result
 #[cfg(test)]
 mod add_items_tests {
     use super::*;
+
+    #[test]
+    fn a_new_text_names_the_sections_it_changed() {
+        let was = "# T\n\n## Checklist\n\n- [ ] a\n\n## Paths\n\nx\n\n## Old\n\ny\n";
+        let now = "# T2\n\n## Checklist\n\n- [ ] a\n\n## Paths\n\nz\n```\n## no\n```\n\n## Report\n\nok\n";
+        assert_eq!(changed_sections(was, now), ["Paths", "Report", "Old (removed)"]);
+        assert!(changed_sections(was, &was.replace('\n', "\r\n")).is_empty());
+    }
 
     #[test]
     fn items_go_after_the_last_item_or_into_the_checklist_section() {

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.16.0
+What the sessions asked for after 1.15.0.
+- **`finish` and `release` work after the claim ran out.** On a long stretch the 2 hours passed and `finish` refused with
+  "is not claimed". It now goes through while nobody else took the card.
+- **The history says which section of the text changed:** `text Report, Paths`, not just `text`.
+- **Hints show the short `devboard` command** in sessions opened before the last update of the plugin.
+- **The warning about an old next step** also says when the text of the card is as old.
+
 ## 1.15.0
 What the sessions asked for after 1.14.0.
 - **The start of a session shows the boards of a folder that holds many projects.** A board on the parent folder of every

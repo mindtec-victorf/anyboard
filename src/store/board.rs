@@ -658,7 +658,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back; an agent's text that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`); writes nothing when the text is the same, and fails like `note` for a missing card.
+    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back, with the names of the sections that changed as its note (see `derive::changed_sections`); an agent's text that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`); writes nothing when the text is the same, and fails like `note` for a missing card.
     pub fn rewrite(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         db.write(|ctx| {
@@ -671,7 +671,8 @@ impl Board {
             self.store_card(ctx, &card)?;
             self.write_card_md(ctx, cid, text)?;
             let pin = self.hold_final(ctx, cid, was.as_deref())?;
-            self.append_event(ctx, cid, &by, "text", None, None, vec![("md", json!(text)), ("was", json!(md))], src)?;
+            let parts = derive::changed_sections(&md, text).join(", ");
+            self.append_event(ctx, cid, &by, "text", None, Some(&parts).filter(|p| !p.is_empty()).map(String::as_str), vec![("md", json!(text)), ("was", json!(md))], src)?;
             self.log_pin(ctx, cid, pin, &by, src)?;
             self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
             Ok(())

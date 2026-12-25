@@ -333,10 +333,12 @@ impl Board {
         Ok(())
     }
 
-    /// Returns the active claims of card `cid`, failing when `agent` has none: with `card <repr> is not claimed` when nobody holds it and with a conflict `card <repr> is claimed by <holders>, not <agent>` when only others do.
+    /// Returns the claims of card `cid` that count for `agent` ending its own: the active ones and its last one even when its time ran out, as long as nobody took its place since. Fails when `agent` has none: with `card <repr> is not claimed` when nobody holds it and with a conflict `card <repr> is claimed by <holders>, not <agent>` when only others do.
     pub(super) fn held_with(&self, conn: &Connection, cid: &str, agent: &str) -> Result<Vec<Claim>> {
         self.read_card(conn, cid)?;
-        let list = claims_of(&self.events(conn, cid)?);
+        let now = now_ts();
+        let mut list = claims_at(&self.events(conn, cid)?, f64::NEG_INFINITY);
+        list.retain(|c| c.until_ts > now || c.agent == agent);
         if list.is_empty() {
             return Err(BoardError::Usage(format!("card {} is not claimed", quoted(cid))));
         }
