@@ -222,6 +222,12 @@ fn settle(card: &Map<String, Value>, md: &str, kids: Option<&[(Map<String, Value
 
 type Row = (Map<String, Value>, Option<String>);
 
+/// Returns whether subtask `row` of the stored card `card` counts in its parent: always, but for one that left the board, archived itself or in an archived column of `lanes`, before it was done.
+fn counts(card: &Map<String, Value>, row: &Row, lanes: &[Lane]) -> bool {
+    let gone = truthy(card.get("archived")) || lanes.iter().any(|l| l.archived && row.0.get("column") == Some(&json!(l.key)));
+    !gone || row.1.as_deref() == Some("done")
+}
+
 struct Tree {
     raw: HashMap<String, (Map<String, Value>, String)>,
     kids_of: HashMap<String, Vec<String>>,
@@ -229,14 +235,15 @@ struct Tree {
 }
 
 impl Tree {
-    /// Returns the subtask row ({id, title, column, progress}, with `delivered: true` when its situation is a commit that names it and it is not done; the status its column stands for) of card `id`, settling its own subtasks first so progress climbs the whole tree; rows already built are reused, and a subtask already on `path` (a cycle) is left out.
+    /// Returns the subtask row ({id, title, column, progress}, with `delivered: true` when its situation is a commit that names it and it is not done; the status its column stands for) of card `id`, settling its own subtasks that count (see `counts`) first so progress climbs the whole tree; rows already built are reused, and a subtask already on `path` (a cycle) is left out.
     fn row(&mut self, id: &str, lanes: &[Lane], path: &mut Vec<String>) -> Row {
         if let Some(r) = self.rows.get(id) {
             return r.clone();
         }
         path.push(id.to_string());
         let ids: Vec<String> = self.kids_of.get(id).into_iter().flatten().filter(|k| !path.contains(k)).cloned().collect();
-        let kids: Vec<Row> = ids.iter().map(|k| self.row(k, lanes, path)).collect();
+        let mut kids: Vec<Row> = ids.iter().map(|k| self.row(k, lanes, path)).collect();
+        kids.retain(|r| r.0.get("id").and_then(Value::as_str).is_none_or(|k| counts(&self.raw[k].0, r, lanes)));
         path.pop();
         let (card, md) = &self.raw[id];
         let (prog, col, state) = settle(card, md, (!kids.is_empty()).then_some(kids.as_slice()), lanes);
@@ -308,7 +315,7 @@ impl Board {
         Ok(lines.iter().filter_map(|l| serde_json::from_str(l).ok()).collect())
     }
 
-    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims in the order the agents came, the board's columns, and per parent card its subtasks (divider and link cards left out) in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
+    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims in the order the agents came, the board's columns, and per parent card its subtasks (divider and link cards left out, and those that do not count, see `counts`) in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
     pub fn projections(&self, conn: &Connection) -> Result<Projections> {
         let mut p = Projections {
             messages_open: HashMap::new(),
@@ -336,7 +343,8 @@ impl Board {
         let parents: Vec<String> = tree.kids_of.keys().cloned().collect();
         for parent in parents {
             let ids = tree.kids_of[&parent].clone();
-            let list = ids.iter().map(|id| tree.row(id, &p.lanes, &mut vec![parent.clone()])).collect();
+            let list = ids.iter().map(|id| (id, tree.row(id, &p.lanes, &mut vec![parent.clone()]))).collect::<Vec<_>>();
+            let list = list.into_iter().filter(|(id, r)| counts(&tree.raw[*id].0, r, &p.lanes)).map(|(_, r)| r).collect();
             p.children.insert(parent, list);
         }
         let mut st = conn

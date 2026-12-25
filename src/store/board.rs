@@ -410,7 +410,7 @@ impl Board {
             if !is_nothing(changes.get("progress")) && !derive::checklist(&md).is_empty() {
                 return Err(BoardError::Usage("progress comes from the checklist; use check".into()));
             }
-            if !is_nothing(changes.get("progress")) && !self.children_ids(&ctx.tx, cid)?.is_empty() {
+            if !is_nothing(changes.get("progress")) && self.projections(&ctx.tx)?.children.get(cid).is_some_and(|k| !k.is_empty()) {
                 return Err(BoardError::Usage("progress comes from the subtasks".into()));
             }
             if let Some(p) = changes.get("parent").and_then(Value::as_str) {
