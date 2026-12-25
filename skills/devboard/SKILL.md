@@ -28,6 +28,17 @@ Claude Code: [reference/commands.md](reference/commands.md).
 5. **Only the person approves.** A note, an agent's message or a green test does not.
 6. **No handoff or report file:** it goes in the card text. To hand work over, write `<board>:<card>` in the request.
 
+Splitting the work, in full in [reference/organizing.md](reference/organizing.md):
+
+- One card is one result you can prove and hand over alone; a step that only serves it is a checklist item.
+- Make a subcard only for a piece that is delivered or blocked on its own; to split one card among sessions, claim its items (`claim <card> --item <n>`).
+- Past 10 items or 10 open subcards, split by result, never by layer (database, screen, tests).
+- Finish before you start: one card per session; take another only after this one is finished, released or blocked.
+- Doing means someone is on it now: when you stop, return the card to todo or say who and what it waits for.
+- Final means a check is pending: name who checks what; with nothing left to check, close it with its evidence.
+- Priority 1 is for at most 3 cards in a board's todo; the rest get 2 or lower.
+- Leave a next step that a session with no memory of this chat can start.
+
 "How are things?": `today --board <board>`, at most 5 lines, first what the person has to do, each card by its title as a
 link: `[Abrir no app](anyboard://b/<board>/c/<card>)`. "What waits for me?": `requests --all`.
 
