@@ -7,6 +7,7 @@ What the sessions asked for after 1.16.0, part two.
 - **`todo "..."` leaves something for the user that has no board.** It goes to an inbox board, made on first use, and the
   user files it later from the page. Sessions kept such things in the chat because they did not know where to put them.
 - **`apply` takes `move`:** one file closes many cards at once (`{"op": "move", "card": "7", "status": "done"}`).
+- **The page draws tables:** a Markdown table in a card or a comment showed as raw bars. A wide one scrolls sideways.
 
 ## 1.17.0
 What the sessions asked for after 1.16.0.
