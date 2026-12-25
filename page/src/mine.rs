@@ -447,14 +447,15 @@ fn archive_marked(list: Vec<(String, String)>) {
     spawn(async move {
         let done = archive(list.clone(), true).await;
         if done.len() < list.len() {
-            HIDDEN.with(|h| h.borrow_mut().retain(|k| done.iter().map(key).any(|d| d == *k)));
+            let refused: HashSet<String> = list.iter().filter(|x| !done.contains(x)).map(key).collect();
+            HIDDEN.with(|h| h.borrow_mut().retain(|k| !refused.contains(k)));
             ARCHIVED.with(|a| a.replace(done));
             crate::draw(false);
         }
     });
 }
 
-/// Brings back the cards archived last, their rows on screen at once.
+/// Brings back the cards archived last, their rows on screen at once; the ones the server refuses leave again and can still be undone.
 fn undo() {
     let list = ARCHIVED.with(|a| a.take());
     let keys: HashSet<String> = list.iter().map(|x| format!("{}:{}", x.0, x.1)).collect();
@@ -463,7 +464,9 @@ fn undo() {
     spawn(async move {
         let done = archive(list.clone(), false).await;
         if done.len() < list.len() {
-            ARCHIVED.with(|a| a.replace(list.into_iter().filter(|x| !done.contains(x)).collect()));
+            let refused: Vec<(String, String)> = list.into_iter().filter(|x| !done.contains(x)).collect();
+            HIDDEN.with(|h| h.borrow_mut().extend(refused.iter().map(|x| format!("{}:{}", x.0, x.1))));
+            ARCHIVED.with(|a| a.replace(refused));
         } else {
             toast(&t("clean.undone"));
         }
