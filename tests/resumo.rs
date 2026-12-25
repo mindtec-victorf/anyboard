@@ -55,13 +55,13 @@ fn the_agent_reads_the_briefs_of_the_board_the_parents_and_the_card() {
 }
 
 #[test]
-fn the_card_text_is_the_handoff_and_claim_says_so() {
+fn the_card_text_is_the_handoff_and_claim_gives_it_whole() {
     let t = board();
     let h = t.path();
     assert_eq!(dev(h, &["set", "1", "--item", "entra (abrir a tela)"]).2, 0);
     let (out, _, _) = dev(h, &["claim", "1", "--as", "codex-1"]);
     assert!(!out.contains("handoff:"), "an untouched text has nothing to hand over: {out}");
-    assert!(out.contains("not in a separate file") && out.contains(" text 1 --section \"Report\" --set - --board p"), "{out}");
+    assert!(out.contains("not in a file") && out.contains(" text 1 --section \"Report\" --set - --board p"), "{out}");
     let (_, err, code) = dev(h, &["text", "1", "--section", "Decisions", "--set", "- passkey, porque a senha vaza"]);
     assert_eq!(code, 0, "{err}");
     let (out, _, _) = dev(h, &["text", "1"]);
@@ -70,9 +70,54 @@ fn the_card_text_is_the_handoff_and_claim_says_so() {
     assert_eq!(dev(h, &["text", "1", "--replace", "vaza", "--with", "se perde"]).2, 0);
     assert_ne!(dev(h, &["text", "1", "--set", "sem lista"]).2, 0, "the checklist is never erased");
     let (out, _, _) = dev(h, &["claim", "1", "--as", "codex-1"]);
-    assert!(out.contains("handoff: 34 characters") && out.contains(" text 1 --board p"), "{out}");
+    assert!(out.contains("the card, whole:\n") && out.contains("- passkey, porque a senha se perde") && out.contains("- [ ] #1 entra"), "{out}");
     let (out, _, _) = dev(h, &["where", "--as", "codex-1"]);
     assert!(out.contains("  its handoff text 1") && out.contains("read it whole"), "{out}");
+}
+
+#[test]
+fn ticking_keeps_the_next_step_and_the_last_tick_gives_the_card_whole() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["set", "1", "--item", "um", "--item", "dois", "--item", "tres", "--next", "fazer o um"]).2, 0);
+    assert_eq!(dev(h, &["text", "1", "--section", "Rules", "--set", "Nunca apagar."]).2, 0);
+    let (out, _, _) = dev(h, &["check", "1", "1"]);
+    assert!(out.contains("next step is still \"fazer o um\"") && !out.contains("Nunca apagar"), "{out}");
+    let (out, _, _) = dev(h, &["check", "1", "2", "--next", "fazer o tres"]);
+    assert!(out.contains("next: fazer o tres") && !out.contains("still"), "{out}");
+    let (out, _, _) = dev(h, &["check", "1", "3"]);
+    assert!(out.contains("compare what you did with the card, whole:") && out.contains("Nunca apagar.") && out.contains("- [x] #3 tres"), "{out}");
+}
+
+#[test]
+fn where_with_a_card_shows_what_is_around_it() {
+    let t = board();
+    let h = t.path();
+    for a in [["add", "3", "--title", "Child", "--parent", "1"], ["set", "3", "--due", "2027-01-05", "--priority", "3"], ["set", "2", "--due", "2027-02-01", "--priority", "1"]] {
+        assert_eq!(dev(h, &a).2, 0, "{a:?}");
+    }
+    assert_eq!(dev(h, &["relate", "1", "p:2"]).2, 0);
+    let (out, err, code) = dev(h, &["where", "1"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("1 · Login · todo\n"), "{out}");
+    assert!(out.contains("subcards (1):\n  3 · Child · todo · P3 · due 2027-01-05\n"), "{out}");
+    assert!(out.contains("related (1):\n  p:2 · Free · P1 · todo · due 2027-02-01\n"), "{out}");
+    assert!(out.contains("same column (1):\n  2 · Free") && out.contains("todo 3 · ") && out.contains("whole card: show 1 --board p"), "{out}");
+    assert!(dev(h, &["where", "3"]).0.contains("parent:\n  1 · Login"));
+    let (out, _, _) = dev(h, &["text", "1", "--summary"]);
+    assert!(out.starts_with("no summary yet") && out.contains("This is a summary. Whole text: ") && out.contains(" where 1 --board p"), "{out}");
+}
+
+#[test]
+fn show_takes_several_cards() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["add", "3", "--title", "Third"]).2, 0);
+    let (out, err, code) = dev(h, &["show", "1", "2", "3"]);
+    assert_eq!(code, 0, "{err}");
+    let each: String = ["1", "2", "3"].iter().map(|c| dev(h, &["show", c]).0).collect();
+    assert_eq!(out, each);
+    assert_eq!(dev(h, &["show", "p", "1", "2"]).0, dev(h, &["show", "1", "2"]).0);
 }
 
 #[test]

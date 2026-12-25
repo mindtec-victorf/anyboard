@@ -253,6 +253,66 @@ pub fn overview(db: &Db, b: &AnyBoard, json: bool, at: Option<&str>) -> Result<S
     Ok((2..=30).rev().map(build).find(|s| s.chars().count() <= GLANCE).unwrap_or_else(|| build(1)))
 }
 
+/// Returns the line of a card near another one: `glance`, then its column, a priority `glance` leaves out and its due date.
+fn near(c: &Value) -> String {
+    let mut s = format!("{} · {}", glance(c, 0).trim_end(), get(c, "column"));
+    if let Some(p) = c.get("priority").and_then(Value::as_i64).filter(|p| *p > 2) {
+        s.push_str(&format!(" · P{p}"));
+    }
+    if truthy(c.get("due")) {
+        s.push_str(&format!(" · due {}", get(c, "due")));
+    }
+    s + "\n"
+}
+
+const NEAR: usize = 8;
+
+/// Returns what is around card `cid` of `b`, titles and basic facts only, what `where <card>` prints: the card, its parent, its own subcards, its related cards of any board, the other cards of its column and how many cards each column has, each card in one line (see `near`), at most `NEAR` a group with the open ones first, how many stayed out and the command that lists them, and at the end the command that reads the whole card. With `json`, {board, card, parent, subcards, related, column: [cards], columns: [{key, title, cards}]} without cuts.
+pub fn surroundings(db: &Db, b: &AnyBoard, cid: &str, json: bool) -> Result<String> {
+    let d = Value::Object(b.detail(db, cid, 1)?);
+    let (id, meta) = (get(&d, "id"), b.meta(db));
+    let cards: Vec<Value> = b.cards_with(db, false)?.into_iter().map(Value::Object).filter(|c| get(c, "kind") != "divider").collect();
+    let done = |c: &Value| c.as_object().and_then(state_of) == Some("done");
+    let pick = |f: &dyn Fn(&Value) -> bool| {
+        let (mut open, closed): (Vec<Value>, Vec<Value>) = cards.iter().filter(|c| f(c)).cloned().partition(|c| !done(c));
+        open.extend(closed);
+        open
+    };
+    let parent = pick(&|c| truthy(d.get("parent")) && get(c, "id") == get(&d, "parent"));
+    let kids = pick(&|c| get(c, "parent") == id);
+    let beside = pick(&|c| get(c, "column") == get(&d, "column") && get(c, "id") != id && get(c, "parent") != id);
+    let related: Vec<Value> = d["related_cards"].as_array().into_iter().flatten().filter(|r| truthy(r.get("title"))).map(|r| {
+        let mut c = Board::open(&db.conn, &db.home, &get(r, "board")).and_then(|o| o.view(&db.conn, &get(r, "id"))).map(Value::Object).unwrap_or_else(|_| r.clone());
+        c["id"] = json!(format!("{}:{}", get(r, "board"), get(r, "id")));
+        c
+    }).collect();
+    let keys = lanes::keys(&meta);
+    let columns: Vec<(String, String, usize)> = lanes::lanes(&meta).into_iter().filter(|l| keys.contains(&l.key)).map(|l| {
+        let n = cards.iter().filter(|c| get(c, "column") == l.key).count();
+        (l.title.unwrap_or_else(|| l.key.clone()), l.key, n)
+    }).collect();
+    if json {
+        let cols: Vec<Value> = columns.iter().map(|(title, key, n)| json!({"key": key, "title": title, "cards": n})).collect();
+        return Ok(json_out(&json!({"board": b.id(), "card": d, "parent": parent.first(), "subcards": kids, "related": related, "column": beside, "columns": cols})));
+    }
+    let at = format!(" --board {}", arg(&b.id()));
+    let mut s = near(&d).trim_start().to_string();
+    let column = get(&d, "column");
+    for (name, list, all) in [("parent", &parent, id.as_str()), ("subcards", &kids, id.as_str()), ("related", &related, id.as_str()), ("same column", &beside, column.as_str())] {
+        if list.is_empty() {
+            continue;
+        }
+        s.push_str(&format!("{name}{}:\n", if name == "parent" { String::new() } else { format!(" ({})", list.len()) }));
+        s.extend(list.iter().take(NEAR).map(near));
+        if list.len() > NEAR {
+            let see = if name == "related" { format!("show {}", arg(all)) } else { format!("list {}", arg(all)) };
+            s.push_str(&format!("  +{} more: {see}{at}\n", list.len() - NEAR));
+        }
+    }
+    let counts: Vec<String> = columns.iter().map(|(title, _, n)| format!("{title} {n}")).collect();
+    Ok(s + &format!("columns: {} (all their cards: list{at})\nwhole card: show {}{at}\n", counts.join(" · "), arg(&id)))
+}
+
 /// Returns a card of the session as `where` answers it: {board, id, title, column, progress, priority, next, handoff: how many characters its handoff text has (see `handoff::size`), as: the name that holds it when it is not `agent`, else null, item: its first open checklist item as {n, text} or null, parent: {id, title, handoff: how many characters its text has} or null, siblings: the cards beside it, under the same parent}.
 fn around(db: &Db, card: &OwnCard, agent: Option<&str>) -> Result<Value> {
     let v = Value::Object(card.view.clone());
@@ -460,9 +520,10 @@ pub fn asked(cmd: &Cmd) -> Option<Asked> {
     match cmd {
         Cmd::Show { c, at, .. } => make("show", c, at.last()?, true),
         Cmd::Files { c, card } => make("files", c, card, true),
+        Cmd::Where { c, card: Some(card), .. } => make("where", c, card, true),
         Cmd::List { c, what: Some(what), column: false, .. } => make("list", c, what, true),
         Cmd::Brief { c, card: Some(card), set, replace, .. } => make("brief", c, card, set.is_none() && replace.is_none()),
-        Cmd::Text { c, card, set, replace, .. } => make("text", c, card, set.is_none() && replace.is_none()),
+        Cmd::Text { c, card, set, replace, summary, .. } => make("text", c, card, set.is_none() && replace.is_none() && summary.as_deref().is_none_or(str::is_empty)),
         Cmd::Set { c, card, .. } => make("set", c, card, false),
         Cmd::Item { c, card, .. } => make("item", c, card, false),
         Cmd::Note { c, card, .. } => make("note", c, card, false),
@@ -539,24 +600,24 @@ pub fn elsewhere(db: &Db, cwd: &Path, a: &Asked, e: BoardError) -> Result<String
     }
 }
 
-/// Moves the board that `show <board> <card>` names to `--board`, leaving the card alone in `at`; fails with `two boards named: ...` when `--board` names another. Any other command stays as it is.
-pub fn board_first(cmd: &mut Cmd) -> Result<()> {
-    let Cmd::Show { c, at, .. } = cmd else { return Ok(()) };
-    if at.len() < 2 {
-        return Ok(());
+/// Moves the board that `show <board> <card>...` names first, one for which `known` is true, to `--board`, leaving the cards in `at`, and returns whether several cards are left; fails with `two boards named: ...` when `--board` names another. Any other command stays as it is.
+pub fn board_first(cmd: &mut Cmd, known: impl Fn(&str) -> Result<bool>) -> Result<bool> {
+    let Cmd::Show { c, at, .. } = cmd else { return Ok(false) };
+    if at.len() < 2 || !known(&at[0])? {
+        return Ok(at.len() > 1);
     }
     let board = at.remove(0);
     if let Some(other) = c.board.as_ref().filter(|b| !b.is_empty() && **b != board) {
         return Err(crate::error::BoardError::Usage(format!("two boards named: {board} and --board {other}")));
     }
     c.board = Some(board);
-    Ok(())
+    Ok(at.len() > 1)
 }
 
 /// Returns the common options of a command that names a card (see `asked`), or None for any other.
 fn common(cmd: &mut Cmd) -> Option<&mut Common> {
     match cmd {
-        Cmd::Show { c, .. } | Cmd::Files { c, .. } | Cmd::List { c, .. } | Cmd::Brief { c, .. } | Cmd::Text { c, .. } | Cmd::Set { c, .. } | Cmd::Item { c, .. } | Cmd::Note { c, .. } | Cmd::Check { c, .. }
+        Cmd::Show { c, .. } | Cmd::Files { c, .. } | Cmd::Where { c, .. } | Cmd::List { c, .. } | Cmd::Brief { c, .. } | Cmd::Text { c, .. } | Cmd::Set { c, .. } | Cmd::Item { c, .. } | Cmd::Note { c, .. } | Cmd::Check { c, .. }
         | Cmd::Move { c, .. } | Cmd::Advance { c, .. } | Cmd::Diverge { c, .. } | Cmd::Verify { c, .. } | Cmd::Claim { c, .. } | Cmd::Time { what: TimeCmd::Add { c, .. } } | Cmd::Release { c, .. }
         | Cmd::Finish { c, .. } | Cmd::Ask { c, .. } | Cmd::Reply { c, .. } | Cmd::Attach { c, .. } | Cmd::Detach { c, .. } | Cmd::Relate { c, .. } | Cmd::Unrelate { c, .. } | Cmd::Archive { c, .. }
         | Cmd::Restore { c, .. } => Some(c),
@@ -592,22 +653,26 @@ pub fn sign(cmd: &mut Cmd, a: &Asked) -> Result<()> {
     Ok(())
 }
 
-const TEXT_SHOWN: usize = 2500;
+const TEXT_SHOWN: usize = 8000;
 
-/// Returns the card text `md` as it is up to `TEXT_SHOWN` characters; a longer one is cut at the end of the last whole line that fits, then lists the open checklist items of the part left out (at most 20) and ends with how many characters are missing and `cmd`, which prints them.
+/// Returns the card text `md` as it is up to `TEXT_SHOWN` characters. For a longer one, never a piece of it: its summary (see `handoff::summary`), its other sections by name and size, its open checklist items (at most 20), and `cmd`, which prints it whole.
 pub fn shortened(md: &str, cmd: &str) -> String {
-    let Some((limit, _)) = md.char_indices().nth(TEXT_SHOWN) else { return md.to_string() };
-    let cut = md[..limit].rfind('\n').map_or(limit, |i| i + 1);
-    let (head, rest) = md.split_at(cut);
-    let open: Vec<&str> = rest.lines().map(str::trim).filter(|l| l.starts_with("- [ ]")).collect();
-    let mut s = format!("{}\n", head.trim_end());
+    let size = md.chars().count();
+    if size <= TEXT_SHOWN {
+        return md.to_string();
+    }
+    let mut s = crate::cli::handoff::summary(md).map(|t| format!("summary: {t}\n")).unwrap_or_default();
+    for (name, n) in crate::cli::handoff::parts(md, "") {
+        s.push_str(&format!("  section {name} ({n} characters)\n"));
+    }
+    let open: Vec<&str> = md.lines().map(str::trim).filter(|l| l.starts_with("- [ ]")).collect();
     for l in open.iter().take(20) {
         s.push_str(&format!("{l}\n"));
     }
     if open.len() > 20 {
         s.push_str(&format!("  +{} more open items\n", open.len() - 20));
     }
-    s + &format!("  {} more characters of text: {cmd}\n", rest.chars().count())
+    s + &format!("  the text has {size} characters; whole: {cmd}\n")
 }
 
 /// Returns the line that says how many of a card's or board's events were left out and the command that shows all, or nothing when none was.
@@ -619,14 +684,15 @@ pub fn left_out(n: usize, cmd: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Checks that a short text stays whole and a long one is cut at a line, keeps the open items left out and says how to read the rest.
+    /// Checks that a text stays whole up to the limit and a longer one gives its summary, sections and open items instead of a piece.
     #[test]
-    fn a_long_text_is_cut_and_keeps_its_open_items() {
-        assert_eq!(shortened("ação\n", "x"), "ação\n");
-        let md = format!("{}- [x] feito\n- [ ] falta\n", "ação\n".repeat(2000));
+    fn a_long_text_comes_by_its_summary_and_sections_never_cut() {
+        let short = "ação\n".repeat(1500);
+        assert_eq!(shortened(&short, "x"), short);
+        let md = format!("# T\n\n## Resumo\n\nVale o B.\n\n## Report\n\n{}\n## Checklist\n\n- [x] feito\n- [ ] falta\n", "ação\n".repeat(2000));
         let s = shortened(&md, "show 1 --full");
-        assert!(s.starts_with("ação\n") && s.contains("ação\n- [ ] falta\n") && !s.contains("feito"), "{s}");
-        assert!(s.ends_with("more characters of text: show 1 --full\n") && s.chars().count() < 2700, "{s}");
+        assert!(s.starts_with("summary: Vale o B.\n  section Report (8000 characters)\n- [ ] falta\n") && !s.contains("feito") && !s.contains("ação"), "{s}");
+        assert!(s.ends_with("characters; whole: show 1 --full\n"), "{s}");
     }
 
     /// Returns `n` cards of column doing with ids `c1`, `c2`, ...

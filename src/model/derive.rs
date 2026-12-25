@@ -146,7 +146,7 @@ pub fn column(card: &Map<String, Value>, prog: Option<i64>) -> &'static str {
 }
 
 /// Returns the `## ` sections of card text `md` in order, as (heading, content); headings inside fenced code blocks do not count, and the text before the first heading is left out.
-fn sections(md: &str) -> Vec<(&str, String)> {
+pub fn sections(md: &str) -> Vec<(&str, String)> {
     let (mut fenced, mut out) = (false, Vec::<(&str, String)>::new());
     for line in md.lines() {
         if line.trim_start().starts_with("```") {

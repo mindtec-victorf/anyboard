@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 1.19.0
+- **A card has a summary, and its text is never cut.** `text <card> --summary "..."` keeps up to 600 characters on what was decided, where it stands and what
+  to avoid. A session that comes back reads it whole, with the other sections by name and size. Before, it read the start of the text up to 1,200 characters.
+  Writing a long text without a summary, or with an older one, says how to write it.
+- **`where <card>` shows what is around a card:** its parent, subcards, related cards, the others of its column, with priority and due date, and every column
+  with its count. Every summary ends saying that it is one, how to read the whole text and how to see what is around it.
+- **`show` prints the text whole** up to 8,000 characters, and beyond that its summary, sections and open items. Before, it cut at 2,500.
+- **The whole card at the start and at the end.** `claim`, and a request that names a card, give its whole text. Ticking the last item gives it again, to compare
+  with what was done.
+- **`check <card> <n> --next "..."`** saves the next step with the ticks; without it, the answer says which step still stands.
+- **Subcards delivered and not checked are counted apart** (`subtasks: 1/91 done, 84 delivered and to be checked`): those in Final or with a commit that names them.
+- **`show` takes several cards** (`show 1 2 3`), as its help said.
+- **A new version is told once,** when a session that worked with an earlier one starts again.
 - **`todo` no longer offers `--board`,** which it did not use, and its answer says how to see the whole inbox.
 
 ## 1.18.0

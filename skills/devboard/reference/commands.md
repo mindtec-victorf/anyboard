@@ -11,10 +11,10 @@ for Codex, Gemini, Cursor or Copilot,
 | `init <id> --title T --repo <folder>` | new board (`--template stages`) |
 | `add <card> --title T [--priority N --tag T --estimate T --due D --next T --for WHO --md-file F --start --sem-checklist WHY]` | new card (`--start` needs a checklist in the text, or `--sem-checklist`) |
 | `add <card> --title T --kind divider` · `--kind link --url URL` | a divider (a title that splits the column) or a link card (opens `http(s)://…` or `#/b/<board>[/c/<card>]`); neither counts in the column or the progress |
-| `text <card> [--section H] [--set T\|- / --replace OLD --with NEW] [--next T]` · `text <card> --tree` | the card text, its handoff: print it whole or one section, and with `--next` save the next step in the same write · the card and every open one under it in one read, briefs and numbered items included · write all of it, one section (created when missing) or a sentence; it never erases the checklist |
+| `text <card> [--section H] [--set T\|- / --replace OLD --with NEW] [--next T] [--summary [T]]` · `text <card> --tree` | the card text, its handoff: print it whole or one section, and with `--next` save the next step in the same write; `--summary` writes the up to 600 characters read first · the card and every open one under it in one read, briefs and numbered items included · write all of it, one section (created when missing) or a sentence; it never erases the checklist |
 | `set <card> --item T [--item T ...]` | add checklist items (what delivery means and how to check each) |
 | `set <card> [--progress N --start --block T/--unblock --wait T/--unwait --for WHO/--unassign --next T --situation T --estimate T --spent T --status S --color #RRGGBB] [--note T]` | change fields (color: stripe on the board card) |
-| `note` · `check <card> <n>... [--undo]` · `move <card> <column> [--rank N]` | milestone · tick item n · pin the column (and place) |
+| `note` · `check <card> <n>... [--undo] [--next T]` · `move <card> <column> [--rank N]` | milestone · tick item n · pin the column (and place) |
 | `add`/`set <card> --parent <card>` · `--no-parent` · `search parent:<card>` | subtask (any depth): the parent shows its subtask tree and its progress is the mean of its checklist items and subtasks (a done subtask counts 100; a subtask's own progress climbs from its subtasks) |
 | `timeline` | cards with a due date as bars from when each started (or was created) to the due date; the page reads `GET /api/b/<board>/timeline` |
 | `where [--as NAME]` | your board and cards, those your session claimed with another name last (`--as`: the cards that name holds, in any session), what is around it and the commands to go on; without a card, what is free |
@@ -34,7 +34,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `open [<card>\|hoje]` | open the app on that card or on Today |
 | `today [--json]` | how things are going on every board: waiting for the person, in progress, behind, finished today; a column with `--later` (ideas and future) stays out |
 | `attach <card> <file>... [--link]` · `files <card>` · `detach <card> <name>` | attachments |
-| `summary` · `show <card>` · `history` · `pending` · `boards [--all]` | read (`--json` for scripts) |
+| `summary` · `show [<board>] <card>...` · `history` · `pending` · `boards [--all]` | read (`--json` for scripts) |
 | `apply <ops.json> [--dry-run]` · `validate` · `audit` | batch · health · history vs files |
 | `link-card <board/card>...` · `unlink-card <board/card>...` | show cards of other boards on this one (writes go to the source board) · stop showing |
 | `bookmarks` · `bookmarks --add <url> [--name T --icon drive/figma/globe/chat/doc/link --pin]` | the board's links (a folder, a design file, a chat group; favorites show on top of the board) · add one (http/https only) |

@@ -246,7 +246,9 @@ fn tend(home: &Path, session: &str, end: bool) -> crate::error::Result<()> {
     Ok(())
 }
 
-/// Puts agent session `session`, when it has written on no board yet, on the first card its request `prompt` names (see `remember::named`): marks it as present there for 2 h, signed as the session's agent (see `name_session`), when nobody is on the card. Returns the line that tells it so, or that others are on that card; None when the session already wrote or the request names no card.
+const WHOLE: usize = 7500;
+
+/// Puts agent session `session`, when it has written on no board yet, on the first card its request `prompt` names (see `remember::named`): marks it as present there for 2 h, signed as the session's agent (see `name_session`), when nobody is on the card. Returns the line that tells it so, with the whole text of the card (see `handoff::whole`), or how to read it when it is longer than `WHOLE`, or that others are on that card; None when the session already wrote or the request names no card.
 fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Option<String>> {
     let Some(ro) = Db::open_quick(home)? else { return Ok(None) };
     if !crate::store::home::touched_by(&ro, session)?.is_empty() {
@@ -258,7 +260,15 @@ fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Optio
     let mut db = Db::open_rw(home)?;
     let b = Board::open(&db.conn, &db.home, &bid)?;
     if b.hold(&mut db, &cid, &agent, session)? {
-        return Ok(Some(format!("Your request names card {bid}:{cid}: you now show as working on it. Record there as you go; if it is not your work: {} release {cid} --board {bid}", cli_invocation())));
+        let (view, (_, md, _)) = (b.view(&db.conn, &cid)?, b.read_card(&db.conn, &cid)?);
+        let template = b.render_template(view.get("title").and_then(Value::as_str).unwrap_or(""));
+        let whole = crate::cli::handoff::whole(&md, &view, &template);
+        let text = match whole.chars().count() {
+            0 => String::new(),
+            n if n <= WHOLE => format!("\nThe card, whole:\n{}", whole.trim_end()),
+            n => format!("\n{}", crate::cli::handoff::line(n, &cid, &bid).trim_end()),
+        };
+        return Ok(Some(format!("Your request names card {bid}:{cid}: you now show as working on it. Record there as you go; if it is not your work: {} release {cid} --board {bid}{text}", cli_invocation())));
     }
     let who = crate::cli::crew::claimed(&b.view(&db.conn, &cid)?).unwrap_or_default();
     Ok(Some(format!("Your request names card {bid}:{cid}, where {who} already works. Take one item of it: {0} claim {cid} --item <n> --board {bid}, or record on it with: {0} note {cid} \"...\" --board {bid}", cli_invocation())))
@@ -355,15 +365,22 @@ pub fn several(db: &Db, bid: &str) -> crate::error::Result<Option<String>> {
     Ok((!all.is_empty()).then(|| all.iter().take(BESIDE).map(name).collect::<Vec<_>>().join(" · ") + &more))
 }
 
-/// Returns the text that opens a session, or None when `f` has no board: for a session with no card in a folder of many projects, the boards it may belong to (see `several`) before the hint line; the hint line of the first board, followed by the capsule of the session's cards when it has any (see `context::capsule`), the whole context then holding at most `context::LIMIT` characters. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told (see `notice::waiting_keys`), with the stale cards the text tells and the messages, answers and stale cards told before.
+const NEWS: &str = "a card has a summary, `text <card> --summary \"...\"`, read first when you come back; `where <card>` shows what is around it; claim gives the whole text; `check <n> --next \"...\"` saves both; `show` takes several cards.";
+
+/// Returns the text that opens a session, or None when `f` has no board: for a session with no card in a folder of many projects, the boards it may belong to (see `several`) before the hint line; the hint line of the first board, without its commands for a session with a card, followed by the capsule of the session's cards when it has any (see `context::capsule`), the whole context then holding at most `context::LIMIT` characters. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told (see `notice::waiting_keys`), with the stale cards the text tells and the messages, answers and stale cards told before.
 fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<String>) -> crate::error::Result<Option<String>> {
     let mut head = None;
     let waiting = if session.is_empty() { Vec::new() } else { notice::waiting_keys(db, session, seen).unwrap_or_default() };
+    let version = format!("v:{}", env!("CARGO_PKG_VERSION"));
+    let fresh = seen.iter().any(|k| k.starts_with("b:")) && !seen.contains(&version);
     seen.retain(|k| k.starts_with("s:") || notice::is_talk(k) || remember::is_clock(k));
     for b in &f.boards {
         seen.push(format!("b:{}", b.id));
         let cs = b.cards_with(&db.conn, false)?;
-        head.get_or_insert_with(|| hint_line(&b, &cs, cwd));
+        head.get_or_insert_with(|| {
+            let line = hint_line(b, &cs, cwd);
+            if f.cards.is_empty() { line } else { line.split(" — run: ").next().unwrap_or("").to_string() }
+        });
         seen.extend(news(db, b, &cs, cwd)?.into_iter().map(|(k, _)| format!("{}/{k}", b.id)).filter(|k| !waiting.contains(k)));
     }
     if !session.is_empty() {
@@ -375,6 +392,8 @@ fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<Stri
         format!("This folder holds many projects, each with its board. Work on the board of your subject: {list}\nFind the card: {} search <words>. For this folder itself:\n{head}", cli_invocation())
     });
     let text = if f.cards.is_empty() { head } else { context::capsule(&head, &f.cards, f.held, context::LIMIT - wrapped("").chars().count()) };
+    let text = if fresh && !f.cards.is_empty() { format!("{text}\nNew in AnyBoard {}: {NEWS}", env!("CARGO_PKG_VERSION")) } else { text };
+    seen.push(version);
     seen.extend(f.cards.iter().filter_map(|c| context::stale_line(&c.board, &c.view)).filter(|(_, l)| text.contains(l.as_str())).map(|(k, _)| k));
     Ok(Some(text))
 }

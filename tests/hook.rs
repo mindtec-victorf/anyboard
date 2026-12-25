@@ -369,7 +369,7 @@ fn the_opening_context_is_capped_on_whole_items() {
     assert_eq!(run(&home, &other, &["set", "7", "--brief", &"long brief ".repeat(70)], &SESSION, "").2, 0);
     let text = context(&home, &repo, "SessionStart");
     assert!(text.chars().count() <= 2500, "{}: {text}", text.chars().count());
-    assert!(text.contains("q:7") && text.contains("more lines left out. See all:"), "{text}");
+    assert!(text.contains("q:7") && text.contains("more lines left out. This is a summary."), "{text}");
     for l in text.lines().filter(|l| l.contains("open item")) {
         assert!(l.contains("END") && l.ends_with('.'), "cut in the middle: {l}");
     }
@@ -535,17 +535,24 @@ fn a_session_starts_with_the_handoff_text_of_its_card() {
     let write = |body: &str| assert_eq!(run(&home, &other, &["text", "7", "--section", "Context", "--set", body, "--next", "open the file"], &SESSION, "").2, 0);
     write("The export lives in src/export.rs.\nNever change the separator.");
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.contains("handoff: The export lives in src/export.rs.") && text.contains("handoff: Never change the separator."), "{text}");
-    assert!(text.contains("next: open the file") && !text.contains("handoff cut"), "{text}");
+    assert!(text.contains("text: The export lives in src/export.rs.\\n    Never change the separator."), "{text}");
+    assert!(text.contains("next: open the file") && !text.contains("its text has") && !text.contains(" — run: "), "{text}");
     write(&format!("First line.\n{}", "long line ".repeat(200)));
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.contains("handoff: First line.") && text.contains("handoff cut: 1999 of 2010 characters not shown") && text.contains(" text 7 --board"), "{text}");
-    assert!(text.chars().count() <= 2500 && !text.contains("older than the next step"), "{text}");
+    assert!(!text.contains("First line.") && text.contains("its text has, in characters: Context (2010)") && text.contains("This is a summary. Whole text: ") && text.contains(" text 7 --board") && text.contains(" where 7 --board"), "a long text comes by name, never cut: {text}");
+    assert!(text.chars().count() <= 2000, "{text}");
+    let (out, _, code, _) = run(&home, &other, &["text", "7", "--summary", &"x".repeat(601)], &SESSION, "");
+    assert!(code == 2 && out.is_empty(), "{code} {out}");
+    let (out, ..) = run(&home, &other, &["text", "7", "--summary", "Comma stays.\nExcel needs the BOM."], &SESSION, "");
+    assert!(out.starts_with("section \"Summary\" (") && !out.contains("no summary") && !out.contains("older"), "{out}");
+    let text = context(&home, &repo, "SessionStart");
+    assert!(text.contains("summary: Comma stays.\\n    Excel needs the BOM.") && text.contains("Context (2010)") && !text.contains("brief:"), "{text}");
     let db = rusqlite::Connection::open(home.join("devboard.db")).unwrap();
     db.execute("UPDATE events SET ts = '2026-01-01T10:00:00-03:00' WHERE card = '7'", []).unwrap();
-    assert_eq!(run(&home, &other, &["set", "7", "--next", "ask for the file"], &SESSION, "").2, 0);
+    let (out, ..) = run(&home, &other, &["text", "7", "--section", "Report", "--set", "It opens in Excel."], &SESSION, "");
+    assert!(out.contains("has a summary older than this") && out.contains(" text 7 --summary "), "{out}");
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.find("older than the next step").is_some_and(|i| text.find("handoff: First line.").is_some_and(|j| i < j)), "{text}");
+    assert!(text.contains("summary (section \\\"Report\\\" is newer): Comma stays."), "{text}");
 }
 
 /// Runs the hook for `event` of session `session` in `repo` with the extra payload fields `more` and returns what it prints.

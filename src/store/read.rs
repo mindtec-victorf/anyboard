@@ -229,7 +229,7 @@ struct Tree {
 }
 
 impl Tree {
-    /// Returns the subtask row ({id, title, column, progress}, the status its column stands for) of card `id`, settling its own subtasks first so progress climbs the whole tree; rows already built are reused, and a subtask already on `path` (a cycle) is left out.
+    /// Returns the subtask row ({id, title, column, progress}, with `delivered: true` when its situation is a commit that names it and it is not done; the status its column stands for) of card `id`, settling its own subtasks first so progress climbs the whole tree; rows already built are reused, and a subtask already on `path` (a cycle) is left out.
     fn row(&mut self, id: &str, lanes: &[Lane], path: &mut Vec<String>) -> Row {
         if let Some(r) = self.rows.get(id) {
             return r.clone();
@@ -240,7 +240,10 @@ impl Tree {
         path.pop();
         let (card, md) = &self.raw[id];
         let (prog, col, state) = settle(card, md, (!kids.is_empty()).then_some(kids.as_slice()), lanes);
-        let row = (json!({"id": id, "title": card.get("title"), "column": col, "progress": prog}).as_object().cloned().unwrap_or_default(), state);
+        let mut row = (json!({"id": id, "title": card.get("title"), "column": col, "progress": prog}).as_object().cloned().unwrap_or_default(), state);
+        if row.1.as_deref() != Some("done") && card.get("situation").and_then(Value::as_str).is_some_and(|s| s.starts_with("commit ")) {
+            row.0.insert("delivered".into(), json!(true));
+        }
         self.rows.insert(id.to_string(), row.clone());
         row
     }
@@ -354,7 +357,7 @@ impl Board {
         Ok(p)
     }
 
-    /// Builds a card view: the stored fields (with `archived: true` also when the card sits in an archived column) followed by progress, progress_source, checklist ([total, done] or null), children ([total, done] of its own subtasks, only for a card with subtasks), column, state (only when the column is not a base one: the status it stands for, or null), etag, messages_open, requests_open, files_count, claimed_by (the first agent on the card, see `Claim::view`) and claims (everyone on it in the order they came, only when they are several or one holds a checklist item). Progress and column come from `settle`, each subtask's progress already climbed from its own subtasks; progress_source is `subtasks`, `checklist` or `manual`.
+    /// Builds a card view: the stored fields (with `archived: true` also when the card sits in an archived column) followed by progress, progress_source, checklist ([total, done] or null), children ([total, done] of its own subtasks, only for a card with subtasks), to_check (how many of them are in Final or have a commit that names them and are not done, only when there is one), column, state (only when the column is not a base one: the status it stands for, or null), etag, messages_open, requests_open, files_count, claimed_by (the first agent on the card, see `Claim::view`) and claims (everyone on it in the order they came, only when they are several or one holds a checklist item). Progress and column come from `settle`, each subtask's progress already climbed from its own subtasks; progress_source is `subtasks`, `checklist` or `manual`.
     pub fn build_view(&self, card: Map<String, Value>, md: &str, etag: String, p: &Projections) -> Map<String, Value> {
         let cid = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         let items = derive::checklist(md);
@@ -368,6 +371,10 @@ impl Board {
         v.insert("checklist".into(), if items.is_empty() { Value::Null } else { json!([items.len(), done]) });
         if let Some(ks) = kids {
             v.insert("children".into(), json!([ks.len(), ks.iter().filter(|k| k.1.as_deref() == Some("done")).count()]));
+            let sent = ks.iter().filter(|k| k.0.contains_key("delivered") || k.1.as_deref() == Some("final")).count();
+            if sent > 0 {
+                v.insert("to_check".into(), json!(sent));
+            }
         }
         if !derive::COLUMNS.contains(&column.as_str()) {
             v.insert("state".into(), json!(state));

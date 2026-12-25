@@ -1,6 +1,6 @@
 ---
 name: devboard
-description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard desktop app and AnyBoard Cloud. Use when a project, a multi-session task or a multi-repo rollout needs a living progress board instead of a growing PROGRESS.md, and whenever several agents (or an agent and a person) share the work — "set up a board for this project", "update the board", "mark stage N done", "what is blocked", "check my messages on the board", "who is working on what", "take card N", "attach this PRD to the card", "open the board". One local Kanban board per project (cards + checklist + append-only history + attachments + messages + agent claims) that agents update with ONE deterministic command and people drive from the app or a localhost page. Data lives in ~/.devboard, never in a repo. Also shows rollout ledgers (STATUS.json) read-only.
+description: AnyBoard, the shared Kanban for people and agents, through the devboard command. Use when work has many stages, lasts several sessions or is split among agents, and to keep, find or answer where it stands — "set up a board", "update the board", "take card N", "what is blocked", "what waits for me", "attach this to the card". Replaces a PROGRESS.md or a handoff file. Data lives in ~/.devboard, never in a repo.
 ---
 
 # AnyBoard (devboard): the shared board for people and agents
@@ -27,13 +27,15 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
 | `devboard today` | how things stand and what waits for the person |
 | `devboard inbox` | messages for you: handle them first, then `reply <card> <n> "what you did"` |
 | `devboard where` | your cards and the next step; without one, what is free to take |
-| `devboard search <words>` | finds a card on every board; `show <card>` reads it |
+| `devboard where <card>` | what is around a card: parent, subcards, related, its column, every column |
+| `devboard search <words>` | finds a card on every board; `show <card> <card>` reads them |
 | `devboard item <card> "..." "..."` | writes the checklist, one text per item |
-| `devboard claim <card>` | the card is yours for 2 h, with its brief and checklist |
-| `devboard text <card>` | the handoff, whole: rules, decisions and why, paths |
+| `devboard claim <card>` | the card is yours for 2 h; gives its brief and its whole text: read it before you start |
+| `devboard text <card>` | the text again, whole; `--section "<name>"` reads one part |
+| `devboard text <card> --summary "..."` | up to 600 characters, read first by whoever comes back: decided and why, where it stands, what to avoid |
 | `devboard text <card> --tree` | the same for the card and every open one under it: one read to resume a package |
-| `devboard text <card> --section "Context" --set "..." --next "..."` | writes one part of it and the next step; `--set -` reads stdin |
-| `devboard check <card> 1 3` | items done; the last one leaves the card in Final, still yours |
+| `devboard text <card> --section "Context" --set "..." --next "..."` | writes one part and the next step; `--set -` reads stdin; `--replace "<old>" --with "<new>"` changes a piece |
+| `devboard check <card> 1 3 --next "..."` | items done, and the next step; the last one gives the whole text to compare with, in Final, still yours |
 | `devboard set <card> --item-text <n> "..."` | corrects the text of an item |
 | `devboard attach <card> a.png b.pdf` | evidence, one or more files |
 | `devboard note <card> "..."` | a milestone in the history |
