@@ -368,7 +368,7 @@ fn the_opening_context_is_capped_on_whole_items() {
     assert_eq!(run(&home, &other, &["set", "7", "--brief", &"long brief ".repeat(70)], &SESSION, "").2, 0);
     let text = context(&home, &repo, "SessionStart");
     assert!(text.chars().count() <= 2500, "{}: {text}", text.chars().count());
-    assert!(text.contains("q:7") && text.contains(" more open: text 7 --board q --section Checklist"), "{text}");
+    assert!(text.contains("q:7") && text.contains(" more open: ") && text.contains(" show 7 --full --board q"), "{text}");
     for l in text.lines().filter(|l| l.contains("checks that")) {
         assert!(l.contains("END") && l.ends_with('.'), "cut in the middle: {l}");
     }

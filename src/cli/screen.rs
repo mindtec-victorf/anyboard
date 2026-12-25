@@ -59,6 +59,25 @@ fn reports(name: &str) -> bool {
     has(name, &["report", "relatorio"])
 }
 
+/// Returns the decisions and limits written outside a section of their own, from the text `body` of another one: each line that starts as one (`Decision: …`, `- Limit: …`), whole, with the lines that continue its paragraph and, when it ends in a colon, the block that follows it, down to a blank line; checklist items are left out.
+fn bound(body: &str) -> Vec<&str> {
+    let item = |l: &str| l.trim_start().starts_with(['-', '*', '+', '|', '#']) && !l.trim_start().starts_with("**") || l.trim_start().split_once(['.', ')']).is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    let mut out = Vec::new();
+    let mut lines = body.lines().peekable();
+    while let Some(l) = lines.next() {
+        if !BINDS.is_match(&fold(l)) {
+            continue;
+        }
+        out.push(l.trim_end());
+        let block = l.trim_end().trim_end_matches(['*', '_']).ends_with(':');
+        while block && lines.next_if(|n| n.trim().is_empty()).is_some() {}
+        while let Some(n) = lines.next_if(|n| !n.trim().is_empty() && !n.trim_start().starts_with("- [") && (block || !item(n))) {
+            out.push(n.trim_end());
+        }
+    }
+    out
+}
+
 /// Returns the text before the first `## ` heading of `md`, without the title.
 fn lead(md: &str, template: &str) -> String {
     let head: String = md.split_inclusive('\n').take_while(|l| !l.starts_with("## ")).collect();
@@ -100,14 +119,17 @@ impl<'a> Sheet<'a> {
         self.detail.get("messages").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
     }
 
-    /// Returns one line per question the person answered, `decided #<n> "<question, cut to 120>": <the answer that stands, whole>`.
+    /// Returns one line per question to the person that has an answer, `#<n> "<question, cut to 120>": <the answer that stands, whole>`, with ` (recorded by <agent>)` when an agent wrote it.
     fn answered(&self) -> Vec<String> {
-        let by_person = |a: &Value| a["by"] == "human" && a["session"].is_null();
         self.messages()
             .iter()
             .filter(|m| m["to"] == "user" && m["open"] != true)
-            .filter_map(|m| Some((m, answers::standing(m))).filter(|(_, a)| by_person(a)))
-            .map(|(m, a)| format!("  #{} \"{}\": {}", plain(&m["n"]), clip(&plain(&m["text"]), 120), plain(&a["text"])))
+            .map(|m| (m, answers::standing(m)))
+            .filter(|(_, a)| truthy(a.get("text")))
+            .map(|(m, a)| {
+                let who = if a["by"] == "human" { String::new() } else { format!(" (recorded by {})", plain(&a["by"])) };
+                format!("  #{} \"{}\": {}{who}", plain(&m["n"]), clip(&plain(&m["text"]), 120), plain(&a["text"]))
+            })
             .collect()
     }
 
@@ -146,13 +168,13 @@ impl<'a> Sheet<'a> {
             told += 1;
         }
         if told < open.len() {
-            s.push_str(&format!("  +{} more open: text {} --section Checklist\n", open.len() - told, self.at()));
+            s.push_str(&format!("  +{} more open: {} show {} --full --board {}\n", open.len() - told, cli_invocation(), arg(&self.card), arg(&self.board)));
         }
         s
     }
 
-    /// Returns the index of the sections `left`, (heading, content), as one line with their sizes, the last ones first and at most `INDEXED` of them, and the command that reads one; a report with a later one after it is told as older than it, with its commit. Empty without any.
-    fn index(&self, left: &[(&str, String)]) -> String {
+    /// Returns the index of the sections `left`, (heading, content), as one line with their sizes, the last ones first and at most `INDEXED` of them, and, unless `told`, the command that reads one; a report with a later one after it is told as older than it, with its commit. Empty without any.
+    fn index(&self, left: &[(&str, String)], told: bool) -> String {
         if left.is_empty() {
             return String::new();
         }
@@ -163,11 +185,12 @@ impl<'a> Sheet<'a> {
         };
         let names: Vec<String> = left.iter().enumerate().rev().take(INDEXED).map(name).collect();
         let more = if left.len() > INDEXED { format!(" · +{}", left.len() - INDEXED) } else { String::new() };
-        format!("sections, in characters: {}{more}\n  open one: {} text {} --section \"<name>\"\n", names.join(" · "), cli_invocation(), self.at())
+        let how = if told { String::new() } else { format!("  open one: {} text {} --section \"<name>\"\n", cli_invocation(), self.at()) };
+        format!("sections, in characters: {}{more}\n{how}", names.join(" · "))
     }
 
-    /// Returns the short screen of a card whose text is too long to come whole, and what it leaves out, as parts of a line. In this order: the goal and the request, in their own words; the decisions and limits, which are the sections `binds` names, the lines elsewhere that start as one, and the answers of the person; the open items; what nobody proved; the open questions; the next step; the summary, when there is room; and the index of the other sections. With `brief`, the brief of the card comes with the goal. `room` bounds the items and the summary; nothing else is cut, so the screen may pass it.
-    pub fn short(&self, room: usize, brief: bool) -> (String, Vec<String>) {
+    /// Returns the short screen of a card whose text is too long to come whole, and what it leaves out, as parts of a line. In this order: the goal and the request, in their own words; the decisions and limits, which are the sections `binds` names, the lines elsewhere that start as one (see `bound`), and the answers to questions for the person; the open items; what nobody proved; the open questions; the next step; the summary, when there is room; and the index of the other sections. With `brief`, the brief of the card comes with the goal; with `resumed`, how to open a section is left for whoever prints the screen to say. `room` bounds the items and the summary; nothing else is cut, so the screen may pass it.
+    pub fn short(&self, room: usize, brief: bool, resumed: bool) -> (String, Vec<String>) {
         let kept = handoff::tidy(self.md, &self.template);
         let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(_, body)| handoff::size(body, &self.template) > 0).collect();
         let (told, left): (Vec<_>, Vec<_>) = all.into_iter().partition(|(n, _)| asks(n) || binds(n));
@@ -181,19 +204,19 @@ impl<'a> Sheet<'a> {
             goal.push(if size <= handoff::SUMMARY { format!("{start}\n") } else { format!("text before the first section ({size} characters): {} text {}\n", cli_invocation(), self.at()) });
         }
         let mut limits: Vec<String> = told.iter().filter(|s| !asks(s.0)).map(|(n, body)| format!("{n}:\n{}\n", body.trim())).collect();
-        let loose: Vec<String> = left.iter().flat_map(|(_, body)| handoff::prose(body, &self.template)).filter(|l| BINDS.is_match(&fold(l))).map(|l| format!("  {l}\n")).collect();
+        let loose: Vec<String> = left.iter().flat_map(|(_, body)| bound(body)).map(|l| format!("  {l}\n")).collect();
         if !loose.is_empty() {
             limits.push(format!("decided or limited in other sections:\n{}", loose.concat()));
         }
         let answered = self.answered();
         if !answered.is_empty() {
-            limits.push(format!("decided by the user:\n{}\n", answered.join("\n")));
+            limits.push(format!("answers to questions for the user:\n{}\n", answered.join("\n")));
         }
         let next = self.detail.get("next").filter(|n| truthy(Some(n))).map(|n| format!("next step: {}\n", plain(n))).unwrap_or_default();
         let summary = left.iter().find(|s| handoff::is_summary(s.0)).map(|(_, body)| format!("summary{}: {}\n", self.newer.as_ref().map(|n| format!(" (section \"{}\" is newer)", clip(n, 60))).unwrap_or_default(), body.trim())).unwrap_or_default();
         let (before, pending) = (goal.concat() + &limits.concat(), self.pending());
         let count = |s: &str| s.chars().count();
-        let used = count(&before) + count(&pending) + count(&next) + count(&self.index(&left));
+        let used = count(&before) + count(&pending) + count(&next) + count(&self.index(&left, false));
         let items = self.items(room.saturating_sub(used));
         let fits = used + count(&items) + count(&summary) <= room;
         let left: Vec<(&str, String)> = left.into_iter().filter(|s| !(fits && handoff::is_summary(s.0))).collect();
@@ -201,18 +224,22 @@ impl<'a> Sheet<'a> {
         let settled = self.messages().iter().filter(|m| m["open"] != true).count() - answered.len();
         let out = [(done, "done item(s)".to_string()), (settled, "settled message(s)".to_string()), (left.len(), format!("section(s) with {} characters", left.iter().map(|s| count(s.1.trim())).sum::<usize>()))];
         let out = out.into_iter().filter(|o| o.0 > 0).map(|(n, what)| format!("{n} {what}")).collect();
-        (before + &items + &pending + &next + if fits { &summary } else { "" } + &self.index(&left), out)
+        (before + &items + &pending + &next + if fits { &summary } else { "" } + &self.index(&left, resumed), out)
     }
 
-    /// Returns what one reads of a card one takes or takes up again, in about `room` characters, `over` of them used by what comes before: the whole text when it has up to `room` characters, with what is pending (see `pending`), or the short screen, with the command that gives the whole text. A card whose text says nothing beyond its items gives those, whole while they fit.
-    pub fn opening(&self, room: usize, over: usize, brief: bool) -> String {
+    /// Returns what one reads of a card one takes or takes up again, in about `room` characters, `over` of them used by what comes before: the whole text when it has up to `room` characters or the short screen would be no shorter, with the answers to questions for the person and what is pending (see `pending`), or the short screen, with the command that gives the whole text unless the card is `resumed`, when its brief comes instead and `handoff::tail` gives the commands. A card whose text says nothing beyond its items gives those, whole while they fit.
+    pub fn opening(&self, room: usize, over: usize, resumed: bool) -> String {
         let whole = self.text();
         let size = whole.chars().count();
         if size > room {
-            return format!("{}the whole text ({size} characters): {} text {}\n", self.short(room.saturating_sub(over + 60), brief).0, cli_invocation(), self.at());
+            let how = if resumed { String::new() } else { format!("the whole text ({size} characters): {} text {}\n", cli_invocation(), self.at()) };
+            let short = self.short(room.saturating_sub(over + how.chars().count()), resumed, resumed).0 + &how;
+            if short.chars().count() < size {
+                return short;
+            }
         }
         let answered = self.answered();
-        let decided = if answered.is_empty() { String::new() } else { format!("decided by the user:\n{}\n", answered.join("\n")) };
+        let decided = if answered.is_empty() { String::new() } else { format!("answers to questions for the user:\n{}\n", answered.join("\n")) };
         let list = checklist_text(&crew::marked(self.md, self.detail));
         let text = match (whole.is_empty(), list.chars().count() <= room) {
             (false, _) => format!("the card, whole:\n{whole}---\n"),
@@ -248,11 +275,17 @@ mod tests {
         let more = json!({"next": "abrir a tela", "unproven": ["a cópia offline"], "messages": [
             {"n": 1, "to": "user", "by": "ana", "text": "Trocar?", "open": false, "prev_assignee": null, "replies": [{"by": "human", "text": "Sim, sempre"}], "reply": {"by": "human", "text": "Sim, sempre"}},
             {"n": 2, "to": "user", "by": "ana", "text": "Qual cor?", "open": true}]});
-        let s = sheet(&mut d, &md, more).opening(OPENING, 0, true);
+        let s = sheet(&mut d, &md, more).opening(OPENING, 0, false);
         let at = |t: &str| s.find(t).unwrap_or_else(|| panic!("{t}: {s}"));
         let order = ["com as MINHAS palavras", "Decisões do Victor:", "**Limite:** duas telas", "Sim, sempre", "open items: 1 of 2 (1 done)\n  2. falta", "not proven yet:\n  1. a cópia offline", "#2 ana asks the user: Qual cor?", "next step: abrir a tela", "sections, in characters: Relatório da rodada 2 (4) · Relatório (24, older than \"Relatório da rodada 2\" · commit 1a2b3c4d) · Plano (", "the whole text ("];
         assert!(order.windows(2).all(|w| at(w[0]) < at(w[1])), "{s}");
         assert!(s.contains(rules.trim()) && !s.contains("passo\n") && !s.contains("feito no"), "{s}");
+    }
+
+    #[test]
+    fn a_decision_in_another_section_comes_with_its_whole_paragraph() {
+        let body = "intro\n**Decisão:** abre pela\npergunta respondida\n- other\n- Limites:\n\n- one\n- two\n\n- [ ] Decidir a cor\nend";
+        assert_eq!(bound(body), ["**Decisão:** abre pela", "pergunta respondida", "- Limites:", "- one", "- two"]);
     }
 
     #[test]
@@ -267,6 +300,6 @@ mod tests {
         let mut d = Map::new();
         let md: String = (1..=40).map(|n| format!("- [ ] item {n} {}\n", "x".repeat(60))).collect();
         let s = sheet(&mut d, &md, json!({})).items(500);
-        assert!(s.starts_with("open items: 40 of 40 (0 done)\n  1. item 1 ") && s.contains(" more open: text 7 --board p --section Checklist") && s.chars().count() < 600, "{s}");
+        assert!(s.starts_with("open items: 40 of 40 (0 done)\n  1. item 1 ") && s.contains(" more open: ") && s.ends_with(" show 7 --full --board p\n") && s.chars().count() < 600, "{s}");
     }
 }

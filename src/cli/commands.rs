@@ -881,7 +881,11 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             let (head, events) = (show_text(&head, &at), events_text(&d, &at));
             let tail = format!("{commit}{events}{more}");
-            let (body, out_of) = Sheet::new(db, &own, &tc, &sheet).short(READING.saturating_sub(head.chars().count() + tail.chars().count() + 200), true);
+            let (body, out_of) = Sheet::new(db, &own, &tc, &sheet).short(READING.saturating_sub(head.chars().count() + tail.chars().count() + 200), true, false);
+            if body.chars().count() + head.chars().count() + events.chars().count() >= told.chars().count() {
+                out(&format!("{told}{commit}{more}"));
+                return Ok(());
+            }
             let out_of = if out_of.is_empty() { String::new() } else { format!("left out: {}; ", out_of.join(", ")) };
             out(&format!("{head}---\n{body}{tail}{out_of}the whole card: {whole}\n"));
         }

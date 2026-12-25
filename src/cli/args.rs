@@ -194,7 +194,7 @@ pub enum Cmd {
     Check {
         #[command(flatten)] c: Common,
         card: String,
-        #[arg(required_unless_present_any = ["proof", "unproven"], value_name = "ITEM", allow_negative_numbers = true, help = "numbers and ranges: 1 3 5-7")] items: Vec<String>,
+        #[arg(required_unless_present_any = ["proof", "unproven", "proves"], value_name = "ITEM", allow_negative_numbers = true, help = "numbers and ranges: 1 3 5-7")] items: Vec<String>,
         #[arg(long, conflicts_with_all = ["proof", "unproven", "proves"], help = "untick instead")] undo: bool,
         #[arg(long, help = "the next step now, saved with the ticks")] next: Option<String>,
         #[arg(long, value_name = "TEXT|FILE", help = "what proves the step: a command and its result, a commit, or a file, which is attached; repeat it")] proof: Vec<String>,
