@@ -671,7 +671,6 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             out(&if c.json { format!("{}\n", line(&view)) } else { format!("saved · card {card} · {}\n", crate::cli::remember::noted(&tb, &db, &tc, &text)?.join(" · ")) });
         }
         Cmd::Check { c, card, items, undo, next, note, proof, unproven, proves } => {
-            let items = crate::cli::args::numbers(&items)?;
             if note.as_deref().is_some_and(|n| n.trim().is_empty()) {
                 return Err(BoardError::Usage("the note is blank".into()));
             }
@@ -681,6 +680,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let (tb, tc, linked) = b.target(&db, &card)?;
             let read = |db: &Db| String::from_utf8_lossy(&tb.read_md(&db.conn, &tc)).into_owned();
             let (was, old) = (read(&db), shown(&tb, linked, tb.view(&db.conn, &tc)?));
+            let items = crate::cli::flow::items(&items, &was)?;
             let (step, files) = step_of(ctx.only.is_none(), proof, unproven, proves.as_deref())?;
             tb.step_note(&db.conn, &tc, &step)?;
             let view = shown(&tb, linked, tb.check_all(&mut db, &tc, &items, !undo, &by_of(&c), None, None)?);
@@ -1049,7 +1049,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             out(&crate::cli::flow::claimed(&ctx, &tb, &db, &tc, view, linked, &agent)?);
         }
         Cmd::Time { what } => crate::cli::worktime::run(&ctx, what)?,
-        Cmd::Finish { c, card, did, next, test, proof, unproven, proves, note, then, as_ } => crate::cli::flow::finish(&ctx, &c, card, &crate::cli::flow::ticks(did.as_slice())?, next.as_deref(), test.as_deref(), step_of(ctx.only.is_none(), proof, unproven, proves.as_deref())?, note.as_deref(), then.as_deref(), as_.as_deref())?,
+        Cmd::Finish { c, card, did, next, test, proof, unproven, proves, note, then, as_ } => crate::cli::flow::finish(&ctx, &c, card, did.as_slice(), next.as_deref(), test.as_deref(), step_of(ctx.only.is_none(), proof, unproven, proves.as_deref())?, note.as_deref(), then.as_deref(), as_.as_deref())?,
         Cmd::Next { c, claim, as_ } => crate::cli::flow::next(&ctx, &c, claim, as_.as_deref())?,
         Cmd::Watch { c: _, once, timeout, as_ } => crate::cli::notice::watch(&ctx.home, &crate::cli::notice::caller(as_.as_deref())?, once, std::time::Duration::from_secs(timeout))?,
         Cmd::Release { c, card, as_, note } => {

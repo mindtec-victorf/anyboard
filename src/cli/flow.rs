@@ -10,6 +10,7 @@ use crate::cli::notice::{caller, held, how_to_watch, lock, once, save, Who};
 use crate::model::derive::checklist;
 use crate::error::{BoardError, Result};
 use crate::model::ids::check_agent;
+use crate::query::fold;
 use crate::store::board::{etag_of, Board};
 use crate::store::db::Db;
 use crate::store::flow::Step;
@@ -124,15 +125,60 @@ fn take(b: &Board, db: &mut Db, card: &str, agent: &str) -> Result<(Board, Strin
     Ok((tb, tc, new))
 }
 
-/// Returns the item numbers `--did` names (see `args::numbers`); fails with what it takes and an example, since words about the work go in `--note`.
-pub fn ticks(did: &[String]) -> Result<Vec<i64>> {
-    numbers(did).map_err(|_| BoardError::Usage(format!("--did takes the numbers of the items done, such as --did 1-4,6, not {:?}; what you did in words goes in --note \"...\"", clip(&did.join(" "), 60))))
+/// Returns the numbers of the items of card text `md` that `said` names: numbers and ranges (see `args::numbers`), or the text of an item, or a part only that item has, whatever its case and accents; words given apart are one text when an item has them so. An item whose whole text is the one said wins over those that only have it. Fails with the numbered candidates when several have it, and when none has.
+pub fn items(said: &[String], md: &str) -> Result<Vec<i64>> {
+    let list = checklist(md);
+    let having = |text: &str| -> Vec<usize> {
+        let text = fold(text.trim());
+        let all: Vec<usize> = (0..list.len()).filter(|i| !text.is_empty() && fold(&list[*i].2).contains(&text)).collect();
+        let same: Vec<usize> = all.iter().copied().filter(|i| fold(&list[*i].2) == text).collect();
+        if same.len() == 1 { same } else { all }
+    };
+    if said.len() > 1 && said.iter().all(|s| numbers(&[s]).is_err()) {
+        if let [i] = having(&said.join(" ")).as_slice() {
+            return Ok(vec![*i as i64 + 1]);
+        }
+    }
+    let mut out = Vec::new();
+    for s in said {
+        if let Ok(ns) = numbers(&[s]) {
+            out.extend(ns);
+            continue;
+        }
+        match having(s).as_slice() {
+            [i] => out.push(*i as i64 + 1),
+            [] => return Err(BoardError::Usage(format!("no checklist item has {:?}; name the items by number, such as 2 or 5-7, or by a text only one has", clip(s, 60)))),
+            many => {
+                let found = some(many.iter().map(|i| format!("{}. {}", i + 1, clip(&list[*i].2, 60))).collect());
+                return Err(BoardError::Usage(format!("{} items have {:?}; give the number: {}", many.len(), clip(s, 60), found.join("; "))));
+            }
+        }
+    }
+    let mut met = std::collections::HashSet::new();
+    out.retain(|n| met.insert(*n));
+    Ok(out)
+}
+
+/// Returns the item numbers `--did` names on card text `md` (see `items`); when no item has the text, fails with what it takes and an example, since words about the work go in `--note`.
+pub fn ticks(did: &[String], md: &str) -> Result<Vec<i64>> {
+    items(did, md).map_err(|e| match e {
+        BoardError::Usage(m) if m.starts_with("no checklist item") => BoardError::Usage(format!("--did takes the numbers of the items done, such as --did 1-4,6, or a text only one item has, not {:?}; what you did in words goes in --note \"...\"", clip(&did.join(" "), 60))),
+        e => e,
+    })
+}
+
+/// Returns the note of a card handed to the person to test: `note` and, after it, the step `next` that comes after the test, since the next step of the card is the test itself; None when both are blank.
+fn after_test(note: Option<&str>, next: Option<&str>) -> Option<String> {
+    let said = |t: Option<&str>| t.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    let next = said(next).map(|n| format!("next, after the test: {n}"));
+    let all: Vec<String> = said(note).into_iter().chain(next).collect();
+    (!all.is_empty()).then(|| all.join("; "))
 }
 
 /// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints one line with the column the card is in and why (see `placed`), the release with the agents still on the card, what was ticked, the next step and the items still open, and under it only what is to be done next: the free item to take there, what a card waiting in Final needs (see `to_close`) and the next ready card under the same parent, nothing when the card has no parent or no such card is ready. Fails with `nothing to finish with: ...` when neither items, nor a step (see `commands::step_of`), nor a next step are given; the files among the proofs are attached once the work ended. A card that is done already and that `agent` does not hold any more, as after `move <card> done`, is no error: the answer says it is closed, the step and the note are logged, and `did` and `next` change nothing. With `then`, takes that card of the same board as well (see `take`) before anything else, so nothing changes when it cannot be taken, and drops it again when the work on `card` cannot end; its claim and checklist are printed in place of the next ready card. With `test`, the card goes to the person to test instead (see `Board::hand_over`), and the answer says so, with the items that wait for their ok and the message to send them.
 #[allow(clippy::too_many_arguments)]
-pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Option<&str>, test: Option<&str>, (step, files): (Step, Vec<String>), note: Option<&str>, then: Option<&str>, as_: Option<&str>) -> Result<()> {
-    if step.is_empty() && did.is_empty() && next.is_none_or(|n| n.trim().is_empty()) && test.is_none() && then.is_none() {
+pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next: Option<&str>, test: Option<&str>, (step, files): (Step, Vec<String>), note: Option<&str>, then: Option<&str>, as_: Option<&str>) -> Result<()> {
+    if step.is_empty() && did.iter().all(|d| d.trim_matches([',', ' ']).is_empty()) && next.is_none_or(|n| n.trim().is_empty()) && test.is_none() && then.is_none() {
         return Err(BoardError::Usage("nothing to finish with: give --did <items>, --next \"<next step>\" or both, or --test \"<what to test>\"".into()));
     }
     let mut db = ctx.rw()?;
@@ -143,6 +189,7 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
         }
         None => only_held(&db, c.board.as_deref(), as_)?,
     };
+    let did = &ticks(did, &tb.read_card(&db.conn, &tc)?.1)?;
     if then == Some(tc.as_str()) {
         return Err(BoardError::Usage(format!("--then {tc} is the card you are finishing; name the next one")));
     }
@@ -155,13 +202,14 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
     if test.is_some_and(|t| t.trim().is_empty()) {
         return Err(BoardError::Usage("say what to test".into()));
     }
+    let handed = test.and_then(|_| after_test(note, next));
     let ended = if closed {
         tb.log_step(&mut db, &tc, &agent, &step, None).and_then(|_| match note.filter(|n| !n.trim().is_empty()) {
             Some(n) => tb.note(&mut db, &tc, n, &agent, None),
             None => tb.view(&db.conn, &tc),
         })
     } else {
-        tb.end(&mut db, &tc, &agent, did, test.or(next), test.is_some(), note, &step, None)
+        tb.end(&mut db, &tc, &agent, did, test.or(next), test.is_some(), handed.as_deref().or(note), &step, None)
     };
     let view = match (ended, &taken) {
         (Err(e), Some((to, id, true))) => {
@@ -183,6 +231,7 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
         if !still.is_empty() {
             first.push(format!("closes after their ok, not counted as behind: {}", some(still.iter().map(|(n, text)| format!("{n}. {}", clip(text, 60))).collect()).join("; ")));
         }
+        first.extend(next.map(str::trim).filter(|n| !n.is_empty()).map(|n| format!("after the test: {}", clip(n, 120))));
         s.push_str(&format!("Mensagem pronta para enviar: {}:{tc} está pronto. Teste: {}\n", tb.id, t.split_whitespace().collect::<Vec<_>>().join(" ")));
     } else if closed {
         first.push(format!("card {tc} is already closed, in {at}: nothing to release"));
@@ -290,4 +339,27 @@ pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Valu
     once(&ctx.home, &format!("add:here:{}:{cid}", tb.id));
     let watch = how_to_watch(&ctx.home);
     Ok(format!("{head}{}{watch}", sheet.opening(OPENING, head.chars().count() + watch.chars().count(), false)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{after_test, items, ticks};
+
+    #[test]
+    fn an_item_is_named_by_its_number_or_by_a_text_only_it_has() {
+        let md = "- [ ] abre no Excel\n- [x] exporta, com acentuação\n- [ ] abre\n- [ ] exporta em PDF\n";
+        let of = |l: &[&str]| items(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>(), md).map_err(|e| e.message());
+        assert_eq!(of(&["1", "3-4"]).unwrap(), [1, 3, 4]);
+        assert_eq!(of(&["exporta, com ACENTUACAO"]).unwrap(), [2]);
+        assert_eq!((of(&["Abre"]).unwrap(), of(&["em", "pdf"]).unwrap(), of(&["2", "em pdf", "2"]).unwrap()), (vec![3], vec![4], vec![2, 4]));
+        assert_eq!(of(&["exporta"]).unwrap_err(), "2 items have \"exporta\"; give the number: 2. exporta, com acentuação; 4. exporta em PDF");
+        assert!(of(&["18 steps"]).unwrap_err().starts_with("no checklist item has \"18 steps\""));
+        assert!(ticks(&["18 steps".to_string()], md).unwrap_err().message().contains("--did 1-4,6"));
+    }
+
+    #[test]
+    fn a_test_keeps_the_step_that_comes_after_it() {
+        assert_eq!(after_test(Some("careful"), Some(" ship it ")).as_deref(), Some("careful; next, after the test: ship it"));
+        assert_eq!((after_test(None, Some("ship it")).as_deref(), after_test(Some("a"), None).as_deref(), after_test(None, Some(" "))), (Some("next, after the test: ship it"), Some("a"), None));
+    }
 }

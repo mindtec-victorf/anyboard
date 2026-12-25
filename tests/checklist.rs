@@ -346,3 +346,18 @@ fn releasing_a_free_card_is_no_error() {
     assert_eq!(dev(h, &["claim", "1", "--sem-checklist", "test", "--as", "codex-1"]).2, 0);
     assert_ne!(dev(h, &["release", "1", "--as", "codex-2"]).2, 0, "someone else's claim is not dropped");
 }
+
+#[test]
+fn an_item_named_by_text_a_test_with_a_next_step_and_a_repeated_board() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["item", "1", "opens in Excel", "opens in Word", "keeps accents"]).2, 0);
+    let (_, err, code) = dev(h, &["check", "1", "opens in"]);
+    assert!(code == 2 && err.contains("1. opens in Excel; 2. opens in Word"), "{err}");
+    assert_eq!(dev(h, &["check", "1", "opens in excel", "--board", "p"]).2, 0);
+    assert_eq!(dev(h, &["claim", "1", "--as", "ana"]).2, 0);
+    let (out, err, code) = dev(h, &["finish", "1", "--as", "ana", "--did", "opens in Word", "--test", "open the sheet", "--next", "ship it"]);
+    assert!(code == 0 && out.contains("ticked: 2") && out.contains("after the test: ship it"), "{out}{err}");
+    let card = dev(h, &["show", "1", "--json"]).0;
+    assert!(card.contains("\"next\": \"open the sheet\"") && card.contains("next, after the test: ship it"), "{card}");
+}

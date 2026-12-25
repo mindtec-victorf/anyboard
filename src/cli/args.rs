@@ -200,7 +200,7 @@ pub enum Cmd {
     Check {
         #[command(flatten)] c: Common,
         card: String,
-        #[arg(required_unless_present_any = ["proof", "unproven", "proves"], value_name = "ITEM", allow_negative_numbers = true, help = "numbers and ranges: 1 3 5-7")] items: Vec<String>,
+        #[arg(required_unless_present_any = ["proof", "unproven", "proves"], value_name = "ITEM", allow_negative_numbers = true, help = "numbers and ranges: 1 3 5-7, or a text only that item has")] items: Vec<String>,
         #[arg(long, conflicts_with_all = ["proof", "unproven", "proves"], help = "untick instead")] undo: bool,
         #[arg(long, help = "the next step now, saved with the ticks")] next: Option<String>,
         #[arg(long, help = "a note in the same call: what was decided on the way and why")] note: Option<String>,
@@ -296,9 +296,9 @@ pub enum Cmd {
     Finish {
         #[command(flatten)] c: Common,
         #[arg(help = "default: the only card you hold")] card: Option<String>,
-        #[arg(long, value_name = "N,N", help = "checklist items done (1-based), such as 1-4,6")] did: Option<String>,
+        #[arg(long, value_name = "N,N", help = "checklist items done (1-based), such as 1-4,6, or a text only that item has")] did: Option<String>,
         #[arg(long, value_name = "TEXT", help = "the next step of the card")] next: Option<String>,
-        #[arg(long, value_name = "TEXT", conflicts_with = "next", help = "hand the card to the person to test: TEXT says what to test, and the open items wait for their ok")] test: Option<String>,
+        #[arg(long, value_name = "TEXT", help = "hand the card to the person to test: TEXT says what to test and shows as the next step until their ok, the open items wait for it, and --next goes in the note of whoever goes on after")] test: Option<String>,
         #[arg(long, value_name = "TEXT|FILE", help = "what proves the step: a command and its result, a commit, or a file, which is attached; repeat it")] proof: Vec<String>,
         #[arg(long, value_name = "TEXT", help = "what nobody proved; it shows on the card until --proves; repeat it")] unproven: Vec<String>,
         #[arg(long, value_name = "N,N", help = "with --proof: the points not proven yet that it covers, by the number show gives")] proves: Option<String>,
@@ -548,11 +548,45 @@ pub fn numbers<S: AsRef<str>>(said: &[S]) -> crate::error::Result<Vec<i64>> {
     Ok(out)
 }
 
+/// Returns `args` with `--board`, also abbreviated or as `--board=<id>`, left once when it comes again with the same board; what follows a `--` stays as it is. Fails with both boards when they differ.
+fn one_board(args: Vec<String>) -> crate::error::Result<Vec<String>> {
+    let (mut out, mut named, mut args): (Vec<String>, Option<String>, _) = (Vec::new(), None, args.into_iter());
+    while let Some(a) = args.next() {
+        if a == "--" {
+            out.push(a);
+            break;
+        }
+        let (flag, joined) = a.split_once('=').map_or((a.as_str(), None), |(f, v)| (f, Some(v.to_string())));
+        if flag.len() < 4 || !"--board".starts_with(flag) {
+            out.push(a);
+            continue;
+        }
+        let Some(board) = joined.or_else(|| args.next()) else {
+            out.push(a);
+            break;
+        };
+        match &named {
+            Some(first) if *first != board => return Err(crate::error::BoardError::Usage(format!("two boards named: --board {first} and --board {board}; give one"))),
+            Some(_) => {}
+            None => {
+                out.push(format!("--board={board}"));
+                named = Some(board);
+            }
+        }
+    }
+    out.extend(args);
+    Ok(out)
+}
+
 /// Parses the process arguments with long options accepted by unique prefix on every subcommand (`--prio` for `--priority`); prints help and exits 0 for `-h`/`--help`, prints `devboard <version>` and exits 0 for `-V`/`--version`, prints the error and exits 2 on a usage error.
 pub fn parse() -> Cli {
     use clap::{CommandFactory, FromArgMatches};
     let cmd = Cli::command().infer_long_args(true).mut_subcommands(|s| s.infer_long_args(true));
-    let matches = cmd.try_get_matches_from(dashed(std::env::args_os().map(|a| a.to_string_lossy().into_owned())));
+    let args = one_board(dashed(std::env::args_os().map(|a| a.to_string_lossy().into_owned()))).unwrap_or_else(|e| {
+        eprintln!("{}", e.render());
+        std::process::exit(e.exit_code())
+    });
+    let matches = cmd.try_get_matches_from(args);
     matches.and_then(|m| Cli::from_arg_matches(&m)).unwrap_or_else(|e| {
         if !e.use_stderr() {
             e.exit()
@@ -566,7 +600,7 @@ pub fn parse() -> Cli {
 pub fn parse_from(args: &[String]) -> crate::error::Result<Cli> {
     use clap::{CommandFactory, FromArgMatches};
     let cmd = Cli::command().infer_long_args(true).mut_subcommands(|s| s.infer_long_args(true));
-    let m = cmd.try_get_matches_from(dashed(std::iter::once("devboard".to_string()).chain(args.iter().cloned()))).map_err(|e| crate::error::BoardError::Usage(e.to_string().trim().to_string()))?;
+    let m = cmd.try_get_matches_from(one_board(dashed(std::iter::once("devboard".to_string()).chain(args.iter().cloned())))?).map_err(|e| crate::error::BoardError::Usage(e.to_string().trim().to_string()))?;
     Cli::from_arg_matches(&m).map_err(|e| crate::error::BoardError::Usage(e.to_string().trim().to_string()))
 }
 
@@ -580,8 +614,17 @@ pub fn default_by() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{dashed, Cli, HELP, STACK};
+    use super::{dashed, one_board, Cli, HELP, STACK};
     use clap::CommandFactory;
+
+    #[test]
+    fn the_same_board_twice_counts_once_and_two_boards_are_refused() {
+        let of = |l: &str| one_board(l.split(' ').map(str::to_string).collect()).map(|a| a.join(" ")).map_err(|e| e.message());
+        assert_eq!(of("note 1 x --board p --board=p --bo p --json").unwrap(), "note 1 x --board=p --json");
+        assert_eq!(of("note 1 --board p -- --board q").unwrap(), "note 1 --board=p -- --board q");
+        assert_eq!(of("set 1 --brief a --by b --board").unwrap(), "set 1 --brief a --by b --board");
+        assert_eq!(of("note 1 x --board p --board q").unwrap_err(), "two boards named: --board p and --board q; give one");
+    }
 
     #[test]
     fn the_help_and_the_skill_teach_only_what_the_commands_take() {

@@ -17,6 +17,10 @@
 - **A session that comes back to its card,** also after a compaction, reads the brief and the goal in the original words, the decisions, the last notes whole
   and only the next open item, with how many more there are. Older reports stay in the index.
 - **`check <card> <n> --note "..."`** ticks and logs what was decided and why, in one call.
+- **An item is ticked by its text too:** `check <card> "opens in Excel"` and `finish --did "opens in Excel"` take a text only one item has. When several have
+  it, the error lists them with their numbers.
+- **`finish --test "..." --next "..."` keeps both:** the card shows what to test, and the step that comes after goes in the handoff note.
+- **`--board` given twice with the same board is accepted;** with two boards, the error names both.
 - **`text --section X --replace a --with b` works** and looks only inside that section.
 - **The line that asks for a summary comes once per session and card,** and never after `--add`.
 - **`finish --did` with words** says it takes item numbers, with an example. `finish` on a card that is already done says it is closed instead of failing.
