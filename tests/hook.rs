@@ -646,3 +646,51 @@ fn a_file_of_findings_imported_again_updates_the_same_cards() {
     let found = d(&["search", "menu parent:1", "--board", "p"]).0;
     assert!(found.find("1-f1 ").unwrap() < found.find("1-m03 ").unwrap(), "{found}");
 }
+
+#[test]
+fn finish_then_takes_the_next_card_or_changes_nothing() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let env = [("DEVBOARD_SESSION", "abcdefgh-1"), ("DEVBOARD_AGENT", "claude-abcdefgh")];
+    let d = |args: &[&str]| run(home.path(), repo.path(), args, &env, "");
+    d(&["init", "p", "--title", "P", "--repo", "."]);
+    for id in ["a", "b", "c"] {
+        d(&["add", id, "--title", id]);
+        d(&["set", id, "--item", "one", "--item", "two", "--item", "three", "--item", "- four"]);
+    }
+    d(&["claim", "a", "--as", "nina"]);
+    d(&["note", "a", "signed by the name that holds it"]);
+    assert!(d(&["show", "a", "--events", "0"]).0.contains("nina note signed"));
+    assert_eq!(d(&["note", "a", "- text with a dash", "--board", "p"]).2, 0);
+    assert_eq!(d(&["note", "a", "--", "- after the mark"]).2, 0);
+    let whole = d(&["show", "a", "--events", "0"]).0;
+    assert!(whole.contains("note - text with a dash") && whole.contains("note - after the mark"), "{whole}");
+    d(&["claim", "c", "--as", "other"]);
+    assert_ne!(d(&["finish", "a", "--did", "1", "--then", "c"]).2, 0);
+    assert_ne!(d(&["finish", "a", "--did", "9", "--then", "b"]).2, 0);
+    let who = d(&["who"]).0;
+    assert!(who.contains("nina") && !who.contains("(b)"), "{who}");
+    assert_eq!(d(&["check", "a", "3-1"]).2, 2);
+    let (out, err, code, _) = d(&["finish", "a", "--did", "1-2,4", "--note", "- waits for the person", "--then", "b"]);
+    assert!(code == 0 && out.contains("ticked: 1, 2, 4") && out.contains("still open: 3. three") && out.contains("now on b:") && out.contains("[ ] one"), "{out}{err}");
+    let who = d(&["who"]).0;
+    assert!(who.contains("(b)") && !who.contains("(a)"), "{who}");
+    assert!(d(&["show", "b"]).0.contains("doing"));
+}
+
+#[test]
+fn a_folder_of_many_projects_opens_with_the_boards_it_holds() {
+    let (home, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let sub = root.path().join("site");
+    std::fs::create_dir(&sub).unwrap();
+    let d = |args: &[&str]| run(home.path(), root.path(), args, &[], "");
+    let start = |cwd: &Path, id: &str| {
+        let payload = serde_json::json!({"session_id": id, "hook_event_name": "SessionStart", "cwd": cwd}).to_string();
+        run(home.path(), cwd, &["hook"], &[], &payload).0
+    };
+    d(&["init", "all", "--title", "All", "--repo", "."]);
+    assert!(!start(root.path(), "s0").contains("many projects"));
+    d(&["init", "site", "--title", "Site", "--repo", sub.to_str().unwrap()]);
+    let wide = start(root.path(), "s1");
+    assert!(wide.contains("many projects") && wide.contains("site (Site)") && wide.contains("Board all:"), "{wide}");
+    assert!(!start(&sub, "s2").contains("many projects"));
+}

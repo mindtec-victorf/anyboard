@@ -110,6 +110,22 @@ pub fn resolve(db: Option<&Db>, cwd: &Path) -> Result<Option<String>> {
     Ok(best)
 }
 
+/// Returns the regular boards other than `bid`, the most recently written first, when `bid` covers a folder that holds many projects: another board has a folder of its own inside one of those of `bid`, as with a board on the parent folder of every repository. Empty for any other board. Archived boards are left out.
+pub fn beside(db: &Db, bid: &str) -> Result<Vec<Board>> {
+    let hidden = archived(Some(db))?;
+    let folders = |b: &Board| b.meta.get("repos").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(expand_user).collect::<Vec<_>>();
+    let own = folders(&Board::open(&db.conn, &db.home, bid)?);
+    let mut all: Vec<Board> = list_boards(Some(db))?.into_iter().filter(|(b, kind)| kind == "board" && b != bid && !hidden.contains(b)).filter_map(|(b, _)| Board::open(&db.conn, &db.home, &b).ok()).collect();
+    let within = |b: &Board| folders(b).iter().any(|f| own.iter().any(|o| is_within(f, o) && f != o));
+    if !all.iter().any(within) {
+        return Ok(Vec::new());
+    }
+    let mut st = db.conn.prepare("SELECT board, max(seq) FROM events GROUP BY board").map_err(sql_err)?;
+    let last: std::collections::HashMap<String, i64> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.flatten().collect();
+    all.sort_by_key(|b| std::cmp::Reverse(last.get(&b.id).copied().unwrap_or(0)));
+    Ok(all)
+}
+
 const SESSION_WINDOW: i64 = 20_000;
 
 /// Returns the text every event written from agent session `session` carries in its compact JSON line, and no other event does (a quote inside a note is escaped).

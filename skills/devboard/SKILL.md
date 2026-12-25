@@ -39,7 +39,7 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
 | `devboard note <card> "..."` | a milestone in the history |
 | `devboard set <card> --next "..." --situation "..."` | where it stands and the next step |
 | `devboard ask <card> "..."` | a question to the person; `--instead <n>` corrects one still open |
-| `devboard finish <card> --did 2,3 --next "..."` | ticks items, saves the next step, releases the card |
+| `devboard finish <card> --did 1-4,6 --next "..." --then <card>` | ticks items, saves the next step, releases the card and, with `--then`, takes the next one |
 
 ## Rules that prevent mistakes
 
@@ -60,7 +60,7 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
 8. **Write only through the CLI.** Never edit `cards/*.json` or the database. Many changes go in one `apply` file.
 9. **The card text is the handoff.** Keep in it what you would write in a handoff `.md`: rules the person gave, decisions
    with the reason, paths, traps. Notes are the history, not the handoff. Change the part that changed, when it changes.
-   Create no handoff file.
+   Create no handoff or report file: a long finding goes in it too, `text <card> --section "Report" --set - < file`.
 10. **Handing work to another session or subagent?** Give each its own card and write `<board>:<card>` in the request. In
     Claude Code a new session starts on the first card its request names, with the brief and the handoff text.
 11. **Leave it ready for the next one.** Stop with `finish`, or `release <card> --note "done: X; next: Y"`.

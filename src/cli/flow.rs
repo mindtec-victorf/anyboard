@@ -1,5 +1,5 @@
 use crate::cli::args::Common;
-use crate::cli::commands::{agent_name, board_of, brief_levels, checklist_text, shown, Ctx};
+use crate::cli::commands::{agent_name, board_of, brief_levels, checklist_text, require_checklist, require_open, shown, Ctx};
 use crate::cli::fmt::{line, out, plain};
 use crate::cli::{crew, handoff};
 use crate::cli::hook::{cli_invocation, load_seen, seen_file};
@@ -81,9 +81,20 @@ pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
     Ok(format!("  card {cid} is in final, not done: add the proof ({proof}), then close it: devboard move {id} done {at}\n"))
 }
 
-/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints what was ticked, the next step, the release with the agents still on the card and the free item to take there, the items still open, what a card waiting in Final needs (see `to_close`) and the next ready card of that board. Fails with `nothing to finish with: ...` when neither items nor a next step are given.
-pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Option<&str>, note: Option<&str>, as_: Option<&str>) -> Result<()> {
-    if did.is_empty() && next.is_none_or(|n| n.trim().is_empty()) {
+/// Claims card `card` of board `b` for `agent` for 2h, as `claim` does, and returns (its board, its id there, whether `agent` was not on it before). Fails, writing nothing, when the card does not exist, is done, has no checklist or another agent holds it.
+fn take(b: &Board, db: &mut Db, card: &str, agent: &str) -> Result<(Board, String, bool)> {
+    let (tb, tc, _) = crate::special::AnyBoard::Board(b.clone()).target(db, card)?;
+    require_open(&tb, db, &tc, card)?;
+    require_checklist(&tb, db, &tc, card, agent, None)?;
+    let new = !crate::store::read::agents_on(&tb.view(&db.conn, &tc)?).contains(&agent);
+    tb.claim(db, &tc, agent, "2h", None, false, None)?;
+    Ok((tb, tc, new))
+}
+
+/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints what was ticked, the next step, the release with the agents still on the card and the free item to take there, the items still open, what a card waiting in Final needs (see `to_close`) and the next ready card of that board. Fails with `nothing to finish with: ...` when neither items nor a next step are given. With `then`, takes that card of the same board as well (see `take`) before anything else, so nothing changes when it cannot be taken, and drops it again when the work on `card` cannot end; its claim and checklist are printed in place of the next ready card.
+#[allow(clippy::too_many_arguments)]
+pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Option<&str>, note: Option<&str>, then: Option<&str>, as_: Option<&str>) -> Result<()> {
+    if did.is_empty() && next.is_none_or(|n| n.trim().is_empty()) && then.is_none() {
         return Err(BoardError::Usage("nothing to finish with: give --did <items>, --next \"<next step>\" or both".into()));
     }
     let mut db = ctx.rw()?;
@@ -94,8 +105,18 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
         }
         None => only_held(&db, c.board.as_deref(), as_)?,
     };
+    if then == Some(tc.as_str()) {
+        return Err(BoardError::Usage(format!("--then {tc} is the card you are finishing; name the next one")));
+    }
+    let taken = then.map(|t| take(&tb, &mut db, t, &agent)).transpose()?;
     let item = crew::item_of(&tb.view(&db.conn, &tc)?, &agent);
-    let view = tb.finish(&mut db, &tc, &agent, did, next, note, None)?;
+    let view = match (tb.finish(&mut db, &tc, &agent, did, next, note, None), &taken) {
+        (Err(e), Some((to, id, true))) => {
+            to.release(&mut db, id, &agent, None, None)?;
+            return Err(e);
+        }
+        (done, _) => done?,
+    };
     let mut s = String::new();
     if !did.is_empty() {
         s.push_str(&format!("ticked: {}\n", did.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")));
@@ -120,7 +141,16 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
         s.push_str(&format!("still open: {n}. {text}{}\n", crew::owner(&view, n)));
     }
     s.push_str(&to_close(&tb, &db, &tc)?);
-    s.push_str(&next_lines(ctx, &tb, &db, Some(&agent), Some(&tc))?);
+    match taken {
+        None => s.push_str(&next_lines(ctx, &tb, &db, Some(&agent), Some(&tc))?),
+        Some((to, id, _)) => {
+            if state_of(&to.view(&db.conn, &id)?) == Some("todo") {
+                to.set(&mut db, &id, Map::from_iter([("started".to_string(), Value::Bool(true))]), None, &agent, None, None)?;
+            }
+            let view = to.view(&db.conn, &id)?;
+            s.push_str(&format!("\nnow on {id}:\n{}", claimed(ctx, &to, &db, &id, view, false, &agent)?));
+        }
+    }
     out(&s);
     Ok(())
 }

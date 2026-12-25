@@ -158,7 +158,7 @@ pub(super) fn brief_levels(tb: &Board, db: &Db, cid: &str) -> Result<Vec<(String
 }
 
 /// Fails when card `cid` of `tb` (`card` as typed) is in a column that stands for done, saying that it is done and the command that reopens it.
-fn require_open(tb: &Board, db: &Db, cid: &str, card: &str) -> Result<()> {
+pub(super) fn require_open(tb: &Board, db: &Db, cid: &str, card: &str) -> Result<()> {
     if crate::store::read::state_of(&tb.view(&db.conn, cid)?) != Some("done") {
         return Ok(());
     }
@@ -170,7 +170,7 @@ fn require_open(tb: &Board, db: &Db, cid: &str, card: &str) -> Result<()> {
 }
 
 /// Lets agent `agent` start work on card `cid` of `tb` (a claim, or `set --start`; `card` is the id as typed) only with a plan: passes when the card text has a checklist item, the card has subtasks, `agent` already holds its claim, or a `no_checklist` event is already in its history. Otherwise, with `reason`, logs a `no_checklist` event with the reason as its note and passes; without one, fails with `card <card> has no checklist: ...`, which shows how to write one (`devboard set <card> --item "..."`) and how to go on without (`--sem-checklist "<reason>"`).
-fn require_checklist(tb: &Board, db: &mut Db, cid: &str, card: &str, agent: &str, reason: Option<&str>) -> Result<()> {
+pub(super) fn require_checklist(tb: &Board, db: &mut Db, cid: &str, card: &str, agent: &str, reason: Option<&str>) -> Result<()> {
     let view = tb.view(&db.conn, cid)?;
     let (_, md, _) = tb.read_card(&db.conn, cid)?;
     let held = agents_on(&view).contains(&agent);
@@ -423,13 +423,18 @@ pub fn run(cli: Cli) -> Result<()> {
     run_as(cli, None)
 }
 
-/// Runs one parsed command like `run`, seeing only the boards of `only` when set: a remote MCP caller behind AnyBoard Cloud (see `Db::only`). When the card it names is not on its board but is on others, a read may go to the board that has it, saying so on the first line, and anything else fails naming those boards (see `navigate::elsewhere`).
+/// Runs one parsed command like `run`, seeing only the boards of `only` when set: a remote MCP caller behind AnyBoard Cloud (see `Db::only`). When the card it names is not on its board but is on others, the command may go to the board that has it, saying so on the first line, and anything else fails naming those boards (see `navigate::elsewhere`).
 pub fn run_as(mut cli: Cli, only: Option<Vec<String>>) -> Result<()> {
     navigate::board_first(&mut cli.cmd)?;
     let Some(asked) = navigate::asked(&cli.cmd) else { return execute(cli, only) };
-    let again = asked.read.then(|| cli.clone());
+    if !asked.read && only.is_none() {
+        navigate::sign(&mut cli.cmd, &asked)?;
+    }
+    let piped = matches!(&cli.cmd, Cmd::Text { set: Some(s), .. } if s == "-");
+    let again = (!piped).then(|| cli.clone());
     let Err(e) = execute(cli, only.clone()) else { return Ok(()) };
     let ctx = Ctx { only: only.clone(), ..Ctx::from_env() };
+    let asked = navigate::Asked { fixed: again.is_none() || only.is_some(), ..asked };
     let board = navigate::elsewhere(ctx.ro()?.as_ref().expect("db"), &ctx.cwd, &asked, e)?;
     let Some(mut again) = again else { return Ok(()) };
     out(&format!("on another board: {board}\n"));
@@ -523,6 +528,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             out(&format!("{}\n{}", line(&view), crate::cli::remember::noted(&tb, &db, &tc, &text)?));
         }
         Cmd::Check { c, card, items, undo } => {
+            let items = crate::cli::args::numbers(&items)?;
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             warn_claim(&b, &db, &card, &by_of(&c));
@@ -835,7 +841,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             out(&crate::cli::flow::claimed(&ctx, &tb, &db, &tc, view, linked, &agent)?);
         }
         Cmd::Time { what } => crate::cli::worktime::run(&ctx, what)?,
-        Cmd::Finish { c, card, did, next, note, as_ } => crate::cli::flow::finish(&ctx, &c, card, &did, next.as_deref(), note.as_deref(), as_.as_deref())?,
+        Cmd::Finish { c, card, did, next, note, then, as_ } => crate::cli::flow::finish(&ctx, &c, card, &crate::cli::args::numbers(did.as_slice())?, next.as_deref(), note.as_deref(), then.as_deref(), as_.as_deref())?,
         Cmd::Next { c, claim, as_ } => crate::cli::flow::next(&ctx, &c, claim, as_.as_deref())?,
         Cmd::Watch { c: _, once, timeout, as_ } => crate::cli::notice::watch(&ctx.home, &crate::cli::notice::caller(as_.as_deref())?, once, std::time::Duration::from_secs(timeout))?,
         Cmd::Release { c, card, as_, note } => {
@@ -1445,7 +1451,7 @@ fn settled(k: &Value) -> bool {
     k["column"] == "done" || k["progress"].as_i64() == Some(100)
 }
 
-/// Returns the `show` text (of more than `SUBTASKS_LISTED` subtasks, the settled ones are only counted, with the command that lists them, `at` being its ` --board <id>` or nothing): the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/related/color/kind/url/updated/etag, `time:` with what was measured and typed when it has a minute or more, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`, each on one line of at most 160 characters (see `fmt::ev_short`), with the command that shows them whole when one was cut; a message or event an agent session wrote ends with `(back: <way back to it>)`, given once for events in a row from the same session.
+/// Returns the `show` text (of more than `SUBTASKS_LISTED` subtasks, the settled ones are only counted, with the command that lists them, `at` being its ` --board <id>` or nothing): the card line, the source line for linked cards, the set fields among situation/estimate/spent/due/tags/related/color/kind/url/updated/etag, `time:` with what was measured and typed when it has a minute or more, `advance: → <next> when: <condition>` and one line per subtask of the whole tree when present (indented two spaces per level), the card text after `---`, attachments, messages with their state, and the events after `--- events`, each on one line of at most 160 characters (see `fmt::ev_short`), except the newest note, given up to 2,500 characters, with the command that shows them whole when one was cut; a message or event an agent session wrote ends with `(back: <way back to it>)`, given once for events in a row from the same session.
 pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
     let mut s = line(d) + "\n";
     if crate::model::text::truthy(d.get("source_board")) {
@@ -1506,14 +1512,15 @@ pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
         s.push_str("--- events\n");
         let mut last = Value::Null;
         let mut cut = false;
-        for mut e in evs {
+        let newest = evs.iter().rposition(|e| e["kind"] == "note");
+        for (i, mut e) in evs.into_iter().enumerate() {
             if let Some(o) = e.as_object_mut() {
                 let back = o.get("back").cloned().unwrap_or(Value::Null);
                 if back == last {
                     o.remove("back");
                 }
                 last = back;
-                let (text, short) = ev_short(o, 158);
+                let (text, short) = ev_short(o, if Some(i) == newest { 2500 } else { 158 });
                 cut |= short;
                 s.push_str(&format!("  {text}\n"));
             }

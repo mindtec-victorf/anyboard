@@ -198,4 +198,8 @@ fn show_cuts_a_long_event_to_one_line_and_says_how_to_read_it_whole() {
     assert!(events.lines().all(|l| l.chars().count() <= 160) && !events.contains("FIM"), "{events}");
     assert!(events.contains("events cut to one line; whole: show 1 --json\n"), "{events}");
     assert!(run(&["show", "1", "--json"]).contains("FIM"));
+    run(&["note", "1", &brief.replace("FIM", "ANTIGA")]);
+    run(&["note", "1", &brief.replace("FIM", "NOVA")]);
+    let out = run(&["show", "1"]);
+    assert!(out.contains("NOVA") && !out.contains("ANTIGA"), "{out}");
 }

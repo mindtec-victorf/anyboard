@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.15.0
+What the sessions asked for after 1.14.0.
+- **The start of a session shows the boards of a folder that holds many projects.** A board on the parent folder of every
+  repository used to be the only one shown, so sessions about another subject never found their own.
+- **`finish` can take the next card in the same step:** `finish a --did 1-4,6 --note "..." --then b`. When `b` cannot be
+  taken, nothing changes. Items accept ranges, in `check` too.
+- **`--board` is not needed** to write on a card whose id has letters and is on a single board. A plain number still is.
+- **Writes are signed with the name you claimed the card under,** without repeating `--by`.
+- **A parent shows its own items apart from its subcards:** `subtasks: 0/91 done | own items: 4/7`.
+- **`show` gives the newest note whole,** up to 2,500 characters; the older ones stay on one line.
+- **A text may start with `-`:** `--note "- done"` works.
+
 ## 1.14.0
 A survey of eight agent sessions: writing on the board was easy, remembering to was not.
 - **A session starts on the card its request names.** When the first request has `<board>:<card>`, the session shows as

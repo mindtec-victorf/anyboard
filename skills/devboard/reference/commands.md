@@ -29,7 +29,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `time add <card> 1h30 [--day D --note T]` · `time import <file.jsonl>` | add typed time · import time other programs recorded, one `{board, card, day, seconds, how: measured\|typed, source, id, note?}` per line |
 | `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |
 | `ask <card> "text" [--instead N]` · `requests [--all]` | ask the person (card becomes `--for user` until they answer; `--instead` takes back your open question N) · what waits for them |
-| `finish [<card>] --did 2,3 --next T [--note T]` · `next [--claim]` | tick, save the next step, release and see the next card · the next card ready, and take it |
+| `finish [<card>] --did 1-4,6 --next T [--note T] [--then <card>]` · `next [--claim]` | tick, save the next step, release and see the next card · the next card ready, and take it |
 | `watch [--once]` | one line per new comment on the cards you hold · wait for the next one and stop |
 | `open [<card>\|hoje]` | open the app on that card or on Today |
 | `today [--json]` | how things are going on every board: waiting for the person, in progress, behind, finished today; a column with `--later` (ideas and future) stays out |

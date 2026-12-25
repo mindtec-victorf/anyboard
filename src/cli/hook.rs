@@ -339,7 +339,17 @@ fn prompt_text(db: &Db, f: &Focus, session: &str, cwd: &Path, folder: Option<&st
     Ok((!told.is_empty()).then(|| told.join("\n")))
 }
 
-/// Returns the text that opens a session, or None when `f` has no board: the hint line of the first board, followed by the capsule of the session's cards when it has any (see `context::capsule`), the whole context then holding at most `context::LIMIT` characters. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told (see `notice::waiting_keys`), with the stale cards the text tells and the messages, answers and stale cards told before.
+const BESIDE: usize = 6;
+
+/// Returns the boards a session with no card may belong to when board `bid` covers a folder of many projects (see `home::beside`): the `BESIDE` written last, each as `<id> (<title>)`, and how many more there are; None for any other board.
+pub fn several(db: &Db, bid: &str) -> crate::error::Result<Option<String>> {
+    let all = crate::store::home::beside(db, bid)?;
+    let name = |b: &Board| format!("{} ({})", b.id, context::clip(b.meta.get("title").and_then(Value::as_str).unwrap_or(""), 40));
+    let more = if all.len() > BESIDE { format!(" · +{} more: {} boards", all.len() - BESIDE, cli_invocation()) } else { String::new() };
+    Ok((!all.is_empty()).then(|| all.iter().take(BESIDE).map(name).collect::<Vec<_>>().join(" · ") + &more))
+}
+
+/// Returns the text that opens a session, or None when `f` has no board: for a session with no card in a folder of many projects, the boards it may belong to (see `several`) before the hint line; the hint line of the first board, followed by the capsule of the session's cards when it has any (see `context::capsule`), the whole context then holding at most `context::LIMIT` characters. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told (see `notice::waiting_keys`), with the stale cards the text tells and the messages, answers and stale cards told before.
 fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<String>) -> crate::error::Result<Option<String>> {
     let mut head = None;
     let waiting = if session.is_empty() { Vec::new() } else { notice::waiting_keys(db, session, seen).unwrap_or_default() };
@@ -354,6 +364,10 @@ fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<Stri
         seen.extend(asked(db, session)?.into_iter().map(|(k, _)| k));
     }
     let Some(head) = head else { return Ok(None) };
+    let many = f.boards.first().filter(|_| f.cards.is_empty()).map(|b| several(db, &b.id)).transpose()?.flatten();
+    let head = many.map_or(head.clone(), |list| {
+        format!("This folder holds many projects, each with its board. Work on the board of your subject: {list}\nFind the card: {} search <words>. For this folder itself:\n{head}", cli_invocation())
+    });
     let text = if f.cards.is_empty() { head } else { context::capsule(&head, &f.cards, f.held, context::LIMIT - wrapped("").chars().count()) };
     seen.extend(f.cards.iter().filter_map(|c| context::stale_line(&c.board, &c.view)).filter(|(_, l)| text.contains(l.as_str())).map(|(k, _)| k));
     Ok(Some(text))
