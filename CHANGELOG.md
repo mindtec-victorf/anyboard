@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- **An edit made straight in a card's file enters the history.** The file is `<home>/<board>/cards/<card>.md`. An edit by a Claude Code session, with Edit,
+  Write or a command that names the file, is signed by that session. Any other is recorded as `outside` by the next command, the open app or the sync. The entry
+  names the sections and shows the old and the new lines. Ticking the last item in the file takes the card to Final, not Done, as `check` does. The sync now sends these edits; before, the other machine could overwrite them.
 - **`claude -p` ends when its answer does,** even while it holds a card. Only a session with a person, in the terminal or in the app, stays waiting for
   comments on its cards.
 - **`finish` says which column the card is in and why** (`card 7 is in doing (1 of 3 item(s) open); released`). The next card it suggests is under the same

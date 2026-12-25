@@ -18,6 +18,8 @@ fn dev(home: &Path, url: &str, args: &[&str]) -> Output {
         .args(args)
         .env_remove("DEVBOARD_ROLLOUTS")
         .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env_remove("DEVBOARD_SESSION")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
         .env("DEVBOARD_HOME", home)
         .env("DEVBOARD_NOTIFY", "0")
         .env("DEVBOARD_CLOUD_URL", url)
@@ -421,6 +423,29 @@ fn relations_and_text_edits_travel_both_ways() {
     assert!(back["related"].is_null(), "{back}");
     assert_eq!(back["md"], text["was"]);
     assert_eq!(back["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "text").count(), 2);
+}
+
+/// Checks that a card text edited without devboard goes to the other machine, and that a newer change of another field there does not bring the old text back.
+#[test]
+fn a_file_edited_outside_travels_through_the_cloud() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["add", "1", "--title", "Hero", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    std::fs::write(a.join("s/cards/1.md"), "## Plan\nby hand\n").unwrap();
+    ok(&b, &url, &["set", "1", "--next", "ship", "--board", "s"]);
+    for home in [&b, &a, &b] {
+        ok(home, &url, &["sync", "--board", "s"]);
+    }
+    for home in [&a, &b] {
+        let got: serde_json::Value = serde_json::from_str(&ok(home, &url, &["show", "1", "--board", "s", "--events", "0", "--json"])).unwrap();
+        assert_eq!((&got["md"], &got["next"]), (&serde_json::json!("## Plan\nby hand\n"), &serde_json::json!("ship")), "{got}");
+        let texts: Vec<&serde_json::Value> = got["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "text").collect();
+        assert!(texts.len() == 1 && texts[0]["by"] == "outside", "{texts:?}");
+    }
 }
 
 #[test]

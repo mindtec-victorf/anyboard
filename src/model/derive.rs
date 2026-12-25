@@ -174,6 +174,51 @@ pub fn changed_sections(was: &str, now: &str) -> Vec<String> {
     changed.chain(gone).collect()
 }
 
+/// Returns the lines of `a` that `b` does not have, in order; a line that repeats counts once per copy, and one that only changed place is left out.
+fn only_in<'a>(a: &'a str, b: &str) -> Vec<&'a str> {
+    let mut left: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for l in b.lines() {
+        *left.entry(l).or_default() += 1;
+    }
+    let mut out = Vec::new();
+    for l in a.lines() {
+        match left.get_mut(l).filter(|n| **n > 0) {
+            Some(n) => *n -= 1,
+            None => out.push(l),
+        }
+    }
+    out
+}
+
+/// Longest line and longest list of lines, in characters, that `edit_note` keeps.
+const EDIT_LINE: usize = 200;
+const EDIT_LINES: usize = 1200;
+
+/// Returns what an edit changed from card text `was` to `now`: the names of the sections (see `changed_sections`) and `+<added> -<removed> lines`, then one line each for the old lines (`- <line>`) and the new ones (`+ <line>`), blank ones left out. Each is cut to `EDIT_LINE` characters. The old and the new lines have half of `EDIT_LINES` each, and `… <n> more` counts those of either that did not fit.
+pub fn edit_note(was: &str, now: &str) -> String {
+    let (gone, added) = (only_in(was, now), only_in(now, was));
+    let mut head = changed_sections(was, now).join(", ");
+    if !head.is_empty() {
+        head.push_str(" · ");
+    }
+    let mut out = format!("{head}+{} -{} lines", added.len(), gone.len());
+    for (mark, lines) in [('-', gone), ('+', added)] {
+        let lines: Vec<&str> = lines.into_iter().filter(|l| !l.trim().is_empty()).collect();
+        let mut room = EDIT_LINES / 2;
+        for (i, l) in lines.iter().enumerate() {
+            let line = if l.chars().count() > EDIT_LINE { l.chars().take(EDIT_LINE - 1).chain(['…']).collect() } else { l.to_string() };
+            let size = line.chars().count();
+            if size > room {
+                out.push_str(&format!("\n{mark} … {} more", lines.len() - i));
+                break;
+            }
+            room -= size;
+            out.push_str(&format!("\n{mark} {line}"));
+        }
+    }
+    out
+}
+
 /// Returns card text with one `- [ ] <item>` line per item (trimmed; blank items are skipped) added to its checklist: right after the last checklist item when the text has one, else at the end of the first `## Checklist` section (any case; after a blank line when the section has other text), else in a new `## Checklist` section at the end. Keeps the BOM and writes `\r\n` line ends when the text has any; returns the text unchanged when there is no item to add.
 pub fn add_items(md: &str, items: &[String]) -> String {
     let new: Vec<String> = items.iter().map(|i| i.trim()).filter(|i| !i.is_empty()).map(|i| format!("- [ ] {i}")).collect();
