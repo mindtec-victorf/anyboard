@@ -261,7 +261,7 @@ pub struct Ask<'a> {
     pub json: bool,
 }
 
-/// Returns the answer of `devboard search`. In JSON: every card found, boards in id order and cards in board order, as [{board, card}], with `found` when deep (see `search_deep`), then the ones found by related words (see `related`), with those words in `related`. In text: `PAGE` cards a page, those with the words themselves first and then those with related ones (see `related`), each part the most likely first (see `rank`) and, among the equally likely, those in progress before the final and done ones (see `turn`), each with where it was found or, for a query without words, what holds it (see `standing`); then the page line, and how many done cards also match, which the search leaves out, with the id and title of the first `DONE_NAMED` and the command that shows them all, and the related words it covered (see `searched_too`). When nothing is found, the closest cards (see `similar`), or `nothing found` with what else to try.
+/// Returns the answer of `devboard search`. In JSON: every card found, boards in id order and cards in board order, as [{board, card}], with `found` when deep (see `search_deep`), then the ones found by related words (see `related`), with those words in `related`. In text: `PAGE` cards a page, those with the words themselves first and then those with related ones (see `related`), each part the most likely first (see `rank`) and, among the equally likely, those in progress before the final and done ones (see `turn`) and then by priority, 1 first and none last, each with where it was found or, for a query without words, what holds it (see `standing`); then the page line, and how many done cards also match, which the search leaves out, with the id and title of the first `DONE_NAMED` and the command that shows them all, and the related words it covered (see `searched_too`). When nothing is found, the closest cards (see `similar`), or `nothing found` with what else to try.
 pub fn run(mut db: Db, a: &Ask) -> Result<String> {
     let q = parse(a.query)?;
     if let Some(b) = a.board {
@@ -287,7 +287,7 @@ pub fn run(mut db: Db, a: &Ask) -> Result<String> {
     let own = exact.into_iter().map(|(b, c, f)| (b, c, f, words.clone(), false));
     let mut hits: Vec<(String, Card, Vec<Value>, Vec<String>, bool)> = own.chain(more.into_iter().map(|(b, c, by)| (b, c, Vec::new(), by, true))).collect();
     let all = hits.len();
-    hits.sort_by_key(|(_, c, _, by, far)| (*far, rank(c, by), turn(c)));
+    hits.sort_by_key(|(_, c, _, by, far)| (*far, rank(c, by), turn(c), c.get("priority").and_then(Value::as_i64).unwrap_or(i64::MAX)));
     let mut ended: Vec<String> = Vec::new();
     if !q.wants_done() {
         let names = hits.iter().filter(|(_, c, ..)| state_of(c) == Some("done")).take(DONE_NAMED);

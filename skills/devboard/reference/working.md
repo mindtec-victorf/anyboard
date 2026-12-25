@@ -23,6 +23,10 @@ the session releases the rest. Claim explicitly anyway when you start a card wit
 you write from the session records it, so people can go back to it from the card: the page opens the session from
 your avatar, a message, a question or a history line, and `show` prints `(back: <link>)`.
 
+After about 30 minutes of work with nothing written on any board, the hook asks you, at the end of the turn, to leave the
+state, the next step and a note on your card, or to find the card when you hold none. Work that belongs on no card needs
+nothing.
+
 ## Before you work
 
 Every card you work on has a checklist that says what delivery means, and you write it before you start. The CLI

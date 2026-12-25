@@ -542,3 +542,107 @@ fn a_session_starts_with_the_handoff_text_of_its_card() {
     assert!(text.contains("handoff: First line.") && text.contains("handoff cut: 1999 of 2010 characters not shown") && text.contains(" text 7 --board"), "{text}");
     assert!(text.chars().count() <= 2500, "{text}");
 }
+
+/// Runs the hook for `event` of session `session` in `repo` with the extra payload fields `more` and returns what it prints.
+fn told(home: &Path, repo: &Path, event: &str, session: &str, more: serde_json::Value) -> String {
+    let mut v = serde_json::json!({"hook_event_name": event, "cwd": repo, "session_id": session});
+    v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    let (out, err, code, _) = run(home, repo, &["hook"], &[], &v.to_string());
+    assert_eq!(code, 0, "{err}");
+    out
+}
+
+#[test]
+fn a_request_that_names_a_card_starts_the_session_on_it() {
+    let (t, home, repo) = board("x", &[]);
+    let other = other_board(t.path(), &home, &["accents kept"]);
+    assert_eq!(run(&home, &other, &["release", "7", "--as", "claude-s1"], &[], "").2, 0);
+    let ask = |session: &str| told(&home, &repo, "UserPromptSubmit", session, serde_json::json!({"prompt": "Your card is `q:7`. Read p:404 too."}));
+    let first = ask("child-01");
+    assert!(first.contains("names card q:7: you now show as working on it") && first.contains("You hold q:7") && first.contains("run it in staging"), "{first}");
+    assert_eq!(claim(&home, &other, "7")["agent"], "claude-child-01");
+    assert!(!ask("child-01").contains("names card"), "only the first request");
+    let second = ask("child-02");
+    assert!(second.contains("claude-child-01") && second.contains("already works") && second.contains("--item <n>"), "{second}");
+    assert_eq!(told(&home, &repo, "UserPromptSubmit", "child-03", serde_json::json!({"prompt": "see p:404"})).contains("names card"), false);
+}
+
+#[test]
+fn work_with_nothing_written_is_asked_for_once_at_the_end_of_the_turn() {
+    let (t, home, repo) = board("x", &[]);
+    let seen = home.join(".seen/s1.json");
+    let stop = |more: serde_json::Value| told(&home, &repo, "Stop", "s1", more);
+    let turn = |ago: i64| {
+        told(&home, &repo, "UserPromptSubmit", "s1", serde_json::json!({}));
+        let mut keys: Vec<String> = serde_json::from_str(&std::fs::read_to_string(&seen).unwrap()).unwrap();
+        let k = keys.iter_mut().find(|k| k.starts_with("turn:")).expect("the turn began");
+        *k = format!("turn:{}", k[5..].parse::<i64>().unwrap() - ago);
+        std::fs::write(&seen, serde_json::to_string(&keys).unwrap()).unwrap();
+    };
+    turn(60);
+    assert_eq!(stop(serde_json::json!({})), "");
+    turn(1900);
+    let out = stop(serde_json::json!({}));
+    assert!(out.contains("\"block\"") && out.contains("min without writing") && out.contains("belongs on no card"), "{out}");
+    assert_eq!(stop(serde_json::json!({"stop_hook_active": true})), "");
+    let other = other_board(t.path(), &home, &["accents kept"]);
+    turn(1900);
+    assert_eq!(stop(serde_json::json!({})), "", "it wrote during the turn");
+    assert_eq!(run(&home, &other, &["check", "7", "1"], &SESSION, "").2, 0);
+    let db = rusqlite::Connection::open(home.join("devboard.db")).unwrap();
+    db.execute("UPDATE events SET ts = '2026-01-02T10:00:00-03:00'", []).unwrap();
+    turn(1900);
+    let out = stop(serde_json::json!({}));
+    assert!(out.contains("q:7") && out.contains("run it in staging") && out.contains("--item"), "{out}");
+}
+
+#[test]
+fn a_note_says_what_was_saved_and_that_the_next_step_got_old() {
+    let (_t, home, repo) = board("x", &[]);
+    let note = |args: &[&str]| run(&home, &repo, &[&["note", "1"][..], args].concat(), &SESSION, "");
+    assert!(note(&["the /api/x answers"]).0.contains("note saved (18 characters): the /api/x answers"));
+    assert_eq!(run(&home, &repo, &["set", "1", "--next", "ship", "--item", "one"], &SESSION, "").2, 0);
+    let (one, _, code, _) = note(&["--text", "as a flag"]);
+    assert!(code == 0 && one.contains("as a flag") && !one.contains("older"), "{one}");
+    note(&["b"]);
+    let three = note(&["c"]).0;
+    assert!(three.contains("older than the last 3 entries: \"ship\"") && !three.contains("every item"), "{three}");
+    note(&["c2"]);
+    assert!(note(&["c3"]).0.contains("0 of 1 items ticked, none in the last 6 entries"));
+    assert_eq!(run(&home, &repo, &["show", "p", "1"], &[], "").0, run(&home, &repo, &["card", "1", "--board", "p"], &[], "").0);
+    assert_eq!(run(&home, &repo, &["show", "p", "1", "--board", "q"], &[], "").2, 2);
+    assert_eq!(run(&home, &repo, &["check", "1", "1"], &SESSION, "").2, 0);
+    assert!(note(&["d"]).0.contains("for new work, add an item"));
+    assert_eq!(note(&[]).2, 2);
+}
+
+#[test]
+fn another_name_of_the_same_session_is_not_another_agent() {
+    let (_t, home, repo) = board("x", &[]);
+    assert_eq!(run(&home, &repo, &["claim", "1", "--as", "claude-main", "--sem-checklist", "t"], &SESSION, "").2, 0);
+    assert!(!run(&home, &repo, &["note", "1", "mine"], &SESSION, "").1.contains("claimed by"));
+    assert!(run(&home, &repo, &["note", "1", "theirs"], &[("DEVBOARD_SESSION", "s2"), ("DEVBOARD_AGENT", "codex-1")], "").1.contains("claimed by claude-main"));
+}
+
+#[test]
+fn a_file_of_findings_imported_again_updates_the_same_cards() {
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let d = |args: &[&str]| run(home.path(), repo.path(), args, &[], "");
+    d(&["init", "p", "--title", "P", "--repo", "."]);
+    d(&["add", "1", "--title", "Pacote"]);
+    let file = repo.path().join("f.md");
+    let bring = |rows: &str| {
+        std::fs::write(&file, format!("## Lista\n\n### Kernel\n\n| Ficha | Gravidade | Falha |\n|---|---|---|\n{rows}")).unwrap();
+        d(&["import", file.to_str().unwrap(), "--section", "Lista", "--parent", "1", "--board", "p"]).0
+    };
+    assert!(bring("| M03 = U08 | leve | Menu torto |\n| F1 | grave | Menu aberto |\n").contains("2 new card(s), 0 updated, 0 the same"));
+    d(&["set", "1-m03", "--situation", "corrigida", "--tag", "minha", "--board", "p"]);
+    let again = bring("| M03 = U08 | grave | Menu torto |\n");
+    assert!(again.contains("0 new card(s), 1 updated, 0 the same") && again.contains("1-f1"), "{again}");
+    let card: serde_json::Value = serde_json::from_str(&d(&["show", "1-m03", "--board", "p", "--json"]).0).unwrap();
+    assert_eq!((card["situation"].as_str(), card["priority"].as_i64()), (Some("corrigida"), Some(1)));
+    assert_eq!(card["tags"], serde_json::json!(["minha", "gravidade:grave", "dono:kernel"]));
+    d(&["set", "1-m03", "--priority", "3", "--board", "p"]);
+    let found = d(&["search", "menu parent:1", "--board", "p"]).0;
+    assert!(found.find("1-f1 ").unwrap() < found.find("1-m03 ").unwrap(), "{found}");
+}

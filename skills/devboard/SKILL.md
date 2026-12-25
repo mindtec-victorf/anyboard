@@ -61,7 +61,9 @@ description: Use for AnyBoard. devboard is the CLI and the data of the AnyBoard 
 9. **The card text is the handoff.** Keep in it what you would write in a handoff `.md`: rules the person gave, decisions
    with the reason, paths, traps. Notes are the history, not the handoff. Change the part that changed, when it changes.
    Create no handoff file.
-10. **Leave it ready for the next one.** Stop with `finish`, or `release <card> --note "done: X; next: Y"`.
+10. **Handing work to another session or subagent?** Give each its own card and write `<board>:<card>` in the request. In
+    Claude Code a new session starts on the first card its request names, with the brief and the handoff text.
+11. **Leave it ready for the next one.** Stop with `finish`, or `release <card> --note "done: X; next: Y"`.
 
 When the person asks how things are going, run `today --board <board>` and answer in at most 5 lines, first what they have
 to do, each card by its title as a link: `[Abrir no app](anyboard://b/<board>/c/<card>)`. For "what waits for me?", run

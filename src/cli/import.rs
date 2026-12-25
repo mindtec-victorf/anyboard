@@ -50,15 +50,20 @@ fn columns_of(doc: &Map<String, Value>) -> Result<Vec<(String, Change)>> {
     Ok(out)
 }
 
-/// Appends to `ops` the page-independent ops of one imported card and its subcards, depth first: an `add` with the next free id from `next` (title, the text from `content` or `md`, due, tags, the column as status, the parent when nested), then one `note` per comment ("<by> (<date>): <text>", the by and date parts only when given). `path` names the entry in errors (`cards[0].subcards[1]`).
+/// Appends to `ops` the page-independent ops of one imported card and its subcards, depth first: an `add` with the next free id from `next` (title, the text from `content` or `md`, due, tags, priority, who it is for (`for`), situation, next, the column as status, the parent when nested), then one `note` per comment ("<by> (<date>): <text>", the by and date parts only when given). `path` names the entry in errors (`cards[0].subcards[1]`).
 fn card_ops(c: &Value, path: &str, parent: Option<&str>, next: &mut i64, ops: &mut Vec<Value>, columns: &mut Vec<(String, String)>) -> Result<()> {
     let o = c.as_object().ok_or_else(|| BoardError::Usage(format!("{path} must be an object")))?;
     let title = text_of(o, "title", path)?.ok_or_else(|| BoardError::Usage(format!("{path} needs a title")))?;
     let id = next.to_string();
     *next += 1;
     let mut fields = Map::new();
-    if let Some(d) = text_of(o, "due", path)? {
-        fields.insert("due".into(), json!(d));
+    for (k, field) in [("due", "due"), ("for", "assignee"), ("situation", "situation"), ("next", "next")] {
+        if let Some(d) = text_of(o, k, path)? {
+            fields.insert(field.into(), json!(d));
+        }
+    }
+    if let Some(p) = o.get("priority").filter(|p| !p.is_null()) {
+        fields.insert("priority".into(), p.clone());
     }
     if let Some(t) = o.get("tags").filter(|t| !t.is_null()) {
         fields.insert("tags".into(), t.clone());
@@ -93,8 +98,8 @@ fn card_ops(c: &Value, path: &str, parent: Option<&str>, next: &mut i64, ops: &m
     Ok(())
 }
 
-/// Imports a document {columns: [...], cards: [...]} into board `b` (see `columns_of` and `card_ops`; cards take the next free numeric ids). Everything is checked before anything is written: the columns against the board's columns, each card's column against the columns the board will have, and the card ops as one `apply` batch; then the columns are written and the cards go in as one batch. Returns (columns written, cards created, comments added).
-pub fn import(db: &mut Db, b: &AnyBoard, doc: &Value, by: &str) -> Result<(usize, usize, usize)> {
+/// Imports a document {columns: [...], cards: [...]} into board `b` (see `columns_of` and `card_ops`; cards take the next free numeric ids and go under card `parent` when given). Everything is checked before anything is written: the columns against the board's columns, each card's column against the columns the board will have, and the card ops as one `apply` batch; then the columns are written and the cards go in as one batch. Returns (columns written, cards created, comments added).
+pub fn import(db: &mut Db, b: &AnyBoard, doc: &Value, parent: Option<&str>, by: &str) -> Result<(usize, usize, usize)> {
     let doc = doc.as_object().ok_or_else(|| BoardError::Usage("the import must be an object {columns, cards}".into()))?;
     let mut tb = b.writable()?.clone();
     let cols = columns_of(doc)?;
@@ -106,7 +111,7 @@ pub fn import(db: &mut Db, b: &AnyBoard, doc: &Value, by: &str) -> Result<(usize
     let mut ops = Vec::new();
     let mut used = Vec::new();
     for (i, c) in doc.get("cards").and_then(Value::as_array).into_iter().flatten().enumerate() {
-        card_ops(c, &format!("cards[{i}]"), None, &mut next, &mut ops, &mut used)?;
+        card_ops(c, &format!("cards[{i}]"), parent, &mut next, &mut ops, &mut used)?;
     }
     for (path, col) in &used {
         if !crate::model::derive::COLUMNS.contains(&col.as_str()) && lanes::find(&lanes_after, col).is_err() {

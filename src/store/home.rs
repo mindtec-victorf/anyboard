@@ -113,7 +113,7 @@ pub fn resolve(db: Option<&Db>, cwd: &Path) -> Result<Option<String>> {
 const SESSION_WINDOW: i64 = 20_000;
 
 /// Returns the text every event written from agent session `session` carries in its compact JSON line, and no other event does (a quote inside a note is escaped).
-fn session_mark(session: &str) -> String {
+pub fn session_mark(session: &str) -> String {
     format!("\"session\":{}", crate::model::text::json_text(&Value::String(session.to_string())))
 }
 

@@ -212,9 +212,15 @@ pub(super) fn agent_name(as_: Option<&str>) -> Result<String> {
         .ok_or_else(|| BoardError::Usage("say who you are: --as <agent-name> or DEVBOARD_AGENT=<agent-name> (e.g. codex-1)".into()))
 }
 
-/// Prints `warning: card <id> is claimed by <agent> until <short time>[ (<note>)]` to stderr when another agent holds the card and `by` does not, or `warning: card <id> is claimed by <agent> (<item>), ...` when several do; a missing card prints nothing. Claims coordinate and never block a write.
+/// Prints `warning: card <id> is claimed by <agent> until <short time>[ (<note>)]` to stderr when another agent holds the card and neither `by` nor another name of this agent session (`DEVBOARD_SESSION`) does, or `warning: card <id> is claimed by <agent> (<item>), ...` when several do; a missing card prints nothing. Claims coordinate and never block a write.
 fn warn_claim(b: &AnyBoard, db: &Db, cid: &str, by: &str) {
     let Ok(view) = b.view(db, cid) else { return };
+    let session = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty());
+    let one = view.get("claimed_by").map(std::slice::from_ref).unwrap_or_default();
+    let claims = view.get("claims").and_then(Value::as_array).map_or(one, Vec::as_slice);
+    if session.is_some() && claims.iter().any(|c| c.get("session").and_then(Value::as_str) == session.as_deref()) {
+        return;
+    }
     let on = agents_on(&view);
     if on.len() > 1 && !on.contains(&by) {
         warn(&format!("warning: card {cid} is claimed by {}", crate::cli::crew::claimed(&view).unwrap_or_default()));
@@ -418,7 +424,8 @@ pub fn run(cli: Cli) -> Result<()> {
 }
 
 /// Runs one parsed command like `run`, seeing only the boards of `only` when set: a remote MCP caller behind AnyBoard Cloud (see `Db::only`). When the card it names is not on its board but is on others, a read may go to the board that has it, saying so on the first line, and anything else fails naming those boards (see `navigate::elsewhere`).
-pub fn run_as(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
+pub fn run_as(mut cli: Cli, only: Option<Vec<String>>) -> Result<()> {
+    navigate::board_first(&mut cli.cmd)?;
     let Some(asked) = navigate::asked(&cli.cmd) else { return execute(cli, only) };
     let again = asked.read.then(|| cli.clone());
     let Err(e) = execute(cli, only.clone()) else { return Ok(()) };
@@ -505,14 +512,15 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 out(&format!("  item {}: {} → {}\n", i + 1, was.2, now.2));
             }
         }
-        Cmd::Note { c, card, text } => {
+        Cmd::Note { c, card, text, said } => {
+            let text = text.or(said).unwrap_or_default();
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             warn_claim(&b, &db, &card, &by_of(&c));
             let (tb, tc, linked) = b.target(&db, &card)?;
             let view = shown(&tb, linked, tb.note(&mut db, &tc, &text, &by_of(&c), None)?);
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
-            out(&format!("{}\n", line(&view)));
+            out(&format!("{}\n{}", line(&view), crate::cli::remember::noted(&tb, &db, &tc, &text)?));
         }
         Cmd::Check { c, card, items, undo } => {
             let mut db = ctx.rw()?;
@@ -525,7 +533,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             auto_claim(&tb, &mut db, &tc, &by_of(&c), true);
             let moved = [from, plain(&view["column"])];
             let left = crate::cli::flow::to_close(&tb, &db, &tc)?;
-            out(&format!("{}\n{}{left}", line(&view), crate::cli::flow::ticked(&was, &read(&db), &items, !undo, &moved)));
+            out(&format!("{}\n{}{left}{}", line(&view), crate::cli::flow::ticked(&was, &read(&db), &items, !undo, &moved), crate::cli::remember::old_next(&tb, &db, &tc)?));
         }
         Cmd::Move { c, card, status, rank } => {
             let mut db = ctx.rw()?;
@@ -649,7 +657,8 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             };
             print_watching(&ctx, watch, render)?;
         }
-        Cmd::Show { c, card, events, full } => {
+        Cmd::Show { c, mut at, events, full } => {
+            let card = at.pop().unwrap_or_default();
             let events = events.unwrap_or(if c.json { 0 } else { 5 });
             let db = ctx.ro()?;
             let b = board_of(&ctx, db.as_ref(), &c)?;
@@ -1067,12 +1076,22 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let id = crate::special::rollout::link(&ctx.home, &path, &ctx.cwd)?;
             out(&format!("linked as {id}\n"));
         }
-        Cmd::Import { c, file } => {
+        Cmd::Import { c, file, parent, section, column } => {
             let raw = std::fs::read(&file).map_err(|e| os_error(&e, &file))?;
-            let doc: Value = serde_json::from_slice(&raw).map_err(|e| BoardError::Usage(format!("{file}: invalid JSON ({e})")))?;
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
-            let (cols, cards, notes) = crate::cli::import::import(&mut db, &b, &doc, &by_of(&c))?;
+            if file.to_lowercase().ends_with(".md") {
+                let found = crate::cli::records::parse(&String::from_utf8_lossy(&raw), section.as_deref()).map_err(|e| BoardError::Usage(format!("{file}: {e}")))?;
+                let n = crate::cli::records::bring(&mut db, &b, found, parent.as_deref(), column.as_deref(), &by_of(&c))?;
+                let gone = if n.gone.is_empty() { String::new() } else { format!("  no longer in the file, left as they are: {}\n", n.gone.join(", ")) };
+                out(&format!("imported into {}: {} new card(s), {} updated, {} the same\n{gone}", b.id(), n.new, n.changed, n.same));
+                return Ok(());
+            }
+            if section.is_some() || column.is_some() {
+                return Err(BoardError::Usage("--section and --column are for a .md file".into()));
+            }
+            let doc: Value = serde_json::from_slice(&raw).map_err(|e| BoardError::Usage(format!("{file}: invalid JSON ({e})")))?;
+            let (cols, cards, notes) = crate::cli::import::import(&mut db, &b, &doc, parent.as_deref(), &by_of(&c))?;
             out(&format!("imported into {}: {cols} column(s), {cards} card(s), {notes} comment(s)\n", b.id()));
         }
         Cmd::Apply { c, file, dry_run } => {

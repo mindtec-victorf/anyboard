@@ -457,7 +457,7 @@ pub fn asked(cmd: &Cmd) -> Option<Asked> {
         Some(Asked { verb, card: card.to_string(), board: c.board.clone().filter(|b| !b.is_empty()), read, json: c.json })
     };
     match cmd {
-        Cmd::Show { c, card, .. } => make("show", c, card, true),
+        Cmd::Show { c, at, .. } => make("show", c, at.last()?, true),
         Cmd::Files { c, card } => make("files", c, card, true),
         Cmd::List { c, what: Some(what), column: false, .. } => make("list", c, what, true),
         Cmd::Brief { c, card: Some(card), set, replace, .. } => make("brief", c, card, set.is_none() && replace.is_none()),
@@ -534,6 +534,20 @@ pub fn elsewhere(db: &Db, cwd: &Path, a: &Asked, e: BoardError) -> Result<String
             Err(BoardError::NotFound(format!("{head}\n{}", options(a, &found))))
         }
     }
+}
+
+/// Moves the board that `show <board> <card>` names to `--board`, leaving the card alone in `at`; fails with `two boards named: ...` when `--board` names another. Any other command stays as it is.
+pub fn board_first(cmd: &mut Cmd) -> Result<()> {
+    let Cmd::Show { c, at, .. } = cmd else { return Ok(()) };
+    if at.len() < 2 {
+        return Ok(());
+    }
+    let board = at.remove(0);
+    if let Some(other) = c.board.as_ref().filter(|b| !b.is_empty() && **b != board) {
+        return Err(crate::error::BoardError::Usage(format!("two boards named: {board} and --board {other}")));
+    }
+    c.board = Some(board);
+    Ok(())
 }
 
 /// Points a read to board `board` (see `elsewhere`); any other command stays as it is.

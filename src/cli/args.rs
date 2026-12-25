@@ -177,7 +177,7 @@ pub enum Cmd {
         #[command(flatten)] f: Fields,
     },
     #[command(about = "log a milestone on a card")]
-    Note { #[command(flatten)] c: Common, card: String, text: String },
+    Note { #[command(flatten)] c: Common, card: String, #[arg(required_unless_present = "said")] text: Option<String>, #[arg(long = "text", id = "said", value_name = "TEXT", conflicts_with = "text", help = "the note, as a flag")] said: Option<String> },
     #[command(about = "tick checklist items (1-based), all of them or none; the last one takes the card to Final, and `move <card> done` closes it")]
     Check {
         #[command(flatten)] c: Common,
@@ -187,10 +187,10 @@ pub enum Cmd {
     },
     #[command(about = "one line per card; past 10 done cards, those are counted and left out (list done)")]
     Summary { #[command(flatten)] c: Common, #[arg(long)] column: Option<String>, #[arg(long)] watch: bool },
-    #[command(about = "card + .md (its first 2,500 characters and the open items after them) + last events")]
+    #[command(about = "card + .md (its first 2,500 characters and the open items after them) + last events", alias = "card")]
     Show {
         #[command(flatten)] c: Common,
-        card: String,
+        #[arg(value_name = "CARD", num_args = 1..=2, required = true, help = "the card id, or the board and the card id")] at: Vec<String>,
         #[arg(long, allow_negative_numbers = true, help = "how many events, 0 = all (default 5; all with --json)")] events: Option<i64>,
         #[arg(long, help = "the whole card text, however long")] full: bool,
     },
@@ -235,8 +235,14 @@ pub enum Cmd {
     Audit { #[command(flatten)] c: Common },
     #[command(about = "run a batch of ops from a JSON file: all of them or none", after_help = "The file is {\"board\": \"<id>\", \"ops\": [...]}, or only the list of ops when --board or the current folder gives the board:\n  [{\"op\": \"add\", \"card\": \"login\", \"title\": \"Login page\"},\n   {\"op\": \"set\", \"card\": \"login\", \"changes\": {\"next\": \"draw the form\"}, \"note\": \"scope agreed\"}]\nOps: add, set, note, check, ask, relate, unrelate, text.")]
     Apply { #[command(flatten)] c: Common, file: String, #[arg(long)] dry_run: bool },
-    #[command(about = "import columns and cards (content, due date, tags, nested subcards, comments) from a JSON file {columns, cards} into the board, all checked before anything is written")]
-    Import { #[command(flatten)] c: Common, file: String },
+    #[command(about = "import columns and cards from a JSON file {columns, cards}, or the findings of a table in a .md file, one card per row, into the board; all checked before anything is written", after_help = "A table needs a column with a code (Ficha, Código or ID). Importing the file again updates the cards by their code. Owner, severity and type become tags: search tag:dono:kernel tag:gravidade:grave")]
+    Import {
+        #[command(flatten)] c: Common,
+        file: String,
+        #[arg(long, value_name = "CARD", help = "put the imported cards under CARD")] parent: Option<String>,
+        #[arg(long, value_name = "HEADING", help = "of a .md file: every table under HEADING; a smaller heading inside it names the owner (default: the first table)")] section: Option<String>,
+        #[arg(long, value_name = "COLUMN", help = "of a .md file: the column new cards go to")] column: Option<String>,
+    },
     #[command(about = "tell other agents you are working on a card (renew by claiming again)")]
     Claim {
         #[command(flatten)] c: Common,
