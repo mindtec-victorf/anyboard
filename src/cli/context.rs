@@ -180,10 +180,10 @@ fn index(c: &OwnCard) -> String {
     format!("  its text has, in characters: {}{more}", names.join(" · "))
 }
 
-/// Returns the text that puts a session back on its cards, at most `limit` characters, from what matters most to what can wait: `head`, then for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, its place on a card agents divided (see `crew::standing`), what is blocked, waiting and next, its situation, its summary, whole, naming the section written after it when there is one (see `handoff::newer`), or, without a summary, its brief, whole up to `BRIEF` characters and else only how to read it, its text, whole when it has no summary and is as short as one, or else its sections by name and size (see `index`), and each open checklist item with its number; at the end, that this is a summary and how to get the rest (see `handoff::tail`). No part of the card text is ever cut: it enters whole or by name. A title is cut to 120 characters and a one-line field to 300, shared among the cards. Lines enter whole while they fit, in that order, the items after the third last; the last line counts the ones left out.
-pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> String {
+/// Returns the text that puts a session back on its cards, at most `limit` characters, from what matters most to what can wait: for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, how many messages wait for an answer, its place on a card agents divided (see `crew::standing`), what is blocked, waiting and next, its situation, its summary, whole, naming the section written after it when there is one (see `handoff::newer`), or, without a summary, its brief, whole up to `BRIEF` characters and else only how to read it, its text, whole when it has no summary and is as short as one, or else its sections by name and size (see `index`), and each open checklist item with its number; at the end, that this is a summary and how to get the rest (see `handoff::tail`). No part of the card text is ever cut: it enters whole or by name. A title is cut to 120 characters and a one-line field to 300, shared among the cards. Lines enter whole while they fit, in that order, the items after the third last; the last line counts the ones left out.
+pub fn capsule(cards: &[OwnCard], held: bool, limit: usize) -> String {
     let share = cards.len().max(1);
-    let mut lines: Vec<(u8, String)> = vec![(0, head.to_string())];
+    let mut lines: Vec<(u8, String)> = Vec::new();
     for c in cards {
         let get = |k: &str| c.view.get(k).map(plain).unwrap_or_default();
         let lead = if held { "You hold" } else { "Your last card, not held now (claim it to go on):" };
@@ -191,6 +191,9 @@ pub fn capsule(head: &str, cards: &[OwnCard], held: bool, limit: usize) -> Strin
         lines.push((1, format!("{lead} {}:{} — {} ({}{progress})", c.board, c.id(), clip(&get("title"), 120), get("column"))));
         if let Some((_, line)) = stale_line(&c.board, &c.view) {
             lines.push((2, format!("  {line}")));
+        }
+        if let Some(n) = c.view.get("messages_open").and_then(Value::as_i64).filter(|n| *n > 0) {
+            lines.push((2, format!("  {n} open message(s), answer them first: {} inbox --board {}", cli_invocation(), arg(&c.board))));
         }
         lines.extend(c.crew.iter().map(|l| (2, format!("  {}", clip(l, 300)))));
         for (rank, key) in [(3, "blocked"), (3, "waiting"), (3, "next"), (4, "situation")] {

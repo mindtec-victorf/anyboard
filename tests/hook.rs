@@ -324,13 +324,12 @@ fn a_session_hears_about_the_card_it_holds_not_about_the_folder() {
     let other = other_board(t.path(), &home, &["opens in Excel", "keeps accents"]);
     assert_eq!(run(&home, &other, &["check", "7", "1"], &SESSION, "").2, 0);
     let text = context(&home, &repo, "UserPromptSubmit");
-    assert!(text.contains("Board q: 1 cards"), "the board is presented once: {text}");
-    assert_eq!(context(&home, &repo, "UserPromptSubmit"), "", "nothing new on q, and p stays quiet");
+    assert_eq!(text, "", "its card was just taken, and p stays quiet");
     let text = context(&home, &repo, "SessionStart");
-    for part in ["Board q:", "You hold q:7 — Ship the export", "brief: CSV with accents", "next: run it in staging", "open item 2: keeps accents", "text 7 --board q"] {
+    for part in ["You hold q:7 — Ship the export", "brief: CSV with accents", "next: run it in staging", "open item 2: keeps accents", "text 7 --board q"] {
         assert!(text.contains(part), "{part}: {text}");
     }
-    assert!(!text.contains("Board p:") && !text.contains("open item 1"), "{text}");
+    assert!(!text.contains("Board ") && !text.contains("open item 1"), "only what is of the card: {text}");
     assert_eq!(run(&home, &other, &["ask", "7", "When?"], &SESSION, "").2, 0);
     assert_eq!(run(&home, &other, &["reply", "7", "1", "please hurry", "--by", "human"], &[], "").2, 0);
     let text = context(&home, &repo, "UserPromptSubmit");
@@ -708,6 +707,21 @@ fn finish_then_takes_the_next_card_or_changes_nothing() {
     let who = d(&["who"]).0;
     assert!(who.contains("(b)") && !who.contains("(a)"), "{who}");
     assert!(d(&["show", "b"]).0.contains("doing"));
+    d(&["add", "pai", "--title", "Pai"]);
+    for id in ["f1", "f2"] {
+        d(&["add", id, "--title", id, "--parent", "pai"]);
+        d(&["set", id, "--item", "one", "--item", "two"]);
+    }
+    let out = d(&["finish", "b", "--did", "1-4"]).0;
+    assert!(out.contains("card b is in done (every item is ticked); released") && !out.contains("next ready card") && !out.contains("no card is ready"), "a card without a parent suggests nothing: {out}");
+    d(&["claim", "f1"]);
+    let out = d(&["finish", "f1", "--did", "1"]).0;
+    assert!(out.contains("card f1 is in doing (1 of 2 item(s) open); released") && out.contains("next ready card: f2") && out.contains("claim f2 --board p"), "{out}");
+    d(&["claim", "f2"]);
+    d(&["check", "f2", "1", "2"]);
+    d(&["claim", "f1"]);
+    let out = d(&["finish", "f1", "--did", "2"]).0;
+    assert!(out.contains("card f1 is in done") && !out.contains("no card is ready"), "no sibling is ready: {out}");
 }
 
 #[test]

@@ -594,13 +594,21 @@ impl Board {
         Err(BoardError::Usage(format!("card {cid} needs proof before {after}: {} (run devboard verify {cid})", missing.join(", "))))
     }
 
-    /// Returns the open checklist items of card `cid` as (number, text), 1-based in text order, leaving out the items a divergence names (a `diverged` event with that `item`).
+    /// Returns the open checklist items of card `cid` as (number, text), 1-based in text order, leaving out the items a divergence names (a `diverged` event with that `item`, whose number follows the items removed after it, see `remove_items`).
     pub fn open_items(&self, conn: &Connection, cid: &str) -> Result<Vec<(i64, String)>> {
         let (_, md, _) = self.read_card(conn, cid)?;
         let mut st = conn
-            .prepare("SELECT CAST(json_extract(line, '$.item') AS INTEGER) FROM events WHERE board = ?1 AND card = ?2 AND kind = 'diverged' AND json_extract(line, '$.item') IS NOT NULL")
+            .prepare("SELECT CAST(json_extract(line, '$.item') AS INTEGER), kind = 'diverged' FROM events WHERE board = ?1 AND card = ?2 AND json_extract(line, '$.item') IS NOT NULL AND (kind = 'diverged' OR (kind = 'items' AND json_extract(line, '$.removed') IS NOT NULL)) ORDER BY seq")
             .map_err(sql_err)?;
-        let excused: Vec<i64> = st.query_map(params![self.id, cid], |r| r.get::<_, i64>(0)).map_err(sql_err)?.filter_map(|n| n.ok()).collect();
+        let mut excused: Vec<i64> = Vec::new();
+        for (n, diverged) in st.query_map(params![self.id, cid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))).map_err(sql_err)?.flatten() {
+            if diverged {
+                excused.push(n);
+            } else {
+                excused.retain(|x| *x != n);
+                excused.iter_mut().filter(|x| **x > n).for_each(|x| *x -= 1);
+            }
+        }
         Ok(derive::checklist(&md)
             .into_iter()
             .enumerate()
@@ -745,6 +753,72 @@ impl Board {
             Ok(())
         })?;
         self.view(&db.conn, cid)
+    }
+
+    /// Takes the checklist items `ns` (numbers from 1, as they are before the call) out of a card's text (see `derive::remove_item`), all of them or none, updates `updated` and logs one `items` event per item, the last one first, with the note `- <item>`, `item` and `removed`, its text, so the history keeps it. A card whose other items are all ticked is then complete, with the checks and the column of a tick (see `check_all`). Fails when no item would be left, when another agent holds one of them, for a number out of range and like `note` for a missing card.
+    pub fn remove_items(&self, db: &mut Db, cid: &str, ns: &[i64], by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        let by = check_by(by)?;
+        let mut ns = ns.to_vec();
+        ns.sort_unstable_by(|a, b| b.cmp(a));
+        ns.dedup();
+        db.write(|ctx| {
+            let (mut card, mut md, _) = self.read_card(&ctx.tx, cid)?;
+            let claims = crate::store::claims::claims_of(&self.events(&ctx.tx, cid)?);
+            let mut gone = Vec::new();
+            for n in &ns {
+                let (new_md, text) = derive::remove_item(&md, *n)?;
+                if let Some(c) = claims.iter().find(|c| c.agent != by && c.item.as_deref() == Some(text.as_str())) {
+                    return Err(BoardError::Usage(format!("{} works on item {n} of card {cid}; nothing was removed", c.agent)));
+                }
+                gone.push((*n, text));
+                md = new_md;
+            }
+            if derive::checklist(&md).is_empty() {
+                return Err(BoardError::Usage(format!("card {cid} would have no checklist; correct the item instead: devboard set {cid} --item-text <n> \"...\"")));
+            }
+            let was = self.state(&ctx.tx, cid)?;
+            let had_open = !self.open_items(&ctx.tx, cid)?.is_empty();
+            card.insert("updated".into(), json!(now()));
+            self.store_card(ctx, &card)?;
+            self.write_card_md(ctx, cid, &md)?;
+            for (n, text) in gone {
+                self.append_event(ctx, cid, &by, "items", None, Some(&format!("- {text}")), vec![("item", json!(n)), ("removed", json!(text))], src)?;
+            }
+            let pin = self.hold_final(ctx, cid, was.as_deref())?;
+            self.require_tick(ctx, cid, was.as_deref(), had_open)?;
+            self.log_pin(ctx, cid, pin, &by, src)?;
+            self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
+            Ok(())
+        })?;
+        self.view(&db.conn, cid)
+    }
+
+    /// Corrects a note `by`, or the agent session `session`, left on a card: the last one, or the only one that has `part` in it when `part` is not empty. The history keeps the old note, and a new `note` event has the text `text` with `fixes`, the time of the old one, and `was`, its text (see `read::with_fixes`). Notes an automatic record wrote do not count. Returns the text the note had. Fails with `note is empty` for blank text, when there is no such note, when several have `part`, when the note already says `text`, and like `note` for a missing card.
+    #[allow(clippy::too_many_arguments)]
+    pub fn renote(&self, db: &mut Db, cid: &str, part: &str, text: &str, by: &str, session: Option<&str>, src: Option<&str>) -> Result<String> {
+        let by = check_by(by)?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(BoardError::Usage("note is empty".into()));
+        }
+        db.write(|ctx| {
+            self.read_card(&ctx.tx, cid)?;
+            let get = |e: &Map<String, Value>, k: &str| e.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            let mut mine = crate::store::read::with_fixes(self.events(&ctx.tx, cid)?);
+            mine.retain(|e| get(e, "kind") == "note" && !e.contains_key("auto") && (get(e, "by") == by || session.is_some_and(|s| get(e, "session") == s)) && get(e, "note").contains(part));
+            let old = match mine.as_slice() {
+                [] => return Err(BoardError::Usage(format!("no note of yours on card {cid}{}", if part.is_empty() { String::new() } else { format!(" with {part:?} in it") }))),
+                [.., last] if part.is_empty() => last,
+                [one] => one,
+                many => return Err(BoardError::Usage(format!("{} notes of yours on card {cid} have {part:?} in them; give a longer part", many.len()))),
+            };
+            let was = get(old, "note");
+            if was == text {
+                return Err(BoardError::Usage("the note already says that".into()));
+            }
+            self.append_event(ctx, cid, &by, "note", None, Some(text), vec![("fixes", old["ts"].clone()), ("was", json!(was))], src)?;
+            Ok(was)
+        })
     }
 
     /// Ticks (or unticks) checklist item `n` (1-based) of a card: `check_all` with one item.

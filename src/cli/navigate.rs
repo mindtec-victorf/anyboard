@@ -116,7 +116,48 @@ fn list_text(head: &str, cards: &[Value], column: &str, page: usize, cmd: &str) 
     Ok(format!("{head}\n{}{}", rows(&cards[shown.clone()], column), page_line(&shown, cards.len(), page, cmd)))
 }
 
-/// Returns the cards of a column or the subcards of a card of board `b`, `PAGE` a page. A column (its key or title) also lists the cards of other columns that stand for the same status, like `summary --column`; a card lists its own subcards, not the ones under them. JSON has every card, whatever the page: {board, column, cards} or {board, card: {id, title}, cards}. Fails when the name is both a column and a card, saying how to choose, and with `<name> is not a column or a card of board <id>; columns: ...` when it is neither.
+/// Returns how many of `cards` have each value `of` gives them, the most first, as `<value> <n>` joined by ` · `; past `most` values the rest are summed as `other <n>`.
+fn tally(cards: &[Value], most: usize, of: impl Fn(&Value) -> String) -> String {
+    let mut found: Vec<(String, usize)> = Vec::new();
+    for c in cards {
+        let v = of(c);
+        match found.iter_mut().find(|f| fold(&f.0) == fold(&v)) {
+            Some(f) => f.1 += 1,
+            None => found.push((v, 1)),
+        }
+    }
+    found.sort_by_key(|f| std::cmp::Reverse(f.1));
+    let rest: usize = found.iter().skip(most).map(|f| f.1).sum();
+    found.truncate(most);
+    if rest > 0 {
+        found.push(("other".into(), rest));
+    }
+    found.iter().map(|(v, n)| format!("{v} {n}")).collect::<Vec<_>>().join(" · ")
+}
+
+/// Returns the group a card's situation counts in: its first words, up to a `:`, `;`, `,`, `(`, a dash between spaces or a full stop, cut to 40 characters; `commit` for one that starts with a commit, and `no situation` for none.
+fn situation(c: &Value) -> String {
+    let s = get(c, "situation");
+    let mut end = s.find([':', ';', ',', '(', '\n']).unwrap_or(s.len());
+    for mark in [". ", " - ", " – ", " — "] {
+        end = end.min(s.find(mark).unwrap_or(end));
+    }
+    let first = s[..end].trim().trim_end_matches('.');
+    if first.is_empty() {
+        return "no situation".into();
+    }
+    if fold(first).split_whitespace().next() == Some("commit") { "commit".into() } else { crate::cli::context::clip(first, 40) }
+}
+
+/// Returns the last note an agent or a person left among a card's events, on its own or with a release, as `<time> <who>: <note>` cut to 160 characters; None when there is none.
+fn last_note(events: Vec<Map<String, Value>>) -> Option<String> {
+    let get = |e: &Map<String, Value>, k: &str| e.get(k).map(plain).unwrap_or_default();
+    let events = crate::store::read::with_fixes(events);
+    let e = events.iter().rev().find(|e| matches!(get(e, "kind").as_str(), "note" | "release") && !e.contains_key("auto") && !matches!(get(e, "note").trim(), "" | "session ended"))?;
+    Some(crate::cli::context::clip(&format!("{} {}: {}", crate::model::time::short_time(&get(e, "ts")), get(e, "by"), get(e, "note")), 160))
+}
+
+/// Returns the cards of a column or the subcards of a card of board `b`, `PAGE` a page. A column (its key or title) also lists the cards of other columns that stand for the same status, like `summary --column`; a card lists its own subcards, not the ones under them, after how many are in each column and in each situation, with the last note of each. JSON has every card, whatever the page: {board, column, cards} or {board, card: {id, title}, cards}. Fails when the name is both a column and a card, saying how to choose, and with `<name> is not a column or a card of board <id>; columns: ...` when it is neither.
 pub fn list(db: &Db, b: &AnyBoard, l: &Listing) -> Result<String> {
     let meta = b.meta(db);
     let column = if l.card { None } else { column_named(&meta, l.what) };
@@ -158,7 +199,19 @@ pub fn list(db: &Db, b: &AnyBoard, l: &Listing) -> Result<String> {
             }
             let done = d["children"].get(1).and_then(Value::as_i64).unwrap_or(0);
             let flag = if l.card { " --card" } else { "" };
-            list_text(&format!("{} · {} · {} subcard(s), {done} done", get(&d, "id"), get(&d, "title"), kids.len()), &kids, "", l.page, &format!("list {name}{flag}{at}"))
+            let views: Vec<Value> = b.cards_with(db, false)?.into_iter().map(Value::Object).collect();
+            let kids: Vec<Value> = kids.into_iter().map(|k| views.iter().find(|v| v["id"] == k["id"]).cloned().unwrap_or(k)).collect();
+            let shown = page_of(kids.len(), l.page, PAGE)?;
+            let mut s = format!("{} · {} · {} subcard(s), {done} done\n", get(&d, "id"), get(&d, "title"), kids.len());
+            s.push_str(&format!("  columns: {}\n  situations: {}\n", tally(&kids, usize::MAX, |k| get(k, "column")), tally(&kids, 6, situation)));
+            let own = b.writable().ok();
+            for (row, k) in rows(&kids[shown.clone()], "").lines().zip(&kids[shown.clone()]) {
+                s.push_str(&format!("{row}\n"));
+                if let Some(note) = own.map(|o| o.events(&db.conn, &get(k, "id"))).transpose()?.and_then(last_note) {
+                    s.push_str(&format!("      {note}\n"));
+                }
+            }
+            Ok(s + &page_line(&shown, kids.len(), l.page, &format!("list {name}{flag}{at}")))
         }
         (None, None) => Err(BoardError::NotFound(format!("{} is not a column or a card of board {}; columns: {}", quoted(l.what), quoted(&b.id()), lanes::keys(&meta).join(", ")))),
     }
@@ -528,7 +581,7 @@ pub fn asked(cmd: &Cmd) -> Option<Asked> {
         Cmd::Item { c, card, .. } => make("item", c, card, false),
         Cmd::Note { c, card, .. } => make("note", c, card, false),
         Cmd::Check { c, card, .. } => make("check", c, card, false),
-        Cmd::Move { c, card, .. } => make("move", c, card, false),
+        Cmd::Move { c, at, under: None, .. } if at.len() == 2 => make("move", c, &at[0], false),
         Cmd::Advance { c, card } => make("advance", c, card, false),
         Cmd::Diverge { c, card, .. } => make("diverge", c, card, false),
         Cmd::Verify { c, card, .. } => make("verify", c, card, false),

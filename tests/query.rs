@@ -222,6 +222,34 @@ fn list_shows_a_column_or_the_subcards_of_a_card() {
     assert!(code == 2 && err.contains("list todo --column --board p") && err.contains("list todo --card --board p"), "{err}");
 }
 
+/// Checks that the list of a card counts its subcards by column and by situation and shows the last note of each, that `move` takes several cards or `--under`, and that a refused card does not stop the others.
+#[test]
+fn a_package_is_read_and_closed_at_once() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    let p = |args: &[&str]| dev(&home, &[args, &["--board", "p"]].concat());
+    dev(&home, &["init", "p", "--title", "P"]);
+    p(&["add", "pai", "--title", "Pacote"]);
+    for (id, s) in [("a", "Corrigida: tela"), ("b", "corrigida, falta ver"), ("c", "commit 1a2b3c4: fix"), ("d", ""), ("e", "")] {
+        p(&["add", id, "--title", id, "--parent", "pai", "--situation", s]);
+    }
+    p(&["note", "a", "primeira"]);
+    p(&["note", "a", "visto no Excel"]);
+    p(&["archive", "--card", "e"]);
+    let (out, _, _) = p(&["list", "pai"]);
+    assert!(out.contains("  columns: todo 4\n") && out.contains("  situations: Corrigida 2 · commit 1 · no situation 1\n"), "{out}");
+    assert!(out.contains(": visto no Excel\n") && !out.contains("primeira"), "{out}");
+    let (out, err, code) = p(&["move", "a", "nada", "b", "done"]);
+    assert!(code == 2 && out.contains("card a · column todo → done · ") && out.contains("card b · column todo → done"), "{out}{err}");
+    assert!(err.contains("card nada not moved") && err.contains("1 of 3 card(s) not moved"), "{err}");
+    let (out, err, code) = p(&["move", "--under", "pai", "done"]);
+    assert!(code == 0 && out.lines().count() == 2 && out.contains("card c ") && out.contains("card d "), "{out}{err}");
+    assert!(p(&["move", "--under", "pai", "done"]).0.starts_with("no subcard of pai to move"));
+    for bad in [&["move", "a"][..], &["move", "a", "done", "--under", "pai"], &["move", "a", "b", "done", "--rank", "1"]] {
+        assert_eq!(p(bad).2, 2, "{bad:?}");
+    }
+}
+
 /// Checks that a read finds a card of another board and says which, and that a write there is refused with the command to run and leaves the card as it was.
 #[test]
 fn a_card_of_another_board_is_read_there_but_never_written() {

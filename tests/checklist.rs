@@ -209,6 +209,75 @@ fn an_item_text_is_corrected_by_command_and_by_apply_without_changing_its_tick()
 }
 
 #[test]
+fn an_item_is_taken_out_and_the_history_keeps_it() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["item", "1", "a", "b", "c", "d", "e"]).2, 0);
+    assert_eq!(dev(h, &["diverge", "1", "e: outra", "--item", "5"]).2, 0);
+    assert_eq!(dev(h, &["reply", "1", "1", "aceito"]).2, 0);
+    assert_ne!(dev(h, &["item", "1", "--remove", "2", "9"]).2, 0);
+    assert_ne!(dev(h, &["item", "1", "--remove", "1-5"]).2, 0, "a checklist never ends up empty");
+    assert!(dev(h, &["show", "1", "--json"]).0.contains("- [ ] b"), "nothing was written");
+    let (out, err, code) = dev(h, &["item", "1", "--remove", "2", "4"]);
+    assert!(code == 0 && out.contains("removed item 2: b") && out.contains("removed item 4: d") && out.contains("3 item(s) left"), "{out}{err}");
+    let show = dev(h, &["show", "1"]).0;
+    assert!(show.contains("#1 a") && show.contains("#2 c") && show.contains("#3 e") && !show.contains("] #4"), "{show}");
+    assert!(dev(h, &["history"]).0.contains("claude-t items - b"));
+    let (_, err, code) = dev(h, &["check", "1", "1", "2"]);
+    assert_eq!(code, 0, "{err}");
+    let (_, err, code) = dev(h, &["move", "1", "done"]);
+    assert_eq!(code, 0, "the accepted divergence follows its item: {err}");
+}
+
+#[test]
+fn a_write_answers_with_what_changed() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["set", "1", "--next", "ship", "--priority", "2"]).0, "card 1 · next: ship · priority: 2\n");
+    assert_eq!(dev(h, &["set", "1", "--next", "ship"]).0, "card 1 · nothing changed\n");
+    assert_eq!(dev(h, &["set", "1", "--next", ""]).0, "card 1 · next: —\n");
+    assert!(dev(h, &["item", "1", "a", "b"]).0.starts_with("card 1 · progress — → 0% · checklist changed\n  new item 1: a\n"));
+    let out = dev(h, &["check", "1", "1"]).0;
+    assert!(out.starts_with("card 1 · progress 0% → 50%\n  ticked 1: a · moved todo → doing\n"), "{out}");
+    assert_eq!(dev(h, &["move", "1", "blocked"]).0, "card 1 · column doing → blocked\n");
+    assert!(dev(h, &["move", "1", "doing", "--json"]).0.contains("doing    50%"), "scripts get the card line");
+}
+
+#[test]
+fn show_keeps_items_out_of_the_events_and_lists_those_of_one_agent() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["item", "1", "a", "b", "--by", "ana"]).2, 0);
+    assert_eq!(dev(h, &["item", "1", "c"]).2, 0);
+    assert_eq!(dev(h, &["check", "1", "2"]).2, 0);
+    assert_eq!(dev(h, &["note", "1", "proof in the file"]).2, 0);
+    let out = dev(h, &["show", "1"]).0;
+    let events = out.split("--- events\n").nth(1).unwrap();
+    assert!(events.contains("note proof in the file") && !events.contains(" check ") && !events.contains(" items ") && events.contains("3 event(s) left out"), "{out}");
+    assert!(dev(h, &["show", "1", "--events", "0"]).0.contains(" check [x] b"));
+    let out = dev(h, &["show", "1", "--mine"]).0;
+    assert!(out.contains("2 of 3 item(s) yours") && out.contains("- [x] #2 b\n") && out.contains("- [ ] #3 c\n") && !out.contains("#1"), "{out}");
+}
+
+#[test]
+fn a_note_is_corrected_and_the_history_keeps_both() {
+    let t = board();
+    let h = t.path();
+    for n in ["porta 8080", "porta 9090", "pronto"] {
+        assert_eq!(dev(h, &["note", "1", n]).2, 0);
+    }
+    assert_ne!(dev(h, &["note", "1", "x", "--instead=porta"]).2, 0, "two notes have it");
+    assert_ne!(dev(h, &["note", "1", "x", "--instead", "--by", "ana"]).2, 0, "only your own");
+    let (out, err, code) = dev(h, &["note", "1", "porta 8081", "--instead=8080"]);
+    assert!(code == 0 && out.contains("\"porta 8080\" → \"porta 8081\""), "{out}{err}");
+    assert_eq!(dev(h, &["note", "1", "pronto e testado", "--instead"]).2, 0);
+    let show = dev(h, &["show", "1"]).0;
+    assert!(show.contains("note porta 8081") && !show.contains("8080") && show.contains("note pronto e testado"), "{show}");
+    let hist = dev(h, &["history"]).0;
+    assert!(hist.contains("note porta 8080") && hist.contains("note porta 8081 (corrects \"porta 8080\")"), "{hist}");
+}
+
+#[test]
 fn check_and_attach_take_several_at_once_and_a_wrong_one_writes_none() {
     let t = board();
     let h = t.path();

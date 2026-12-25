@@ -160,7 +160,7 @@ fn archived_cards_and_columns_leave_the_board_and_come_back() {
     let h = t.path();
     dev(h, &["add", "2", "--title", "Two"]);
     dev(h, &["add", "3", "--title", "Three"]);
-    assert!(dev(h, &["archive", "--card", "2"]).0.contains("| archived"));
+    assert!(dev(h, &["archive", "--card", "2"]).0.contains("archived: true"));
     assert!(!dev(h, &["summary"]).0.contains("Two"));
     assert!(!dev(h, &["search", "Two"]).0.contains("Two"));
     assert!(dev(h, &["search", "Two is:archived"]).0.contains("Two"));

@@ -25,8 +25,18 @@ fn short_name_works(launcher: &str, path: Option<&std::ffi::OsStr>, in_plugin: b
     path.is_some_and(|all| std::env::split_paths(all).any(|d| same(&d) == same(&bin) || other(&d))) || (in_plugin && bin.join("devboard").is_file())
 }
 
-/// Returns the command people and agents should type to run devboard: when started through the plugin launcher (DEVBOARD_LAUNCHER), `devboard` when that is enough (see `short_name_works`; CLAUDE_PLUGIN_ROOT marks a process of the plugin) and else `bash <launcher>`, quoted when it has spaces; started otherwise, `devboard` when this program is a `devboard` binary sitting in a PATH folder, else this program's own path. No PATH folder is read but those of the plugin itself, so slow ones (network or Windows drives) cost nothing.
+/// Returns whether a folder of `path` has a `devboard` command, whichever version it runs. Folders that may be slow, on a network or on a Windows drive seen from WSL, are not looked into.
+fn on_path(path: Option<&std::ffi::OsStr>) -> bool {
+    let slow = |d: &Path| d.starts_with("/mnt") || d.to_string_lossy().starts_with("\\\\");
+    path.is_some_and(|all| std::env::split_paths(all).any(|d| !d.as_os_str().is_empty() && !slow(&d) && ["devboard", "devboard.exe", "devboard.cmd"].iter().any(|n| d.join(n).is_file())))
+}
+
+/// Returns the command people and agents should type to run devboard: `devboard` when a PATH folder has that command (see `on_path`), so what is printed carries no version and outlives an update; else, when started through the plugin launcher (DEVBOARD_LAUNCHER), `devboard` when that is enough (see `short_name_works`; CLAUDE_PLUGIN_ROOT marks a process of the plugin) and else `bash <launcher>`, quoted when it has spaces; started otherwise, `devboard` when this program is a `devboard` binary sitting in a PATH folder, else this program's own path. The PATH is looked into once per process.
 pub fn cli_invocation() -> String {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *FOUND.get_or_init(|| on_path(std::env::var_os("PATH").as_deref())) {
+        return "devboard".into();
+    }
     let quote = |p: &str| if p.chars().any(char::is_whitespace) { format!("\"{p}\"") } else { p.to_string() };
     if let Some(l) = std::env::var("DEVBOARD_LAUNCHER").ok().filter(|l| !l.is_empty()) {
         let in_plugin = std::env::var_os("CLAUDE_PLUGIN_ROOT").is_some_and(|r| !r.is_empty());
@@ -312,7 +322,7 @@ fn place(db: &Db, session: &str, folder: Option<&str>) -> Focus {
     f
 }
 
-/// Returns the text of a prompt, or None when there is nothing new, and adds to `seen` everything true now. Each board of `f` gives one block: `New on board <id> since your last turn:` and one `- <line>` per news not in `seen` (see `news`). A board the session has just started to work on, one `seen` does not know while it knows another, gives its hint line and only the news of the session's cards instead, the rest counting as seen. The first block also carries the open questions the session asked the person (see `asked`) one line for each stale card it holds (see `context::stale_line`) and one for each item it holds that left the checklist (see `crew::lost`), each told once. `seen` keeps `b:<board>` for each board told and `<board>/<key>` for its news; on the board of the folder it also honors the bare keys of older versions. `started` says the session already had a seen-file.
+/// Returns the text of a prompt, or None when there is nothing new, and adds to `seen` everything true now. Each board of `f` gives one block: `New on board <id> since your last turn:` and one `- <line>` per news not in `seen` (see `news`). A board the session has just started to work on, one `seen` does not know while it knows another, gives only the news of the session's cards, the rest counting as seen, after its hint line when none of those cards is on it. The first block also carries the open questions the session asked the person (see `asked`) one line for each stale card it holds (see `context::stale_line`) and one for each item it holds that left the checklist (see `crew::lost`), each told once. `seen` keeps `b:<board>` for each board told and `<board>/<key>` for its news; on the board of the folder it also honors the bare keys of older versions. `started` says the session already had a seen-file.
 fn prompt_text(db: &Db, f: &Focus, session: &str, cwd: &Path, folder: Option<&str>, seen: &mut Vec<String>, started: bool) -> crate::error::Result<Option<String>> {
     let marked = seen.iter().any(|k| k.starts_with("b:"));
     let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
@@ -330,6 +340,7 @@ fn prompt_text(db: &Db, f: &Focus, session: &str, cwd: &Path, folder: Option<&st
             }
             facts.push((key, line));
         }
+        let arrived = arrived && !f.cards.iter().any(|c| c.board == b.id);
         let head = if arrived { hint_line(b, &cs, cwd) } else { format!("New on board {} since your last turn:", b.id) };
         let lines = context::untold(seen, facts);
         seen.push(format!("b:{}", b.id));
@@ -365,9 +376,9 @@ pub fn several(db: &Db, bid: &str) -> crate::error::Result<Option<String>> {
     Ok((!all.is_empty()).then(|| all.iter().take(BESIDE).map(name).collect::<Vec<_>>().join(" · ") + &more))
 }
 
-const NEWS: &str = "a card has a summary, `text <card> --summary \"...\"`, read first when you come back; `where <card>` shows what is around it; claim gives the whole text; `check <n> --next \"...\"` saves both; `show` takes several cards.";
+const NEWS: &str = "`finish` says the column and why; `move <card>... done` and `move --under <card> done` close many; `item <card> --remove <n>` and `note <card> \"...\" --instead` undo a mistake; `show <card> --mine` lists your items.";
 
-/// Returns the text that opens a session, or None when `f` has no board: for a session with no card in a folder of many projects, the boards it may belong to (see `several`) before the hint line; the hint line of the first board, without its commands for a session with a card, followed by the capsule of the session's cards when it has any (see `context::capsule`), the whole context then holding at most `context::LIMIT` characters. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told (see `notice::waiting_keys`), with the stale cards the text tells and the messages, answers and stale cards told before.
+/// Returns the text that opens a session, or None when `f` has no board: for a session with no card in a folder of many projects, the boards it may belong to (see `several`) before the hint line; the hint line of the first board; for a session with cards, only the capsule of those (see `context::capsule`), the whole context then holding at most `context::LIMIT` characters. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told (see `notice::waiting_keys`), with the stale cards the text tells and the messages, answers and stale cards told before.
 fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<String>) -> crate::error::Result<Option<String>> {
     let mut head = None;
     let waiting = if session.is_empty() { Vec::new() } else { notice::waiting_keys(db, session, seen).unwrap_or_default() };
@@ -378,8 +389,7 @@ fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<Stri
         seen.push(format!("b:{}", b.id));
         let cs = b.cards_with(&db.conn, false)?;
         head.get_or_insert_with(|| {
-            let line = hint_line(b, &cs, cwd);
-            if f.cards.is_empty() { line } else { line.split(" — run: ").next().unwrap_or("").to_string() }
+            if f.cards.is_empty() { hint_line(b, &cs, cwd) } else { String::new() }
         });
         seen.extend(news(db, b, &cs, cwd)?.into_iter().map(|(k, _)| format!("{}/{k}", b.id)).filter(|k| !waiting.contains(k)));
     }
@@ -391,7 +401,7 @@ fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<Stri
     let head = many.map_or(head.clone(), |list| {
         format!("This folder holds many projects, each with its board. Work on the board of your subject: {list}\nFind the card: {} search <words>. For this folder itself:\n{head}", cli_invocation())
     });
-    let text = if f.cards.is_empty() { head } else { context::capsule(&head, &f.cards, f.held, context::LIMIT - wrapped("").chars().count()) };
+    let text = if f.cards.is_empty() { head } else { context::capsule(&f.cards, f.held, context::LIMIT - wrapped("").chars().count()) };
     let text = if fresh && !f.cards.is_empty() { format!("{text}\nNew in AnyBoard {}: {NEWS}", env!("CARGO_PKG_VERSION")) } else { text };
     seen.push(version);
     seen.extend(f.cards.iter().filter_map(|c| context::stale_line(&c.board, &c.view)).filter(|(_, l)| text.contains(l.as_str())).map(|(k, _)| k));
@@ -408,6 +418,15 @@ fn wrapped(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_on_the_path_is_taught_by_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::env::join_paths([Path::new("other"), dir.path()]).unwrap();
+        assert!(!on_path(Some(&path)) && !on_path(None));
+        std::fs::write(dir.path().join("devboard"), "").unwrap();
+        assert!(on_path(Some(&path)));
+    }
 
     #[test]
     fn the_short_name_is_taught_only_where_it_runs_the_plugin() {

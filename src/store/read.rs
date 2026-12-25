@@ -195,6 +195,21 @@ pub fn filed_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map
     (out.into_iter().map(|(_, r)| r).collect(), gone.into_iter().map(|(_, r)| r).collect())
 }
 
+/// Returns the events `evs` with each corrected note in the words of its last correction, at the place and time of the first one, and without the events that only corrected it (see `Board::renote`).
+pub fn with_fixes(evs: Vec<Map<String, Value>>) -> Vec<Map<String, Value>> {
+    let mut out: Vec<Map<String, Value>> = Vec::with_capacity(evs.len());
+    for e in evs {
+        let old = e.get("fixes").and_then(|ts| out.iter().rposition(|o| o.get("kind") == e.get("kind") && o.get("ts") == Some(ts) && o.get("note") == e.get("was")));
+        match old {
+            Some(i) => {
+                out[i].insert("note".into(), e.get("note").cloned().unwrap_or(Value::Null));
+            }
+            None => out.push(e),
+        }
+    }
+    out
+}
+
 /// Returns a card's (progress, column, status its column stands for) from its fields, its text and its subtask rows: its own progress when it has no checklist and no subtasks, else the mean over its checklist items (0 or 100 each) and its subtasks (100 when done, else their progress or 0), rounded half to even and never above 99 while a subtask is not done; a card with a subtask in a column standing for doing, final or done counts as started.
 fn settle(card: &Map<String, Value>, md: &str, kids: Option<&[(Map<String, Value>, Option<String>)]>, lanes: &[Lane]) -> (Option<i64>, String, Option<String>) {
     let items = derive::checklist(md);
@@ -224,7 +239,7 @@ type Row = (Map<String, Value>, Option<String>);
 
 /// Returns whether subtask `row` of the stored card `card` counts in its parent: always, but for one that left the board, archived itself or in an archived column of `lanes`, before it was done.
 fn counts(card: &Map<String, Value>, row: &Row, lanes: &[Lane]) -> bool {
-    let gone = truthy(card.get("archived")) || lanes.iter().any(|l| l.archived && row.0.get("column") == Some(&json!(l.key)));
+    let gone = crate::model::text::truthy(card.get("archived")) || lanes.iter().any(|l| l.archived && row.0.get("column") == Some(&json!(l.key)));
     !gone || row.1.as_deref() == Some("done")
 }
 

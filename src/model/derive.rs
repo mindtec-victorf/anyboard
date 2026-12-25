@@ -233,6 +233,22 @@ pub fn retext(md: &str, n: i64, text: &str) -> Result<(String, String)> {
     edit_item(md, n, |prefix, mark, _| format!("{prefix}{mark} {text}"))
 }
 
+/// Returns (new text, text the item had) without checklist item `n` (1-based) and the indented lines that continue it, up to a blank line or the next item; everything else stays byte for byte as it was. Fails like `toggle` when `n` is out of range.
+pub fn remove_item(md: &str, n: i64) -> Result<(String, String)> {
+    let items = checklist(md);
+    if n < 1 || n as usize > items.len() {
+        return Err(BoardError::Usage(format!("checklist has {} item(s); got {n}", items.len())));
+    }
+    let (at, _, text) = items[n as usize - 1].clone();
+    let bom = if md.starts_with(BOM) { "\u{feff}" } else { "" };
+    let mut raw: Vec<&str> = md[bom.len()..].split('\n').collect();
+    let deep = |l: &str| l.len() - l.trim_start().len();
+    let own = deep(raw[at]);
+    let more = raw[at + 1..].iter().take_while(|l| !l.trim().is_empty() && deep(l) > own && match_item(l.trim_end_matches('\r')).is_none()).count();
+    raw.drain(at..=at + more);
+    Ok((format!("{bom}{}", raw.join("\n")), text))
+}
+
 /// Returns card text with its first `# ` heading outside fenced code blocks changed from `old` to `new`, everything else byte for byte as it was; None when it has no such heading or the heading is not `old` (spaces around it aside).
 pub fn retitle(md: &str, old: &str, new: &str) -> Option<String> {
     let mut fenced = false;
@@ -297,6 +313,14 @@ mod add_items_tests {
         for md in ["", "Login", "## Login\n", "# Outro\n# Login\n"] {
             assert_eq!(retitle(md, "Login", "Entrada"), None, "{md:?}");
         }
+    }
+
+    #[test]
+    fn a_removed_item_takes_its_own_lines_and_nothing_else() {
+        let md = "- [x] a\r\n  more of a\r\n  - [ ] under a\r\n- [ ] b\r\n\r\nend";
+        assert_eq!(remove_item(md, 1).unwrap(), ("  - [ ] under a\r\n- [ ] b\r\n\r\nend".into(), "a".into()));
+        assert_eq!(remove_item(md, 3).unwrap().0, "- [x] a\r\n  more of a\r\n  - [ ] under a\r\n\r\nend");
+        assert!(remove_item(md, 4).is_err() && remove_item(md, 0).is_err());
     }
 
     #[test]
