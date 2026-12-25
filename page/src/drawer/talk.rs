@@ -144,9 +144,14 @@ pub(super) fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
     } else {
         None
     };
+    let to_person = m.get("prev_assignee").is_some() || s(m, "to") == "user";
+    let decided = (to_person && arr(m, "replies").iter().any(|r| is_me(&s(r, "by")))).then(|| {
+        let (b, c) = target(&x.board, &x.d);
+        crate::mine::decision_link(&b, &c, &mn)
+    });
     let mut msg = el("div.msg").cls(classes).data("n", &mn).c(face(&by))
         .c(el("div.bub")
-            .c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(m, "ts")))).c(crate::session::back_button(m, &by)).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(tools))
+            .c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(m, "ts")))).c(crate::session::back_button(m, &by)).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(decided).c(tools))
             .c(render_md(&s(m, "text"), false))
             .c(reactions(m, &mn, false, ro, reply.clone())));
     let (mt, r2) = (s(m, "text"), reply.clone());
@@ -464,7 +469,7 @@ pub(super) fn mentionable() -> Vec<crate::compose::Who> {
     out
 }
 
-/// Returns the answer box of a request: a text area that also takes pasted or dropped files, a file picker, "Not now" and "Send answer"; files upload first and the answer lists their names (an answer with neither text nor files only shows a notice).
+/// Returns the answer box of a request: what holds meanwhile and a button per option of the question (see `mine::choices`), a text area that also takes pasted or dropped files, a file picker, "Not now" and "Send answer"; files upload first and the answer lists their names (an answer with neither text nor files only shows a notice).
 pub(super) fn answer_box(req: Value) -> El {
     let files: Rc<RefCell<Vec<File>>> = Rc::default();
     let names = el("span.files-in").e();
@@ -545,6 +550,15 @@ pub(super) fn answer_box(req: Value) -> El {
             render();
         }).c(t("req.not_now")))
         .c(el("button.btn#send-answer").on("click", send).c(t("req.send")));
-    crate::dom::add(&boxed, Kid::List(vec![Element::from(area).into(), acts.into()]));
+    let rq = req.clone();
+    let picks = crate::mine::choices(&req, Rc::new(move |text| {
+        let op = json!({"op": "reply", "n": field(&rq, "n"), "text": text});
+        spawn(async move {
+            if write(vec![op]).await {
+                toast(&t("toast.answered"));
+            }
+        });
+    }), None);
+    crate::dom::add(&boxed, Kid::List(vec![picks.into(), Element::from(area).into(), acts.into()]));
     El(boxed)
 }

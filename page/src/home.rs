@@ -129,7 +129,7 @@ pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     let first = !has_board(&d.rows);
     let greet = t(if hour < 12 { "home.morning" } else if hour < 18 { "home.afternoon" } else { "home.evening" });
     let greet = crate::share::first_name().map_or(greet.clone(), |f| format!("{greet}, {f}"));
-    let summary = if first { t("home.ready") } else { tf("home.summary", &[("waiting", &crate::today::waiting()), ("agents", &working), ("boards", &busy)]) };
+    let summary = if first { t("home.ready") } else { tf("home.summary", &[("waiting", &crate::mine::waiting()), ("agents", &working), ("boards", &busy)]) };
     let names: Rc<Vec<(String, String)>> = Rc::new(keys.iter().filter(|k| **k != rollouts && **k != other).map(|k| (k.clone(), name(k))).collect());
     let mut parts: Vec<Kid> = vec![
         el("div.hero").c(el("h2").c(greet)).c(el("p").c(summary)).into(),

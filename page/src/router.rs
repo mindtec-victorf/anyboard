@@ -12,7 +12,7 @@ fn dec(s: &str) -> String {
     crate::dom::dec(s).unwrap_or_else(|| s.to_string())
 }
 
-/// Reads a location hash: `#/` home, `#/b/<board>` a board, `#/b/<board>/c/<card>` a card over its board, `#/for-you` the For you board (board `user`), `#/for-you/c/<card>` a card over For you, `#/hoje` Today (also `#/today`), `#/prazos` My deadlines (also from the older `#/deadlines`); anything else is home.
+/// Reads a location hash: `#/` home, `#/b/<board>` a board, `#/b/<board>/c/<card>` a card over its board, `#/for-you` the For you board (board `user`), `#/for-you/c/<card>` a card over For you, `#/hoje` Today (also `#/today`), `#/prazos` My deadlines (also from the older `#/deadlines`), `#/limpeza` the cleanup (also `#/cleanup`), `#/for-you/d/<board>/<card>/<n>` the decision question n of a card led to (its board is `<board>:<card>#<n>`); anything else is home.
 pub fn parse(hash: &str) -> Route {
     let h = hash.strip_prefix('#').unwrap_or(hash);
     let h = h.strip_prefix('/').unwrap_or(h);
@@ -21,6 +21,11 @@ pub fn parse(hash: &str) -> Route {
     if p.first().map(String::as_str) == Some("b") && p.len() > 1 {
         let card = if at(2).as_deref() == Some("c") { at(3) } else { None };
         return Route { name: "board".into(), board: at(1), card };
+    }
+    if let [a, d, b, c, n] = &p[..] {
+        if a == "for-you" && d == "d" {
+            return Route { name: "decision".into(), board: Some(format!("{b}:{c}#{n}")), card: None };
+        }
     }
     if p.first().map(String::as_str) == Some("for-you") {
         let card = if at(1).as_deref() == Some("c") { at(2) } else { None };
@@ -32,6 +37,9 @@ pub fn parse(hash: &str) -> Route {
     if matches!(p.first().map(String::as_str), Some("prazos" | "deadlines")) {
         return Route { name: "deadlines".into(), ..Route::default() };
     }
+    if matches!(p.first().map(String::as_str), Some("limpeza" | "cleanup")) {
+        return Route { name: "cleanup".into(), ..Route::default() };
+    }
     Route { name: "home".into(), ..Route::default() }
 }
 
@@ -42,6 +50,8 @@ pub fn hash_of(r: &Route) -> String {
         "foryou" => format!("#/for-you{card}"),
         "today" => "#/hoje".into(),
         "deadlines" => "#/prazos".into(),
+        "cleanup" => "#/limpeza".into(),
+        "decision" => format!("#/for-you/d/{}", r.board.as_deref().unwrap_or("").split([':', '#']).map(enc).collect::<Vec<_>>().join("/")),
         "board" => format!("#/b/{}{card}", enc(r.board.as_deref().unwrap_or(""))),
         _ => "#/".into(),
     }
@@ -88,6 +98,9 @@ mod tests {
         assert_eq!(parse("#/deadlines").name, "deadlines");
         assert_eq!(hash_of(&parse("#/prazos")), "#/prazos");
         assert_eq!((parse("#/hoje").name, hash_of(&parse("#/today"))), ("today".to_string(), "#/hoje".to_string()));
+        assert_eq!((parse("#/cleanup").name, hash_of(&parse("#/cleanup"))), ("cleanup".to_string(), "#/limpeza".to_string()));
+        assert_eq!(parse("#/for-you/d/casa/fase-2/13"), Route { name: "decision".into(), board: Some("casa:fase-2#13".into()), card: None });
+        assert_eq!(hash_of(&parse("#/for-you/d/casa/fase-2/13")), "#/for-you/d/casa/fase-2/13");
         assert_eq!(parse("#/").name, "home");
         assert_eq!(parse("#/b").name, "home");
         assert_eq!(parse("").name, "home");

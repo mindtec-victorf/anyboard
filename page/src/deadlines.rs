@@ -228,7 +228,7 @@ pub fn render(table: Option<web_sys::Element>) -> web_sys::Element {
         }
     }
     body.push(foot.into());
-    el("section.home#prazos").c(crate::today::head(sub, Vec::new())).c(crate::today::filters("#/prazos")).c(el("div.pz-wrap").a("role", "region").a("aria-label", t("deadlines.title")).c(body)).e()
+    el("section.home#prazos").c(crate::today::head(t("today.title"), sub, Vec::new())).c(crate::today::filters("#/prazos")).c(el("div.pz-wrap").a("role", "region").a("aria-label", t("deadlines.title")).c(body)).e()
 }
 
 #[cfg(test)]
