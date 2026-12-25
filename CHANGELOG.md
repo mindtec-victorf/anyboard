@@ -24,7 +24,7 @@
 - **A claim that ran out comes back when its session writes on the card,** if nobody took the card.
 - **`text --section` with `##` headings in the content** answers with every section it wrote, not only the first.
 - **Printed commands say `devboard`,** with no version in the path, whenever that command is on the PATH.
-- **The skill fits in one screen,** with eight commands; the rest is in its references.
+- **The skill fits in one screen,** with seven commands and five rules; the rest is in its references.
 - **A subcard archived before it was done no longer counts as pending** in its parent. One archived when done still counts as done.
 - **A question can carry its answers:** `ask <card> "..." --option "..." --option "..." --suggest 1 --meanwhile "..."`, also in the MCP tool.
 - **The answer goes back to the session that asked,** on its next request or when it opens, from any folder. It says when it replaces an earlier answer and
