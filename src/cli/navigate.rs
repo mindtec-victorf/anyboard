@@ -464,6 +464,7 @@ pub fn asked(cmd: &Cmd) -> Option<Asked> {
         Cmd::Brief { c, card: Some(card), set, replace, .. } => make("brief", c, card, set.is_none() && replace.is_none()),
         Cmd::Text { c, card, set, replace, .. } => make("text", c, card, set.is_none() && replace.is_none()),
         Cmd::Set { c, card, .. } => make("set", c, card, false),
+        Cmd::Item { c, card, .. } => make("item", c, card, false),
         Cmd::Note { c, card, .. } => make("note", c, card, false),
         Cmd::Check { c, card, .. } => make("check", c, card, false),
         Cmd::Move { c, card, .. } => make("move", c, card, false),
@@ -555,7 +556,7 @@ pub fn board_first(cmd: &mut Cmd) -> Result<()> {
 /// Returns the common options of a command that names a card (see `asked`), or None for any other.
 fn common(cmd: &mut Cmd) -> Option<&mut Common> {
     match cmd {
-        Cmd::Show { c, .. } | Cmd::Files { c, .. } | Cmd::List { c, .. } | Cmd::Brief { c, .. } | Cmd::Text { c, .. } | Cmd::Set { c, .. } | Cmd::Note { c, .. } | Cmd::Check { c, .. }
+        Cmd::Show { c, .. } | Cmd::Files { c, .. } | Cmd::List { c, .. } | Cmd::Brief { c, .. } | Cmd::Text { c, .. } | Cmd::Set { c, .. } | Cmd::Item { c, .. } | Cmd::Note { c, .. } | Cmd::Check { c, .. }
         | Cmd::Move { c, .. } | Cmd::Advance { c, .. } | Cmd::Diverge { c, .. } | Cmd::Verify { c, .. } | Cmd::Claim { c, .. } | Cmd::Time { what: TimeCmd::Add { c, .. } } | Cmd::Release { c, .. }
         | Cmd::Finish { c, .. } | Cmd::Ask { c, .. } | Cmd::Reply { c, .. } | Cmd::Attach { c, .. } | Cmd::Detach { c, .. } | Cmd::Relate { c, .. } | Cmd::Unrelate { c, .. } | Cmd::Archive { c, .. }
         | Cmd::Restore { c, .. } => Some(c),

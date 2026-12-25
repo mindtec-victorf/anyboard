@@ -594,6 +594,11 @@ fn work_with_nothing_written_is_asked_for_once_at_the_end_of_the_turn() {
     turn(1900);
     let out = stop(serde_json::json!({}));
     assert!(out.contains("q:7") && out.contains("run it in staging") && out.contains("--item"), "{out}");
+    assert_eq!(run(&home, &other, &["release", "7", "--as", "claude-s1"], &SESSION, "").2, 0);
+    db.execute("UPDATE events SET ts = '2026-01-02T10:00:00-03:00'", []).unwrap();
+    turn(1900);
+    let out = stop(serde_json::json!({}));
+    assert!(out.contains("you last wrote on q:7") && out.contains("text 7 --section") && out.contains("nothing changed"), "{out}");
 }
 
 #[test]

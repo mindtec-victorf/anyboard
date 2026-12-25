@@ -112,6 +112,14 @@ pub fn focus(db: &Db, session: &str, max: usize) -> crate::error::Result<Focus> 
     Ok(f)
 }
 
+/// Returns the latest card agent session `session` wrote on, as (board, card), held by it or by others; None when it wrote on none lately, when that card is done or archived, and when its board is archived.
+pub fn wrote_on(db: &Db, session: &str) -> crate::error::Result<Option<(String, String)>> {
+    let hidden = archived(Some(db))?;
+    let Some((bid, cid, _)) = touched_by(db, session)?.into_iter().find(|t| !t.1.is_empty()) else { return Ok(None) };
+    let view = if hidden.contains(&bid) { None } else { Board::open(&db.conn, &db.home, &bid).ok().and_then(|b| b.view(&db.conn, &cid).ok()) };
+    Ok(view.filter(|v| !truthy(v.get("archived")) && state_of(v) != Some("done")).map(|_| (bid, cid)))
+}
+
 /// Returns `text` on one line, cut to `max` characters with `…` as the last one when longer.
 pub fn clip(text: &str, max: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");

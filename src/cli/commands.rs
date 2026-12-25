@@ -501,6 +501,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let items_of = |db: &Db| crate::model::derive::checklist(&String::from_utf8_lossy(&tb.read_md(&db.conn, &tc)));
             let before = if texts.is_empty() { Vec::new() } else { items_of(&db) };
             let mut view = if texts.is_empty() { tb.view(&db.conn, &tc)? } else { tb.set_items(&mut db, &tc, &texts, &by_of(&c), None)? };
+            let had = items_of(&db).len();
             if !items.is_empty() {
                 view = tb.add_items(&mut db, &tc, &items, &by_of(&c), None)?;
             }
@@ -516,12 +517,18 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             for (i, (was, now)) in before.iter().zip(items_of(&db)).enumerate().filter(|(_, (was, now))| was.2 != now.2) {
                 out(&format!("  item {}: {} → {}\n", i + 1, was.2, now.2));
             }
+            for (i, now) in items_of(&db).iter().enumerate().skip(had) {
+                out(&format!("  new item {}: {}\n", i + 1, now.2));
+            }
+        }
+        Cmd::Item { c, card, items } => {
+            let cmd = Cmd::Set { c, card, title: None, note: None, items, item_text: Vec::new(), no_checklist: None, f: Default::default() };
+            return execute(Cli { cmd }, ctx.only.clone());
         }
         Cmd::Note { c, card, text, said } => {
             let text = text.or(said).unwrap_or_default();
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
-            warn_claim(&b, &db, &card, &by_of(&c));
             let (tb, tc, linked) = b.target(&db, &card)?;
             let view = shown(&tb, linked, tb.note(&mut db, &tc, &text, &by_of(&c), None)?);
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);

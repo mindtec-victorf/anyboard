@@ -22,6 +22,7 @@ Find and read
   inbox                     what people wrote to the agents
 Work
   claim <card>              tell others you are on it (needs a checklist: set <card> --item \"...\")
+  item <card> \"...\"         add a checklist item
   check <card> <n>          tick checklist item n
   note <card> \"...\"         log a milestone
   set <card> --next \"...\"   change fields
@@ -166,7 +167,7 @@ pub enum Cmd {
         #[arg(long = "sem-checklist", value_name = "REASON", help = "create a started card with no checklist, logging why it needs none")] no_checklist: Option<String>,
         #[command(flatten)] f: Fields,
     },
-    #[command(about = "change card fields")]
+    #[command(about = "change card fields", visible_aliases = ["update", "edit"])]
     Set {
         #[command(flatten)] c: Common,
         card: String,
@@ -177,6 +178,8 @@ pub enum Cmd {
         #[arg(long = "sem-checklist", value_name = "REASON", help = "start a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
         #[command(flatten)] f: Fields,
     },
+    #[command(about = "add checklist items to a card, like set --item", visible_alias = "add-item")]
+    Item { #[command(flatten)] c: Common, card: String, #[arg(required = true, value_name = "TEXT", help = "what delivery means and how to check it; one or more")] items: Vec<String> },
     #[command(about = "log a milestone on a card")]
     Note { #[command(flatten)] c: Common, card: String, #[arg(required_unless_present = "said")] text: Option<String>, #[arg(long = "text", id = "said", value_name = "TEXT", conflicts_with = "text", help = "the note, as a flag")] said: Option<String> },
     #[command(about = "tick checklist items (1-based), all of them or none; the last one takes the card to Final, and `move <card> done` closes it")]

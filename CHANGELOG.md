@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.17.0
+What the sessions asked for after 1.16.0.
+- **The reminder at the end of a long stretch names the card the session last wrote on,** also one another agent holds,
+  with the command for what is true now (a section of the text) and the one for a milestone (a note).
+- **A note on a card another agent holds no longer warns:** notes from others are welcome. Changes to the card still do.
+- **`item <card> "..."` adds a checklist item** (also `add-item`), and `update` and `edit` work like `set`: the names
+  sessions tried first. Adding items prints the number of each new one.
 - **The help, `claim` and the start of a session say where a report or a handoff goes:** in the card text, with
   `text <card> --section "Report" --set - < file`. A session wrote a separate `.md` because nothing it saw named the command.
 

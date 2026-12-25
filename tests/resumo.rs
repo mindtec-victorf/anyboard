@@ -76,6 +76,18 @@ fn the_card_text_is_the_handoff_and_claim_says_so() {
 }
 
 #[test]
+fn item_and_update_work_like_set() {
+    let t = board();
+    let h = t.path();
+    let (out, err, code) = dev(h, &["add-item", "1", "abre (ver a tela)", "salva (recarregar)"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("new item 1: abre (ver a tela)") && out.contains("new item 2: salva (recarregar)"), "{out}");
+    let (out, err, code) = dev(h, &["update", "1", "--next", "testar"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("next: testar") && !out.contains("new item"), "{out}");
+}
+
+#[test]
 fn a_divergence_waits_for_the_person_before_done() {
     let t = board();
     let h = t.path();
