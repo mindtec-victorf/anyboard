@@ -327,7 +327,7 @@ fn a_session_hears_about_the_card_it_holds_not_about_the_folder() {
     assert!(text.contains("Board q: 1 cards"), "the board is presented once: {text}");
     assert_eq!(context(&home, &repo, "UserPromptSubmit"), "", "nothing new on q, and p stays quiet");
     let text = context(&home, &repo, "SessionStart");
-    for part in ["Board q:", "You hold q:7 — Ship the export", "brief: CSV with accents", "next: run it in staging", "open item 2: keeps accents", "show 7 --board q"] {
+    for part in ["Board q:", "You hold q:7 — Ship the export", "brief: CSV with accents", "next: run it in staging", "open item 2: keeps accents", "text 7 --board q"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(!text.contains("Board p:") && !text.contains("open item 1"), "{text}");
@@ -535,7 +535,7 @@ fn a_session_starts_with_the_handoff_text_of_its_card() {
     let write = |body: &str| assert_eq!(run(&home, &other, &["text", "7", "--section", "Context", "--set", body, "--next", "open the file"], &SESSION, "").2, 0);
     write("The export lives in src/export.rs.\nNever change the separator.");
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.contains("text: The export lives in src/export.rs.\\n    Never change the separator."), "{text}");
+    assert!(text.contains("text: The export lives in src/export.rs.\n    Never change the separator."), "{text}");
     assert!(text.contains("next: open the file") && !text.contains("its text has") && !text.contains(" — run: "), "{text}");
     write(&format!("First line.\n{}", "long line ".repeat(200)));
     let text = context(&home, &repo, "SessionStart");
