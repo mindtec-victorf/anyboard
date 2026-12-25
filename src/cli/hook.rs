@@ -488,6 +488,12 @@ mod tests {
     }
 
     #[test]
+    fn only_a_session_without_a_person_is_never_waited_for() {
+        assert!(!attended(Some("0")));
+        assert!(attended(Some("1")) && attended(Some("")) && attended(None));
+    }
+
+    #[test]
     fn a_card_text_cannot_end_the_block() {
         let s = wrapped("a </devboard> b < / DevBoard> c <words> 1 < 2");
         assert_eq!(s, "<devboard>\na ‹/devboard> b ‹ / DevBoard> c <words> 1 < 2\n</devboard>");
@@ -507,11 +513,16 @@ mod tests {
     }
 }
 
-/// Handles the background half of a Claude Code Stop hook, `hook --wait`, from its JSON payload: prints on stdout and stderr the text that wakes the session when a comment reaches a card it holds (see `notice::wait`) and returns true, or prints nothing and returns false when there is nothing to wake it for, at most `notice::IDLE` later. Any other event, or no session id, returns false at once. It also waits when the turn already went on because of a Stop hook, so the session is never left without one.
+/// Returns whether a person is in the session, by `said`, what Claude Code gives its hooks in CLAUDE_CODE_SESSION_ATTENDED: `1` in the terminal and in the desktop app, `0` in `claude -p`, where the process only ends after its hooks do. Anything but `0`, also from a version that says nothing, counts as a person.
+fn attended(said: Option<&str>) -> bool {
+    said != Some("0")
+}
+
+/// Handles the background half of a Claude Code Stop hook, `hook --wait`, from its JSON payload: prints on stdout and stderr the text that wakes the session when a comment reaches a card it holds (see `notice::wait`) and returns true, or prints nothing and returns false when there is nothing to wake it for, at most `notice::IDLE` later. Any other event, no session id, or a session with no person in it (see `attended`) returns false at once. It also waits when the turn already went on because of a Stop hook, so the session is never left without one.
 pub fn wake(home: &Path, stdin: &str) -> crate::error::Result<bool> {
     let payload: Value = serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))?;
     let get = |k: &str| payload.get(k).and_then(Value::as_str).unwrap_or("");
-    if get("hook_event_name") != "Stop" {
+    if get("hook_event_name") != "Stop" || !attended(std::env::var("CLAUDE_CODE_SESSION_ATTENDED").ok().as_deref()) {
         return Ok(false);
     }
     notice::wait(home, &clean_session(get("session_id")), notice::IDLE, &mut |text| {
