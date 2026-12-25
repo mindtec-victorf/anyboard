@@ -4,6 +4,21 @@ To install: in Claude Code, `/plugin marketplace add mindtec-victorf/anyboard`, 
 for Codex, Gemini, Cursor or Copilot,
 `curl -fsSL https://raw.githubusercontent.com/mindtec-victorf/anyboard/main/install.sh | sh`.
 
+## How to run it
+
+- **Local boards are used through the command line, `devboard`.** They live on this computer (`~/.devboard`, never in a
+  repo). The AnyBoard app (on Windows `%LOCALAPPDATA%\AnyBoard\devboard-app.exe`) and the page show the same boards.
+- **The AnyBoard Cloud connector does not see them.** Its MCP tools only reach boards kept on the Cloud. A board missing
+  there is not lost: run `devboard boards`.
+- **How to run it.** `devboard <command>`. In Claude Code the plugin puts it on the PATH of Bash and PowerShell, and the
+  first run downloads the binary. When it answers "command not found":
+  `bash "${CLAUDE_PLUGIN_ROOT}/scripts/devboard" <command>`. Without bash:
+  `python3 "${CLAUDE_PLUGIN_ROOT}/skills/devboard/scripts/devboard.py" <command>`.
+  Outside Claude Code, `devboard` (or `anyboard`) comes from the installer. Below, `devboard` means any of them.
+- **Which board.** The one of the current folder; `--board <id>` names another.
+- **Who you are.** Claude Code names you. Elsewhere, first run `export DEVBOARD_AGENT=<tool>-<role>` (`codex-tests`);
+  without a name, `claim` refuses.
+
 ## Reference
 
 | Command | Use |
@@ -12,13 +27,14 @@ for Codex, Gemini, Cursor or Copilot,
 | `add <card> --title T [--priority N --tag T --estimate T --due D --next T --for WHO --md-file F --start --sem-checklist WHY]` | new card (`--start` needs a checklist in the text, or `--sem-checklist`) |
 | `add <card> --title T --kind divider` · `--kind link --url URL` | a divider (a title that splits the column) or a link card (opens `http(s)://…` or `#/b/<board>[/c/<card>]`); neither counts in the column or the progress |
 | `text <card> [--section H] [--set T\|- / --replace OLD --with NEW] [--next T] [--summary [T]]` · `text <card> --tree` | the card text, its handoff: print it whole or one section, and with `--next` save the next step in the same write; `--summary` writes the up to 600 characters read first · the card and every open one under it in one read, briefs and numbered items included · write all of it, one section (created when missing) or a sentence; it never erases the checklist |
-| `set <card> --item T [--item T ...]` | add checklist items (what delivery means and how to check each) |
+| `item <card> T...` or `set <card> --item T [--item T ...]` · `set <card> --item-text N T` · `item <card> --remove N...` | add checklist items (what delivery means and how to check each) · correct one · take some out (`2 5-7`), the rest numbered again; the history keeps the old text |
 | `set <card> [--progress N --start --block T/--unblock --wait T/--unwait --for WHO/--unassign --next T --situation T --estimate T --spent T --status S --color #RRGGBB] [--note T]` | change fields (color: stripe on the board card) |
-| `note` · `check <card> <n>... [--undo] [--next T]` · `move <card> <column> [--rank N]` | milestone · tick item n · pin the column (and place) |
+| `note <card> T [--instead[=WORDS]]` · `check <card> <n>... [--undo] [--next T]` | milestone, or a correction of your last note, or of the one with WORDS · tick item n |
+| `move <card>... <column> [--rank N]` · `move --under <card> <column>` | pin the column of one or more cards (and the place of one) · of every subcard of a card, except the archived ones |
 | `add`/`set <card> --parent <card>` · `--no-parent` · `search parent:<card>` | subtask (any depth): the parent shows its subtask tree and its progress is the mean of its checklist items and subtasks (a done subtask counts 100; a subtask's own progress climbs from its subtasks) |
 | `timeline` | cards with a due date as bars from when each started (or was created) to the due date; the page reads `GET /api/b/<board>/timeline` |
 | `where [--as NAME]` | your board and cards, those your session claimed with another name last (`--as`: the cards that name holds, in any session), what is around it and the commands to go on; without a card, what is free |
-| `list <column or card> [--page N --column/--card]` | the cards of a column or the subcards of a card (`--column`/`--card` when the name is both) |
+| `list <column or card> [--page N --column/--card]` | the cards of a column, or the subcards of a card counted by column and situation, each with its last note (`--column`/`--card` when the name is both) |
 | `search --deep <words> [--page N]` | also looks in messages and replies, events and attachment names; each card says where it was found (title, content, message, event, file) |
 | `archive --card <card>` · `archive --column <key>` · `restore --card <card>` / `--column <key>` · `search is:archived` | archive a card, or a column with its cards: they leave the board, summary and searches and keep their history · bring them back · find them |
 | `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --color #RRGGBB --later/--no-later --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
@@ -29,12 +45,12 @@ for Codex, Gemini, Cursor or Copilot,
 | `time add <card> 1h30 [--day D --note T]` · `time import <file.jsonl>` | add typed time · import time other programs recorded, one `{board, card, day, seconds, how: measured\|typed, source, id, note?}` per line |
 | `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |
 | `ask <card> "text" [--instead N]` · `requests [--all]` | ask the person (card becomes `--for user` until they answer; `--instead` takes back your open question N) · what waits for them |
-| `finish [<card>] --did 1-4,6 --next T [--note T] [--then <card>]` · `next [--claim]` | tick, save the next step, release and see the next card · the next card ready, and take it |
+| `finish [<card>] --did 1-4,6 --next T [--note T] [--then <card>]` · `next [--claim]` | tick, save the next step, release, see the column with its reason and the next card under the same parent · the next card ready, and take it |
 | `watch [--once]` | one line per new comment on the cards you hold · wait for the next one and stop |
 | `open [<card>\|hoje]` | open the app on that card or on Today |
 | `today [--json]` | how things are going on every board: waiting for the person, in progress, behind, finished today; a column with `--later` (ideas and future) stays out |
 | `attach <card> <file>... [--link]` · `files <card>` · `detach <card> <name>` | attachments |
-| `summary` · `show [<board>] <card>...` · `history` · `pending` · `boards [--all]` | read (`--json` for scripts) |
+| `summary` · `show [<board>] <card>...` · `history` · `pending` · `boards [--all]` | read (`--json` for scripts; `show <card> --mine`: only the items of this session). A write answers with what changed; with `--json`, with the card line |
 | `apply <ops.json> [--dry-run]` · `validate` · `audit` | batch · health · history vs files |
 | `link-card <board/card>...` · `unlink-card <board/card>...` | show cards of other boards on this one (writes go to the source board) · stop showing |
 | `bookmarks` · `bookmarks --add <url> [--name T --icon drive/figma/globe/chat/doc/link --pin]` | the board's links (a folder, a design file, a chat group; favorites show on top of the board) · add one (http/https only) |

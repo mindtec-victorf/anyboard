@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+- **`finish` says which column the card is in and why** (`card 7 is in doing (1 of 3 item(s) open); released`). The next card it suggests is under the same
+  parent; without one ready there, it suggests nothing.
+- **`move` takes several cards** (`move 3 4 5 done`) or every subcard of a card (`move --under 1 done`). Each card answers on its own, and one that is refused
+  does not stop the others.
+- **`list <card>` counts the subcards by column and by situation** and shows the last note of each.
+- **`item <card> --remove <n>` takes an item out, and `note <card> "..." --instead` corrects your last note** (`--instead="words"`: the one with those words).
+  The history keeps the old text.
+- **A write answers with what changed** (`card 7 · next: ship · column todo → doing`) instead of the whole card line. With `--json` it is as before.
+- **`show` keeps checklist changes out of the events,** where they hid the notes; `--events 0` has them. `show <card> --mine` lists only the items this session
+  holds, added, corrected or ticked.
+- **A session that opens with a card hears only about that card,** without the counts of the board, and about its open messages when it has any.
+- **Printed commands say `devboard`,** with no version in the path, whenever that command is on the PATH.
+- **The skill fits in one screen,** with eight commands; the rest is in its references.
+- **A subcard archived before it was done no longer counts as pending** in its parent. One archived when done still counts as done.
+
 ## 1.19.0
 - **A card has a summary, and its text is never cut.** `text <card> --summary "..."` keeps up to 600 characters on what was decided, where it stands and what
   to avoid. A session that comes back reads it whole, with the other sections by name and size. Before, it read the start of the text up to 1,200 characters.
