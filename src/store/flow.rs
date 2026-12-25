@@ -32,6 +32,14 @@ pub struct Ready {
     pub unplanned: usize,
 }
 
+impl Ready {
+    /// Returns the card to start: the first of `cards` that `ok` accepts, or, when there is none, the first of `items` whose card it accepts, with the number and the text of the free item; None when nothing is left. `next`, `next --claim` and the text that opens a session all take it from here.
+    pub fn first(&self, ok: impl Fn(&Map<String, Value>) -> bool) -> Option<(&Map<String, Value>, Option<(i64, &str)>)> {
+        let card = self.cards.iter().find(|c| ok(c)).map(|c| (c, None));
+        card.or_else(|| self.items.iter().find(|(c, _, _)| ok(c)).map(|(c, n, text)| (c, Some((*n, text.as_str())))))
+    }
+}
+
 impl Board {
     /// Ends `agent`'s work on card `cid` in one transaction: ticks the checklist items `did` (1-based), stores `next` as the card's next step and drops the agent's claim with the handoff `note`. Each item that was open gives a `check` event like the one of `check`, a changed `next` gives a `set` event, and the claim gives a `release` event. When `did` is given and the card is complete after it (see `complete`), the card goes to Done, also from the Final where the last `check` left it or from a column it was moved to, and keeps no `next`; with only `next`, a complete card stays where it is and keeps the new step. While other agents are on the card its next step stays as it is, and `next` goes to the end of the handoff note as `next: <text>`: the last one to leave sets it. All of it is written or nothing is: fails like `release` when the agent has no claim on the card (one whose time ran out still counts while nobody took its place), with `checklist has <k> item(s); got <n>` for an item out of range, and as `check` does when the ticks take the card into Final or Done without what those need, the references being checked against the state before the first tick. Returns the card's view.
     #[allow(clippy::too_many_arguments)]
@@ -177,10 +185,15 @@ impl Board {
 
     /// Returns the cards of the board that `agent`, working in `cwd`, can start: in a column that stands for todo and is not `later`, not archived, no divider or link, with no subtasks (the subtasks are the work), not blocked or waiting, with no open request to the person, held by nobody, and assigned to nobody or to this agent (see `assignee_for`). A card with neither a checklist nor a logged reason to have none only counts in `unplanned`, since a claim on it is refused. `items` lists apart, as (card, item number, item text), the first free item of each card other agents divided among themselves (see `open_place`), in a column that stands for todo or doing. Order: priority (1 first, none last), place in the column, then display order.
     pub fn ready(&self, conn: &Connection, agent: Option<&str>, cwd: &Path) -> Result<Ready> {
+        self.ready_among(conn, self.cards_with(conn, false)?, agent, cwd)
+    }
+
+    /// Returns what `ready` returns, from `cards`, the open and closed cards of the board that are not archived, already read.
+    pub fn ready_among(&self, conn: &Connection, cards: Vec<Map<String, Value>>, agent: Option<&str>, cwd: &Path) -> Result<Ready> {
         let later: Vec<String> = self.lanes().into_iter().filter(|l| l.later).map(|l| l.key).collect();
         let get = |c: &Map<String, Value>, k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let mut out = Ready { cards: Vec::new(), items: Vec::new(), unplanned: 0 };
-        for c in self.cards_with(conn, false)? {
+        for c in cards {
             let taken = ["kind", "children", "blocked", "waiting", "requests_open"].iter().any(|k| truthy(c.get(*k)));
             let assignee = get(&c, "assignee");
             if !taken && truthy(c.get("claims")) && matches!(state_of(&c), Some("todo" | "doing")) && (assignee.is_empty() || assignee_for(Some(assignee.as_str()), cwd, agent)) {
@@ -221,12 +234,9 @@ impl Board {
         let session = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty());
         let picked = db.write(|ctx| {
             let ready = self.ready(&ctx.tx, Some(agent), cwd)?;
-            let id = |c: &Map<String, Value>| c.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-            let (cid, want) = match (ready.cards.first(), ready.items.first()) {
-                (Some(c), _) => (id(c), Want::Any),
-                (None, Some((c, n, _))) => (id(c), Want::Item(*n)),
-                (None, None) => return Ok(None),
-            };
+            let Some((c, item)) = ready.first(|_| true) else { return Ok(None) };
+            let cid = c.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            let want = item.map_or(Want::Any, |(n, _)| Want::Item(n));
             self.claim_on(ctx, &cid, agent, ttl, None, want, false, false, src, session.as_deref())?;
             Ok(Some(cid))
         })?;

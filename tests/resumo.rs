@@ -221,3 +221,20 @@ fn where_leads_to_the_whole_package_and_it_tells_the_open_questions() {
     let (out, _, _) = dev(h, &["requests"]);
     assert!(out.contains("duas opções prontas") && out.matches("Qual cor?").count() == 1, "{out}");
 }
+
+#[test]
+fn a_card_comes_with_the_decisions_of_its_parent() {
+    let t = board();
+    let h = t.path();
+    for a in [&["add", "3", "--title", "Child", "--parent", "1"][..], &["set", "3", "--item", "one"], &["text", "1", "--section", "Decisions", "--set", "- the deadline is 79 days"]] {
+        assert_eq!(dev(h, a).2, 0, "{a:?}");
+    }
+    let told = "decisions of the parent card 1, which hold here too:\n- the deadline is 79 days\n";
+    for a in [&["show", "3"][..], &["claim", "3", "--as", "codex-1"]] {
+        assert!(dev(h, a).0.contains(told), "{a:?}: {}", dev(h, &["show", "3"]).0);
+    }
+    assert!(!dev(h, &["show", "2"]).0.contains("parent card"));
+    assert_eq!(dev(h, &["text", "1", "--section", "Decisions", "--set", &"- the deadline is 79 days\n".repeat(60)]).2, 0);
+    let (out, _, _) = dev(h, &["show", "3"]);
+    assert!(out.contains("the parent card 1 has 60 decision(s) and rule(s) that hold here too;") && !out.contains("79 days"), "{out}");
+}

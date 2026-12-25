@@ -902,3 +902,30 @@ fn who_edits_without_a_card_hears_once_about_the_one_left_there() {
     ok(&["text", "20", "--section", "Decisions", "--add", "comma, because Excel", "--board", "p"], &[("DEVBOARD_SESSION", "e3")]);
     assert_eq!(stop("e3", &wrote, &[]), "", "it wrote on the card without a claim");
 }
+
+#[test]
+fn a_session_opens_with_the_card_next_gives_and_names_the_one_left_started() {
+    let (_t, home, repo) = board("x", &[]);
+    let ok = |args: &[&str]| {
+        let (out, err, code, _) = run(&home, &repo, args, &[], "");
+        assert_eq!(code, 0, "{args:?} {err}");
+        out
+    };
+    ok(&["add", "20", "--title", "Left halfway"]);
+    ok(&["set", "20", "--item", "opens", "--start"]);
+    ok(&["text", "20", "--section", "Decisions", "--set", "- comma, because Excel"]);
+    let opened = || context(&home, &repo, "SessionStart");
+    assert!(opened().contains("Started, and nobody is on it: p:20") && opened().contains("- comma, because Excel"), "{}", opened());
+    for (id, priority) in [("21", "2"), ("22", "1")] {
+        ok(&["add", id, "--title", &format!("Planned {id}"), "--priority", priority]);
+        ok(&["set", id, "--item", "done when seen"]);
+    }
+    ok(&["brief", "--set", "Payments first, then the site."]);
+    let text = opened();
+    assert!(ok(&["next"]).starts_with("next ready card: 22 "));
+    assert!(text.contains("next here: p:22 — Planned 22 (priority 1) · take it: ") && text.contains(" claim 22 --board p\nalso started, nobody on it: p:20 — Left halfway\nboard: Payments first, then the site.\n"), "{text}");
+    assert!(!text.contains("Started, and nobody") && !text.contains("comma"), "{text}");
+    ok(&["brief", "--set", &"Payments first. ".repeat(20)]);
+    let text = opened();
+    assert!(!text.contains("Payments") && text.contains("what the board is for, in ") && text.contains(" brief --board p"), "{text}");
+}

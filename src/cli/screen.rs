@@ -30,6 +30,8 @@ const NOTES: usize = 3;
 
 const RECENT: usize = 6;
 
+pub const ABOVE: usize = 1000;
+
 static BINDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s>*_\-–•\d.)]*(?:decis|decid|limit|restri|constrain|(?:nunca|never|nao pod(?:e|em)|must not|cannot|can't)\b|proibid|forbidden|prohibited)").expect("decision line pattern"));
 
 static DECIDED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s>*_\-–•\d.)]*(?:decis|decid)").expect("decided line pattern"));
@@ -43,6 +45,7 @@ pub struct Sheet<'a> {
     template: String,
     md: &'a str,
     newer: Option<String>,
+    above: Option<(String, Vec<String>)>,
 }
 
 /// Returns whether one of the words of heading `name` starts with one of `stems`, case and accents aside.
@@ -128,6 +131,16 @@ fn rules(text: &str) -> Vec<String> {
     out
 }
 
+/// Returns the decisions and limits of card text `md`, each whole (see `rules`), in the order of the text: those of the sections `binds` names, without their checklist items, then the lines of the others that start as one (see `bound`).
+fn held(md: &str, template: &str) -> Vec<String> {
+    let kept = handoff::tidy(md, template);
+    let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(n, body)| !asks(n) && handoff::size(body, template) > 0).collect();
+    let decided = all.iter().any(|s| decides(s.0));
+    let mut held: Vec<String> = all.iter().filter(|s| binds(s.0)).flat_map(|(_, body)| rules(&crate::cli::context::without_items(body))).collect();
+    held.extend(all.iter().filter(|s| !binds(s.0)).flat_map(|(_, body)| rules(&bound(body, decided).join("\n"))));
+    held
+}
+
 /// Returns the text before the first `## ` heading of `md`, without the title.
 fn lead(md: &str, template: &str) -> String {
     let head: String = md.split_inclusive('\n').take_while(|l| !l.starts_with("## ")).collect();
@@ -141,12 +154,28 @@ fn commit(text: &str) -> String {
 }
 
 impl<'a> Sheet<'a> {
-    /// Builds the sheet of card `cid` of board `b`, whose detail is `detail`, with the section that leaves its summary behind, if any (see `handoff::newer`).
+    /// Builds the sheet of card `cid` of board `b`, whose detail is `detail`, with the section that leaves its summary behind, if any (see `handoff::newer`), and the decisions and limits of its parent card (see `held`).
     pub fn new(db: &Db, b: &Board, cid: &str, detail: &'a Map<String, Value>) -> Sheet<'a> {
         let template = b.render_template(&detail.get("title").map(plain).unwrap_or_default());
         let md = detail.get("md").and_then(Value::as_str).unwrap_or("");
         let newer = handoff::summary(md).and_then(|_| handoff::newer(db, &b.id, cid, md, &template));
-        Sheet { detail, board: b.id.clone(), card: cid.to_string(), template, md, newer }
+        let parent = detail.get("parent").and_then(Value::as_str).filter(|p| !p.is_empty());
+        let above = parent.and_then(|p| {
+            let (card, md, _) = b.read_card(&db.conn, p).ok()?;
+            let rules = held(&md, &b.render_template(&card.get("title").map(plain).unwrap_or_default()));
+            (!rules.is_empty()).then(|| (p.to_string(), rules))
+        });
+        Sheet { detail, board: b.id.clone(), card: cid.to_string(), template, md, newer, above }
+    }
+
+    /// Returns the decisions and limits of the parent card, which hold for this one, under a line with its id: all of them when they fit in `room` characters, else only how many there are and the command that reads them; empty without any.
+    pub fn above(&self, room: usize) -> String {
+        let Some((id, rules)) = &self.above else { return String::new() };
+        let all = format!("decisions of the parent card {id}, which hold here too:\n{}\n", rules.join("\n"));
+        if all.chars().count() <= room {
+            return all;
+        }
+        format!("the parent card {id} has {} decision(s) and rule(s) that hold here too; read them before you do anything: {} text {} --board {}\n", rules.len(), cli_invocation(), arg(id), arg(&self.board))
     }
 
     /// Returns the card and its board as the commands take them.
@@ -269,7 +298,7 @@ impl<'a> Sheet<'a> {
         format!("sections, in characters: {}{more}\n{how}", names.join(" · "))
     }
 
-    /// Returns the short screen of a card whose text is too long to come whole, and what it leaves out, as parts of a line. In this order: the goal and the request, in their own words; the decisions and limits, which are the sections `binds` names, the lines elsewhere that start as one, of which only the limits when the card has a section of decisions (see `bound` and `decides`), and the answers to questions for the person; the open items; what nobody proved; the open questions; the next step; the summary, when there is room; and the index of the other sections. With `brief`, the brief of the card comes with the goal; with `resumed`, for who had the card already, the last notes come whole after the decisions (see `notes`), of the open items only the first with how many more there are, a text with up to `room` characters keeps its other sections but the reports, without their items, and how to open a section is left for whoever prints the screen to say. `room` bounds the items and the summary; nothing else is cut, so the screen may pass it.
+    /// Returns the short screen of a card whose text is too long to come whole, and what it leaves out, as parts of a line. In this order: the goal and the request, in their own words; the decisions and limits, which are the sections `binds` names, the lines elsewhere that start as one, of which only the limits when the card has a section of decisions (see `bound` and `decides`), the decisions of the parent card (see `above`), and the answers to questions for the person; the open items; what nobody proved; the open questions; the next step; the summary, when there is room; and the index of the other sections. With `brief`, the brief of the card comes with the goal; with `resumed`, for who had the card already, the last notes come whole after the decisions (see `notes`), of the open items only the first with how many more there are, a text with up to `room` characters keeps its other sections but the reports, without their items, and how to open a section is left for whoever prints the screen to say. `room` bounds the items and the summary; nothing else is cut, so the screen may pass it.
     pub fn short(&self, room: usize, brief: bool, resumed: bool) -> (String, Vec<String>) {
         let kept = handoff::tidy(self.md, &self.template);
         let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(_, body)| handoff::size(body, &self.template) > 0).collect();
@@ -291,6 +320,7 @@ impl<'a> Sheet<'a> {
         if !loose.is_empty() {
             limits.push(format!("decided or limited in other sections:\n{}", loose.concat()));
         }
+        limits.push(self.above(if resumed { room.min(ABOVE) } else { ABOVE }));
         let answered = self.answered();
         if !answered.is_empty() {
             limits.push(format!("answers to questions for the user:\n{}\n", answered.join("\n")));
@@ -317,9 +347,7 @@ impl<'a> Sheet<'a> {
         let count = |s: &str| s.chars().count();
         let kept = handoff::tidy(self.md, &self.template);
         let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(_, body)| handoff::size(body, &self.template) > 0).collect();
-        let mut held: Vec<String> = all.iter().filter(|s| binds(s.0) && !asks(s.0)).flat_map(|(_, body)| rules(&crate::cli::context::without_items(body))).collect();
-        let decided = all.iter().any(|s| decides(s.0));
-        held.extend(all.iter().filter(|s| !binds(s.0) && !asks(s.0)).flat_map(|(_, body)| rules(&bound(body, decided).join("\n"))));
+        let mut held = held(self.md, &self.template);
         held.extend(self.answered());
         let next = self.next(Some(300));
         let items = checklist(self.md);
@@ -351,7 +379,7 @@ impl<'a> Sheet<'a> {
         (start + &told + &end, some)
     }
 
-    /// Returns what one reads of a card one takes or takes up again, in about `room` characters, `over` of them used by what comes before: the whole text when it has up to `room` characters or the short screen would be no shorter, with the answers to questions for the person and what is pending (see `pending`), or the short screen, with the command that gives the whole text. A card that is `resumed` always comes as the short screen, with its brief, and `handoff::tail` gives the commands. A card whose text says nothing beyond its items gives those, whole while they fit.
+    /// Returns what one reads of a card one takes or takes up again, in about `room` characters, `over` of them used by what comes before: the whole text when it has up to `room` characters or the short screen would be no shorter, with the decisions of its parent card (see `above`), the answers to questions for the person and what is pending (see `pending`), or the short screen, with the command that gives the whole text. A card that is `resumed` always comes as the short screen, with its brief, and `handoff::tail` gives the commands. A card whose text says nothing beyond its items gives those, whole while they fit.
     pub fn opening(&self, room: usize, over: usize, resumed: bool) -> String {
         if resumed {
             return self.short(room.saturating_sub(over), true, true).0;
@@ -361,7 +389,7 @@ impl<'a> Sheet<'a> {
         if size > room {
             let how = format!("the whole text ({size} characters): {} text {}\n", cli_invocation(), self.at());
             let short = self.short(room.saturating_sub(over + how.chars().count()), false, false).0 + &how;
-            if short.chars().count() < size {
+            if short.chars().count() < size + self.above(ABOVE).chars().count() {
                 return short;
             }
         }
@@ -373,7 +401,7 @@ impl<'a> Sheet<'a> {
             (true, true) => list,
             (true, false) => self.items(room.saturating_sub(over), false),
         };
-        text + &decided + &self.pending()
+        text + &self.above(ABOVE) + &decided + &self.pending()
     }
 }
 
@@ -388,7 +416,7 @@ mod tests {
         detail.insert("md".into(), json!(md));
         detail.extend(more.as_object().cloned().unwrap_or_default());
         let detail: &'a Map<String, Value> = detail;
-        Sheet { detail, board: "p".into(), card: "7".into(), template: String::new(), md: detail["md"].as_str().unwrap(), newer: None }
+        Sheet { detail, board: "p".into(), card: "7".into(), template: String::new(), md: detail["md"].as_str().unwrap(), newer: None, above: None }
     }
 
     #[test]
@@ -437,6 +465,22 @@ mod tests {
         let (s, some) = sheet(&mut d, &format!("# T\n\n## Goal\n\n{}\n\n## Decisions\n\n{long}", "far ".repeat(400)), json!({"next": "x".repeat(900)})).left(900);
         assert!(!some && s.chars().count() <= 900, "{}: {s}", s.chars().count());
         assert!(!s.contains("- rule") && s.contains("\n20 decision(s) and rule(s) are on it; `claim` prints them whole. Read them before you do anything.\n"), "{s}");
+    }
+
+    #[test]
+    fn the_decisions_of_the_parent_come_all_or_only_counted() {
+        let md = "# P\n\n## Goal\n\nship\n\n## Decisions\n\n- the deadline is 79 days\n- [ ] an item\n\n## Notes\n\nLimit: two screens\nDecision: old\n";
+        assert_eq!(held(md, ""), ["- the deadline is 79 days", "Limit: two screens"]);
+        let mut d = Map::new();
+        let mut s = sheet(&mut d, "# T\n\n## Context\n\nwhy\n", json!({}));
+        assert_eq!(s.above(ABOVE), "");
+        s.above = Some(("front".into(), held(md, "")));
+        let told = "decisions of the parent card front, which hold here too:\n- the deadline is 79 days\nLimit: two screens\n";
+        assert_eq!(s.above(ABOVE), told);
+        assert!(s.opening(OPENING, 0, false).contains(told) && s.opening(OPENING, 0, true).contains(told));
+        s.above = Some(("front".into(), vec!["- a rule that is told whole or not at all".into(); 40]));
+        let long = s.above(ABOVE);
+        assert!(long.starts_with("the parent card front has 40 decision(s) and rule(s) that hold here too;") && long.contains(" text front --board p") && !long.contains("- a rule"), "{long}");
     }
 
     #[test]

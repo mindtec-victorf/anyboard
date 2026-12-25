@@ -23,6 +23,9 @@
   goes on naming the card, since it takes several.
 - **A card nobody holds opens with all of its decisions or with none.** When they do not fit, the opening says how many there are and that `claim` prints them
   whole, instead of the oldest ones.
+- **A session with no card opens with the card `next` gives,** by the same rule, with its priority and the command that takes it, then the first card somebody left
+  started and the description of the board, whole up to 300 characters. Only when `next` gives none does it open with the card left started, as before.
+- **The decisions of the parent card come with the card** in `show`, `claim` and when a session goes on with it: all of them, or how many there are and the command.
 - **A next step older than the work says so:** `next step, written before the last 5 changes: ...` counts the edits of the text and the ticks after it.
 - `release` says when you wrote on the card and ticked nothing since you took it, with the command that ticks.
 - **A loose line added to an empty section, or to one of list entries, becomes a list entry.**

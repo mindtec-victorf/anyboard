@@ -432,13 +432,38 @@ fn left_card(db: &Db, b: &Board, c: &Map<String, Value>, room: usize) -> crate::
     Ok(format!("{head}{}{file}{}", if rules { hold } else { "" }, text.trim_end()))
 }
 
+/// Returns the lines about the card `next` gives on board `b` (see `Ready::first`) for a session with none, `pick` being that card with, when only a part of it is free, the number and text of the item: its code, title, priority and the command that takes it; then, in one line, the first of the cards `left` (see `left_cards`) and how many more there are; then the description of the board, whole up to `ORDER` characters, else only the command that shows it.
+fn next_here(b: &Board, pick: (&Map<String, Value>, Option<(i64, &str)>), left: &[&Map<String, Value>]) -> String {
+    let (card, item) = pick;
+    let title = |c: &Map<String, Value>| {
+        let get = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("");
+        format!("{}:{} — {}", b.id, get("id"), context::clip(get("title"), 120))
+    };
+    let part = item.map(|(n, text)| format!(" · free item {n}: {}", context::clip(text, 120))).unwrap_or_default();
+    let priority = card.get("priority").and_then(Value::as_i64).map(|p| format!(" (priority {p})")).unwrap_or_default();
+    let of = item.map(|(n, _)| format!(" --item {n}")).unwrap_or_default();
+    let (cli, board) = (cli_invocation(), crate::cli::navigate::arg(&b.id));
+    let mut s = format!("next here: {}{priority}{part} · take it: {cli} claim {}{of} --board {board}", title(card), crate::cli::navigate::arg(card.get("id").and_then(Value::as_str).unwrap_or("")));
+    if let Some(c) = left.first() {
+        let more = if left.len() > 1 { format!(" · +{} more", left.len() - 1) } else { String::new() };
+        s.push_str(&format!("\nalso started, nobody on it: {}{more}", title(c)));
+    }
+    if let Some(brief) = b.meta.get("brief").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+        let size = brief.chars().count();
+        s.push_str(&if size <= ORDER { format!("\nboard: {brief}") } else { format!("\nwhat the board is for, in {size} characters: {cli} brief --board {board}") });
+    }
+    s
+}
+
+const ORDER: usize = 300;
+
 const LEFT: usize = 1200;
 
 const SEVERAL: usize = 400;
 
 const NEWS: &str = "write on a card as in a file: `text <card> --section \"Decisions\" --add \"...\"`, `--replace \"...\" --with \"...\"` for a decision that changed, or edit the file that `claim` names (the history keeps the old line); `check` and `finish` also take --proof, --unproven and --next; `move <card>... done` closes many; `show <card> --mine` lists your items.";
 
-/// Returns the text that opens a session, or None when `f` has no board or there is nothing for the session: with no card, one line about what waits for it on the board of the folder (see `waits_line`) and what another session left there: the only card, in up to `LEFT` characters with the marks of the block (see `left_card`), or one line about several, in up to `SEVERAL` (see `left_line`); with cards, only the capsule of those (see `context::capsule`), whose room is `context::LIMIT` characters without the `taken` of what goes before it. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told yet (see `notice::waiting_keys`), its own questions and the stale cards the text names; the lines about stale cards and comments it was told already stay in `seen`. A session with cards whose `seen` is from an earlier version of AnyBoard also gets one line with what changed for agents (`NEWS`), once per version.
+/// Returns the text that opens a session, or None when `f` has no board or there is nothing for the session: with no card, one line about what waits for it on the board of the folder (see `waits_line`) and the card `next` gives there (see `next_here`), or, when it gives none, what another session left there: the only card, in up to `LEFT` characters with the marks of the block (see `left_card`), or one line about several, in up to `SEVERAL` (see `left_line`); with cards, only the capsule of those (see `context::capsule`), whose room is `context::LIMIT` characters without the `taken` of what goes before it. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told yet (see `notice::waiting_keys`), its own questions and the stale cards the text names; the lines about stale cards and comments it was told already stay in `seen`. A session with cards whose `seen` is from an earlier version of AnyBoard also gets one line with what changed for agents (`NEWS`), once per version.
 fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<String>, taken: usize) -> crate::error::Result<Option<String>> {
     let mut waits = None;
     let waiting = if session.is_empty() { Vec::new() } else { notice::waiting_keys(db, session, seen).unwrap_or_default() };
@@ -454,9 +479,12 @@ fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<Stri
             let room = if left.len() == 1 { LEFT } else { SEVERAL } - wrapped("").chars().count();
             let brief = waits.as_ref().map(|w| w.split(" — devboard today").next().unwrap_or(w).to_string());
             let used = brief.as_ref().map_or(0, |w| w.chars().count() + 1);
-            let found = match left.as_slice() {
-                [one] => Some(left_card(db, b, one, room - used)?),
-                _ => left_line(b, &left, room - used),
+            let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty());
+            let ready = if f.cards.is_empty() { Some(b.ready_among(&db.conn, cs.clone(), agent.as_deref(), cwd)?) } else { None };
+            let found = match (ready.as_ref().and_then(|r| r.first(|_| true)), left.as_slice()) {
+                (Some(pick), _) => Some(next_here(b, pick, &left)),
+                (None, [one]) => Some(left_card(db, b, one, room - used)?),
+                (None, _) => left_line(b, &left, room - used),
             };
             if let Some(l) = found {
                 waits = Some(brief.into_iter().chain([l]).collect::<Vec<_>>().join("\n"));

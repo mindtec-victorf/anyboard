@@ -42,15 +42,15 @@ fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&s
     let id = |c: &Map<String, Value>| c.get("id").map(plain).unwrap_or_default();
     let other = |c: &Map<String, Value>| Some(id(c).as_str()) != but && under.is_none_or(|p| c.get("parent").and_then(Value::as_str) == Some(p));
     let title = |c: &Map<String, Value>| c.get("title").map(plain).unwrap_or_default();
-    Ok(match (ready.cards.iter().find(|c| other(c)), ready.items.iter().find(|(c, _, _)| other(c))) {
-        (Some(c), _) => {
+    Ok(match ready.first(other) {
+        Some((c, None)) => {
             let take = if under.is_some() { format!("claim {}", arg(&id(c))) } else { "next --claim".into() };
             format!("next ready card: {} · {}\n  start: {} {take} --board {}\n", id(c), title(c), cli_invocation(), b.id)
         }
-        (None, Some((c, n, text))) => format!("next free item: {} · {} · {n}. {text}\n  start: {} claim {} --item {n} --board {}\n", id(c), title(c), cli_invocation(), id(c), b.id),
-        (None, None) if under.is_some() => String::new(),
-        (None, None) if ready.unplanned > 0 => format!("no card is ready: {} in To do need a checklist first (devboard set <card> --item \"...\")\n", ready.unplanned),
-        (None, None) => "no card is ready\n".into(),
+        Some((c, Some((n, text)))) => format!("next free item: {} · {} · {n}. {text}\n  start: {} claim {} --item {n} --board {}\n", id(c), title(c), cli_invocation(), id(c), b.id),
+        None if under.is_some() => String::new(),
+        None if ready.unplanned > 0 => format!("no card is ready: {} in To do need a checklist first (devboard set <card> --item \"...\")\n", ready.unplanned),
+        None => "no card is ready\n".into(),
     })
 }
 

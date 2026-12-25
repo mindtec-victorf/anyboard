@@ -891,8 +891,9 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             };
             let long = !full && size > READING;
             let hint = own.as_ref().map(|(b, id)| crate::cli::handoff::hint(db, b, id, long)).unwrap_or_default();
+            let above = own.as_ref().map(|(b, id)| Sheet::new(db, b, id, &sheet).above(ABOVE)).unwrap_or_default();
             let Some((own, tc)) = own.filter(|_| long) else {
-                out(&format!("{told}{commit}{more}{hint}"));
+                out(&format!("{told}{above}{commit}{more}{hint}"));
                 return Ok(());
             };
             let mut head = d.clone();
@@ -902,8 +903,8 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let (head, events) = (show_text(&head, &at), events_text(&d, &at));
             let tail = format!("{commit}{events}{more}{hint}");
             let (body, out_of) = Sheet::new(db, &own, &tc, &sheet).short(READING.saturating_sub(head.chars().count() + tail.chars().count() + 200), true, false);
-            if body.chars().count() + head.chars().count() + events.chars().count() >= told.chars().count() {
-                out(&format!("{told}{commit}{more}{hint}"));
+            if body.chars().count() + head.chars().count() + events.chars().count() >= told.chars().count() + above.chars().count() {
+                out(&format!("{told}{above}{commit}{more}{hint}"));
                 return Ok(());
             }
             let out_of = if out_of.is_empty() { String::new() } else { format!("left out: {}; ", out_of.join(", ")) };
