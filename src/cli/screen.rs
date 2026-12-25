@@ -141,6 +141,11 @@ fn held(md: &str, template: &str) -> Vec<String> {
     held
 }
 
+/// Returns how many decisions and limits the text of card `cid` of `b` has (see `held`), 0 when it cannot be read.
+pub fn rules_on(db: &Db, b: &Board, cid: &str) -> usize {
+    b.read_card(&db.conn, cid).map_or(0, |(card, md, _)| held(&md, &b.render_template(&card.get("title").map(plain).unwrap_or_default())).len())
+}
+
 /// Returns the text before the first `## ` heading of `md`, without the title.
 fn lead(md: &str, template: &str) -> String {
     let head: String = md.split_inclusive('\n').take_while(|l| !l.starts_with("## ")).collect();

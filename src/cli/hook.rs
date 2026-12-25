@@ -432,8 +432,8 @@ fn left_card(db: &Db, b: &Board, c: &Map<String, Value>, room: usize) -> crate::
     Ok(format!("{head}{}{file}{}", if rules { hold } else { "" }, text.trim_end()))
 }
 
-/// Returns the lines about the card `next` gives on board `b` (see `Ready::first`) for a session with none, `pick` being that card with, when only a part of it is free, the number and text of the item: its code, title, priority and the command that takes it; then, in one line, the first of the cards `left` (see `left_cards`) and how many more there are; then the description of the board, whole up to `ORDER` characters, else only the command that shows it.
-fn next_here(b: &Board, pick: (&Map<String, Value>, Option<(i64, &str)>), left: &[&Map<String, Value>]) -> String {
+/// Returns the lines about the card `next` gives on board `b` (see `Ready::first`) for a session with none, `pick` being that card with, when only a part of it is free, the number and text of the item: its code, title, priority and the command that takes it; then, in one line, the first of the cards `left` (see `left_cards`), how many more there are, how many decisions and limits it has (see `screen::rules_on`) and the command to go on with it; then the description of the board, whole up to `ORDER` characters, else only the command that shows it.
+fn next_here(db: &Db, b: &Board, pick: (&Map<String, Value>, Option<(i64, &str)>), left: &[&Map<String, Value>]) -> String {
     let (card, item) = pick;
     let title = |c: &Map<String, Value>| {
         let get = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("");
@@ -446,7 +446,12 @@ fn next_here(b: &Board, pick: (&Map<String, Value>, Option<(i64, &str)>), left: 
     let mut s = format!("next here: {}{priority}{part} · take it: {cli} claim {}{of} --board {board}", title(card), crate::cli::navigate::arg(card.get("id").and_then(Value::as_str).unwrap_or("")));
     if let Some(c) = left.first() {
         let more = if left.len() > 1 { format!(" · +{} more", left.len() - 1) } else { String::new() };
-        s.push_str(&format!("\nalso started, nobody on it: {}{more}", title(c)));
+        let id = c.get("id").and_then(Value::as_str).unwrap_or("");
+        let rules = match crate::cli::screen::rules_on(db, b, id) {
+            0 => String::new(),
+            n => format!(" · {n} decision(s) and rule(s) on it"),
+        };
+        s.push_str(&format!("\nalso started, nobody on it: {}{more}{rules} · to continue it: {cli} claim {} --board {board}", title(c), crate::cli::navigate::arg(id)));
     }
     if let Some(brief) = b.meta.get("brief").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
         let size = brief.chars().count();
@@ -482,7 +487,7 @@ fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<Stri
             let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty());
             let ready = if f.cards.is_empty() { Some(b.ready_among(&db.conn, cs.clone(), agent.as_deref(), cwd)?) } else { None };
             let found = match (ready.as_ref().and_then(|r| r.first(|_| true)), left.as_slice()) {
-                (Some(pick), _) => Some(next_here(b, pick, &left)),
+                (Some(pick), _) => Some(next_here(db, b, pick, &left)),
                 (None, [one]) => Some(left_card(db, b, one, room - used)?),
                 (None, _) => left_line(b, &left, room - used),
             };

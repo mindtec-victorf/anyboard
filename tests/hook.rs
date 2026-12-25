@@ -915,6 +915,8 @@ fn a_session_opens_with_the_card_next_gives_and_names_the_one_left_started() {
     ok(&["set", "20", "--item", "opens", "--start"]);
     ok(&["text", "20", "--section", "Decisions", "--set", "- comma, because Excel"]);
     let opened = || context(&home, &repo, "SessionStart");
+    let next = ok(&["next"]);
+    assert!(next.starts_with("started, and nobody is on it: 20 · Left halfway\n") && next.contains(" claim 20 --board p"), "{next}");
     assert!(opened().contains("Started, and nobody is on it: p:20") && opened().contains("- comma, because Excel"), "{}", opened());
     for (id, priority) in [("21", "2"), ("22", "1")] {
         ok(&["add", id, "--title", &format!("Planned {id}"), "--priority", priority]);
@@ -923,7 +925,7 @@ fn a_session_opens_with_the_card_next_gives_and_names_the_one_left_started() {
     ok(&["brief", "--set", "Payments first, then the site."]);
     let text = opened();
     assert!(ok(&["next"]).starts_with("next ready card: 22 "));
-    assert!(text.contains("next here: p:22 — Planned 22 (priority 1) · take it: ") && text.contains(" claim 22 --board p\nalso started, nobody on it: p:20 — Left halfway\nboard: Payments first, then the site.\n"), "{text}");
+    assert!(text.contains("next here: p:22 — Planned 22 (priority 1) · take it: ") && text.contains(" claim 22 --board p\nalso started, nobody on it: p:20 — Left halfway · 1 decision(s) and rule(s) on it · to continue it: ") && text.contains(" claim 20 --board p\nboard: Payments first, then the site.\n"), "{text}");
     assert!(!text.contains("Started, and nobody") && !text.contains("comma"), "{text}");
     ok(&["brief", "--set", &"Payments first. ".repeat(20)]);
     let text = opened();
