@@ -537,11 +537,12 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 warn(&format!("card {card} has no brief: add --brief with what delivery means (devboard brief {card} --set ...)"));
             }
             let tb = b.writable()?;
+            let loose = crate::cli::handoff::unlisted("", &format!("{}\n{}", md.as_deref().unwrap_or(""), f.brief.as_deref().unwrap_or("")), &card, &tb.id);
             let view = tb.add(&mut db, &card, &title, changes_from(None, &f, &[], &[]), md, &by_of(&c), None)?;
             if let Some(r) = reason.filter(|_| f.start) {
                 tb.log(&mut db, &card, "no_checklist", &by_of(&c), vec![("note", json!(r))])?;
             }
-            out(&if c.json { format!("{}\n", line(&view)) } else { format!("card {card} created in {}\n", plain(&view["column"])) });
+            out(&if c.json { format!("{}\n", line(&view)) } else { format!("card {card} created in {}\n{loose}", plain(&view["column"])) });
         }
         Cmd::Set { c, card, title, note, items, item_text, no_checklist, f } => {
             let texts = item_text
@@ -888,7 +889,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 }
                 extra.push(("item", json!(n)));
             }
-            let m = tb.ask(&mut db, &tc, &format!("Divergência: {}", text.trim()), &by_of(&c), None)?;
+            let m = tb.ask(&mut db, &tc, &format!("Divergência: {}", text.trim()), vec![], &by_of(&c), None)?;
             extra.insert(0, ("n", m["n"].clone()));
             tb.log(&mut db, &tc, "diverged", &by_of(&c), extra)?;
             out(&format!("{card}#{} asked the person to accept or refuse the divergence; Final and Done wait for their answer\n{}", plain(&m["n"]), repeat_line(&format!("Divergência: {}", text.trim()))));
@@ -965,7 +966,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             out(&crate::cli::flow::claimed(&ctx, &tb, &db, &tc, view, linked, &agent)?);
         }
         Cmd::Time { what } => crate::cli::worktime::run(&ctx, what)?,
-        Cmd::Finish { c, card, did, next, note, then, as_ } => crate::cli::flow::finish(&ctx, &c, card, &crate::cli::args::numbers(did.as_slice())?, next.as_deref(), note.as_deref(), then.as_deref(), as_.as_deref())?,
+        Cmd::Finish { c, card, did, next, test, note, then, as_ } => crate::cli::flow::finish(&ctx, &c, card, &crate::cli::args::numbers(did.as_slice())?, next.as_deref(), test.as_deref(), note.as_deref(), then.as_deref(), as_.as_deref())?,
         Cmd::Next { c, claim, as_ } => crate::cli::flow::next(&ctx, &c, claim, as_.as_deref())?,
         Cmd::Watch { c: _, once, timeout, as_ } => crate::cli::notice::watch(&ctx.home, &crate::cli::notice::caller(as_.as_deref())?, once, std::time::Duration::from_secs(timeout))?,
         Cmd::Release { c, card, as_, note } => {
@@ -1051,7 +1052,8 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             };
             print_watching(&ctx, watch, render)?;
         }
-        Cmd::Ask { c, card, text, instead } => {
+        Cmd::Ask { c, card, text, instead, options, suggest, meanwhile } => {
+            let extra = crate::store::talk::choices(&options, suggest, meanwhile.as_deref())?;
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
@@ -1062,7 +1064,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                     return Err(BoardError::Usage(format!("question {n} of card {card} is not an open question of {}; requests lists the open ones", by_of(&c))));
                 }
             }
-            let m = tb.ask(&mut db, &tc, &text, &by_of(&c), None)?;
+            let m = tb.ask(&mut db, &tc, &text, extra, &by_of(&c), None)?;
             if let Some(n) = instead {
                 tb.unsay(&mut db, &tc, n, &by_of(&c), None)?;
             }
@@ -1676,7 +1678,7 @@ pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
         let state = if m["open"].as_bool().unwrap_or(false) {
             "OPEN".to_string()
         } else {
-            format!("answered: {}", plain(&m["reply"]["text"]))
+            format!("answered: {}", plain(&crate::cli::answers::standing(&m)["text"]))
         };
         let back = m.get("back").and_then(Value::as_str).map(|b| format!(" (back: {b})")).unwrap_or_default();
         s.push_str(&format!("  message #{} {}: {} [{state}]{back}\n", plain(&m["n"]), plain(&m["by"]), plain(&m["text"])));

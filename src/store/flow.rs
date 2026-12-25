@@ -1,11 +1,11 @@
-use crate::error::Result;
+use crate::error::{BoardError, Result};
 use crate::model::card::validate_changes;
 use crate::model::ids::{assignee_for, check_agent};
 use crate::model::lanes::landing;
 use crate::model::text::truthy;
 use crate::model::time::now;
-use crate::store::board::{tick, Board};
-use crate::store::db::Db;
+use crate::store::board::{tick, Board, Tick};
+use crate::store::db::{Db, WriteCtx};
 use crate::store::claims::{claims_of, free_items, Want};
 use crate::store::read::state_of;
 use rusqlite::Connection;
@@ -22,6 +22,21 @@ impl Board {
     /// Ends `agent`'s work on card `cid` in one transaction: ticks the checklist items `did` (1-based), stores `next` as the card's next step and drops the agent's claim with the handoff `note`. Each item that was open gives a `check` event like the one of `check`, a changed `next` gives a `set` event, and the claim gives a `release` event. When `did` is given and the card is complete after it (see `complete`), the card goes to Done, also from the Final where the last `check` left it or from a column it was moved to, and keeps no `next`; with only `next`, a complete card stays where it is and keeps the new step. While other agents are on the card its next step stays as it is, and `next` goes to the end of the handoff note as `next: <text>`: the last one to leave sets it. All of it is written or nothing is: fails like `release` when the agent has no claim on the card (one whose time ran out still counts while nobody took its place), with `checklist has <k> item(s); got <n>` for an item out of range, and as `check` does when the ticks take the card into Final or Done without what those need, the references being checked against the state before the first tick. Returns the card's view.
     #[allow(clippy::too_many_arguments)]
     pub fn finish(&self, db: &mut Db, cid: &str, agent: &str, did: &[i64], next: Option<&str>, note: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
+        self.end(db, cid, agent, did, next, false, note, src)
+    }
+
+    /// Ends `agent`'s work on card `cid` like `finish` and hands it to the person to test, all of it or nothing: the ticks, one `set` event with `status` the column where Final cards land, `assignee` `user` and `next` the text `test`, then the release. The items still open stay open, waiting for the person's ok (see `read::to_test`). Fails with `say what to test` for a blank text, for a card that is done, while other agents are on the card, while a divergence waits for the person, when a reference has no proof for a card that enters Final, and when a block or something it waits for keeps the card out of Final.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hand_over(&self, db: &mut Db, cid: &str, agent: &str, did: &[i64], test: &str, note: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
+        if test.trim().is_empty() {
+            return Err(BoardError::Usage("say what to test".into()));
+        }
+        self.end(db, cid, agent, did, Some(test), true, note, src)
+    }
+
+    /// Does what `finish` says or, with `test`, what `hand_over` says.
+    #[allow(clippy::too_many_arguments)]
+    fn end(&self, db: &mut Db, cid: &str, agent: &str, did: &[i64], next: Option<&str>, test: bool, note: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         let agent = check_agent(agent)?;
         let note = note.map(str::trim).filter(|n| !n.is_empty());
         let next = match next {
@@ -32,6 +47,12 @@ impl Board {
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
             let last = self.held_with(&ctx.tx, cid, &agent)?.len() == 1;
             let before = self.state(&ctx.tx, cid)?;
+            if test && before.as_deref() == Some("done") {
+                return Err(BoardError::Usage(format!("card {cid} is done: there is nothing left to test")));
+            }
+            if test && !last {
+                return Err(BoardError::Usage(format!("other agents still work on card {cid}: finish your part without --test, and the last one hands it over")));
+            }
             let had_open = !self.open_items(&ctx.tx, cid)?.is_empty();
             let (text, ticks) = tick(&card, &md, did, true)?;
             if !ticks.is_empty() {
@@ -40,6 +61,11 @@ impl Board {
                 self.write_card_md(ctx, cid, &text)?;
             }
             let mut pin = None;
+            if test {
+                self.store_test(ctx, cid, before.as_deref(), had_open, ticks, next.clone(), &agent, src)?;
+                self.append_event(ctx, cid, &agent, "release", None, note, vec![("agent", json!(agent))], src)?;
+                return Ok(());
+            }
             if !did.is_empty() && self.state(&ctx.tx, cid)?.as_deref() != Some("done") && self.complete(&ctx.tx, cid)? {
                 let done = json!(landing(&self.lanes(), "done"));
                 pin = Some(json!([card.get("status"), done]));
@@ -73,6 +99,34 @@ impl Board {
             Ok(())
         })?;
         self.view(&db.conn, cid)
+    }
+
+    /// Puts card `cid`, whose ticks are in its text already, in the person's hands inside the transaction of `hand_over`: stores and logs `status`, `assignee` and `next`, after the `check` events of `ticks`, once the checks `hand_over` lists pass.
+    #[allow(clippy::too_many_arguments)]
+    fn store_test(&self, ctx: &mut WriteCtx, cid: &str, before: Option<&str>, had_open: bool, ticks: Vec<Tick>, next: Option<Value>, by: &str, src: Option<&str>) -> Result<()> {
+        let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
+        let mut changes = Map::new();
+        for (k, new) in [("status", json!(landing(&self.lanes(), "final"))), ("assignee", json!("user")), ("next", next.unwrap_or(Value::Null))] {
+            let old = card.get(k).cloned().unwrap_or(Value::Null);
+            if old != new {
+                changes.insert(k.into(), json!([old, new]));
+                card.insert(k.into(), new);
+            }
+        }
+        card.insert("updated".into(), json!(now()));
+        self.store_card(ctx, &card)?;
+        if self.state(&ctx.tx, cid)?.as_deref() != Some("final") {
+            return Err(BoardError::Usage(format!("card {cid} is blocked or waits for something: clear it first (devboard set {cid} --unblock)")));
+        }
+        self.require_answered(&ctx.tx, cid)?;
+        if before != Some("final") || (had_open && self.open_items(&ctx.tx, cid)?.is_empty()) {
+            self.require_proven(&ctx.tx, cid, "final")?;
+        }
+        self.log_ticks(ctx, cid, ticks, true, by, src)?;
+        if !changes.is_empty() {
+            self.append_event(ctx, cid, by, "set", Some(changes), None, vec![], src)?;
+        }
+        Ok(())
     }
 
     /// Returns the cards of the board that `agent`, working in `cwd`, can start: in a column that stands for todo and is not `later`, not archived, no divider or link, with no subtasks (the subtasks are the work), not blocked or waiting, with no open request to the person, held by nobody, and assigned to nobody or to this agent (see `assignee_for`). A card with neither a checklist nor a logged reason to have none only counts in `unplanned`, since a claim on it is refused. `items` lists apart, as (card, item number, item text), the first free item of each card other agents divided among themselves (see `open_place`), in a column that stands for todo or doing. Order: priority (1 first, none last), place in the column, then display order.

@@ -77,7 +77,7 @@ fn open_card(db: &Db, key: &str, who: &str, bid: &str, cid: &str) -> Option<(Boa
     let summary = handoff::summary(&md);
     let parts = handoff::parts(&md, &template);
     let short = Some(handoff::prose(&md, &template)).filter(|_| summary.is_none() && (1..=handoff::SUMMARY).contains(&handoff)).map(|l| l.join("\n"));
-    let newer = summary.as_ref().and_then(|_| handoff::newer(db, bid, cid, &parts));
+    let newer = summary.as_ref().and_then(|_| handoff::newer(db, bid, cid, &md, &template));
     Some((b, OwnCard { board: bid.to_string(), view, items, crew, names, handoff, summary, short, parts, newer }))
 }
 

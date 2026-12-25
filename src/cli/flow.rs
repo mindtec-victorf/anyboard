@@ -120,11 +120,11 @@ fn take(b: &Board, db: &mut Db, card: &str, agent: &str) -> Result<(Board, Strin
     Ok((tb, tc, new))
 }
 
-/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints what was ticked, the next step, the column the card is in and why (see `placed`), the release with the agents still on the card and the free item to take there, the items still open, what a card waiting in Final needs (see `to_close`) and the next ready card under the same parent, nothing when the card has no parent or no such card is ready. Fails with `nothing to finish with: ...` when neither items nor a next step are given. With `then`, takes that card of the same board as well (see `take`) before anything else, so nothing changes when it cannot be taken, and drops it again when the work on `card` cannot end; its claim and checklist are printed in place of the next ready card.
+/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints what was ticked, the next step, the column the card is in and why (see `placed`), the release with the agents still on the card and the free item to take there, the items still open, what a card waiting in Final needs (see `to_close`) and the next ready card under the same parent, nothing when the card has no parent or no such card is ready. Fails with `nothing to finish with: ...` when neither items nor a next step are given. With `then`, takes that card of the same board as well (see `take`) before anything else, so nothing changes when it cannot be taken, and drops it again when the work on `card` cannot end; its claim and checklist are printed in place of the next ready card. With `test`, the card goes to the person to test instead (see `Board::hand_over`), and the answer says so, with the items that wait for their ok and the message to send them.
 #[allow(clippy::too_many_arguments)]
-pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Option<&str>, note: Option<&str>, then: Option<&str>, as_: Option<&str>) -> Result<()> {
-    if did.is_empty() && next.is_none_or(|n| n.trim().is_empty()) && then.is_none() {
-        return Err(BoardError::Usage("nothing to finish with: give --did <items>, --next \"<next step>\" or both".into()));
+pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Option<&str>, test: Option<&str>, note: Option<&str>, then: Option<&str>, as_: Option<&str>) -> Result<()> {
+    if did.is_empty() && next.is_none_or(|n| n.trim().is_empty()) && test.is_none() && then.is_none() {
+        return Err(BoardError::Usage("nothing to finish with: give --did <items>, --next \"<next step>\" or both, or --test \"<what to test>\"".into()));
     }
     let mut db = ctx.rw()?;
     let (tb, tc, agent) = match card {
@@ -139,7 +139,11 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
     }
     let taken = then.map(|t| take(&tb, &mut db, t, &agent)).transpose()?;
     let item = crew::item_of(&tb.view(&db.conn, &tc)?, &agent);
-    let view = match (tb.finish(&mut db, &tc, &agent, did, next, note, None), &taken) {
+    let ended = match test {
+        Some(t) => tb.hand_over(&mut db, &tc, &agent, did, t, note, None),
+        None => tb.finish(&mut db, &tc, &agent, did, next, note, None),
+    };
+    let view = match (ended, &taken) {
         (Err(e), Some((to, id, true))) => {
             to.release(&mut db, id, &agent, None, None)?;
             return Err(e);
@@ -152,7 +156,11 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
     }
     let still = tb.open_items(&db.conn, &tc)?;
     let at = placed(&view);
-    if state_of(&view) == Some("done") {
+    if let Some(t) = test {
+        s.push_str(&format!("card {tc} waits for the user to test it, in {}; released\n", plain(&view["column"])));
+        s.extend(still.iter().map(|(n, text)| format!("closes after their ok, not counted as behind: {n}. {text}\n")));
+        s.push_str(&format!("Mensagem pronta para enviar: {}:{tc} está pronto. Teste: {}\n", tb.id, t.split_whitespace().collect::<Vec<_>>().join(" ")));
+    } else if state_of(&view) == Some("done") {
         s.push_str(&format!("card {tc} is in {at}; released\n"));
     } else {
         let left = crew::others(&view, &agent);
@@ -168,10 +176,12 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
             s.push_str(&format!("next here: {n}. {text}\n  take it: {} claim {tc} --item {n} --board {}\n", cli_invocation(), tb.id));
         }
     }
-    for (n, text) in still {
-        s.push_str(&format!("still open: {n}. {text}{}\n", crew::owner(&view, n)));
+    if test.is_none() {
+        for (n, text) in still {
+            s.push_str(&format!("still open: {n}. {text}{}\n", crew::owner(&view, n)));
+        }
+        s.push_str(&to_close(&tb, &db, &tc)?);
     }
-    s.push_str(&to_close(&tb, &db, &tc)?);
     match taken {
         None => {
             if let Some(p) = view.get("parent").and_then(Value::as_str).filter(|p| !p.is_empty()) {

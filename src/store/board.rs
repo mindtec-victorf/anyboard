@@ -561,11 +561,7 @@ impl Board {
         let conn = &ctx.tx;
         let after = self.state(conn, cid)?;
         let Some(after) = after.filter(|a| (a == "final" || a == "done") && before != Some(a.as_str())) else { return Ok(()) };
-        let open = self.open_divergences(conn, cid)?;
-        if !open.is_empty() {
-            let ns: Vec<String> = open.iter().map(|n| format!("#{n}")).collect();
-            return Err(BoardError::Usage(format!("card {cid} has a divergence waiting for the person: {} (they accept or refuse it on the card)", ns.join(", "))));
-        }
+        self.require_answered(conn, cid)?;
         let asks = if after == "done" { self.open_questions(conn, cid)? } else { Vec::new() };
         if !asks.is_empty() {
             let ns = asks.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
@@ -587,7 +583,22 @@ impl Board {
             }
             ctx.warnings.push(format!("card {cid} is in {after} with open checklist items: {list}"));
         }
-        let missing = self.unproven(&ctx.tx, cid)?;
+        self.require_proven(&ctx.tx, cid, &after)
+    }
+
+    /// Fails with `card <cid> has a divergence waiting for the person: #<n> (they accept or refuse it on the card)` while one of the divergences of card `cid` is unanswered.
+    pub(super) fn require_answered(&self, conn: &Connection, cid: &str) -> Result<()> {
+        let open = self.open_divergences(conn, cid)?;
+        if open.is_empty() {
+            return Ok(());
+        }
+        let ns: Vec<String> = open.iter().map(|n| format!("#{n}")).collect();
+        Err(BoardError::Usage(format!("card {cid} has a divergence waiting for the person: {} (they accept or refuse it on the card)", ns.join(", "))))
+    }
+
+    /// Fails with `card <cid> needs proof before <after>: <references> (run devboard verify <cid>)` when a reference of card `cid` has no proof (see `unproven`).
+    pub(super) fn require_proven(&self, conn: &Connection, cid: &str, after: &str) -> Result<()> {
+        let missing = self.unproven(conn, cid)?;
         if missing.is_empty() {
             return Ok(());
         }

@@ -122,7 +122,7 @@ fn writes() -> Vec<Value> {
         tool("release", "Drop your claim on a card, with a note on what is done and what is next.", json!({"board": board, "card": card, "note": {"type": "string"}, "by": by}), &["board", "card"]),
         tool("finish", "End your work on a card in one step, all or nothing: tick the checklist items done, save the next step and drop your claim. When did leaves every item ticked, the card is Done. Give did, next or both. Returns the column the card is in and why, what is still open and the next card ready under the same parent.", json!({"board": board, "card": card, "did": {"type": "array", "items": {"type": "integer"}, "description": "checklist items done (1-based)"}, "next": {"type": "string", "description": "the next step of the card"}, "note": {"type": "string", "description": "handoff note for whoever picks it up"}, "by": by}), &["board", "card"]),
         tool("next", "The next card ready to start: in to do with a checklist, free, not blocked and not for the person. With claim, takes it for 2 hours, and two agents never get the same card.", json!({"board": board, "claim": {"type": "boolean", "description": "take it"}, "by": by}), &["board"]),
-        tool("ask", "Ask the person something on a card; the card waits for them until they answer. The result ends with 'Repita no chat: <question>': end your chat answer with that question too, because a question only on the card does not reach the person.", json!({"board": board, "card": card, "text": {"type": "string"}, "by": by}), &["board", "card", "text"]),
+        tool("ask", "Ask the person something on a card; the card waits for them until they answer. The result ends with 'Repita no chat: <question>': end your chat answer with that question too, because a question only on the card does not reach the person.", json!({"board": board, "card": card, "text": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}, "description": "answers the person can pick with one click"}, "suggest": {"type": "integer", "description": "the option you recommend (1 = the first)"}, "meanwhile": {"type": "string", "description": "what holds until they answer"}, "by": by}), &["board", "card", "text"]),
         tool("reply", "Answer message number n of a card: the first answer closes it, later answers continue its thread.", json!({"board": board, "card": card, "n": {"type": "integer"}, "text": {"type": "string"}, "by": by}), &["board", "card", "n", "text"]),
         tool("diverge", "Declare one point where the delivery differs from the brief or a reference, as '<item>: <why>'. It asks the person to accept or refuse it, and the card cannot enter Final or Done until they answer. With item, the checklist item it leaves open: Final and Done then accept that item open.", json!({"board": board, "card": card, "text": {"type": "string"}, "item": {"type": "integer", "description": "checklist item (1-based) the delivery leaves open"}, "by": by}), &["board", "card", "text"]),
         tool("brief", "Read the briefs to work from (the board's, the parents' and the card's), or write one: set = a whole brief, replace + with = change only that part (it must occur once). No card = the board's brief.", json!({"board": board, "card": card, "set": {"type": "string"}, "replace": {"type": "string"}, "with": {"type": "string"}, "by": by}), &["board"]),
@@ -244,7 +244,18 @@ fn command(name: &str, a: &Map<String, Value>, by: &str, json: bool) -> Result<(
             Some(b) => s(&["requests", "--board", &b]),
             None => s(&["requests", "--all"]),
         },
-        "ask" => s(&["ask", &need(a, "card")?, &need(a, "text")?, "--board", &need(a, "board")?]),
+        "ask" => {
+            let mut v = s(&["ask", &need(a, "card")?, &need(a, "text")?, "--board", &need(a, "board")?]);
+            if let Some(list) = a.get("options").filter(|o| !o.is_null()) {
+                let options: Option<Vec<String>> = list.as_array().and_then(|l| l.iter().map(|o| o.as_str().map(|o| format!("--option={o}"))).collect());
+                v.extend(options.ok_or("options must be a list of texts")?);
+            }
+            if let Some(n) = a.get("suggest").filter(|n| !n.is_null()) {
+                v.push(format!("--suggest={}", n.as_i64().ok_or("suggest must be the number of an option")?));
+            }
+            v.extend(text(a, "meanwhile").map(|t| format!("--meanwhile={t}")));
+            v
+        }
         "brief" => {
             let mut v = s(&["brief"]);
             if let Some(c) = text(a, "card") {
@@ -660,6 +671,8 @@ mod tests {
     fn finish_and_next_become_their_commands() {
         let cmd = |name: &str, a: Value| command(name, a.as_object().unwrap(), "claude-m", false).map(|c| c.0.join(" "));
         assert_eq!(cmd("finish", json!({"board": "p", "card": 3, "did": [2, 3], "next": "- deploy"})).unwrap(), "finish 3 --board p --did 2,3 --next=- deploy --as claude-m --by claude-m");
+        assert_eq!(cmd("ask", json!({"board": "p", "card": 3, "text": "Swap?", "options": ["Yes", "-no"], "suggest": 1, "meanwhile": "as is"})).unwrap(), "ask 3 Swap? --board p --option=Yes --option=-no --suggest=1 --meanwhile=as is --by claude-m");
+        assert!(cmd("ask", json!({"board": "p", "card": 3, "text": "Swap?", "options": "Yes"})).unwrap_err().contains("options must be a list"));
         assert!(cmd("finish", json!({"board": "p", "card": 3, "did": "2"})).unwrap_err().contains("did must be a list"));
         assert_eq!(cmd("next", json!({"board": "p"})).unwrap(), "next --board p --as claude-m --by claude-m");
         assert_eq!(cmd("next", json!({"board": "p", "claim": true})).unwrap(), "next --board p --claim --as claude-m --by claude-m");

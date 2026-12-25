@@ -284,6 +284,7 @@ pub enum Cmd {
         #[arg(help = "default: the only card you hold")] card: Option<String>,
         #[arg(long, value_name = "N,N", help = "checklist items done (1-based), such as 1-4,6")] did: Option<String>,
         #[arg(long, value_name = "TEXT", help = "the next step of the card")] next: Option<String>,
+        #[arg(long, value_name = "TEXT", conflicts_with = "next", help = "hand the card to the person to test: TEXT says what to test, and the open items wait for their ok")] test: Option<String>,
         #[arg(long, help = "handoff note for whoever picks it up")] note: Option<String>,
         #[arg(long, value_name = "CARD", help = "then take CARD of the same board: claim it, start it and show its checklist; when it cannot be taken, nothing changes")] then: Option<String>,
         #[arg(long = "as", help = "your agent name (default: $DEVBOARD_AGENT)")] as_: Option<String>,
@@ -384,7 +385,7 @@ pub enum Cmd {
         #[arg(long, default_value_t = 1, help = "page of the list (--json has every card)")] page: usize,
     },
     #[command(about = "ask the user for something; the card is for the user until they answer")]
-    Ask { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, value_name = "N", help = "take back your open question N, which this one corrects")] instead: Option<i64> },
+    Ask { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, value_name = "N", help = "take back your open question N, which this one corrects")] instead: Option<i64>, #[arg(long = "option", value_name = "TEXT", allow_hyphen_values = true, help = "an answer the person can pick with one click (repeatable)")] options: Vec<String>, #[arg(long, value_name = "N", requires = "options", help = "the option you recommend (1 = the first)")] suggest: Option<i64>, #[arg(long, value_name = "TEXT", allow_hyphen_values = true, help = "what holds until they answer")] meanwhile: Option<String> },
     #[command(about = "what waits for the user: the requests the agents left and the cards assigned to them (--all: every board)")]
     Requests { #[command(flatten)] c: Common, #[arg(long, help = "across all boards (the automatic 'user' board)")] all: bool },
     #[command(about = "today across every board, or on one with --board: what waits for the user, is in progress, fell behind and was finished today (at most 2,000 characters; --json has every card)")]

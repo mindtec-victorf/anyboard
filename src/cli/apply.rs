@@ -553,7 +553,7 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
                 tb.note(db, &tc, &text, by, src)?;
             }
             (Op::Ask { text, .. }, Some((tb, tc))) => {
-                tb.ask(db, &tc, &text, by, src)?;
+                tb.ask(db, &tc, &text, vec![], by, src)?;
             }
             (Op::Check { item, done, .. }, Some((tb, tc))) => {
                 tb.check(db, &tc, item, done, by, None, src)?;

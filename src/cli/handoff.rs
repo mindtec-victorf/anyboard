@@ -50,20 +50,72 @@ pub fn parts(md: &str, template: &str) -> Vec<(String, usize)> {
     sections(md).into_iter().filter(|(n, _)| !is_summary(n)).map(|(n, body)| (n.to_string(), size(&body, template))).filter(|p| p.1 > 0).collect()
 }
 
-/// Returns the heading of the section among `parts` that was written after the summary of card `cid` of board `bid`, by the last `text` events of the card; None when the summary is the newest or no event tells.
-pub fn newer(db: &Db, bid: &str, cid: &str, parts: &[(String, usize)]) -> Option<String> {
-    let mut st = db.conn.prepare("SELECT json_extract(line, '$.was'), json_extract(line, '$.md') FROM events WHERE board = ?1 AND card = ?2 AND kind = 'text' ORDER BY ts DESC, rowid DESC LIMIT 5").ok()?;
-    let rows: Vec<(Option<String>, Option<String>)> = st.query_map([bid, cid], |r| Ok((r.get(0)?, r.get(1)?))).ok()?.flatten().collect();
-    for (was, md) in rows {
-        let changed = changed_sections(&was.unwrap_or_default(), &md?);
-        if changed.iter().any(|n| is_summary(n)) {
-            return None;
+/// Returns how many characters differ between two lines: what is left of the longer one without the beginning and the end both share.
+fn apart(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
+    a.len().max(b.len()) - start - end
+}
+
+/// Returns how many characters changed from lines `old` to lines `new`: the lines both have do not count, and the others are compared in order (see `apart`).
+fn changed(old: &[String], new: &[String]) -> usize {
+    let only = |a: &[String], b: &[String]| a.iter().filter(|l| !b.contains(l)).cloned().collect::<Vec<_>>();
+    let (gone, added) = (only(old, new), only(new, old));
+    let at = |l: &[String], i: usize| l.get(i).cloned().unwrap_or_default();
+    (0..gone.len().max(added.len())).map(|i| apart(&at(&gone, i), &at(&added, i))).sum()
+}
+
+/// Returns the heading of the section of `md`, the text of card `cid` of board `bid`, that leaves its summary behind: a section that hands something over (see `prose`) and did not when the summary was last written or, when more than `SUMMARY` characters changed in the sections since then, the one that changed most. None while the summary holds, or when no `text` event tells. Only the last 50 of those events are read.
+pub fn newer(db: &Db, bid: &str, cid: &str, md: &str, template: &str) -> Option<String> {
+    let mut st = db.conn.prepare("SELECT json_extract(line, '$.was'), json_extract(line, '$.md') FROM events WHERE board = ?1 AND card = ?2 AND kind = 'text' ORDER BY ts DESC, rowid DESC LIMIT 50").ok()?;
+    let mut rows = st.query([bid, cid]).ok()?;
+    let mut then = None;
+    while let Ok(Some(r)) = rows.next() {
+        let (was, md): (Option<String>, Option<String>) = (r.get(0).ok()?, r.get(1).ok()?);
+        let (was, md) = (was.unwrap_or_default(), md?);
+        if changed_sections(&was, &md).iter().any(|n| is_summary(n)) {
+            then = Some(md);
+            break;
         }
-        if let Some(n) = changed.into_iter().rev().find(|n| parts.iter().any(|p| p.0 == *n)) {
-            return Some(n);
+        then = Some(was);
+    }
+    let then = then?;
+    let told = |md: &str| -> Vec<(String, Vec<String>)> { sections(md).into_iter().filter(|(n, _)| !is_summary(n)).map(|(n, body)| (n.to_string(), prose(&body, template))).filter(|s| !s.1.is_empty()).collect() };
+    let (old, new) = (told(&then), told(md));
+    let find = |list: &[(String, Vec<String>)], name: &str| list.iter().find(|s| fold(&s.0) == fold(name)).map(|s| s.1.clone());
+    if let Some((name, _)) = new.iter().find(|s| find(&old, &s.0).is_none()) {
+        return Some(name.clone());
+    }
+    let sizes: Vec<(usize, String)> = old.iter().map(|(n, lines)| (changed(lines, &find(&new, n).unwrap_or_default()), n.clone())).collect();
+    let all: usize = sizes.iter().map(|s| s.0).sum();
+    sizes.into_iter().max_by_key(|s| s.0).filter(|_| all > SUMMARY).map(|s| s.1)
+}
+
+/// Returns the lines of `md` that start with a number and `.` or `)`, trimmed and without that number; those inside fenced code blocks do not count.
+fn enumerated(md: &str) -> Vec<String> {
+    let mut fenced = false;
+    let mut out = Vec::new();
+    for line in md.lines().map(str::trim) {
+        if line.starts_with("```") {
+            fenced = !fenced;
+        }
+        let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        if let Some(text) = rest.strip_prefix(['.', ')']).filter(|t| !fenced && rest.len() < line.len() && t.starts_with(' ')) {
+            out.push(text.trim().to_string());
         }
     }
-    None
+    out
+}
+
+/// Returns the line that says how to turn a numbered list into checklist items, when card `cid` of board `bid` has none and the write that took its text from `was` to `now` brought a line of that list; empty otherwise, and for a list of one line.
+pub fn unlisted(was: &str, now: &str, cid: &str, bid: &str) -> String {
+    let (old, new) = (enumerated(was), enumerated(now));
+    if new.len() < 2 || !checklist(now).is_empty() || new.iter().all(|l| old.contains(l)) {
+        return String::new();
+    }
+    let first = crate::cli::context::clip(&new[0], 60).replace('"', "'");
+    format!("  {} numbered lines and no checklist: make each one an item, so none is lost: {} item {} \"{first}\" \"...\" --board {}\n", new.len(), cli_invocation(), arg(cid), arg(bid))
 }
 
 /// Returns card text `md` with `body` as the whole content of section `name` (see `section`), which is created at the end when there is none; everything else stays as it is.
@@ -242,8 +294,10 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, replace: Opt
         let what = part.map_or("text".to_string(), |p| format!("section {:?} ({} characters)", p.trim_start_matches('#').trim(), section(&new, p).map_or(0, |r| new[r].trim().chars().count())));
         let fix = if part.is_some() && set.is_some() && section(&cur, part.unwrap_or("")).is_some() { "; to change only a piece of it: --replace \"<old>\" --with \"<new>\"" } else { "" };
         out(&format!("{what} of card {card} saved{}{fix}\n", if next.is_some() { ", next step too" } else { "" }));
-        let told = parts(&new, &tb.render_template(fields.get("title").and_then(Value::as_str).unwrap_or("")));
-        if told.iter().map(|p| p.1).sum::<usize>() > SUMMARY && (summary(&new).is_none() || newer(&db, &tb.id, &tc, &told).is_some()) {
+        out(&unlisted(&cur, &new, &tc, &tb.id));
+        let template = tb.render_template(fields.get("title").and_then(Value::as_str).unwrap_or(""));
+        let told = parts(&new, &template);
+        if told.iter().map(|p| p.1).sum::<usize>() > SUMMARY && (summary(&new).is_none() || newer(&db, &tb.id, &tc, &new, &template).is_some()) {
             let why = if summary(&new).is_none() { "has no summary" } else { "has a summary older than this" };
             out(&format!("  the card {why}; it is what the next session reads first, whole. Write it now, up to {SUMMARY} characters (decided and why, where it stands, what to avoid): text {} --summary \"...\" --board {}\n", arg(&tc), arg(&tb.id)));
         }
@@ -306,6 +360,23 @@ mod tests {
         assert_eq!(tidy(template, template), "# T");
         let md = "# T\n\n## Goal\n\n## Checklist\n\nAdd items here.\n- [ ] a\n\n## Decisions\n\n```\n## in code\n\nAdd items here.\n```\n";
         assert_eq!(tidy(md, template), "# T\n\n## Checklist\n\n- [ ] a\n\n## Decisions\n\n```\n## in code\n\nAdd items here.\n```");
+    }
+
+    #[test]
+    fn a_small_change_is_measured_by_what_differs() {
+        let l = |t: &str| t.lines().map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(changed(&l("one long line\nsame"), &l("one lone line\nsame")), 1);
+        assert_eq!(changed(&l("a"), &l("a\nadded")), 5);
+        assert_eq!((apart("aa", "aaa"), apart("abc", "xyz"), apart("", "ab")), (1, 3, 2));
+    }
+
+    #[test]
+    fn a_numbered_list_without_items_says_how_to_make_them() {
+        let s = unlisted("", "# T\n\n1. swap the \"tab\"\n2) close it\n", "7", "p");
+        assert!(s.starts_with("  2 numbered lines") && s.contains(" item 7 \"swap the 'tab'\" \"...\" --board p") && s.lines().count() == 1, "{s}");
+        for (was, now) in [("1. a\n2. b", "1. a\n2. b\nmore"), ("", "1. a"), ("", "1. a\n2. b\n- [ ] c"), ("", "```\n1. a\n2. b\n```"), ("", "1.5 x\n2.5 y")] {
+            assert_eq!(unlisted(was, now, "7", "p"), "", "{now}");
+        }
     }
 
     #[test]

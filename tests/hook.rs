@@ -741,3 +741,61 @@ fn a_folder_of_many_projects_opens_with_the_boards_it_holds() {
     assert!(wide.contains("many projects") && wide.contains("site (Site)") && wide.contains("Board all:"), "{wide}");
     assert!(!start(&sub, "s2").contains("many projects"));
 }
+
+#[test]
+fn an_answer_reaches_who_asked_from_any_folder_once_and_says_what_it_replaces() {
+    let (t, home, repo) = board("x", &[]);
+    let far = t.path().join("far");
+    std::fs::create_dir_all(&far).unwrap();
+    let ok = |args: &[&str], env: &[(&str, &str)]| {
+        let (out, err, code, _) = run(&home, &repo, args, env, "");
+        assert_eq!(code, 0, "{args:?} {err}");
+        out
+    };
+    ok(&["ask", "1", "Swap the tab?", "--option", "Yes", "--option", "No, a fourth", "--suggest", "1", "--meanwhile", "as it is"], &SESSION);
+    let v: serde_json::Value = serde_json::from_str(&ok(&["requests", "--json"], &[])).unwrap();
+    assert!(v.to_string().contains(r#""options":["Yes","No, a fourth"]"#) && v.to_string().contains(r#""suggest":1"#), "{v}");
+    assert_eq!(run(&home, &repo, &["ask", "1", "x?", "--option", "a", "--suggest", "2"], &SESSION, "").2, 2);
+    ok(&["reply", "1", "1", "Yes", "--by", "human"], &[]);
+    let out = context(&home, &far, "UserPromptSubmit");
+    assert!(out.contains("the user decided p:1#1") && out.contains("Yes") && !out.contains("replaces") && !out.contains("answered"), "{out}");
+    assert!(!run(&home, &far, &["hook"], &[], &payload("UserPromptSubmit", &far)).0.contains("decided"));
+    ok(&["add", "2", "--title", "Other"], &[]);
+    ok(&["item", "2", "keep the tab, as 1#1 says", "see 1#12"], &[]);
+    ok(&["reply", "1", "1", "No, a fourth", "--by", "human"], &[]);
+    assert!(ok(&["reply", "1", "1", "done"], &SESSION).contains("answered") && ok(&["show", "1"], &[]).contains("[answered: No, a fourth]"));
+    let out = context(&home, &far, "SessionStart");
+    assert!(out.contains("No, a fourth") && out.contains("it replaces the answer of") && out.contains("still citing the old one: p:2 item 1"), "{out}");
+    assert!(!out.contains("p:2 item 2"), "{out}");
+    assert!(!run(&home, &far, &["hook"], &[], &payload("SessionStart", &far)).0.contains("decided"));
+}
+
+#[test]
+fn a_session_hears_what_the_person_did_to_the_cards_it_created() {
+    let (_t, home, repo) = board("x", &[]);
+    for id in ["2", "3", "4"] {
+        assert_eq!(run(&home, &repo, &["add", id, "--title", "Mine", "--brief", "b"], &SESSION, "").2, 0);
+    }
+    context(&home, &repo, "SessionStart");
+    assert_eq!(run(&home, &repo, &["move", "2", "done", "--by", "human"], &[], "").2, 0);
+    assert_eq!(run(&home, &repo, &["archive", "--card", "3", "--by", "human"], &[], "").2, 0);
+    assert_eq!(run(&home, &repo, &["move", "4", "doing", "--by", "claude-b"], &[], "").2, 0);
+    let out = context(&home, &repo, "UserPromptSubmit");
+    assert!(out.contains("your card p:2 ") && out.contains("was closed by the user") && out.contains("was archived by the user") && !out.contains("p:4"), "{out}");
+    let (out, ..) = run(&home, &repo, &["hook"], &[], &payload("SessionStart", &repo));
+    assert!(!out.contains("by the user"), "each is told once, also after a new start: {out}");
+}
+
+#[test]
+fn a_small_change_after_the_summary_asks_for_no_new_one() {
+    let (t, home, _repo) = board("x", &[]);
+    let other = other_board(t.path(), &home, &["opens in Excel"]);
+    let write = |args: &[&str]| run(&home, &other, &[&["text", "7"], args].concat(), &SESSION, "").0;
+    let long = "A long line of the plan. ".repeat(60);
+    write(&["--section", "Plan", "--set", &long]);
+    write(&["--summary", "Comma stays."]);
+    let out = write(&["--section", "Plan", "--set", &format!("{long}One more word.")]);
+    assert!(!out.contains("summary older"), "{out}");
+    let out = write(&["--section", "Plan", "--set", &"Another plan altogether, ".repeat(60)]);
+    assert!(out.contains("has a summary older than this"), "{out}");
+}

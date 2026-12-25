@@ -23,7 +23,7 @@ pub fn sort_ids(ids: &mut [String]) {
     });
 }
 
-/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee`, `session` and `host` kept when present, and `back`, the way back to the session that wrote it, see `board::back_link`; `replies` empty); each `reply` to it adds {ts, by, text, plus session, host and back the same way} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread. A `react` event turns its writer's reaction `emoji` on (or off, with `on` false) on message n, or on its first answer written by `reply_by` at `reply_ts`, see `react_on`.
+/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee`, `session`, `host`, `options`, `suggest` and `meanwhile` kept when present, and `back`, the way back to the session that wrote it, see `board::back_link`; `replies` empty); each `reply` to it adds {ts, by, text, plus session, host and back the same way} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread. A `react` event turns its writer's reaction `emoji` on (or off, with `on` false) on message n, or on its first answer written by `reply_by` at `reply_ts`, see `react_on`.
 pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
     said_of(evs).0
 }
@@ -45,7 +45,7 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                 m.insert("open".into(), json!(true));
                 m.insert("reply".into(), Value::Null);
                 m.insert("replies".into(), json!([]));
-                for k in ["prev_assignee", "session", "host"] {
+                for k in ["prev_assignee", "session", "host", "options", "suggest", "meanwhile"] {
                     if let Some(v) = ev.get(k) {
                         m.insert(k.into(), v.clone());
                     }
@@ -156,6 +156,11 @@ pub fn hand_back(msg: &Map<String, Value>) -> String {
         Some(a) if a != "agent" && a != "human" && is_agent_name(a) => format!("agent:{a}"),
         _ => "agent".into(),
     }
+}
+
+/// Returns whether card view `v` waits for the person to test it: it is assigned to `user` in a column that stands for final. Its open items close after their ok.
+pub fn to_test(v: &Map<String, Value>) -> bool {
+    state_of(v) == Some("final") && v.get("assignee").and_then(Value::as_str) == Some("user")
 }
 
 /// Replays a card's events into its current attachments (the last `attach` of a name wins; `detach` removes it), each as {name, size, sha1, mode, path, ts, by}.
@@ -418,7 +423,7 @@ impl Board {
         v
     }
 
-    /// Adds `stale` to the views of the cards that are behind (see `derive::Pulse::stale`), among those that are open (not archived, no divider or link) in a column standing for doing or final. One query reads the kind, time and `auto` of the events of those cards alone, whatever the number of cards. The same events give `updated`: the time of the last note somebody wrote, when it is later than the last change stored, for those cards and for a view given alone; the stored card keeps its own.
+    /// Adds `stale` to the views of the cards that are behind (see `derive::Pulse::stale`), among those that are open (not archived, no divider or link) in a column standing for doing or final, except those the person is to test (see `to_test`). One query reads the kind, time and `auto` of the events of those cards alone, whatever the number of cards. The same events give `updated`: the time of the last note somebody wrote, when it is later than the last change stored, for those cards and for a view given alone; the stored card keeps its own.
     fn mark_stale(&self, conn: &Connection, views: &mut [Map<String, Value>]) -> Result<()> {
         let open = |v: &&Map<String, Value>| matches!(state_of(v), Some("doing" | "final")) && !v.contains_key("archived") && !v.contains_key("kind");
         let one = views.len() == 1;
@@ -453,7 +458,7 @@ impl Board {
             if let Some(ts) = noted.get(&id).filter(|ts| time(ts) > v.get("updated").and_then(Value::as_str).map_or(0.0, time)) {
                 v.insert("updated".into(), json!(ts));
             }
-            let stale = pulses.get(&id).filter(|_| open(&&*v)).and_then(|p| p.stale(now));
+            let stale = pulses.get(&id).filter(|_| open(&&*v) && !to_test(v)).and_then(|p| p.stale(now));
             if let Some(s) = stale {
                 v.insert("stale".into(), s);
             }

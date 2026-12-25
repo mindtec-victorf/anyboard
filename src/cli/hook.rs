@@ -98,8 +98,10 @@ pub fn hint_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> String {
 
 const TOLD: usize = 300;
 
+pub(super) const UNSIGNED: &str = " — not signed by the user on this computer: confirm with them before you take it as an approval";
+
 /// Returns the text under `text` of a message or reply of card `id` as the hook tells it: on one line, in quotes with escapes, at most `TOLD` characters, and, when longer, followed by the command that shows it whole.
-fn told(v: Option<&Value>, id: &str) -> String {
+pub(super) fn told(v: Option<&Value>, id: &str) -> String {
     let text = v.and_then(|v| v.get("text")).map(crate::cli::fmt::plain).unwrap_or_default();
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let cut = if line.chars().count() > TOLD { format!(" (cut: show {id} has it all)") } else { String::new() };
@@ -107,7 +109,7 @@ fn told(v: Option<&Value>, id: &str) -> String {
 }
 
 /// Returns who wrote a message or reply: `the user` when it is signed `human` and did not come from an agent session; else its signature, at most 40 characters, with ` (from an agent session)` when an agent session signed as `human`.
-fn author(v: Option<&Value>) -> String {
+pub(super) fn author(v: Option<&Value>) -> String {
     let by = v.and_then(|v| v.get("by")).map(crate::cli::fmt::plain).unwrap_or_default();
     let session = v.and_then(|v| v.get("session")).is_some_and(|s| !s.is_null());
     match (by.as_str(), session) {
@@ -152,7 +154,7 @@ fn news(db: &Db, b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> crate::err
                 },
                 Some("user") if !open => {
                     let who = author(m.get("reply"));
-                    let sure = if who == "the user" { "" } else { " — not signed by the user on this computer: confirm with them before you take it as an approval" };
+                    let sure = if who == "the user" { "" } else { UNSIGNED };
                     out.push((format!("r:{id}:{n}"), format!("{id}#{n} {who} answered {by}'s request ({text}): {}{sure}", told(m.get("reply"), id))));
                 }
                 _ => {}
@@ -378,8 +380,8 @@ pub fn several(db: &Db, bid: &str) -> crate::error::Result<Option<String>> {
 
 const NEWS: &str = "`finish` says the column and why; `move <card>... done` and `move --under <card> done` close many; `item <card> --remove <n>` and `note <card> \"...\" --instead` undo a mistake; `show <card> --mine` lists your items.";
 
-/// Returns the text that opens a session, or None when `f` has no board: for a session with no card in a folder of many projects, the boards it may belong to (see `several`) before the hint line; the hint line of the first board; for a session with cards, only the capsule of those (see `context::capsule`), the whole context then holding at most `context::LIMIT` characters. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told (see `notice::waiting_keys`), with the stale cards the text tells and the messages, answers and stale cards told before.
-fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<String>) -> crate::error::Result<Option<String>> {
+/// Returns the text that opens a session, or None when `f` has no board: for a session with no card in a folder of many projects, the boards it may belong to (see `several`) before the hint line; the hint line of the first board; for a session with cards, only the capsule of those (see `context::capsule`), the whole context then holding at most `context::LIMIT` characters, `taken` of them by what goes before it. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told (see `notice::waiting_keys`), with the stale cards the text tells and the messages, answers and stale cards told before.
+fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<String>, taken: usize) -> crate::error::Result<Option<String>> {
     let mut head = None;
     let waiting = if session.is_empty() { Vec::new() } else { notice::waiting_keys(db, session, seen).unwrap_or_default() };
     let version = format!("v:{}", env!("CARGO_PKG_VERSION"));
@@ -401,7 +403,7 @@ fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<Stri
     let head = many.map_or(head.clone(), |list| {
         format!("This folder holds many projects, each with its board. Work on the board of your subject: {list}\nFind the card: {} search <words>. For this folder itself:\n{head}", cli_invocation())
     });
-    let text = if f.cards.is_empty() { head } else { context::capsule(&f.cards, f.held, context::LIMIT - wrapped("").chars().count()) };
+    let text = if f.cards.is_empty() { head } else { context::capsule(&f.cards, f.held, (context::LIMIT - wrapped("").chars().count()).saturating_sub(taken)) };
     let text = if fresh && !f.cards.is_empty() { format!("{text}\nNew in AnyBoard {}: {NEWS}", env!("CARGO_PKG_VERSION")) } else { text };
     seen.push(version);
     seen.extend(f.cards.iter().filter_map(|c| context::stale_line(&c.board, &c.view)).filter(|(_, l)| text.contains(l.as_str())).map(|(k, _)| k));
@@ -490,7 +492,7 @@ pub fn wake(home: &Path, stdin: &str) -> crate::error::Result<bool> {
     })
 }
 
-/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the claims the session still works on and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet and, after a long stretch of work with nothing written on a board, the reminder to record it (see `notice::on_stop` and `unrecorded`). The first request of a session that names a card puts it on that card and answers like SessionStart (see `adopt`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.
+/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the claims the session still works on and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet and, after a long stretch of work with nothing written on a board, the reminder to record it (see `notice::on_stop` and `unrecorded`). The first request of a session that names a card puts it on that card and answers like SessionStart (see `adopt`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered. What the person answered or did to the cards of the session comes first, from whatever folder (see `answers::untold`).
 pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Result<Option<String>> {
     let payload: Value = if stdin.trim().is_empty() { json!({}) } else { serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))? };
     let event = payload.get("hook_event_name").and_then(Value::as_str).filter(|e| !e.is_empty()).unwrap_or("SessionStart").to_string();
@@ -528,26 +530,31 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
     let Some(db) = open_quiet(home)? else { return Ok(None) };
     let folder = resolve(Some(&db), &cwd)?;
     let f = place(&db, &session, folder.as_deref());
-    if f.boards.is_empty() {
-        return Ok(None);
-    }
     let seen_path = seen_file(home, &session);
     let _lock = seen_path.as_deref().and_then(notice::lock);
     let mut seen = seen_path.as_deref().map(load_seen).unwrap_or_default();
     let started = seen_path.as_ref().is_some_and(|p| p.exists()) && (seen.is_empty() || seen.iter().any(|k| !k.starts_with("brief:")));
+    let (own, left) = crate::cli::answers::untold(&db, &session, &mut seen).unwrap_or_default();
+    if f.boards.is_empty() && own.is_empty() {
+        return Ok(None);
+    }
+    let own = own.iter().map(|l| format!("- {l}\n")).collect::<String>();
+    let taken = own.chars().count();
     let text = if event == "UserPromptSubmit" {
         if seen_path.is_none() {
             return Ok(None);
         }
         let text = match adopted {
-            Some(line) => start_text(&db, &f, &session, &cwd, &mut seen)?.map(|t| format!("{line}\n{t}")).or(Some(line)),
+            Some(line) => start_text(&db, &f, &session, &cwd, &mut seen, taken)?.map(|t| format!("{line}\n{t}")).or(Some(line)),
             None => prompt_text(&db, &f, &session, &cwd, folder.as_deref(), &mut seen, started)?,
         };
         remember::began(&mut seen, crate::model::time::now_ts() as i64);
         text
     } else {
-        start_text(&db, &f, &session, &cwd, &mut seen)?
+        start_text(&db, &f, &session, &cwd, &mut seen, taken)?
     };
+    seen.retain(|k| !left.contains(k));
+    let text = if own.is_empty() { text } else { Some(own + text.as_deref().unwrap_or("")).map(|t| t.trim_end().to_string()) };
     if let Some(path) = seen_path {
         notice::save(&path, seen)?;
     }

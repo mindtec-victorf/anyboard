@@ -198,3 +198,36 @@ fn two_agents_never_take_the_same_card() {
     let ids: HashSet<&str> = got.iter().map(|v| v["id"].as_str().unwrap()).collect();
     assert_eq!((got.len(), ids.len()), (3, 3), "{got:?}");
 }
+
+#[test]
+fn handing_over_leaves_the_open_items_to_the_person() {
+    let (_t, mut db, b) = root();
+    card(&mut db, &b, "1", json!({"assignee": "agent:a1"}), 3);
+    b.claim_item(&mut db, "1", "a1", "2h", None, 3, false, None).unwrap();
+    assert!(b.hand_over(&mut db, "1", "a1", &[1], " ", None, None).unwrap_err().render().contains("say what to test"));
+    b.claim_item(&mut db, "1", "a2", "2h", None, 1, false, None).unwrap();
+    assert!(b.hand_over(&mut db, "1", "a1", &[1], "open it", None, None).unwrap_err().render().contains("other agents still work"));
+    b.release(&mut db, "1", "a2", None, None).unwrap();
+    let v = b.hand_over(&mut db, "1", "a1", &[1, 2], " open the Meetings page ", None, None).unwrap();
+    assert_eq!((&v["column"], &v["assignee"], &v["next"]), (&json!("final"), &json!("user"), &json!("open the Meetings page")));
+    assert_eq!(v["checklist"], json!([3, 2]));
+    assert!(v.get("claimed_by").is_none_or(Value::is_null));
+    db.conn.execute("UPDATE events SET ts = '2026-01-01T10:00:00-03:00'", []).unwrap();
+    assert!(b.view(&db.conn, "1").unwrap().get("stale").is_none(), "it waits for the person");
+    b.set(&mut db, "1", Map::from_iter([("assignee".to_string(), json!("agent:a1"))]), None, "human", None, None).unwrap();
+    db.conn.execute("UPDATE events SET ts = '2026-01-01T10:00:00-03:00'", []).unwrap();
+    assert!(b.view(&db.conn, "1").unwrap().get("stale").is_some());
+}
+
+#[test]
+fn a_blocked_or_done_card_is_not_handed_over() {
+    let (_t, mut db, b) = root();
+    card(&mut db, &b, "1", json!({"refs": ["page:http://127.0.0.1/a@http://127.0.0.1/b"]}), 2);
+    b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    assert!(b.hand_over(&mut db, "1", "a1", &[1], "open it", None, None).unwrap_err().render().contains("needs proof before final"));
+    assert_eq!(b.view(&db.conn, "1").unwrap()["checklist"], json!([2, 0]), "nothing was written");
+    card(&mut db, &b, "2", json!({}), 1);
+    b.claim(&mut db, "2", "a1", "2h", None, false, None).unwrap();
+    b.set(&mut db, "2", Map::from_iter([("status".to_string(), json!("done"))]), None, "human", None, None).unwrap();
+    assert!(b.hand_over(&mut db, "2", "a1", &[], "open it", None, None).unwrap_err().render().contains("is done"));
+}
