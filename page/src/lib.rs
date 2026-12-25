@@ -21,6 +21,7 @@ mod links;
 mod live;
 mod md;
 mod menu;
+mod mine;
 mod palette;
 mod panel;
 mod picker;
@@ -100,9 +101,9 @@ fn upd<R>(f: impl FnOnce(&mut S) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
-/// Returns whether route `name` is a place of Today: everything (`today`), what is for the person (`foryou`) or the deadlines (`deadlines`).
+/// Returns whether route `name` is a place of Today: everything (`today`), what is for the person (`foryou`), the deadlines (`deadlines`), the cleanup (`cleanup`) or a decision (`decision`).
 fn in_today(name: &str) -> bool {
-    matches!(name, "today" | "foryou" | "deadlines")
+    matches!(name, "today" | "foryou" | "deadlines" | "cleanup" | "decision")
 }
 
 /// Returns the board id of the current route (`user` for For you), or "" at home.
@@ -327,7 +328,15 @@ async fn fetch_route() -> Result<bool, api::ApiErr> {
     if left() {
         return Ok(false);
     }
-    if name == "today" || name == "deadlines" {
+    match name {
+        "cleanup" => changed |= mine::load_cleanup().await,
+        "decision" => changed |= mine::load_decision(route.board.as_deref().unwrap_or_default()).await?,
+        _ => {}
+    }
+    if left() {
+        return Ok(false);
+    }
+    if in_today(name) && name != "foryou" {
         upd(|s| s.data = None);
         return Ok(true);
     }
@@ -424,7 +433,6 @@ fn paint(enter: bool) {
     render_top();
     let active = doc().active_element();
     let focus_id = active.as_ref().map(Element::id).filter(|i| !i.is_empty());
-    let caret = active.as_ref().and_then(|a| a.dyn_ref::<HtmlInputElement>()).and_then(|i| i.selection_start().ok().flatten());
     let range = active.as_ref().and_then(selection);
     let (route, view) = with(|s| (s.route.clone(), cur_view(s)));
     let node = if route.name == "home" {
@@ -460,6 +468,11 @@ fn paint(enter: bool) {
             })
         });
         deadlines::render(table)
+    } else if route.name == "cleanup" || route.name == "decision" {
+        let clean = route.name == "cleanup";
+        doc().set_title(&format!("{} · devboard", t(if clean { "clean.title" } else { "dec.title" })));
+        spawn(async { apply_background(&picker::home_background(), "home").await });
+        if clean { mine::cleanup() } else { mine::decision() }
     } else {
         let Some(d) = data() else { return };
         let title = if route.name == "foryou" { t("today.title") } else { Some(s(get(&d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board) };
@@ -470,7 +483,7 @@ fn paint(enter: bool) {
         let (bg, b) = if route.name == "foryou" { (picker::home_background(), "home".to_string()) } else { (get(get(&d, "board"), "background").clone(), board()) };
         spawn(async move { apply_background(&bg, &b).await });
         let shown = if view == "list" {
-            today::mine()
+            mine::render()
         } else if view == "table" {
             let (only, sort, sel) = with(|s| (s.only.clone(), s.sort.clone(), s.sel.clone()));
             el("div").style("height:100%").c(render_table(&d, TableOpts {
@@ -540,8 +553,8 @@ fn paint(enter: bool) {
         if let Some(e) = doc().get_element_by_id(&id) {
             if Some(&e) != doc().active_element().as_ref() {
                 focus(&e);
-                if let (Some(c), Some(i)) = (caret, e.dyn_ref::<HtmlInputElement>()) {
-                    let _ = i.set_selection_range(c, c);
+                if let Some((from, to)) = range {
+                    select_text(&e, from, to);
                 }
             }
         }
@@ -791,6 +804,8 @@ fn at_hand(r: &Route) -> bool {
         "home" => with(|s| s.home.is_some()),
         "today" => today::loaded(),
         "deadlines" => today::loaded() && deadlines::loaded(),
+        "cleanup" => today::loaded() && mine::cleanup_loaded(),
+        "decision" => today::loaded() && mine::decision_loaded(r.board.as_deref().unwrap_or_default()),
         "foryou" if with(cur_view) == "list" => today::loaded(),
         _ => with(|s| s.seen.contains_key(r.board.as_deref().unwrap_or_default())),
     }
@@ -1200,7 +1215,7 @@ pub fn start() {
         card::install_tips();
         fly::install();
         drawer::install_pop();
-        live::subscribe(Rc::new(refresh), Rc::new(|| with(|s| s.route.board.clone())));
+        live::subscribe(Rc::new(refresh), Rc::new(|| with(|s| s.route.board.clone().filter(|_| s.route.name != "decision"))));
         on_route(|r| spawn(show(r)));
     });
 }

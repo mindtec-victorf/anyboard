@@ -1002,6 +1002,10 @@ function __wbg_get_imports() {
             const ret = arg0.toISOString();
             return ret;
         },
+        __wbg_toTimeString_943ebbbdc2cc546d: function(arg0) {
+            const ret = arg0.toTimeString();
+            return ret;
+        },
         __wbg_toggleAttribute_4b1c617508457f0e: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.toggleAttribute(getStringFromWasm0(arg1, arg2), arg3 !== 0);
             return ret;

@@ -19,12 +19,17 @@ thread_local! {
     static WHOLE: RefCell<[bool; 4]> = const { RefCell::new([false; 4]) };
 }
 
-/// Loads Today (`/api/today`) and keeps it; a failed request keeps the last one. Returns whether it changed.
+/// Loads Today (`/api/today`) and keeps it, unless a write of the person was going on meanwhile; a failed request keeps the last one. Returns whether it changed.
 pub async fn load() -> bool {
+    let mark = crate::guess::mark();
     let got = crate::api::get("/api/today").await;
     AT.with(|a| a.set(now()));
     match got {
-        Ok(day) => DAY_DATA.with(|x| x.replace(day.clone()) != day),
+        Ok(_) if !crate::guess::fresh(mark) && loaded() => false,
+        Ok(day) => {
+            crate::mine::keep(&day);
+            DAY_DATA.with(|x| x.replace(day.clone()) != day)
+        }
         Err(_) => false,
     }
 }
@@ -74,14 +79,9 @@ pub fn number(key: &str) -> usize {
     DAY_DATA.with(|x| n(&x.borrow(), key)).unwrap_or(0.0) as usize
 }
 
-/// Returns how many rows wait for the person.
-pub fn waiting() -> usize {
-    DAY_DATA.with(|x| arr(&x.borrow(), GROUPS[0].0).len())
-}
-
 /// Returns the number of rows waiting for the person as the badge of the top button shows it, empty when none does.
 pub fn badge() -> String {
-    let count = waiting();
+    let count = crate::mine::waiting();
     if count == 0 { String::new() } else { count.to_string() }
 }
 
@@ -105,32 +105,32 @@ pub fn soon() {
 /// Returns the home tile of Today, the only one above the boards: what waits for the person as its badge and, under the title, how many are in progress, fell behind and are past their due date (a short text when none is); a click opens `#/hoje`.
 pub fn tile() -> El {
     let count = DAY_DATA.with(|x| counts(&x.borrow()));
-    let late = crate::deadlines::late();
+    let (late, mine) = (crate::deadlines::late(), crate::mine::waiting());
     let mut parts: Vec<String> = (1..3).filter(|i| count[*i] > 0).map(|i| count_text(i, count[i])).collect();
     if late > 0 {
         parts.push(counted("today.n_late", late));
     }
     el("button.tile.td").data("route", "#/hoje").on("click", |_| go("#/hoje"))
-        .c((count[0] > 0).then(|| el("span.tag").c(count_text(0, count[0]))))
+        .c((mine > 0).then(|| el("span.tag").c(count_text(0, mine))))
         .c(el("div.in").c(el("b").c(t("today.title"))).c(el("small").c(if parts.is_empty() { t("today.quiet") } else { parts.join(" · ") })))
 }
 
-/// Returns the filters of Today with filter `on` pressed: everything (`#/hoje`), for you (`#/for-you`, with how many rows wait for the person) and deadlines (`#/prazos`, with how many cards have a due date). Each is a place of its own, so the browser's back button goes through them.
+/// Returns the filters of Today with filter `on` pressed: everything (`#/hoje`), for you (`#/for-you`, with how many rows wait for the person), deadlines (`#/prazos`, with how many cards have a due date) and the cleanup (`#/limpeza`, with how many cards wait for too long). Each is a place of its own, so the browser's back button goes through them.
 pub fn filters(on: &str) -> El {
-    let all = [("#/hoje", "today.all", 0), ("#/for-you", "today.mine", waiting()), ("#/prazos", "today.deadlines", crate::deadlines::total())];
+    let all = [("#/hoje", "today.all", 0), ("#/for-you", "today.mine", crate::mine::waiting()), ("#/prazos", "today.deadlines", crate::deadlines::total()), ("#/limpeza", "clean.title", crate::mine::old())];
     el("div.flt").a("role", "group").a("aria-label", t("today.title")).c(all.into_iter().map(|(to, key, count)| {
         el("button").a("type", "button").cls(if to == on { "on" } else { "" }).a("aria-pressed", if to == on { "true" } else { "false" }).data("route", to).on("click", move |_| go(to))
             .c(t(key)).c((count > 0).then(|| el("b").c(count)))
     }).collect::<Vec<_>>())
 }
 
-/// Returns the head of Today: its title, the line `sub` under it and the counts `sum` at its end.
-pub fn head(sub: String, sum: Vec<El>) -> El {
-    el("div.pg-h").c(el("div.hero").c(el("h2").c(t("today.title"))).c(el("p").c(sub))).c(el("div.sum").c(sum))
+/// Returns the head of a page of Today: its title `name`, the line `sub` under it and the counts `sum` at its end.
+pub fn head(name: String, sub: String, sum: Vec<El>) -> El {
+    el("div.pg-h").c(el("div.hero").c(el("h2").c(name)).c(el("p").c(sub))).c(el("div.sum").c(sum))
 }
 
 /// Returns `text` in plain words, its web addresses taken out and added to `urls`, each once: a bare address leaves nothing behind, a `[label](address)` its label, and the other marks around an address their text. A text without an address comes back as it is.
-fn plain(text: &str, urls: &mut Vec<String>) -> String {
+pub fn plain(text: &str, urls: &mut Vec<String>) -> String {
     if !text.contains("://") {
         return text.to_string();
     }
@@ -168,6 +168,15 @@ fn plain(text: &str, urls: &mut Vec<String>) -> String {
     line.trim().trim_end_matches([':', '-', '—']).trim_end().to_string()
 }
 
+/// Returns an Open button per web address of `urls`, each opening its address in another tab and naming its site on hover; None without any.
+pub fn gobs(urls: &[String]) -> Option<El> {
+    let links: Vec<El> = urls.iter().map(|u| {
+        el("a.gob").a("href", u).a("target", "_blank").a("rel", "noopener noreferrer").a("title", crate::sites::host(u))
+            .on("click", |e| e.stop_propagation()).on("keydown", |e| e.stop_propagation()).c(t("today.open"))
+    }).collect();
+    (!links.is_empty()).then(|| el("span.gobs").c(links))
+}
+
 /// Returns a row of a list of Today for card `to` (`<board>:<card>`), holding its first cell: the texts of `main` (the first that has words, else the card id), an Open button per web address found in it or in `small` (see `plain`), the mark `mark`, and the texts of `small` in one line. A click, Enter or space opens the card on its own board; an Open button opens its address in another tab (the browser, in the desktop app) and nothing else, naming its site on hover. The row itself is the button, or the main text when the row holds Open buttons, so no button sits inside another.
 pub fn line(to: &str, main: &[String], mark: Option<El>, small: &[String]) -> El {
     let mut urls = Vec::new();
@@ -185,12 +194,7 @@ pub fn line(to: &str, main: &[String], mark: Option<El>, small: &[String]) -> El
     });
     let title = el("b").c(main);
     let (row, title) = if urls.is_empty() { (press(row), title) } else { (row, press(title)) };
-    let links: Vec<El> = urls.iter().map(|u| {
-        el("a.gob").a("href", u).a("target", "_blank").a("rel", "noopener noreferrer").a("title", crate::sites::host(u))
-            .on("click", |e| e.stop_propagation()).on("keydown", |e| e.stop_propagation()).c(t("today.open"))
-    }).collect();
-    let links = (!links.is_empty()).then(|| el("span.gobs").c(links));
-    row.c(el("span.pz-t").c(title).c(links).c(mark).c(el("small").c(small.join(" · "))))
+    row.c(el("span.pz-t").c(title).c(gobs(&urls)).c(mark).c(el("small").c(small.join(" · "))))
 }
 
 /// Returns who works on row `r`: "With you" when it waits for the person (`mine`); every agent of its `agents` else, by name when it is one, or, when there are several, the bot avatars of the first two, a third one with `+<how many more>` when there are others, and how many they are, with all the names on hover and for screen readers; "Nobody now" without any.
@@ -256,15 +260,6 @@ fn waiting_text(count: usize) -> String {
     if count == 0 { t("today.sub_none") } else { counted("today.sub", count) }
 }
 
-/// Renders Today filtered on what is for the person, as a list: the title, the filters and every row waiting for them, newest first; or a text when none does. The board, the table and the timeline of the same place are drawn by `over`.
-pub fn mine() -> web_sys::Element {
-    let day = DAY_DATA.with(|x| x.borrow().clone());
-    let rows: Vec<El> = arr(&day, "waiting").iter().map(|r| row(r, 0)).collect();
-    let count = rows.len();
-    let body: Vec<Kid> = if count == 0 { vec![el("p.pz-e").c(t("today.sub_none")).into()] } else { vec![heading(0, count).into(), el("div.pz-l").c(rows).into()] };
-    el("section.home#para-voce").c(head(waiting_text(count), Vec::new())).c(filters("#/for-you")).c(el("div.pz-wrap").a("role", "region").a("aria-label", t("today.mine")).c(body)).e()
-}
-
 /// Returns `view`, the board, the table or the timeline of For you, under the filters of Today.
 pub fn over(view: web_sys::Element) -> web_sys::Element {
     el("div.td-v").c(filters("#/for-you")).c(el("div.td-in").c(view)).e()
@@ -296,7 +291,7 @@ pub fn render() -> web_sys::Element {
     if blocked > 0 {
         body.push(el("div.pz-foot").c(icon("flag")).c(counted("today.blocked", blocked)).into());
     }
-    el("section.home#hoje").c(head(waiting_text(count[0]), sum)).c(filters("#/hoje")).c(el("div.pz-wrap").a("role", "region").a("aria-label", t("today.title")).c(body)).e()
+    el("section.home#hoje").c(head(t("today.title"), waiting_text(count[0]), sum)).c(filters("#/hoje")).c(el("div.pz-wrap").a("role", "region").a("aria-label", t("today.title")).c(body)).e()
 }
 
 #[cfg(test)]

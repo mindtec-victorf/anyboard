@@ -23,7 +23,7 @@ pub fn sort_ids(ids: &mut [String]) {
     });
 }
 
-/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee`, `session` and `host` kept when present, and `back`, the way back to the session that wrote it, see `board::back_link`; `replies` empty); each `reply` to it adds {ts, by, text, plus session, host and back the same way} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread. A `react` event turns its writer's reaction `emoji` on (or off, with `on` false) on message n, or on its first answer written by `reply_by` at `reply_ts`, see `react_on`.
+/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee`, `session`, `host` and the choices of a question, `options`, `suggest` and `meanwhile`, kept when present, and `back`, the way back to the session that wrote it, see `board::back_link`; `replies` empty); each `reply` to it adds {ts, by, text, plus session, host and back the same way} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread. A `react` event turns its writer's reaction `emoji` on (or off, with `on` false) on message n, or on its first answer written by `reply_by` at `reply_ts`, see `react_on`.
 pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
     said_of(evs).0
 }
@@ -45,7 +45,7 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                 m.insert("open".into(), json!(true));
                 m.insert("reply".into(), Value::Null);
                 m.insert("replies".into(), json!([]));
-                for k in ["prev_assignee", "session", "host"] {
+                for k in ["prev_assignee", "session", "host", "options", "suggest", "meanwhile"] {
                     if let Some(v) = ev.get(k) {
                         m.insert(k.into(), v.clone());
                     }
