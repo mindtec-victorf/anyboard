@@ -326,7 +326,7 @@ fn a_session_hears_about_the_card_it_holds_not_about_the_folder() {
     let text = context(&home, &repo, "UserPromptSubmit");
     assert_eq!(text, "", "its card was just taken, and p stays quiet");
     let text = context(&home, &repo, "SessionStart");
-    for part in ["You hold q:7 — Ship the export", "brief: CSV with accents", "next: run it in staging", "open item 2: keeps accents", "text 7 --board q"] {
+    for part in ["You hold q:7 — Ship the export", "brief: CSV with accents", "next: run it in staging", "- [ ] #2 keeps accents", "text 7 --board q"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(!text.contains("Board ") && !text.contains("open item 1"), "only what is of the card: {text}");
@@ -347,7 +347,7 @@ fn a_resumed_session_finds_its_last_open_card() {
     assert_eq!(run(&home, &other, &["check", "7", "1"], &SESSION, "").2, 0);
     assert_eq!(run(&home, &other, &["move", "7", "done"], &SESSION, "").2, 0);
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.contains("Board q:") && !text.contains("q:7"), "a done card is not offered: {text}");
+    assert!(!text.contains("q:7"), "a done card is not offered: {text}");
 }
 
 #[test]
@@ -357,7 +357,7 @@ fn a_card_another_session_took_is_not_offered() {
     context(&home, &repo, "SessionEnd");
     assert_eq!(run(&home, &other, &["claim", "7"], &[("DEVBOARD_SESSION", "s2"), ("DEVBOARD_AGENT", "claude-s2")], "").2, 0);
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.contains("Board q:") && !text.contains("q:7"), "{text}");
+    assert!(!text.contains("q:7"), "{text}");
 }
 
 #[test]
@@ -368,8 +368,8 @@ fn the_opening_context_is_capped_on_whole_items() {
     assert_eq!(run(&home, &other, &["set", "7", "--brief", &"long brief ".repeat(70)], &SESSION, "").2, 0);
     let text = context(&home, &repo, "SessionStart");
     assert!(text.chars().count() <= 2500, "{}: {text}", text.chars().count());
-    assert!(text.contains("q:7") && text.contains("more lines left out. This is a summary."), "{text}");
-    for l in text.lines().filter(|l| l.contains("open item")) {
+    assert!(text.contains("q:7") && text.contains(" more open: text 7 --board q --section Checklist"), "{text}");
+    for l in text.lines().filter(|l| l.contains("checks that")) {
         assert!(l.contains("END") && l.ends_with('.'), "cut in the middle: {l}");
     }
 }
@@ -379,7 +379,7 @@ fn a_session_without_card_or_writes_keeps_the_folder_board() {
     let (t, home, repo) = board("x", &[]);
     other_board(t.path(), &home, &[]);
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.contains("Board p: 1 cards") && text.lines().count() == 3, "{text}");
+    assert!(text.contains("Board p: 1 card(s) assigned here") && text.lines().count() == 3 && text.chars().count() <= 150, "{text}");
 }
 
 #[test]
@@ -534,18 +534,18 @@ fn a_session_starts_with_the_handoff_text_of_its_card() {
     let write = |body: &str| assert_eq!(run(&home, &other, &["text", "7", "--section", "Context", "--set", body, "--next", "open the file"], &SESSION, "").2, 0);
     write("The export lives in src/export.rs.\nNever change the separator.");
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.contains("text: The export lives in src/export.rs.\n    Never change the separator."), "{text}");
+    assert!(text.contains("the card, whole:\n"), "{text}");
     assert!(text.contains("next: open the file") && !text.contains("its text has") && !text.contains(" — run: "), "{text}");
     write(&format!("First line.\n{}", "long line ".repeat(200)));
     let text = context(&home, &repo, "SessionStart");
-    assert!(!text.contains("First line.") && text.contains("its text has, in characters: Context (2010)") && text.contains("This is a summary. Whole text: ") && text.contains(" text 7 --board") && text.contains(" where 7 --board"), "a long text comes by name, never cut: {text}");
+    assert!(!text.contains("First line.") && text.contains("sections, in characters: Context (2011)") && text.contains("This is a summary. Whole text: ") && text.contains(" text 7 --board") && text.contains(" where 7 --board"), "a long text comes by name, never cut: {text}");
     assert!(text.chars().count() <= 2000, "{text}");
     let (out, _, code, _) = run(&home, &other, &["text", "7", "--summary", &"x".repeat(601)], &SESSION, "");
     assert!(code == 2 && out.is_empty(), "{code} {out}");
     let (out, ..) = run(&home, &other, &["text", "7", "--summary", "Comma stays.\nExcel needs the BOM."], &SESSION, "");
-    assert!(out.starts_with("section \"Summary\" (") && !out.contains("no summary") && !out.contains("older"), "{out}");
+    assert!(out.starts_with("saved · card 7 · section \"Summary\" (") && !out.contains("no summary") && !out.contains("older"), "{out}");
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.contains("summary: Comma stays.\n    Excel needs the BOM.") && text.contains("Context (2010)") && !text.contains("brief:"), "{text}");
+    assert!(text.contains("summary: Comma stays.\nExcel needs the BOM.") && text.contains("Context (2011)"), "{text}");
     let db = rusqlite::Connection::open(home.join("devboard.db")).unwrap();
     db.execute("UPDATE events SET ts = '2026-01-01T10:00:00-03:00' WHERE card = '7'", []).unwrap();
     let (out, ..) = run(&home, &other, &["text", "7", "--section", "Report", "--set", "It opens in Excel."], &SESSION, "");
@@ -616,7 +616,7 @@ fn work_with_nothing_written_is_asked_for_once_at_the_end_of_the_turn() {
 fn a_note_says_what_was_saved_and_that_the_next_step_got_old() {
     let (_t, home, repo) = board("x", &[]);
     let note = |args: &[&str]| run(&home, &repo, &[&["note", "1"][..], args].concat(), &SESSION, "");
-    assert!(note(&["the /api/x answers"]).0.contains("note saved (18 characters): the /api/x answers"));
+    assert!(note(&["the /api/x answers"]).0.contains("note (18 characters): the /api/x answers"));
     assert_eq!(run(&home, &repo, &["set", "1", "--next", "ship", "--item", "one"], &SESSION, "").2, 0);
     let (one, _, code, _) = note(&["--text", "as a flag"]);
     assert!(code == 0 && one.contains("as a flag") && !one.contains("older"), "{one}");
@@ -725,7 +725,7 @@ fn finish_then_takes_the_next_card_or_changes_nothing() {
 }
 
 #[test]
-fn a_folder_of_many_projects_opens_with_the_boards_it_holds() {
+fn a_folder_with_nothing_for_the_session_opens_in_silence() {
     let (home, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let sub = root.path().join("site");
     std::fs::create_dir(&sub).unwrap();
@@ -735,11 +735,11 @@ fn a_folder_of_many_projects_opens_with_the_boards_it_holds() {
         run(home.path(), cwd, &["hook"], &[], &payload).0
     };
     d(&["init", "all", "--title", "All", "--repo", "."]);
-    assert!(!start(root.path(), "s0").contains("many projects"));
     d(&["init", "site", "--title", "Site", "--repo", sub.to_str().unwrap()]);
-    let wide = start(root.path(), "s1");
-    assert!(wide.contains("many projects") && wide.contains("site (Site)") && wide.contains("Board all:"), "{wide}");
-    assert!(!start(&sub, "s2").contains("many projects"));
+    assert_eq!(start(root.path(), "s1"), "");
+    d(&["add", "1", "--title", "X", "--for", "agent", "--board", "site"]);
+    assert_eq!(start(root.path(), "s1"), "");
+    assert!(start(&sub, "s2").contains("Board site: 1 card(s) assigned here"));
 }
 
 #[test]

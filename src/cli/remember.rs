@@ -112,17 +112,17 @@ fn full(view: &Map<String, Value>) -> bool {
     view.get("checklist").and_then(Value::as_array).is_some_and(|c| c.len() == 2 && c[0] == c[1] && c[1].as_i64() != Some(0))
 }
 
-/// Returns the line `check` prints on a card view that still has open items: the next step as it stands and how to change it with the ticks, `card` being the id as typed; empty for a card without a next step or with every item ticked.
-pub fn step(view: &Map<String, Value>, card: &str) -> String {
+/// Returns what `check` says of the next step of a card view that still has open items: the step as it stands; None for a card without a next step or with every item ticked.
+pub fn step(view: &Map<String, Value>) -> Option<String> {
     let next = view.get("next").filter(|n| !n.is_null() && !full(view)).map(plain);
-    next.map(|n| format!("  next step is still \"{}\"; if it changed: check {} <n> --next \"...\"\n", clip(&n, 80), arg(card))).unwrap_or_default()
+    next.map(|n| format!("next step is still \"{}\"", clip(&n, 60)))
 }
 
-/// Returns the lines about what got old on card `cid`, or nothing, for a card that is not done. Counting its notes, ticks and attachments, automatic records left out: when those written after the next step last changed are a multiple of `NEXT_EVERY`, one line asks whether the step still holds, and a second one says when the text of the card, if it hands something over, was not written since then either; when the items are open and the entries since the last tick (or since the card began) are a multiple of `NEXT_EVERY`, one line says how many are ticked and how to tick more.
-pub fn old_next(b: &Board, db: &Db, cid: &str) -> Result<String> {
+/// Returns what got old on card `cid`, as parts of a one-line answer (none for a card that is done or up to date). Counting its notes, ticks and attachments, automatic records left out: when those written after the next step last changed are a multiple of `NEXT_EVERY`, one part asks whether the step still holds, and a second one says when the text of the card, if it hands something over, was not written since then either; when the items are open and the entries since the last tick (or since the card began) are a multiple of `NEXT_EVERY`, one part says how many are ticked and how to tick more.
+pub fn old_next(b: &Board, db: &Db, cid: &str) -> Result<Vec<String>> {
     let view = b.view(&db.conn, cid)?;
     if state_of(&view) == Some("done") {
-        return Ok(String::new());
+        return Ok(Vec::new());
     }
     let events = b.events(&db.conn, cid)?;
     let kind = |e: &Map<String, Value>| e.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
@@ -131,34 +131,35 @@ pub fn old_next(b: &Board, db: &Db, cid: &str) -> Result<String> {
         (after > 0 && after % NEXT_EVERY == 0).then_some(after)
     };
     let (id, at) = (arg(cid), arg(&b.id));
-    let mut s = String::new();
+    let mut s = Vec::new();
     if let Some(next) = view.get("next").filter(|n| !n.is_null()) {
         let set = events.iter().rposition(|e| e.get("changes").and_then(|c| c.get("next")).is_some());
         if let Some(after) = due(set) {
-            s.push_str(&format!("  the next step is older than the last {after} entries: \"{}\"; still right? set {id} --next \"...\" --board {at}\n", clip(&plain(next), 120)));
+            s.push(format!("the next step is older than the last {after} entries: \"{}\"; still right? set {id} --next \"...\" --board {at}", clip(&plain(next), 60)));
             let (_, md, _) = b.read_card(&db.conn, cid)?;
             let title = view.get("title").and_then(Value::as_str).unwrap_or("");
             if events.iter().rposition(|e| kind(e) == "text") <= set && crate::cli::handoff::size(&md, &b.render_template(title)) > 0 {
-                s.push_str(&format!("  the text of the card is as old; what changed goes in it: text {id} --section \"<heading>\" --set \"...\" --board {at}\n"));
+                s.push(format!("the text of the card is as old: text {id} --section \"<heading>\" --set \"...\""));
             }
         }
     }
     if let Some([all, done]) = view.get("checklist").and_then(Value::as_array).map(Vec::as_slice).filter(|c| c.len() == 2 && c[0] != c[1]) {
         if let Some(after) = due(events.iter().rposition(|e| kind(e) == "check")) {
-            s.push_str(&format!("  {} of {} items ticked, none in the last {after} entries; tick what is done: check {id} <n> <n> --board {at}\n", plain(done), plain(all)));
+            s.push(format!("{} of {} items ticked, none in the last {after} entries: check {id} <n> <n> --board {at}", plain(done), plain(all)));
         }
     }
     Ok(s)
 }
 
-/// Returns what `note` prints under the card line: the text as it was saved, cut to 120 characters, with its size; for a card with every item ticked, how to add an item for new work; and that the next step got old, when it did (see `old_next`).
-pub fn noted(b: &Board, db: &Db, cid: &str, text: &str) -> Result<String> {
+/// Returns what `note` answers with, as the parts of one line: the text as it was saved, cut to 80 characters, with its size; for a card with every item ticked, how to add an item for new work; and that the next step got old, when it did (see `old_next`).
+pub fn noted(b: &Board, db: &Db, cid: &str, text: &str) -> Result<Vec<String>> {
     let text = text.trim();
-    let mut s = format!("  note saved ({} characters): {}\n", text.chars().count(), clip(text, 120));
+    let mut s = vec![format!("note ({} characters): {}", text.chars().count(), clip(text, 80))];
     if full(&b.view(&db.conn, cid)?) {
-        s.push_str(&format!("  every item of this card is ticked; for new work, add an item: set {} --item \"...\" --board {}\n", arg(cid), arg(&b.id)));
+        s.push(format!("every item is ticked; for new work, add an item: item {} \"...\" --board {}", arg(cid), arg(&b.id)));
     }
-    Ok(s + &old_next(b, db, cid)?)
+    s.extend(old_next(b, db, cid)?);
+    Ok(s)
 }
 
 #[cfg(test)]

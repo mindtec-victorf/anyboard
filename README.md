@@ -119,7 +119,7 @@ The skill teaches every agent the same routine:
 1. **Pick a name** for the session: `export DEVBOARD_AGENT=claude-main`. The first word picks the icon on the page
    (`claude`, `gemini`, `copilot`, `cursor`, `codex`; anything else gets a generic one).
 2. **Read your messages first:** `devboard inbox`, then `devboard reply <card> <n> "what I did"`.
-3. **Look at the board:** `devboard summary` and `devboard who`.
+3. **Look at the board:** `devboard summary --all` and `devboard who`.
 4. **Claim a free card:** `devboard claim <card> --note "what I'm about to do"`.
 5. **Record progress as it happens:** `devboard note`, `devboard check`, `devboard attach`, `devboard set --next`.
 6. **Hand off when done:** `devboard release <card> --note "done / next / watch out"`.
@@ -221,7 +221,7 @@ Scripts and services use the HTTP API: `GET /api/boards`, `GET /api/b/<board>`, 
 | `add <card> --title T` | Add a card (`--priority`, `--tag`, `--estimate`, `--due`, `--next`, `--for`) |
 | `set <card> ...` | Change a card (`--progress`, `--block`, `--wait`, `--next`, `--spent`, `--status`, `--for`/`--unassign`, `--note`) |
 | `note <card> "text"` | Record a milestone (`--instead` corrects your last one) |
-| `check <card> <n>` | Tick checklist item *n* (`--undo` to untick) |
+| `check <card> <n>` | Tick checklist item *n* (`--undo` to untick); `--proof "text"` and `--unproven "text"` say what is proven and what is not |
 | `item <card> "text"` | Add a checklist item (`--remove <n>` takes it out; the history keeps it) |
 | `move <card>... <column>` | Move one or more cards, or every subcard of one with `--under <card>`: `todo`, `blocked`, `doing`, `final`, `done` (`--rank` sets its place; lower goes first) |
 | `claim <card>` · `release <card>` · `who` | Claim a card, release it, list claims |

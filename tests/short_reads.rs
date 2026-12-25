@@ -1,0 +1,119 @@
+use std::path::Path;
+use std::process::Command;
+
+/// Runs devboard with DEVBOARD_HOME = `home` on board `p` as agent `ana` of session s1 at time `at`; returns (stdout, stderr, exit code).
+fn at(home: &Path, at: &str, args: &[&str]) -> (String, String, i32) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+    c.args(args).args(["--board", "p"]).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").env("DEVBOARD_NOW", at).env("DEVBOARD_AGENT", "ana").env("DEVBOARD_SESSION", "s1");
+    for k in ["DEVBOARD_ROLLOUTS", "DEVBOARD_LANG", "DEVBOARD_TEMPLATE", "BOARD_ACTOR"] {
+        c.env_remove(k);
+    }
+    let o = c.output().unwrap();
+    (String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into(), o.status.code().unwrap_or(-1))
+}
+
+const NOW: &str = "2026-12-01T10:00:00-03:00";
+
+/// Runs `at` at a fixed time and returns stdout, after checking the command worked.
+fn ok(home: &Path, args: &[&str]) -> String {
+    let (out, err, code) = at(home, NOW, args);
+    assert_eq!(code, 0, "{args:?}: {err}");
+    out
+}
+
+/// Returns a home with board `p` holding card 1.
+fn board() -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard")).args(["init", "p", "--title", "P"]).env("DEVBOARD_HOME", t.path()).env("DEVBOARD_NOTIFY", "0").env_remove("DEVBOARD_TEMPLATE").env_remove("DEVBOARD_LANG").output().unwrap();
+    assert!(o.status.success());
+    ok(t.path(), &["add", "1", "--title", "Login"]);
+    t
+}
+
+#[test]
+fn a_long_card_is_read_short_with_its_decisions_and_whole_when_asked() {
+    let t = board();
+    let h = t.path();
+    let rules = "Never delete a row. ".repeat(100);
+    ok(h, &["item", "1", "one", "two"]);
+    ok(h, &["text", "1", "--section", "Goal", "--set", "I want ONE screen."]);
+    ok(h, &["text", "1", "--section", "Decisions", "--set", &rules]);
+    ok(h, &["text", "1", "--section", "Plan", "--set", &"step by step. ".repeat(400)]);
+    let show = ok(h, &["show", "1"]);
+    assert!(show.contains("I want ONE screen.") && show.contains(rules.trim()) && show.contains("2. two") && show.contains("Plan (") && !show.contains("step by step"), "{show}");
+    let last = show.lines().last().unwrap();
+    assert!(last.starts_with("left out: ") && last.contains("the whole card: show 1 --full --board p"), "{last}");
+    assert!(ok(h, &["show", "1", "--full"]).contains("step by step") && ok(h, &["text", "1"]).contains("step by step"));
+    let claim = ok(h, &["claim", "1"]);
+    assert!(claim.contains(rules.trim()) && claim.contains("Plan (") && claim.contains("the whole text (") && !claim.contains("the card, whole:"), "{claim}");
+    let out = ok(h, &["check", "1", "1", "2"]);
+    assert!(out.contains("the card, whole:") && out.contains("step by step"), "the last tick still gives the whole text: {out}");
+}
+
+#[test]
+fn a_summary_shows_what_is_in_progress_and_counts_the_rest() {
+    let t = board();
+    let h = t.path();
+    for (id, column) in [("2", "doing"), ("3", "blocked"), ("4", "done")] {
+        ok(h, &["add", id, "--title", &format!("Card{id}")]);
+        ok(h, &["move", id, column]);
+    }
+    let out = ok(h, &["summary"]);
+    assert!(out.contains("Card2") && !out.contains("Card3") && !out.contains("Login"), "{out}");
+    assert!(out.lines().last().unwrap().starts_with("left out: 1 todo, 1 blocked, 1 done; all of them: summary --all --board p"), "{out}");
+    let all = ok(h, &["summary", "--all"]);
+    assert!(all.contains("Card3") && all.contains("Card4") && all.contains("Login") && !all.contains("left out"), "{all}");
+}
+
+#[test]
+fn a_step_keeps_what_is_not_proven_until_a_proof_covers_it() {
+    let t = board();
+    let h = t.path();
+    ok(h, &["item", "1", "a", "b"]);
+    let out = ok(h, &["check", "1", "1", "--proof", "cargo check: 0 errors", "--unproven", "offline copy", "--unproven", "Excel", "--next", "open it"]);
+    assert!(out.lines().count() == 1 && out.starts_with("saved · card 1 · ") && out.contains("ticked 1: a") && out.contains("proof: cargo check: 0 errors") && out.contains("not proven yet: 1. offline copy; 2. Excel") && out.contains("next: open it"), "{out}");
+    let doubts = |out: &str| (out.contains("1. offline copy"), out.contains("2. Excel"), out.contains("1. Excel"));
+    assert_eq!(doubts(&ok(h, &["show", "1"])), (true, true, false));
+    assert_eq!(at(h, NOW, &["check", "1", "--proves", "1"]).2, 2, "a proof says what it is");
+    assert_eq!(at(h, NOW, &["check", "1", "2", "--proof", "x", "--proves", "9"]).2, 2);
+    assert!(!ok(h, &["show", "1", "--json"]).contains("[x] b"), "a wrong number writes nothing");
+    let out = ok(h, &["check", "1", "--proof", "a commit"]);
+    assert!(out.contains("not proven yet: 1. offline copy; 2. Excel"), "a proof alone clears nothing: {out}");
+    let out = ok(h, &["check", "1", "--proof", "ran it with no network", "--proves", "1"]);
+    assert!(out.contains("1 point(s) now proven") && out.contains("not proven yet: 1. Excel"), "{out}");
+    assert_eq!(doubts(&ok(h, &["claim", "1"])), (false, false, true));
+    std::fs::write(h.join("proof.txt"), "ok").unwrap();
+    let out = ok(h, &["finish", "1", "--did", "2", "--proof", h.join("proof.txt").to_str().unwrap(), "--unproven", "print"]);
+    assert!(out.contains("proof: proof.txt") && out.contains("2. print"), "{out}");
+    let show = ok(h, &["show", "1"]);
+    assert!(show.contains("1. Excel") && show.contains("2. print") && show.contains("proof.txt"), "{show}");
+}
+
+#[test]
+fn a_section_text_with_headings_answers_with_each_section() {
+    let t = board();
+    let out = ok(t.path(), &["text", "1", "--section", "Report", "--set", "done\n\n## Left\n\nnothing"]);
+    assert!(out.contains("section \"Report\" (4 characters)") && out.contains("section \"Left\" (7 characters)"), "{out}");
+}
+
+#[test]
+fn a_claim_that_ran_out_comes_back_with_a_write_unless_it_was_dropped() {
+    let t = board();
+    let h = t.path();
+    ok(h, &["claim", "1", "--sem-checklist", "test"]);
+    let late = "2026-12-02T10:00:00-03:00";
+    assert!(!at(h, late, &["who"]).0.contains("ana"), "it ran out");
+    let (_, err, code) = at(h, late, &["note", "1", "back"]);
+    assert!(code == 0 && err.contains("it is yours again"), "{err}");
+    assert!(at(h, late, &["who"]).0.contains("ana"));
+    assert_eq!(at(h, late, &["release", "1"]).2, 0);
+    assert_eq!(at(h, late, &["note", "1", "after"]).2, 0);
+    assert!(!at(h, late, &["who"]).0.contains("ana"), "a claim given up stays given up");
+}
+
+#[test]
+fn an_error_is_the_last_line() {
+    let t = board();
+    let (_, err, code) = at(t.path(), NOW, &["set", "1", "--nxt", "x"]);
+    assert!(code == 2 && err.trim_end().lines().last().unwrap().starts_with("error: "), "{err}");
+}

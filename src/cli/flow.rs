@@ -1,15 +1,18 @@
 use crate::cli::args::Common;
-use crate::cli::commands::{agent_name, board_of, brief_levels, checklist_text, require_checklist, require_open, shown, Ctx};
+use crate::cli::commands::{agent_name, board_of, brief_levels, require_checklist, require_open, shown, some, step_told, Ctx};
 use crate::cli::fmt::{line, out, plain};
 use crate::cli::{crew, handoff};
+use crate::cli::context::clip;
 use crate::cli::hook::{cli_invocation, load_seen, seen_file};
 use crate::cli::navigate::arg;
+use crate::cli::screen::{Sheet, OPENING};
 use crate::cli::notice::{caller, held, how_to_watch, lock, save, Who};
 use crate::model::derive::checklist;
 use crate::error::{BoardError, Result};
 use crate::model::ids::check_agent;
 use crate::store::board::{etag_of, Board};
 use crate::store::db::Db;
+use crate::store::flow::Step;
 use crate::store::read::state_of;
 use serde_json::{Map, Value};
 
@@ -72,29 +75,28 @@ fn placed(v: &Map<String, Value>) -> String {
     format!("{} ({why})", v.get("column").map(plain).unwrap_or_default())
 }
 
-/// Returns what `check` did to the items `ns` (1 for the first) of a card whose text went from `was` to `now` and whose column went from `moved[0]` to `moved[1]`: one line per item with its text (`already` when it had that state), the column change when there was one, then the next open item with how many more are open, or that none is.
-pub fn ticked(was: &str, now: &str, ns: &[i64], done: bool, moved: &[String; 2]) -> String {
+/// Returns what `check` did to the items `ns` (1 for the first) of a card whose text went from `was` to `now`, as the parts of a one-line answer (see `commands::some`): each item with its text cut to 60 characters (`already` when it had that state), then the next open item with how many more are open, or that none is; nothing of these on a card with no items.
+pub fn ticked(was: &str, now: &str, ns: &[i64], done: bool) -> Vec<String> {
     let items = checklist(now);
-    let name = |i: usize| items.get(i).map(|x| x.2.as_str()).unwrap_or_default();
+    let name = |i: usize| items.get(i).map(|x| clip(&x.2, 60)).unwrap_or_default();
     let before = checklist(was);
     let lines = ns.iter().map(|n| {
         let i = usize::try_from(*n).unwrap_or(0).saturating_sub(1);
         let already = if before.get(i).is_some_and(|x| x.1 == done) { "already " } else { "" };
-        format!("  {already}{} {n}: {}", if done { "ticked" } else { "unticked" }, name(i))
+        format!("{already}{} {n}: {}", if done { "ticked" } else { "unticked" }, name(i))
     });
-    let mut s = lines.collect::<Vec<_>>().join("\n");
-    if moved[0] != moved[1] {
-        s.push_str(&format!(" · moved {} → {}", moved[0], moved[1]));
-    }
+    let mut parts = some(lines.collect());
     let open: Vec<usize> = (0..items.len()).filter(|i| !items[*i].1).collect();
-    s + &match open.as_slice() {
-        [] => "\n  every item is ticked\n".to_string(),
-        [i] => format!("\n  last open item {}: {}\n", i + 1, name(*i)),
-        [i, rest @ ..] => format!("\n  next open item {}: {} (+{} more)\n", i + 1, name(*i), rest.len()),
-    }
+    parts.extend(match open.as_slice() {
+        [] if items.is_empty() => None,
+        [] => Some("every item is ticked".to_string()),
+        [i] => Some(format!("last open item {}: {}", i + 1, name(*i))),
+        [i, rest @ ..] => Some(format!("next open item {}: {} (+{} more)", i + 1, name(*i), rest.len())),
+    });
+    parts
 }
 
-/// Returns what card `cid` of `tb` still needs when every item of its checklist is ticked and it waits in Final: its whole text, to compare the work with, when it says more than its items (see `handoff::whole`), then a line with the proof (`verify` when a reference of the card has none since its last change, else an attachment) and the move to Done. Returns nothing for any other card.
+/// Returns what card `cid` of `tb` still needs when every item of its checklist is ticked and it waits in Final: its whole text, to compare the work with, when it says more than its items (see `handoff::whole`), then what nobody proved yet (see `read::doubts`), then a line with the proof (`verify` when a reference of the card has none since its last change, else an attachment) and the move to Done. Returns nothing for any other card.
 pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
     let v = tb.view(&db.conn, cid)?;
     let full = v.get("checklist").and_then(Value::as_array).is_some_and(|c| c[0] == c[1]);
@@ -107,7 +109,9 @@ pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
     let (_, md, _) = tb.read_card(&db.conn, cid)?;
     let whole = crate::cli::handoff::whole(&md, &v, &tb.render_template(v.get("title").and_then(Value::as_str).unwrap_or("")));
     let check = if whole.is_empty() { String::new() } else { format!("  every item is ticked; compare what you did with the card, whole:\n{whole}---\n") };
-    Ok(format!("{check}  card {cid} is in final, not done: add the proof ({proof}), then close it: devboard move {id} done {at}\n"))
+    let doubts = crate::store::read::doubts(&tb.events(&db.conn, cid)?);
+    let doubts = if doubts.is_empty() { String::new() } else { format!("  not proven yet: {}\n", doubts.iter().enumerate().map(|(i, t)| format!("{}. {t}", i + 1)).collect::<Vec<_>>().join("; ")) };
+    Ok(format!("{check}{doubts}  card {cid} is in final, not done: add the proof ({proof}), then close it: devboard move {id} done {at}\n"))
 }
 
 /// Claims card `card` of board `b` for `agent` for 2h, as `claim` does, and returns (its board, its id there, whether `agent` was not on it before). Fails, writing nothing, when the card does not exist, is done, has no checklist or another agent holds it.
@@ -120,10 +124,10 @@ fn take(b: &Board, db: &mut Db, card: &str, agent: &str) -> Result<(Board, Strin
     Ok((tb, tc, new))
 }
 
-/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints what was ticked, the next step, the column the card is in and why (see `placed`), the release with the agents still on the card and the free item to take there, the items still open, what a card waiting in Final needs (see `to_close`) and the next ready card under the same parent, nothing when the card has no parent or no such card is ready. Fails with `nothing to finish with: ...` when neither items nor a next step are given. With `then`, takes that card of the same board as well (see `take`) before anything else, so nothing changes when it cannot be taken, and drops it again when the work on `card` cannot end; its claim and checklist are printed in place of the next ready card. With `test`, the card goes to the person to test instead (see `Board::hand_over`), and the answer says so, with the items that wait for their ok and the message to send them.
+/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints one line with the column the card is in and why (see `placed`), the release with the agents still on the card, what was ticked, the next step and the items still open, and under it only what is to be done next: the free item to take there, what a card waiting in Final needs (see `to_close`) and the next ready card under the same parent, nothing when the card has no parent or no such card is ready. Fails with `nothing to finish with: ...` when neither items, nor a step (see `commands::step_of`), nor a next step are given; the files among the proofs are attached once the work ended. With `then`, takes that card of the same board as well (see `take`) before anything else, so nothing changes when it cannot be taken, and drops it again when the work on `card` cannot end; its claim and checklist are printed in place of the next ready card. With `test`, the card goes to the person to test instead (see `Board::hand_over`), and the answer says so, with the items that wait for their ok and the message to send them.
 #[allow(clippy::too_many_arguments)]
-pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Option<&str>, test: Option<&str>, note: Option<&str>, then: Option<&str>, as_: Option<&str>) -> Result<()> {
-    if did.is_empty() && next.is_none_or(|n| n.trim().is_empty()) && test.is_none() && then.is_none() {
+pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Option<&str>, test: Option<&str>, (step, files): (Step, Vec<String>), note: Option<&str>, then: Option<&str>, as_: Option<&str>) -> Result<()> {
+    if step.is_empty() && did.is_empty() && next.is_none_or(|n| n.trim().is_empty()) && test.is_none() && then.is_none() {
         return Err(BoardError::Usage("nothing to finish with: give --did <items>, --next \"<next step>\" or both, or --test \"<what to test>\"".into()));
     }
     let mut db = ctx.rw()?;
@@ -139,10 +143,10 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
     }
     let taken = then.map(|t| take(&tb, &mut db, t, &agent)).transpose()?;
     let item = crew::item_of(&tb.view(&db.conn, &tc)?, &agent);
-    let ended = match test {
-        Some(t) => tb.hand_over(&mut db, &tc, &agent, did, t, note, None),
-        None => tb.finish(&mut db, &tc, &agent, did, next, note, None),
-    };
+    if test.is_some_and(|t| t.trim().is_empty()) {
+        return Err(BoardError::Usage("say what to test".into()));
+    }
+    let ended = tb.end(&mut db, &tc, &agent, did, test.or(next), test.is_some(), note, &step, None);
     let view = match (ended, &taken) {
         (Err(e), Some((to, id, true))) => {
             to.release(&mut db, id, &agent, None, None)?;
@@ -150,35 +154,39 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
         }
         (done, _) => done?,
     };
-    let mut s = String::new();
-    if !did.is_empty() {
-        s.push_str(&format!("ticked: {}\n", did.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")));
+    if !files.is_empty() {
+        tb.attach_all(&mut db, &tc, &files, false, &agent, None, &ctx.cwd)?;
     }
+    let mut first = Vec::new();
+    let mut s = String::new();
     let still = tb.open_items(&db.conn, &tc)?;
     let at = placed(&view);
+    let told = if did.is_empty() { String::new() } else { format!("ticked: {}", did.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")) };
     if let Some(t) = test {
-        s.push_str(&format!("card {tc} waits for the user to test it, in {}; released\n", plain(&view["column"])));
-        s.extend(still.iter().map(|(n, text)| format!("closes after their ok, not counted as behind: {n}. {text}\n")));
+        first.extend([format!("card {tc} waits for the user to test it, in {}; released", plain(&view["column"])), told]);
+        if !still.is_empty() {
+            first.push(format!("closes after their ok, not counted as behind: {}", some(still.iter().map(|(n, text)| format!("{n}. {}", clip(text, 60))).collect()).join("; ")));
+        }
         s.push_str(&format!("Mensagem pronta para enviar: {}:{tc} está pronto. Teste: {}\n", tb.id, t.split_whitespace().collect::<Vec<_>>().join(" ")));
     } else if state_of(&view) == Some("done") {
-        s.push_str(&format!("card {tc} is in {at}; released\n"));
+        first.extend([format!("card {tc} is in {at}; released"), told]);
     } else {
         let left = crew::others(&view, &agent);
-        if let Some(n) = view.get("next").filter(|n| !n.is_null() && left.is_none()) {
-            s.push_str(&format!("next step: {}\n", plain(n)));
-        }
-        s.push_str(&match (item, left) {
-            (Some(n), Some(who)) => format!("card {tc} is in {at}; released item {n}; still on the card: {who}\n"),
-            (None, Some(who)) => format!("card {tc} is in {at}; released; still on the card: {who}\n"),
-            (_, None) => format!("card {tc} is in {at}; released\n"),
+        let next = view.get("next").filter(|n| !n.is_null() && left.is_none()).map(|n| format!("next step: {}", clip(&plain(n), 120)));
+        first.push(match (item, left) {
+            (Some(n), Some(who)) => format!("card {tc} is in {at}; released item {n}; still on the card: {who}"),
+            (None, Some(who)) => format!("card {tc} is in {at}; released; still on the card: {who}"),
+            (_, None) => format!("card {tc} is in {at}; released"),
         });
+        first.push(told);
+        first.extend(next);
         if let Some((n, text)) = tb.open_place(&db.conn, &tc, Some(&agent))? {
             s.push_str(&format!("next here: {n}. {text}\n  take it: {} claim {tc} --item {n} --board {}\n", cli_invocation(), tb.id));
         }
     }
     if test.is_none() {
-        for (n, text) in still {
-            s.push_str(&format!("still open: {n}. {text}{}\n", crew::owner(&view, n)));
+        if !still.is_empty() {
+            first.push(format!("still open: {}", some(still.iter().map(|(n, text)| format!("{n}. {}{}", clip(text, 60), crew::owner(&view, *n))).collect()).join("; ")));
         }
         s.push_str(&to_close(&tb, &db, &tc)?);
     }
@@ -196,7 +204,9 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[i64], next: Op
             s.push_str(&format!("\nnow on {id}:\n{}", claimed(ctx, &to, &db, &id, view, false, &agent)?));
         }
     }
-    out(&s);
+    first.extend(step_told(&step, &tb, &db, &tc)?);
+    first.retain(|p| !p.is_empty());
+    out(&format!("saved · {}\n{s}", first.join(" · ")));
     Ok(())
 }
 
@@ -248,11 +258,16 @@ fn briefs(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, agent: &str) -> Result<Stri
     Ok(s)
 }
 
-/// Returns what a claim of `agent` prints: the item it took, when it took one, the card line, the briefs to work from (see `briefs`), where a report goes (see `handoff::place`), the whole text of the card with its items numbered (see `handoff::whole`), or only its checklist when it has nothing else (with the owner of each open item on a card agents divided) and, for an agent session no watch serves, how to start one (see `how_to_watch`).
+/// Returns what a claim of `agent` prints: the item it took, when it took one, the card line, the briefs to work from (see `briefs`), where a report goes (see `handoff::place`), the card itself, whole or as the short screen with the index of its sections, by its size (see `Sheet::opening` and `screen::OPENING`), and, for an agent session no watch serves, how to start one (see `how_to_watch`).
 pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Value>, linked: bool, agent: &str) -> Result<String> {
-    let (_, md, _) = tb.read_card(&db.conn, cid)?;
-    let title = view.get("title").and_then(Value::as_str).unwrap_or("");
-    let whole = Some(handoff::whole(&md, &view, &tb.render_template(title))).filter(|t| !t.is_empty()).map(|t| format!("the card, whole:\n{t}---\n"));
-    let (first, md) = (crew::confirmed(&view, agent), crew::marked(&md, &view));
-    Ok(format!("{first}{}\n{}{}\n{}{}", line(&shown(tb, linked, view)), briefs(ctx, tb, db, cid, agent)?, handoff::place(cid, &tb.id), whole.unwrap_or_else(|| checklist_text(&md)), how_to_watch(&ctx.home)))
+    let detail = tb.detail(&db.conn, cid, 0)?;
+    let sheet = Sheet::new(db, tb, cid, &detail);
+    let first = crew::confirmed(&view, agent);
+    let mut card = shown(tb, linked, view);
+    if !sheet.fits(OPENING) {
+        card.remove("next");
+    }
+    let head = format!("{first}{}\n{}{}\n", line(&card), briefs(ctx, tb, db, cid, agent)?, handoff::place(cid, &tb.id));
+    let watch = how_to_watch(&ctx.home);
+    Ok(format!("{head}{}{watch}", sheet.opening(OPENING, head.chars().count() + watch.chars().count(), false)))
 }

@@ -706,28 +706,6 @@ pub fn sign(cmd: &mut Cmd, a: &Asked) -> Result<()> {
     Ok(())
 }
 
-const TEXT_SHOWN: usize = 8000;
-
-/// Returns the card text `md` as it is up to `TEXT_SHOWN` characters. For a longer one, never a piece of it: its summary (see `handoff::summary`), its other sections by name and size, its open checklist items (at most 20), and `cmd`, which prints it whole.
-pub fn shortened(md: &str, cmd: &str) -> String {
-    let size = md.chars().count();
-    if size <= TEXT_SHOWN {
-        return md.to_string();
-    }
-    let mut s = crate::cli::handoff::summary(md).map(|t| format!("summary: {t}\n")).unwrap_or_default();
-    for (name, n) in crate::cli::handoff::parts(md, "") {
-        s.push_str(&format!("  section {name} ({n} characters)\n"));
-    }
-    let open: Vec<&str> = md.lines().map(str::trim).filter(|l| l.starts_with("- [ ]")).collect();
-    for l in open.iter().take(20) {
-        s.push_str(&format!("{l}\n"));
-    }
-    if open.len() > 20 {
-        s.push_str(&format!("  +{} more open items\n", open.len() - 20));
-    }
-    s + &format!("  the text has {size} characters; whole: {cmd}\n")
-}
-
 /// Returns the line that says how many of a card's or board's events were left out and the command that shows all, or nothing when none was.
 pub fn left_out(n: usize, cmd: &str) -> String {
     if n == 0 { String::new() } else { format!("  {n} event(s) left out: {cmd}\n") }
@@ -736,17 +714,6 @@ pub fn left_out(n: usize, cmd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Checks that a text stays whole up to the limit and a longer one gives its summary, sections and open items instead of a piece.
-    #[test]
-    fn a_long_text_comes_by_its_summary_and_sections_never_cut() {
-        let short = "ação\n".repeat(1500);
-        assert_eq!(shortened(&short, "x"), short);
-        let md = format!("# T\n\n## Resumo\n\nVale o B.\n\n## Report\n\n{}\n## Checklist\n\n- [x] feito\n- [ ] falta\n", "ação\n".repeat(2000));
-        let s = shortened(&md, "show 1 --full");
-        assert!(s.starts_with("summary: Vale o B.\n  section Report (8000 characters)\n- [ ] falta\n") && !s.contains("feito") && !s.contains("ação"), "{s}");
-        assert!(s.ends_with("characters; whole: show 1 --full\n"), "{s}");
-    }
 
     /// Returns `n` cards of column doing with ids `c1`, `c2`, ...
     fn cards(n: usize) -> Vec<Value> {

@@ -2,6 +2,7 @@ use crate::cli::{crew, handoff};
 use crate::cli::hook::cli_invocation;
 use crate::cli::navigate::arg;
 use crate::cli::notice::{held, Who};
+use crate::cli::screen::{Sheet, OPENING};
 use crate::model::text::{plain, truthy};
 use crate::model::time::short_time;
 use crate::store::board::Board;
@@ -11,10 +12,6 @@ use crate::store::read::state_of;
 use serde_json::{Map, Value};
 
 pub const LIMIT: usize = 2000;
-
-const BRIEF: usize = 400;
-
-const PARTS: usize = 6;
 
 pub const MAX_CARDS: usize = 3;
 
@@ -27,10 +24,6 @@ pub struct OwnCard {
     pub crew: Vec<String>,
     pub names: Vec<String>,
     pub handoff: usize,
-    pub summary: Option<String>,
-    pub short: Option<String>,
-    pub parts: Vec<(String, usize)>,
-    pub newer: Option<String>,
 }
 
 impl OwnCard {
@@ -74,11 +67,7 @@ fn open_card(db: &Db, key: &str, who: &str, bid: &str, cid: &str) -> Option<(Boa
     let title = view.get("title").and_then(Value::as_str).unwrap_or("");
     let (md, template) = (b.read_card(&db.conn, cid).map(|c| c.1).unwrap_or_default(), b.render_template(title));
     let handoff = handoff::size(&md, &template);
-    let summary = handoff::summary(&md);
-    let parts = handoff::parts(&md, &template);
-    let short = Some(handoff::prose(&md, &template)).filter(|_| summary.is_none() && (1..=handoff::SUMMARY).contains(&handoff)).map(|l| l.join("\n"));
-    let newer = summary.as_ref().and_then(|_| handoff::newer(db, bid, cid, &md, &template));
-    Some((b, OwnCard { board: bid.to_string(), view, items, crew, names, handoff, summary, short, parts, newer }))
+    Some((b, OwnCard { board: bid.to_string(), view, items, crew, names, handoff }))
 }
 
 /// Returns the cards agent `agent` holds now, from any session, with their boards, by board and card (see `notice::held` and `open_card`). Archived boards are left out.
@@ -167,78 +156,42 @@ pub fn untold(seen: &mut Vec<String>, facts: Vec<(String, String)>) -> Vec<Strin
     out
 }
 
-/// Returns the line that names the sections of the text of card `c` other than its summary, with their sizes, at most `PARTS` of them, the last ones first; the size of the text when it has no such section; empty for a card whose text hands nothing over or is shown whole.
-fn index(c: &OwnCard) -> String {
-    if c.short.is_some() {
-        return String::new();
-    }
-    if c.parts.is_empty() {
-        return if c.handoff == 0 || c.summary.is_some() { String::new() } else { format!("  its text has {} characters", c.handoff) };
-    }
-    let more = if c.parts.len() > PARTS { format!(" · +{}", c.parts.len() - PARTS) } else { String::new() };
-    let names: Vec<String> = c.parts.iter().rev().take(PARTS).map(|(n, size)| format!("{} ({size})", clip(n, 60))).collect();
-    format!("  its text has, in characters: {}{more}", names.join(" · "))
-}
-
-/// Returns the text that puts a session back on its cards, at most `limit` characters, from what matters most to what can wait: for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, how many messages wait for an answer, its place on a card agents divided (see `crew::standing`), what is blocked, waiting and next, its situation, its summary, whole, naming the section written after it when there is one (see `handoff::newer`), or, without a summary, its brief, whole up to `BRIEF` characters and else only how to read it, its text, whole when it has no summary and is as short as one, or else its sections by name and size (see `index`), and each open checklist item with its number; at the end, that this is a summary and how to get the rest (see `handoff::tail`). No part of the card text is ever cut: it enters whole or by name. A title is cut to 120 characters and a one-line field to 300, shared among the cards. Lines enter whole while they fit, in that order, the items after the third last; the last line counts the ones left out.
-pub fn capsule(cards: &[OwnCard], held: bool, limit: usize) -> String {
+/// Returns the text that puts a session back on its cards: for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, how many messages wait for an answer, its place on a card agents divided (see `crew::standing`), what is blocked or waiting, its situation, and what `Sheet::opening` gives of it, whole or as the short screen, in the room the cards share: `screen::OPENING` characters, or `limit` when it is less; at the end, how to get the rest (see `handoff::tail`). A title is cut to 120 characters and a one-line field to 300, shared among the cards; decisions, limits, what nobody proved and open questions are never cut, so they may pass `limit`.
+pub fn capsule(db: &Db, cards: &[OwnCard], held: bool, limit: usize) -> crate::error::Result<String> {
     let share = cards.len().max(1);
-    let mut lines: Vec<(u8, String)> = Vec::new();
-    for c in cards {
-        let get = |k: &str| c.view.get(k).map(plain).unwrap_or_default();
-        let lead = if held { "You hold" } else { "Your last card, not held now (claim it to go on):" };
-        let progress = c.view.get("progress").and_then(Value::as_i64).map(|p| format!(", {p}%")).unwrap_or_default();
-        lines.push((1, format!("{lead} {}:{} — {} ({}{progress})", c.board, c.id(), clip(&get("title"), 120), get("column"))));
-        if let Some((_, line)) = stale_line(&c.board, &c.view) {
-            lines.push((2, format!("  {line}")));
-        }
-        if let Some(n) = c.view.get("messages_open").and_then(Value::as_i64).filter(|n| *n > 0) {
-            lines.push((2, format!("  {n} open message(s), answer them first: {} inbox --board {}", cli_invocation(), arg(&c.board))));
-        }
-        lines.extend(c.crew.iter().map(|l| (2, format!("  {}", clip(l, 300)))));
-        for (rank, key) in [(3, "blocked"), (3, "waiting"), (3, "next"), (4, "situation")] {
-            if truthy(c.view.get(key)) {
-                lines.push((rank, format!("  {key}: {}", clip(&get(key), 300 / share))));
-            }
-        }
-        if let Some(text) = &c.short {
-            lines.push((5, format!("  text: {}", text.replace('\n', "\n    "))));
-        }
-        match &c.summary {
-            Some(text) => {
-                let old = c.newer.as_ref().map(|n| format!(" (section \"{}\" is newer)", clip(n, 60))).unwrap_or_default();
-                lines.push((5, format!("  summary{old}: {}", text.replace('\n', "\n    "))));
-            }
-            None if truthy(c.view.get("brief")) => {
-                let brief = get("brief");
-                let size = brief.chars().count();
-                lines.push((5, if size <= BRIEF { format!("  brief: {brief}") } else { format!("  its brief has {size} characters: {} brief {} --board {}", cli_invocation(), arg(c.id()), arg(&c.board)) }));
-            }
-            None => {}
-        }
-        lines.extend(Some(index(c)).filter(|l| !l.is_empty()).map(|l| (4, l)));
-        for (i, (n, text)) in c.items.iter().enumerate() {
-            lines.push((if i < 3 { 5 } else { 7 }, format!("  open item {n}: {}", clip(text, 200))));
-        }
-    }
     let last = match cards {
         [c] => handoff::tail(&format!("{} --board {}", arg(c.id()), arg(&c.board))),
         _ => handoff::tail("<card> --board <board>"),
     };
-    let tail = |left: usize| if left == 0 { last.clone() } else { format!("{left} more lines left out. {last}") };
-    let mut order: Vec<usize> = (0..lines.len()).collect();
-    order.sort_by_key(|i| lines[*i].0);
-    let mut room = limit.saturating_sub(tail(lines.len()).chars().count());
-    let mut keep = vec![false; lines.len()];
-    for i in order {
-        let size = lines[i].1.chars().count() + 1;
-        if size <= room {
-            keep[i] = true;
-            room -= size;
+    let size = |lines: &[String]| lines.iter().map(|l| l.chars().count() + 1).sum::<usize>();
+    let mut out: Vec<String> = Vec::new();
+    for c in cards {
+        let get = |k: &str| c.view.get(k).map(plain).unwrap_or_default();
+        let b = Board::open(&db.conn, &db.home, &c.board)?;
+        let detail = b.detail(&db.conn, c.id(), 0)?;
+        let sheet = Sheet::new(db, &b, c.id(), &detail);
+        let room = OPENING.min(limit) / share;
+        let lead = if held { "You hold" } else { "Your last card, not held now (claim it to go on):" };
+        let progress = c.view.get("progress").and_then(Value::as_i64).map(|p| format!(", {p}%")).unwrap_or_default();
+        let mut lines = vec![format!("{lead} {}:{} — {} ({}{progress})", c.board, c.id(), clip(&get("title"), 120), get("column"))];
+        lines.extend(stale_line(&c.board, &c.view).map(|(_, line)| format!("  {line}")));
+        if let Some(n) = c.view.get("messages_open").and_then(Value::as_i64).filter(|n| *n > 0) {
+            lines.push(format!("  {n} open message(s), answer them first: {} inbox --board {}", cli_invocation(), arg(&c.board)));
         }
+        lines.extend(c.crew.iter().map(|l| format!("  {}", clip(l, 300))));
+        let whole = sheet.fits(room);
+        for key in ["blocked", "waiting", "next", "situation"] {
+            if truthy(c.view.get(key)) && (whole || key != "next") {
+                lines.push(format!("  {key}: {}", clip(&get(key), 300 / share)));
+            }
+        }
+        if whole && truthy(c.view.get("brief")) {
+            lines.push(format!("  brief: {}", get("brief")));
+        }
+        let over = size(&lines) + last.chars().count() / share;
+        lines.push(sheet.opening(room, over, true).trim_end().to_string());
+        out.extend(lines.into_iter().filter(|l| !l.is_empty()));
     }
-    let left = keep.iter().filter(|k| !**k).count();
-    let mut out: Vec<String> = lines.into_iter().zip(&keep).filter(|(_, k)| **k).map(|(l, _)| l.1).collect();
-    out.push(tail(left));
-    out.join("\n")
+    out.push(last);
+    Ok(out.join("\n"))
 }

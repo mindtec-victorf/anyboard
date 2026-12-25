@@ -532,7 +532,7 @@ impl Board {
         Ok(out)
     }
 
-    /// Returns a card view (with `stale` when it is behind, see `mark_stale`) plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `files`, `unsaid` (only when some message was deleted: the deleted messages, see `said_of`), `detached` (only when some detached file can still come back: those records, see `filed_of` and `kept`), `worked` (the whole seconds agents spent on it, see `worked_of`) and `times` (only when it has some: its time lines, see `worktime::lines`).
+    /// Returns a card view (with `stale` when it is behind, see `mark_stale`) plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `unproven` (only when it has some: see `doubts`), `files`, `unsaid` (only when some message was deleted: the deleted messages, see `said_of`), `detached` (only when some detached file can still come back: those records, see `filed_of` and `kept`), `worked` (the whole seconds agents spent on it, see `worked_of`) and `times` (only when it has some: its time lines, see `worktime::lines`).
     pub fn detail(&self, conn: &Connection, cid: &str, events: i64) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
         let p = self.projections(conn)?;
@@ -554,6 +554,10 @@ impl Board {
         v.insert("md".into(), json!(md));
         v.insert("events".into(), Value::Array(shown));
         let (said, unsaid) = said_of(&evs);
+        let doubts = doubts(&evs);
+        if !doubts.is_empty() {
+            v.insert("unproven".into(), json!(doubts));
+        }
         let (files, detached) = filed_of(&evs);
         let detached: Vec<Map<String, Value>> = detached.into_iter().filter(|f| self.kept(cid, f)).collect();
         v.insert("messages".into(), Value::Array(said.into_iter().map(Value::Object).collect()));
@@ -629,6 +633,22 @@ impl Board {
         }
         Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()[..12].to_string())
     }
+}
+
+/// Returns what agents said they did not prove on a card, from its events `evs`, the oldest first and each text once: the texts a `note` event carries in `unproven`, without those a later one carries in `proves` (see `Board::log_step`).
+pub fn doubts(evs: &[Map<String, Value>]) -> Vec<String> {
+    let mut left: Vec<String> = Vec::new();
+    for e in evs.iter().filter(|e| e.get("kind").and_then(Value::as_str) == Some("note")) {
+        let texts = |k: &str| e.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect::<Vec<_>>();
+        let proved = texts("proves");
+        left.retain(|t| !proved.contains(t));
+        for t in texts("unproven") {
+            if !left.contains(&t) {
+                left.push(t);
+            }
+        }
+    }
+    left
 }
 
 /// Returns the last `n` items (all items for n = 0; a negative n drops the first |n|).

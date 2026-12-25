@@ -63,7 +63,7 @@ fn an_agent_creates_a_board_writes_and_reads_it_back_as_the_client() {
             json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
             call(2, "create_board", json!({"board": "demo", "title": "Demo"})),
             write(3, "update", json!({"board": "demo", "ops": [{"op": "add", "card": "1", "title": "First", "fields": {"priority": 1}}, {"op": "note", "card": "1", "text": "hello"}]})),
-            call(4, "summary", json!({"board": "demo"})),
+            call(4, "summary", json!({"board": "demo", "all": true})),
             call(5, "show", json!({"board": "demo", "card": 1, "events": 0})),
             write(6, "ask", json!({"board": "demo", "card": "1", "text": "Ship it?"})),
             call(7, "requests", json!({})),
@@ -85,8 +85,8 @@ fn one_run_writes_and_reads_across_boards() {
         &[call(1, "run", json!({"steps": [
             {"tool": "update", "arguments": {"board": "p", "ops": [{"op": "add", "card": "1", "title": "Alpha"}]}},
             {"tool": "update", "arguments": {"board": "q", "ops": [{"op": "add", "card": "1", "title": "Bravo"}]}},
-            {"tool": "summary", "arguments": {"board": "p"}},
-            {"tool": "summary", "arguments": {"board": "q"}},
+            {"tool": "summary", "arguments": {"board": "p", "all": true}},
+            {"tool": "summary", "arguments": {"board": "q", "all": true}},
         ]}))],
     );
     assert_eq!(a[0]["result"]["isError"], false, "{a:?}");
@@ -99,7 +99,7 @@ fn errors_come_back_as_tool_errors_and_unknown_methods_as_rpc_errors() {
     let a = session(
         &[&["init", "p", "--title", "P"]],
         &[
-            call(1, "summary", json!({"board": "nope"})),
+            call(1, "summary", json!({"board": "nope", "all": true})),
             call(2, "show", json!({"board": "p"})),
             write(3, "update", json!({"board": "p", "ops": [{"op": "note", "card": "9", "text": "x"}]})),
             call(4, "teleport", json!({})),
@@ -219,9 +219,9 @@ fn an_agent_archives_and_restores_a_card() {
         &[&["init", "m", "--title", "M"], &["add", "1", "--title", "Module", "--board", "m"]],
         &[
             write(1, "archive", json!({"board": "m", "card": "1"})),
-            call(2, "summary", json!({"board": "m"})),
+            call(2, "summary", json!({"board": "m", "all": true})),
             write(3, "restore", json!({"board": "m", "card": "1"})),
-            call(4, "summary", json!({"board": "m"})),
+            call(4, "summary", json!({"board": "m", "all": true})),
             write(5, "archive", json!({"board": "m"})),
         ],
     );
@@ -250,7 +250,7 @@ fn an_agent_imports_a_board_from_another_tool() {
             write(1, "import", json!({"board": "m", "data": data})),
             call(2, "show", json!({"board": "m", "card": "2", "events": 0})),
             write(3, "import", json!({"board": "m", "data": bad})),
-            call(4, "summary", json!({"board": "m"})),
+            call(4, "summary", json!({"board": "m", "all": true})),
         ],
     );
     assert!(text(&a[0]).contains("1 column(s), 4 card(s), 1 comment(s)"), "{}", text(&a[0]));
@@ -291,7 +291,7 @@ fn next_and_finish_are_steps_of_run() {
         ],
     );
     let out = text(&a[0]);
-    assert!(a[0]["result"]["isError"] == false && out.contains("claimed: claude-m") && out.contains("ticked: 1\nnext step: check the accents\ncard 1 is in doing (1 of 2 item(s) open); released\nstill open: 2. keeps accents"), "{out}");
+    assert!(a[0]["result"]["isError"] == false && out.contains("claimed: claude-m") && out.contains("card 1 is in doing (1 of 2 item(s) open); released · ticked: 1 · next step: check the accents · still open: 2. keeps accents"), "{out}");
     assert!(text(&a[1]).contains("[x] opens in Excel"), "{}", text(&a[1]));
     assert!(a[2]["result"]["isError"] == true && text(&a[2]).contains("is not claimed"), "{}", text(&a[2]));
 }
@@ -318,7 +318,7 @@ fn search_keeps_to_the_board_it_names_and_local_links_still_show() {
             call(2, "search", json!({"query": "SEGREDO-Q", "board": "p", "deep": true})),
             call(3, "search", json!({"query": "comum"})),
             call(4, "search", json!({"query": "SEGREDO-Q", "deep": true})),
-            call(5, "summary", json!({"board": "p"})),
+            call(5, "summary", json!({"board": "p", "all": true})),
             call(6, "show", json!({"board": "p", "card": "q:2", "events": 0})),
         ],
     );

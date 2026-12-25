@@ -21,12 +21,12 @@ e-mail code, a token or a key in the chat.
 
 The MCP tools that read take one call each and never write: `boards`, `summary`, `where`, `list`, `show`,
 `search`, `inbox`, `requests`, `today`, `brief`, `columns`, `tags`, `bookmarks`, `column_templates`. Every write goes through `run`,
-one call with steps in order, each `{tool, arguments}`: `update` (the ops of `apply`), `claim`, `release`, `finish` (`did`, `next`, `note`), `next` (`claim: true` takes it), `ask`, `reply`,
+one call with steps in order, each `{tool, arguments}`: `update` (the ops of `apply`), `claim`, `release`, `finish` (`did`, `next`, `proof`, `unproven`, `proves`, `note`), `next` (`claim: true` takes it), `ask`, `reply`,
 `diverge`, `brief` with `set`, `bookmarks` with `add`, `column`, `advance`, `tag`, `archive`, `restore`, `import`,
 `column_template`, `verify`, or a read. `create_board` stays a tool of its own. A round is two calls:
 
 ```json
-{"name": "summary", "arguments": {"board": "checkout"}}
+{"name": "summary", "arguments": {"board": "checkout", "all": true}}
 {"name": "run", "arguments": {"board": "checkout", "steps": [
   {"tool": "claim", "arguments": {"card": "3"}},
   {"tool": "update", "arguments": {"ops": [{"op": "note", "card": "3", "text": "score API wired"}]}},

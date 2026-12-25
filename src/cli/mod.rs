@@ -19,6 +19,7 @@ pub mod notice;
 pub mod open;
 pub mod records;
 pub mod remember;
+pub mod screen;
 pub mod setup_agent;
 pub mod today;
 pub mod track;

@@ -258,9 +258,7 @@ fn tend(home: &Path, session: &str, end: bool) -> crate::error::Result<()> {
     Ok(())
 }
 
-const WHOLE: usize = 7500;
-
-/// Puts agent session `session`, when it has written on no board yet, on the first card its request `prompt` names (see `remember::named`): marks it as present there for 2 h, signed as the session's agent (see `name_session`), when nobody is on the card. Returns the line that tells it so, with the whole text of the card (see `handoff::whole`), or how to read it when it is longer than `WHOLE`, or that others are on that card; None when the session already wrote or the request names no card.
+/// Puts agent session `session`, when it has written on no board yet, on the first card its request `prompt` names (see `remember::named`): marks it as present there for 2 h, signed as the session's agent (see `name_session`), when nobody is on the card. Returns the line that tells it so, which goes before what `start_text` gives of the card, or that others are on that card; None when the session already wrote or the request names no card.
 fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Option<String>> {
     let Some(ro) = Db::open_quick(home)? else { return Ok(None) };
     if !crate::store::home::touched_by(&ro, session)?.is_empty() {
@@ -272,15 +270,7 @@ fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Optio
     let mut db = Db::open_rw(home)?;
     let b = Board::open(&db.conn, &db.home, &bid)?;
     if b.hold(&mut db, &cid, &agent, session)? {
-        let (view, (_, md, _)) = (b.view(&db.conn, &cid)?, b.read_card(&db.conn, &cid)?);
-        let template = b.render_template(view.get("title").and_then(Value::as_str).unwrap_or(""));
-        let whole = crate::cli::handoff::whole(&md, &view, &template);
-        let text = match whole.chars().count() {
-            0 => String::new(),
-            n if n <= WHOLE => format!("\nThe card, whole:\n{}", whole.trim_end()),
-            n => format!("\n{}", crate::cli::handoff::line(n, &cid, &bid).trim_end()),
-        };
-        return Ok(Some(format!("Your request names card {bid}:{cid}: you now show as working on it. Record there as you go; if it is not your work: {} release {cid} --board {bid}{text}", cli_invocation())));
+        return Ok(Some(format!("Your request names card {bid}:{cid}: you now show as working on it. Record there as you go; if it is not your work: {} release {cid} --board {bid}", cli_invocation())));
     }
     let who = crate::cli::crew::claimed(&b.view(&db.conn, &cid)?).unwrap_or_default();
     Ok(Some(format!("Your request names card {bid}:{cid}, where {who} already works. Take one item of it: {0} claim {cid} --item <n> --board {bid}, or record on it with: {0} note {cid} \"...\" --board {bid}", cli_invocation())))
@@ -324,7 +314,7 @@ fn place(db: &Db, session: &str, folder: Option<&str>) -> Focus {
     f
 }
 
-/// Returns the text of a prompt, or None when there is nothing new, and adds to `seen` everything true now. Each board of `f` gives one block: `New on board <id> since your last turn:` and one `- <line>` per news not in `seen` (see `news`). A board the session has just started to work on, one `seen` does not know while it knows another, gives only the news of the session's cards, the rest counting as seen, after its hint line when none of those cards is on it. The first block also carries the open questions the session asked the person (see `asked`) one line for each stale card it holds (see `context::stale_line`) and one for each item it holds that left the checklist (see `crew::lost`), each told once. `seen` keeps `b:<board>` for each board told and `<board>/<key>` for its news; on the board of the folder it also honors the bare keys of older versions. `started` says the session already had a seen-file.
+/// Returns the text of a prompt, or None when there is nothing new, and adds to `seen` everything true now. Each board of `f` gives one block: `New on board <id> since your last turn:` and one `- <line>` per news not in `seen` (see `news`). A board the session has just started to work on, one `seen` does not know while it knows another, gives only the news of the session's cards, the rest counting as seen; so does every board while the session has a card. The first block also carries the open questions the session asked the person (see `asked`) one line for each stale card it holds (see `context::stale_line`) and one for each item it holds that left the checklist (see `crew::lost`), each told once. `seen` keeps `b:<board>` for each board told and `<board>/<key>` for its news; on the board of the folder it also honors the bare keys of older versions. `started` says the session already had a seen-file.
 fn prompt_text(db: &Db, f: &Focus, session: &str, cwd: &Path, folder: Option<&str>, seen: &mut Vec<String>, started: bool) -> crate::error::Result<Option<String>> {
     let marked = seen.iter().any(|k| k.starts_with("b:"));
     let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
@@ -335,18 +325,16 @@ fn prompt_text(db: &Db, f: &Focus, session: &str, cwd: &Path, folder: Option<&st
         let mut facts = Vec::new();
         for (k, line) in news(db, b, &cs, cwd)? {
             let own = f.cards.iter().any(|c| c.board == b.id && k.split(':').nth(1) == Some(c.id()));
-            let known = (home_board && seen.contains(&k)) || (arrived && !own);
+            let known = (home_board && seen.contains(&k)) || (!own && (arrived || !f.cards.is_empty()));
             let key = format!("{}/{k}", b.id);
             if known && !seen.contains(&key) {
                 seen.push(key.clone());
             }
             facts.push((key, line));
         }
-        let arrived = arrived && !f.cards.iter().any(|c| c.board == b.id);
-        let head = if arrived { hint_line(b, &cs, cwd) } else { format!("New on board {} since your last turn:", b.id) };
         let lines = context::untold(seen, facts);
         seen.push(format!("b:{}", b.id));
-        blocks.push((if arrived || !lines.is_empty() { head } else { String::new() }, lines));
+        blocks.push((if lines.is_empty() { String::new() } else { format!("New on board {} since your last turn:", b.id) }, lines));
     }
     let mut own = if session.is_empty() { Vec::new() } else { asked(db, session)? };
     if f.held {
@@ -378,34 +366,45 @@ pub fn several(db: &Db, bid: &str) -> crate::error::Result<Option<String>> {
     Ok((!all.is_empty()).then(|| all.iter().take(BESIDE).map(name).collect::<Vec<_>>().join(" · ") + &more))
 }
 
-const NEWS: &str = "`finish` says the column and why; `move <card>... done` and `move --under <card> done` close many; `item <card> --remove <n>` and `note <card> \"...\" --instead` undo a mistake; `show <card> --mine` lists your items.";
+/// Returns the line that opens a session with no card, on the board `b` of its folder: how many messages wait for an agent there and how many open cards are assigned to agents in `cwd`, with the command that shows them, at most 125 characters so the block has 150 (the command goes when it does not fit); None when there is neither.
+fn waits_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> Option<String> {
+    let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty());
+    let messages: i64 = cs.iter().filter_map(|c| c.get("messages_open").and_then(Value::as_i64)).sum();
+    let mine = cs.iter().filter(|c| crate::store::read::state_of(c) != Some("done") && assignee_for(c.get("assignee").and_then(Value::as_str), cwd, agent.as_deref())).count() as i64;
+    let parts: Vec<String> = [(messages, "message(s) for the agent"), (mine, "card(s) assigned here")].into_iter().filter(|p| p.0 > 0).map(|(n, what)| format!("{n} {what}")).collect();
+    let line = format!("Board {}: {}", b.id, parts.join(", "));
+    let whole = format!("{line} — devboard today --board {}", b.id);
+    (!parts.is_empty()).then(|| if whole.chars().count() <= 125 { whole } else { line })
+}
 
-/// Returns the text that opens a session, or None when `f` has no board: for a session with no card in a folder of many projects, the boards it may belong to (see `several`) before the hint line; the hint line of the first board; for a session with cards, only the capsule of those (see `context::capsule`), the whole context then holding at most `context::LIMIT` characters, `taken` of them by what goes before it. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told (see `notice::waiting_keys`), with the stale cards the text tells and the messages, answers and stale cards told before.
+const NEWS: &str = "`check` and `finish` also take --proof, --unproven and --next; a long card opens as a short screen with an index; `move <card>... done` and `move --under <card> done` close many; `item <card> --remove <n>` and `note <card> \"...\" --instead` undo a mistake; `show <card> --mine` lists your items.";
+
+/// Returns the text that opens a session, or None when `f` has no board or there is nothing for the session: with no card, one line about what waits for it on the board of the folder (see `waits_line`); with cards, only the capsule of those (see `context::capsule`), whose room is `context::LIMIT` characters without the `taken` of what goes before it. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told yet (see `notice::waiting_keys`), its own questions and the stale cards the text names; the lines about stale cards and comments it was told already stay in `seen`. A session with cards whose `seen` is from an earlier version of AnyBoard also gets one line with what changed for agents (`NEWS`), once per version.
 fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<String>, taken: usize) -> crate::error::Result<Option<String>> {
-    let mut head = None;
+    let mut waits = None;
     let waiting = if session.is_empty() { Vec::new() } else { notice::waiting_keys(db, session, seen).unwrap_or_default() };
     let version = format!("v:{}", env!("CARGO_PKG_VERSION"));
     let fresh = seen.iter().any(|k| k.starts_with("b:")) && !seen.contains(&version);
     seen.retain(|k| k.starts_with("s:") || notice::is_talk(k) || remember::is_clock(k));
-    for b in &f.boards {
+    for (i, b) in f.boards.iter().enumerate() {
         seen.push(format!("b:{}", b.id));
         let cs = b.cards_with(&db.conn, false)?;
-        head.get_or_insert_with(|| {
-            if f.cards.is_empty() { hint_line(b, &cs, cwd) } else { String::new() }
-        });
+        if i == 0 {
+            waits = waits_line(b, &cs, cwd);
+        }
         seen.extend(news(db, b, &cs, cwd)?.into_iter().map(|(k, _)| format!("{}/{k}", b.id)).filter(|k| !waiting.contains(k)));
     }
     if !session.is_empty() {
         seen.extend(asked(db, session)?.into_iter().map(|(k, _)| k));
     }
-    let Some(head) = head else { return Ok(None) };
-    let many = f.boards.first().filter(|_| f.cards.is_empty()).map(|b| several(db, &b.id)).transpose()?.flatten();
-    let head = many.map_or(head.clone(), |list| {
-        format!("This folder holds many projects, each with its board. Work on the board of your subject: {list}\nFind the card: {} search <words>. For this folder itself:\n{head}", cli_invocation())
-    });
-    let text = if f.cards.is_empty() { head } else { context::capsule(&f.cards, f.held, (context::LIMIT - wrapped("").chars().count()).saturating_sub(taken)) };
-    let text = if fresh && !f.cards.is_empty() { format!("{text}\nNew in AnyBoard {}: {NEWS}", env!("CARGO_PKG_VERSION")) } else { text };
-    seen.push(version);
+    if !f.boards.is_empty() {
+        seen.push(version);
+    }
+    if f.cards.is_empty() {
+        return Ok(waits);
+    }
+    let text = context::capsule(db, &f.cards, f.held, (context::LIMIT - wrapped("").chars().count()).saturating_sub(taken))?;
+    let text = if fresh { format!("{text}\nNew in AnyBoard {}: {NEWS}", env!("CARGO_PKG_VERSION")) } else { text };
     seen.extend(f.cards.iter().filter_map(|c| context::stale_line(&c.board, &c.view)).filter(|(_, l)| text.contains(l.as_str())).map(|(k, _)| k));
     Ok(Some(text))
 }

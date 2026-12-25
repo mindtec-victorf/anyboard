@@ -8,10 +8,21 @@
 - **`list <card>` counts the subcards by column and by situation** and shows the last note of each.
 - **`item <card> --remove <n>` takes an item out, and `note <card> "..." --instead` corrects your last note** (`--instead="words"`: the one with those words).
   The history keeps the old text.
-- **A write answers with what changed** (`card 7 · next: ship · column todo → doing`) instead of the whole card line. With `--json` it is as before.
+- **A write answers in one line with what changed** (`saved · card 7 · next: ship · column todo → doing`) instead of the whole card line. An error is always the last line. With `--json` it is as before.
 - **`show` keeps checklist changes out of the events,** where they hid the notes; `--events 0` has them. `show <card> --mine` lists only the items this session
   holds, added, corrected or ticked.
-- **A session that opens with a card hears only about that card,** without the counts of the board, and about its open messages when it has any.
+- **A session with a card hears only about that card,** at the start and during the work. Without a card, it opens with one line of at most 150 characters, and
+  only when a message or a card waits for it.
+- **A long card opens as a short screen.** `claim`, a request that names a card and a session that comes back give the card whole up to 1,500 characters. A longer
+  one gives its goal in the original words, decisions and limits, open items, what is not proven, open questions, the next step, and the other sections by name
+  and size. Decisions and limits are never cut. Ticking the last item still gives the whole text.
+- **`show` answers in about 3,000 characters,** and its last line says what is out and the command that shows it (`show <card> --full`). An older report is one
+  entry, ticked items are a count and routine events stay out; nothing recorded changes. The MCP tool does the same, with `full`.
+- **`summary` shows only the cards in progress** and counts the others; `summary --all` lists every card, as before.
+- **`check` and `finish` record a whole step:** `--proof` (a text, a commit or a file, which is attached), `--unproven` and `--next`. What is not proven shows on
+  the card until `--proves <n> --proof "..."` covers it. A commit never clears it by itself.
+- **A claim that ran out comes back when its session writes on the card,** if nobody took the card.
+- **`text --section` with `##` headings in the content** answers with every section it wrote, not only the first.
 - **Printed commands say `devboard`,** with no version in the path, whenever that command is on the PATH.
 - **The skill fits in one screen,** with eight commands; the rest is in its references.
 - **A subcard archived before it was done no longer counts as pending** in its parent. One archived when done still counts as done.

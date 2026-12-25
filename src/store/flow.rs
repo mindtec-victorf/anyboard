@@ -7,10 +7,25 @@ use crate::model::time::now;
 use crate::store::board::{tick, Board, Tick};
 use crate::store::db::{Db, WriteCtx};
 use crate::store::claims::{claims_of, free_items, Want};
-use crate::store::read::state_of;
+use crate::store::read::{doubts, state_of};
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 use std::path::Path;
+
+/// What an agent says of one step of its work on a card besides the items done: what proves it, what stays without proof, and which points left without proof before (1 for the first of `read::doubts`) the proof covers.
+#[derive(Default, Clone)]
+pub struct Step {
+    pub proof: Vec<String>,
+    pub unproven: Vec<String>,
+    pub proves: Vec<i64>,
+}
+
+impl Step {
+    /// Returns whether the step says nothing.
+    pub fn is_empty(&self) -> bool {
+        self.proof.is_empty() && self.unproven.is_empty() && self.proves.is_empty()
+    }
+}
 
 pub struct Ready {
     pub cards: Vec<Map<String, Value>>,
@@ -22,7 +37,7 @@ impl Board {
     /// Ends `agent`'s work on card `cid` in one transaction: ticks the checklist items `did` (1-based), stores `next` as the card's next step and drops the agent's claim with the handoff `note`. Each item that was open gives a `check` event like the one of `check`, a changed `next` gives a `set` event, and the claim gives a `release` event. When `did` is given and the card is complete after it (see `complete`), the card goes to Done, also from the Final where the last `check` left it or from a column it was moved to, and keeps no `next`; with only `next`, a complete card stays where it is and keeps the new step. While other agents are on the card its next step stays as it is, and `next` goes to the end of the handoff note as `next: <text>`: the last one to leave sets it. All of it is written or nothing is: fails like `release` when the agent has no claim on the card (one whose time ran out still counts while nobody took its place), with `checklist has <k> item(s); got <n>` for an item out of range, and as `check` does when the ticks take the card into Final or Done without what those need, the references being checked against the state before the first tick. Returns the card's view.
     #[allow(clippy::too_many_arguments)]
     pub fn finish(&self, db: &mut Db, cid: &str, agent: &str, did: &[i64], next: Option<&str>, note: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
-        self.end(db, cid, agent, did, next, false, note, src)
+        self.end(db, cid, agent, did, next, false, note, &Step::default(), src)
     }
 
     /// Ends `agent`'s work on card `cid` like `finish` and hands it to the person to test, all of it or nothing: the ticks, one `set` event with `status` the column where Final cards land, `assignee` `user` and `next` the text `test`, then the release. The items still open stay open, waiting for the person's ok (see `read::to_test`). Fails with `say what to test` for a blank text, for a card that is done, while other agents are on the card, while a divergence waits for the person, when a reference has no proof for a card that enters Final, and for a card that is blocked or waits for something.
@@ -31,12 +46,42 @@ impl Board {
         if test.trim().is_empty() {
             return Err(BoardError::Usage("say what to test".into()));
         }
-        self.end(db, cid, agent, did, Some(test), true, note, src)
+        self.end(db, cid, agent, did, Some(test), true, note, &Step::default(), src)
     }
 
-    /// Does what `finish` says or, with `test`, what `hand_over` says.
+    /// Returns the `note` event of `step` on card `cid`, as its text and its keys, or None for an empty step: `proof` and `unproven` with the texts given, trimmed, and `proves` with the texts of the points `step.proves` numbers. Fails for a blank text, for a number that is not of a point left without proof, and for `proves` without a proof.
+    pub fn step_note(&self, conn: &Connection, cid: &str, step: &Step) -> Result<Option<(String, Vec<(&'static str, Value)>)>> {
+        if step.is_empty() {
+            return Ok(None);
+        }
+        let texts = |list: &[String]| list.iter().map(|t| Some(t.trim().to_string()).filter(|t| !t.is_empty()).ok_or_else(|| BoardError::Usage("a proof or a point without proof needs a text".into()))).collect::<Result<Vec<_>>>();
+        let left = doubts(&self.events(conn, cid)?);
+        if !step.proves.is_empty() && step.proof.is_empty() {
+            return Err(BoardError::Usage("say what proves it: --proof \"<command, result or file>\"".into()));
+        }
+        let proves = step.proves.iter().map(|n| usize::try_from(*n - 1).ok().and_then(|i| left.get(i)).cloned().ok_or_else(|| BoardError::Usage(format!("card {cid} has {} point(s) not proven; got {n}", left.len())))).collect::<Result<Vec<_>>>()?;
+        let all = [("proof", "proof", texts(&step.proof)?), ("proves", "now proven", proves), ("unproven", "not proven", texts(&step.unproven)?)];
+        let told: Vec<String> = all.iter().filter(|a| !a.2.is_empty()).map(|(_, name, list)| format!("{name}: {}", list.join("; "))).collect();
+        Ok(Some((told.join(" · "), all.into_iter().filter(|a| !a.2.is_empty()).map(|(key, _, list)| (key, json!(list))).collect())))
+    }
+
+    /// Logs `step` on card `cid`, signed `by`, as one `note` event (see `step_note`); an empty step writes nothing.
+    pub fn log_step(&self, db: &mut Db, cid: &str, by: &str, step: &Step, src: Option<&str>) -> Result<()> {
+        let by = crate::model::ids::check_by(by)?;
+        db.write(|ctx| self.write_step(ctx, cid, &by, step, src))
+    }
+
+    /// Writes the event of `step` in the open transaction (see `step_note`).
+    fn write_step(&self, ctx: &WriteCtx, cid: &str, by: &str, step: &Step, src: Option<&str>) -> Result<()> {
+        if let Some((text, extra)) = self.step_note(&ctx.tx, cid, step)? {
+            self.append_event(ctx, cid, by, "note", None, Some(&text), extra, src)?;
+        }
+        Ok(())
+    }
+
+    /// Does what `finish` says or, with `test`, what `hand_over` says, and logs `step` in the same transaction, before the release.
     #[allow(clippy::too_many_arguments)]
-    fn end(&self, db: &mut Db, cid: &str, agent: &str, did: &[i64], next: Option<&str>, test: bool, note: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
+    pub fn end(&self, db: &mut Db, cid: &str, agent: &str, did: &[i64], next: Option<&str>, test: bool, note: Option<&str>, step: &Step, src: Option<&str>) -> Result<Map<String, Value>> {
         let agent = check_agent(agent)?;
         let note = note.map(str::trim).filter(|n| !n.is_empty());
         let next = match next {
@@ -63,6 +108,7 @@ impl Board {
             let mut pin = None;
             if test {
                 self.store_test(ctx, cid, before.as_deref(), had_open, ticks, next.clone(), &agent, src)?;
+                self.write_step(ctx, cid, &agent, step, src)?;
                 self.append_event(ctx, cid, &agent, "release", None, note, vec![("agent", json!(agent))], src)?;
                 return Ok(());
             }
@@ -95,6 +141,7 @@ impl Board {
                     self.append_event(ctx, cid, &agent, "set", Some(Map::from_iter([("next".to_string(), json!([old, next]))])), None, vec![], src)?;
                 }
             }
+            self.write_step(ctx, cid, &agent, step, src)?;
             self.append_event(ctx, cid, &agent, "release", None, handoff.as_deref(), vec![("agent", json!(agent))], src)?;
             Ok(())
         })?;

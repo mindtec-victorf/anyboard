@@ -13,8 +13,8 @@ Claude Code: [reference/commands.md](reference/commands.md).
 |---|---|
 | `devboard where` | your card and the next step; without one, what is free to take |
 | `devboard item <card> "..." "..."` | writes the checklist, each item with how to check it |
-| `devboard claim <card>` | the card is yours for 2 h; gives its whole text: read it before you start |
-| `devboard check <card> 1 3 --next "..."` | items done, and the next step |
+| `devboard claim <card>` | the card is yours for 2 h; gives it whole, or a short screen with an index of its sections: read it before you start |
+| `devboard check <card> 1 3 --next "..."` | items done, and the next step; `--proof "..."` what proves it, `--unproven "..."` what nobody proved |
 | `devboard note <card> "..."` | a milestone in the history |
 | `devboard text <card> --section "Context" --set "..."` | writes one part of the card text, which is the handoff |
 | `devboard ask <card> "..." --option "..."` | a question to the person, with the answers to pick |

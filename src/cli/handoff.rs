@@ -36,7 +36,7 @@ pub fn section(md: &str, name: &str) -> Option<Range<usize>> {
 pub const SUMMARY: usize = 600;
 
 /// Returns whether `name` is the heading of the summary of a card text: `Summary` or `Resumo`, in any case.
-fn is_summary(name: &str) -> bool {
+pub fn is_summary(name: &str) -> bool {
     matches!(fold(name.trim()).as_str(), "summary" | "resumo")
 }
 
@@ -207,11 +207,6 @@ fn tree(db: &Db, b: &Board, cid: &str) -> Result<String> {
     Ok(out.iter().map(|p| p.trim_end()).collect::<Vec<_>>().join("\n\n"))
 }
 
-/// Returns the line that says card `cid` of board `bid` has a handoff text of `n` characters and how to read it whole; empty when `n` is 0.
-pub fn line(n: usize, cid: &str, bid: &str) -> String {
-    if n == 0 { String::new() } else { format!("handoff: {n} characters of context in the card text, read it before you go on: {} text {} --board {}\n", cli_invocation(), arg(cid), arg(bid)) }
-}
-
 /// Returns the line that ends every summary of a card: that it is one, the command that gives the whole text, or one part of it, the one that shows what is around the card, and that a report goes in that text; `at` is the card and its board as the commands take them.
 pub fn tail(at: &str) -> String {
     let cli = cli_invocation();
@@ -252,7 +247,13 @@ fn rewritten(cur: &str, set: Option<&str>, replace: Option<(&str, &str)>, sectio
     Ok(Some(new))
 }
 
-/// Runs `text`: prints the text of a card without what nobody wrote (see `tidy`), or its section `part` as it is, or with `under` the card and the open ones under it (see `tree`); a card whose text hands nothing over yet starts with its brief. Or writes the text as `rewritten` says, `set` being `-` for the text on stdin, and with `next` the card's next step too. A write logs a `text` event that keeps the text before it (see `Board::rewrite`). With a blank `short` and nothing to write, prints the summary and its `tail`. With any other `short` it also writes the summary of the card, up to `SUMMARY` characters, in the section the text has for it or a new one; after any write that leaves a text longer than that without a summary, or with an older one, it says how to write it. Fails when the section to read does not exist, naming the ones there are, and for `next` without a text to write.
+/// Returns the sections that writing `body` under the heading `name` leaves in a card text, each as `section "<heading>" (<n> characters)`: the one of `name` and one more for each `## ` heading of `body` (see `derive::sections`).
+fn written(name: &str, body: &str) -> Vec<String> {
+    let text = format!("## {}\n{body}", name.trim_start_matches('#').trim());
+    sections(&text).into_iter().map(|(n, b)| format!("section {n:?} ({} characters)", b.trim().chars().count())).collect()
+}
+
+/// Runs `text`: prints the text of a card without what nobody wrote (see `tidy`), or its section `part` as it is, or with `under` the card and the open ones under it (see `tree`); a card whose text hands nothing over yet starts with its brief. Or writes the text as `rewritten` says, `set` being `-` for the text on stdin, and with `next` the card's next step too. A write logs a `text` event that keeps the text before it (see `Board::rewrite`). With a blank `short` and nothing to write, prints the summary and its `tail`. With any other `short` it also writes the summary of the card, up to `SUMMARY` characters, in the section the text has for it or a new one; the answer to a write is one line that names every section it wrote, with its size: a `## ` heading inside the new content makes one of its own. After any write that leaves a text longer than that without a summary, or with an older one, the line says how to write it. Fails when the section to read does not exist, naming the ones there are, and for `next` without a text to write.
 #[allow(clippy::too_many_arguments)]
 pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, replace: Option<(String, String)>, part: Option<&str>, next: Option<&str>, under: bool, short: Option<&str>) -> Result<()> {
     if let Some(n) = short.map(|s| s.trim().chars().count()).filter(|n| *n > SUMMARY) {
@@ -290,17 +291,17 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, replace: Opt
         if let Some(n) = next {
             tb.set(&mut db, &tc, Map::from_iter([("next".to_string(), json!(n))]), None, &by_of(c), None, None)?;
         }
-        let part = part.or(named.as_deref().filter(|_| set.is_none() && replace.is_none()));
-        let what = part.map_or("text".to_string(), |p| format!("section {:?} ({} characters)", p.trim_start_matches('#').trim(), section(&new, p).map_or(0, |r| new[r].trim().chars().count())));
-        let fix = if part.is_some() && set.is_some() && section(&cur, part.unwrap_or("")).is_some() { "; to change only a piece of it: --replace \"<old>\" --with \"<new>\"" } else { "" };
-        out(&format!("{what} of card {card} saved{}{fix}\n", if next.is_some() { ", next step too" } else { "" }));
-        out(&unlisted(&cur, &new, &tc, &tb.id));
+        crate::cli::commands::auto_claim(&tb, &mut db, &tc, &by_of(c), false);
+        let wrote = part.zip(set.as_deref()).map(|(p, body)| written(p, body)).unwrap_or_else(|| if set.is_some() || replace.is_some() { vec!["text".into()] } else { Vec::new() });
+        let mut told: Vec<String> = wrote.into_iter().chain(named.as_deref().zip(short).into_iter().flat_map(|(n, s)| written(n, s))).collect();
+        told.extend(next.map(|n| format!("next: {}", crate::cli::context::clip(n, 60))));
         let template = tb.render_template(fields.get("title").and_then(Value::as_str).unwrap_or(""));
-        let told = parts(&new, &template);
-        if told.iter().map(|p| p.1).sum::<usize>() > SUMMARY && (summary(&new).is_none() || newer(&db, &tb.id, &tc, &new, &template).is_some()) {
+        let all = parts(&new, &template);
+        if all.iter().map(|p| p.1).sum::<usize>() > SUMMARY && (summary(&new).is_none() || newer(&db, &tb.id, &tc, &new, &template).is_some()) {
             let why = if summary(&new).is_none() { "has no summary" } else { "has a summary older than this" };
-            out(&format!("  the card {why}; it is what the next session reads first, whole. Write it now, up to {SUMMARY} characters (decided and why, where it stands, what to avoid): text {} --summary \"...\" --board {}\n", arg(&tc), arg(&tb.id)));
+            told.push(format!("the card {why}; write it, up to {SUMMARY} characters: text {} --summary \"...\" --board {}", arg(&tc), arg(&tb.id)));
         }
+        out(&format!("saved · card {card} · {}\n{}", told.join(" · "), unlisted(&cur, &new, &tc, &tb.id)));
         return Ok(());
     }
     let shown = match part {
@@ -351,7 +352,6 @@ mod tests {
         let template = "# T\n\n## Goal\n\n## Checklist\n\nAdd items here.\n";
         assert_eq!(size(template, template), 0);
         assert_eq!(size("# T\n\n## Goal\n\nShip\n\n## Checklist\n\nAdd items here.\n- [ ] a long item\n", template), 4);
-        assert_eq!(line(0, "1", "p"), "");
     }
 
     #[test]

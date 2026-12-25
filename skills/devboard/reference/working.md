@@ -37,12 +37,13 @@ nothing.
 | `devboard where <card>` | what is around a card: parent, subcards, related, its column, every column |
 | `devboard search <words>` | finds a card on every board; `show <card> <card>` reads them |
 | `devboard item <card> "..." "..."` | writes the checklist, one text per item |
-| `devboard claim <card>` | the card is yours for 2 h; gives its brief and its whole text: read it before you start |
+| `devboard claim <card>` | the card is yours for 2 h; gives its brief and the card, whole up to 1,500 characters, else a short screen with an index: read it before you start |
 | `devboard text <card>` | the text again, whole; `--section "<name>"` reads one part |
 | `devboard text <card> --summary "..."` | up to 600 characters, read first by whoever comes back: decided and why, where it stands, what to avoid |
 | `devboard text <card> --tree` | the same for the card and every open one under it: one read to resume a package |
 | `devboard text <card> --section "Context" --set "..." --next "..."` | writes one part and the next step; `--set -` reads stdin; `--replace "<old>" --with "<new>"` changes a piece |
 | `devboard check <card> 1 3 --next "..."` | items done, and the next step; the last one gives the whole text to compare with, in Final, still yours |
+| `devboard check <card> 2 --proof "..." --unproven "..."` | what proves the step (a text, a commit or a file, which is attached) and what nobody proved, which shows on the card until `check <card> --proves <n> --proof "..."`. `finish` takes the same |
 | `devboard set <card> --item-text <n> "..."` · `item <card> --remove <n>` | corrects the text of an item · takes it out; the history keeps the old text |
 | `devboard attach <card> a.png b.pdf` | evidence, one or more files |
 | `devboard note <card> "..."` · `note <card> "..." --instead` | a milestone in the history · corrects your last note (`--instead="words"`: the one with those words) |
@@ -109,15 +110,18 @@ moves the card on the page gets a warning instead of a refusal.
 A session that starts cold reads one text and goes on. That text is the card's, not a `.md` in the repo and not the
 notes, which are the history. `claim`, `where` and the start of the session say when a card has one.
 
-- Read it whole: `devboard text <card>`. For a whole package, `text <card> --tree` adds every open card under it. `claim`
-  gives it whole, and so does ticking the last item, to compare with what you did.
+- Read it whole: `devboard text <card>`. For a whole package, `text <card> --tree` adds every open card under it. Ticking
+  the last item gives it whole too, to compare with what you did.
+- `claim` and the start of a session give the card whole up to 1,500 characters. A longer one opens as a short screen: goal,
+  decisions and limits, open items, what is not proven, open questions, next step, and the other sections by name and size.
+  Decisions and limits are never cut, so keep them under headings that say so ("Decisions", "Limits", "Rules").
 - Keep a summary on top: `devboard text <card> --summary "..."`, up to 600 characters: what was decided and why, where it
   stands, what to avoid. A session that comes back reads it first, whole, then the sections by name and size; no text is ever
   cut. Whoever just wrote the text writes the summary: the answer of `text` says when it is missing or old.
 - Write one part, by its heading, created when missing: `devboard text <card> --section "Decisions" --set "..."`. For
   several lines, `--set -` reads them from stdin (`<<'EOF'`), and `--next "..."` saves the next step in the same call.
 - A long report goes there too, since the text is Markdown of any length. From a file: `devboard text <card> --section
-  "Report" --set - < report.md`. `show` prints it whole up to 8,000 characters; `text <card>` always does.
+  "Report" --set - < report.md`. `show` prints the card whole up to 3,000 characters, else the short screen; `show <card> --full` and `text <card>` always print it whole.
 - Change a sentence: `devboard text <card> --replace "old" --with "new"`.
 - What goes in it: the rules the person gave, each decision with its reason, the paths and commands that matter, what was
   tried and failed. The next step goes in `--next`, what delivery means in the brief and the checklist.
@@ -132,7 +136,7 @@ notes, which are the history. `claim`, `where` and the start of the session say 
    explain why not, then `devboard reply <card> <n> "what you did"`. The first reply closes the message and
    later replies continue its thread; an unanswered message is the one thing a person checks first.
 3. **See where you are.** `devboard where`, then `devboard show <card>` only for the card you will work on. `summary`
-   prints every open card: use it only when you need them all. Never open the board files.
+   prints the cards in progress and counts the others; `summary --all` prints every one. Never open the board files.
 4. **Claim before you work.** Choose a card nobody holds, highest priority first, write its checklist (see Before you
    work), then: `devboard claim <card> --note "what you are about to do"`. Default length 2 h (`--ttl 30m|4h|1d`).
    Claim again to renew while you keep working.
