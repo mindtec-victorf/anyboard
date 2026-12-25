@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.20.0
 - **Writing on a card costs the same as in a file.** `text <card> --section "Decisions" --add "..."` puts a line at the end of the section, creates it when
   missing and answers in one short line; `--add -` reads stdin, and without `--section` it goes at the end of the text. Two sessions that add at the same time
   lose nothing. In the MCP `update`, the `text` op takes `add` and `section`. The help, `claim` and `check` teach the gesture.
