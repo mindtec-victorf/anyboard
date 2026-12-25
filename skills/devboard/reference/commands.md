@@ -26,7 +26,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `init <id> --title T --repo <folder>` | new board (`--template stages`) |
 | `add <card> --title T [--priority N --tag T --estimate T --due D --next T --for WHO --md-file F --start --sem-checklist WHY]` | new card (`--start` needs a checklist in the text, or `--sem-checklist`) |
 | `add <card> --title T --kind divider` · `--kind link --url URL` | a divider (a title that splits the column) or a link card (opens `http(s)://…` or `#/b/<board>[/c/<card>]`); neither counts in the column or the progress |
-| `text <card> [--section H] [--set T\|- / --replace OLD --with NEW] [--next T] [--summary [T]]` · `text <card> --tree` | the card text, its handoff: print it whole or one section, and with `--next` save the next step in the same write; `--summary` writes the up to 600 characters read first · the card and every open one under it in one read, briefs and numbered items included · write all of it, one section (created when missing) or a sentence; it never erases the checklist |
+| `text <card> [--section H] [--add T\|- / --set T\|- / --replace OLD --with NEW] [--next T] [--summary [T]]` · `text <card> --tree` | the card text, its handoff: print it whole or one section, and with `--next` save the next step in the same write; `--summary` writes the up to 600 characters read first · the card and every open one under it in one read, briefs and numbered items included · add lines at the end (`--add`, as you work), write all of it, one section (created when missing) or a sentence; it never erases the checklist |
 | `item <card> T...` or `set <card> --item T [--item T ...]` · `set <card> --item-text N T` · `item <card> --remove N...` | add checklist items (what delivery means and how to check each) · correct one · take some out (`2 5-7`), the rest numbered again; the history keeps the old text |
 | `set <card> [--progress N --start --block T/--unblock --wait T/--unwait --for WHO/--unassign --next T --situation T --estimate T --spent T --status S --color #RRGGBB] [--note T]` | change fields (color: stripe on the board card) |
 | `note <card> T [--instead[=WORDS]]` · `check <card> [<n>...] [--undo] [--next T] [--proof T] [--unproven T] [--proves N]` | milestone, or a correction of your last note, or of the one with WORDS · tick item n; what proves the step, what nobody proved, and which of those points the proof covers |
@@ -69,6 +69,7 @@ Batch file for `apply`:
   {"op": "set", "card": "3", "items": ["score API wired (cargo test --test score)", "hold queue in staging"], "changes": {"started": true}, "note": "phase 1 merged"},
   {"op": "check", "card": "3", "item": 2},
   {"op": "note", "card": "3", "text": "threshold agreed with the risk team"},
+  {"op": "text", "card": "3", "section": "Decisions", "add": "- threshold 0.7, agreed with the risk team"},
   {"op": "ask", "card": "4", "text": "OK to spend up to US$ 4 on the acceptance run?"}
 ]}
 ```

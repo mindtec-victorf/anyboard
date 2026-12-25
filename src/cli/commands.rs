@@ -492,7 +492,7 @@ pub fn run_as(mut cli: Cli, only: Option<Vec<String>>) -> Result<()> {
     if !asked.read && only.is_none() {
         navigate::sign(&mut cli.cmd, &asked)?;
     }
-    let piped = matches!(&cli.cmd, Cmd::Text { set: Some(s), .. } if s == "-");
+    let piped = matches!(&cli.cmd, Cmd::Text { set: Some(s), .. } | Cmd::Text { add: Some(s), .. } if s == "-");
     let again = (!piped).then(|| cli.clone());
     let Err(e) = execute(cli, only.clone()) else { return Ok(()) };
     let ctx = Ctx { only: only.clone(), ..Ctx::from_env() };
@@ -694,7 +694,11 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 more.extend(crate::cli::remember::step(&view));
             }
             more.extend(old_next);
-            out(&format!("{}{}", answer(&c, &card, &old, &view, &more), crate::cli::flow::to_close(&tb, &db, &tc)?));
+            let close = crate::cli::flow::to_close(&tb, &db, &tc)?;
+            if close.is_empty() && !undo && crate::cli::notice::once(&ctx.home, &format!("add:{}:{tc}", tb.id)) == Some(true) {
+                more.push(format!("decided something? text {} --section \"Decisions\" --add \"...\"", crate::cli::navigate::arg(&card)));
+            }
+            out(&format!("{}{close}", answer(&c, &card, &old, &view, &more)));
         }
         Cmd::Move { c, mut at, rank, .. } => {
             let status = at.pop().unwrap_or_default();
@@ -941,7 +945,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 None => out(&brief_chain(&tb, &db, &tc)?),
             }
         }
-        Cmd::Text { c, card, set, section, replace, with, next, tree, summary } => crate::cli::handoff::text(&ctx, &c, &card, set, replace.zip(with), section.as_deref(), next.as_deref(), tree, summary.as_deref())?,
+        Cmd::Text { c, card, set, add, section, replace, with, next, tree, summary } => crate::cli::handoff::text(&ctx, &c, &card, set, add, replace.zip(with), section.as_deref(), next.as_deref(), tree, summary.as_deref())?,
         Cmd::Diverge { c, card, text, item } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
@@ -1033,7 +1037,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             out(&crate::cli::flow::claimed(&ctx, &tb, &db, &tc, view, linked, &agent)?);
         }
         Cmd::Time { what } => crate::cli::worktime::run(&ctx, what)?,
-        Cmd::Finish { c, card, did, next, test, proof, unproven, proves, note, then, as_ } => crate::cli::flow::finish(&ctx, &c, card, &crate::cli::args::numbers(did.as_slice())?, next.as_deref(), test.as_deref(), step_of(ctx.only.is_none(), proof, unproven, proves.as_deref())?, note.as_deref(), then.as_deref(), as_.as_deref())?,
+        Cmd::Finish { c, card, did, next, test, proof, unproven, proves, note, then, as_ } => crate::cli::flow::finish(&ctx, &c, card, &crate::cli::flow::ticks(did.as_slice())?, next.as_deref(), test.as_deref(), step_of(ctx.only.is_none(), proof, unproven, proves.as_deref())?, note.as_deref(), then.as_deref(), as_.as_deref())?,
         Cmd::Next { c, claim, as_ } => crate::cli::flow::next(&ctx, &c, claim, as_.as_deref())?,
         Cmd::Watch { c: _, once, timeout, as_ } => crate::cli::notice::watch(&ctx.home, &crate::cli::notice::caller(as_.as_deref())?, once, std::time::Duration::from_secs(timeout))?,
         Cmd::Release { c, card, as_, note } => {

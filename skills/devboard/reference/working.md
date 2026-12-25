@@ -41,7 +41,8 @@ nothing.
 | `devboard text <card>` | the text again, whole; `--section "<name>"` reads one part |
 | `devboard text <card> --summary "..."` | up to 600 characters, read first by whoever comes back: decided and why, where it stands, what to avoid |
 | `devboard text <card> --tree` | the same for the card and every open one under it: one read to resume a package |
-| `devboard text <card> --section "Context" --set "..." --next "..."` | writes one part and the next step; `--set -` reads stdin; `--replace "<old>" --with "<new>"` changes a piece |
+| `devboard text <card> --section "Decisions" --add "..."` | puts a line at the end of that part, as you work: decisions, rules, values. `--add -` reads stdin; without `--section`, the end of the text |
+| `devboard text <card> --section "Context" --set "..." --next "..."` | writes one part and the next step; `--set -` reads stdin; `--replace "<old>" --with "<new>"` changes a piece, of one part with `--section` |
 | `devboard check <card> 1 3 --next "..."` | items done, and the next step; the last one gives the whole text to compare with, in Final, still yours |
 | `devboard check <card> 2 --proof "..." --unproven "..."` | what proves the step (a text, a commit or a file, which is attached) and what nobody proved, which shows on the card until `check <card> --proves <n> --proof "..."`. `finish` takes the same |
 | `devboard set <card> --item-text <n> "..."` · `item <card> --remove <n>` | corrects the text of an item · takes it out; the history keeps the old text |
@@ -74,7 +75,8 @@ nothing.
    person approves, in the chat or by answering on the card.
 8. **Write only through the CLI.** Never edit `cards/*.json` or the database. Many changes go in one `apply` file.
 9. **The card text is the handoff.** Keep in it what you would write in a handoff `.md`: rules the person gave, decisions
-   with the reason, paths, traps. Notes are the history, not the handoff. Change the part that changed, when it changes.
+   with the reason, paths, traps. Notes are the history, not the handoff. Write each as you work, not at the end:
+   `text <card> --section "Decisions" --add "..."`. Change the part that changed, when it changes.
    Create no handoff or report file: a long finding goes in it too, `text <card> --section "Report" --set - < file`.
 10. **Handing work to another session or subagent?** Give each its own card and write `<board>:<card>` in the request. In
     Claude Code a new session starts on the first card its request names, with the brief and the handoff text.
@@ -118,11 +120,13 @@ notes, which are the history. `claim`, `where` and the start of the session say 
 - Keep a summary on top: `devboard text <card> --summary "..."`, up to 600 characters: what was decided and why, where it
   stands, what to avoid. A session that comes back reads it first, whole, then the sections by name and size; no text is ever
   cut. Whoever just wrote the text writes the summary: the answer of `text` says when it is missing or old.
-- Write one part, by its heading, created when missing: `devboard text <card> --section "Decisions" --set "..."`. For
+- Add a line, as you would with `>>` in a file: `devboard text <card> --section "Decisions" --add "..."`. The part is created
+  when missing and nothing there is written again, even with two sessions at once.
+- Write one part whole, by its heading, created when missing: `devboard text <card> --section "Decisions" --set "..."`. For
   several lines, `--set -` reads them from stdin (`<<'EOF'`), and `--next "..."` saves the next step in the same call.
 - A long report goes there too, since the text is Markdown of any length. From a file: `devboard text <card> --section
   "Report" --set - < report.md`. `show` prints the card whole up to 3,000 characters, else the short screen; `show <card> --full` and `text <card>` always print it whole.
-- Change a sentence: `devboard text <card> --replace "old" --with "new"`.
+- Change a sentence: `devboard text <card> --replace "old" --with "new"`; with `--section`, only inside that part.
 - What goes in it: the rules the person gave, each decision with its reason, the paths and commands that matter, what was
   tried and failed. The next step goes in `--next`, what delivery means in the brief and the checklist.
 - When: as soon as the fact changes, not only at the end. For a front of several cards, use the parent's text.

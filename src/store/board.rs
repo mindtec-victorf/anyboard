@@ -679,24 +679,30 @@ impl Board {
 
     /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back, with the names of the sections that changed as its note (see `derive::changed_sections`); an agent's text that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`); writes nothing when the text is the same, and fails like `note` for a missing card.
     pub fn rewrite(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        self.rewrite_with(db, cid, by, src, |_| Ok(text.to_string()))?;
+        self.view(&db.conn, cid)
+    }
+
+    /// Does what `rewrite` says with the text `make` returns for the current one, read in the same transaction, so what another session wrote just before is never lost; returns the text before and the one after. Writes nothing when `make` fails.
+    pub fn rewrite_with(&self, db: &mut Db, cid: &str, by: &str, src: Option<&str>, make: impl FnOnce(&str) -> Result<String>) -> Result<(String, String)> {
         let by = check_by(by)?;
         db.write(|ctx| {
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
+            let text = make(&md)?;
             if md == text {
-                return Ok(());
+                return Ok((md, text));
             }
             let was = self.state(&ctx.tx, cid)?;
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
-            self.write_card_md(ctx, cid, text)?;
+            self.write_card_md(ctx, cid, &text)?;
             let pin = self.hold_final(ctx, cid, was.as_deref())?;
-            let parts = derive::changed_sections(&md, text).join(", ");
+            let parts = derive::changed_sections(&md, &text).join(", ");
             self.append_event(ctx, cid, &by, "text", None, Some(&parts).filter(|p| !p.is_empty()).map(String::as_str), vec![("md", json!(text)), ("was", json!(md))], src)?;
             self.log_pin(ctx, cid, pin, &by, src)?;
             self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
-            Ok(())
-        })?;
-        self.view(&db.conn, cid)
+            Ok((md, text))
+        })
     }
 
     /// Adds `to` (`<board>:<card>` or `<board>/<card>`) to the card's `related` list, or removes it with `on` false, through `set` (a `set` event with the list before and after); fails with `a card cannot be related to itself`, and writes nothing when the list stays the same.

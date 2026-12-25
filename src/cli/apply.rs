@@ -24,6 +24,7 @@ pub enum Op {
     Check { card: String, item: i64, done: bool },
     Relate { card: String, to: String, on: bool },
     Text { card: String, md: String },
+    Append { card: String, section: Option<String>, text: String },
     Move { card: String, status: String, rank: Option<Value>, force: bool },
     MoveBoard { card: String, to: String },
     Message { card: String, text: String },
@@ -53,7 +54,7 @@ impl Op {
     /// Returns the card id the op writes on, or None for board-level ops.
     pub fn card(&self) -> Option<&str> {
         match self {
-            Op::Add { card, .. } | Op::Set { card, .. } | Op::Note { card, .. } | Op::Ask { card, .. } | Op::Check { card, .. } | Op::Relate { card, .. } | Op::Text { card, .. } => Some(card),
+            Op::Append { card, .. } | Op::Add { card, .. } | Op::Set { card, .. } | Op::Note { card, .. } | Op::Ask { card, .. } | Op::Check { card, .. } | Op::Relate { card, .. } | Op::Text { card, .. } => Some(card),
             Op::Move { card, .. } | Op::MoveBoard { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Resay { card, .. } | Op::React { card, .. } | Op::Detach { card, .. } | Op::Reattach { card, .. } => Some(card),
             Op::TypeTime { card, .. } | Op::FixTime { card, .. } | Op::UseTime { card, .. } | Op::Free { card, .. } => Some(card),
             Op::Archive { .. } | Op::Background { .. } | Op::Column { .. } | Op::TagColor { .. } | Op::UserOrder { .. } | Op::Bookmark { .. } | Op::Unbookmark { .. } => None,
@@ -440,8 +441,17 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
                     }
                     Ok(Op::Relate { card: cid, to, on: k == "relate" })
                 }
+                Some("text") if o.contains_key("add") => {
+                    if o.contains_key("md") {
+                        return Err(BoardError::Usage("text takes md or add, not both".into()));
+                    }
+                    let text = need_text(o, "text", "add")?;
+                    let section = o.get("section").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                    known.insert(cid.clone(), crate::cli::handoff::added(&md, section.as_deref(), &text)?);
+                    Ok(Op::Append { card: cid, section, text })
+                }
                 Some("text") => {
-                    let Some(md) = o.get("md").and_then(Value::as_str) else { return Err(BoardError::Usage("text needs md".into())) };
+                    let Some(md) = o.get("md").and_then(Value::as_str) else { return Err(BoardError::Usage("text needs md or add".into())) };
                     known.insert(cid.clone(), md.to_string());
                     Ok(Op::Text { card: cid, md: md.to_string() })
                 }
@@ -560,6 +570,9 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
             }
             (Op::Relate { to, on, .. }, Some((tb, tc))) => {
                 tb.relate(db, &tc, &to, on, by, src)?;
+            }
+            (Op::Append { section, text, .. }, Some((tb, tc))) => {
+                tb.rewrite_with(db, &tc, by, src, |md| crate::cli::handoff::added(md, section.as_deref(), &text))?;
             }
             (Op::Text { md, .. }, Some((tb, tc))) => {
                 tb.rewrite(db, &tc, &md, by, src)?;

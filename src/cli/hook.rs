@@ -385,7 +385,7 @@ fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<Stri
     let waiting = if session.is_empty() { Vec::new() } else { notice::waiting_keys(db, session, seen).unwrap_or_default() };
     let version = format!("v:{}", env!("CARGO_PKG_VERSION"));
     let fresh = seen.iter().any(|k| k.starts_with("b:")) && !seen.contains(&version);
-    seen.retain(|k| k.starts_with("s:") || notice::is_talk(k) || remember::is_clock(k));
+    seen.retain(|k| k.starts_with("s:") || k.starts_with("sum:") || notice::is_talk(k) || remember::is_clock(k));
     for (i, b) in f.boards.iter().enumerate() {
         seen.push(format!("b:{}", b.id));
         let cs = b.cards_with(&db.conn, false)?;
@@ -532,7 +532,7 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
     let seen_path = seen_file(home, &session);
     let _lock = seen_path.as_deref().and_then(notice::lock);
     let mut seen = seen_path.as_deref().map(load_seen).unwrap_or_default();
-    let started = seen_path.as_ref().is_some_and(|p| p.exists()) && (seen.is_empty() || seen.iter().any(|k| !k.starts_with("brief:")));
+    let started = seen_path.as_ref().is_some_and(|p| p.exists()) && (seen.is_empty() || seen.iter().any(|k| !notice::is_told(k)));
     let (own, left) = crate::cli::answers::untold(&db, &session, &mut seen).unwrap_or_default();
     if f.boards.is_empty() && own.is_empty() {
         return Ok(None);

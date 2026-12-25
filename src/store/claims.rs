@@ -365,6 +365,12 @@ impl Board {
         Ok(list)
     }
 
+    /// Returns whether `agent` has a claim of card `cid` to end (see `held_with`).
+    pub fn holds(&self, conn: &Connection, cid: &str, agent: &str) -> Result<bool> {
+        self.read_card(conn, cid)?;
+        Ok(self.held_with(conn, cid, agent).is_ok())
+    }
+
     /// Drops `agent`'s claim on a card, leaving those of the others, with an optional handoff note; fails as `held_with` says.
     pub fn release(&self, db: &mut Db, cid: &str, agent: &str, note: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         let agent = check_agent(agent)?;

@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- **Writing on a card costs the same as in a file.** `text <card> --section "Decisions" --add "..."` puts a line at the end of the section, creates it when
+  missing and answers in one short line; `--add -` reads stdin, and without `--section` it goes at the end of the text. Two sessions that add at the same time
+  lose nothing. In the MCP `update`, the `text` op takes `add` and `section`. The help, `claim` and `check` teach the gesture.
+- **`text --section X --replace a --with b` works** and looks only inside that section.
+- **The line that asks for a summary comes once per session and card,** and never after `--add`.
+- **`finish --did` with words** says it takes item numbers, with an example. `finish` on a card that is already done says it is closed instead of failing.
 - **`finish` says which column the card is in and why** (`card 7 is in doing (1 of 3 item(s) open); released`). The next card it suggests is under the same
   parent; without one ready there, it suggests nothing.
 - **`move` takes several cards** (`move 3 4 5 done`) or every subcard of a card (`move --under 1 done`). Each card answers on its own, and one that is refused

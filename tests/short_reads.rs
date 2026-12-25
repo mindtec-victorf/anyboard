@@ -117,3 +117,51 @@ fn an_error_is_the_last_line() {
     let (_, err, code) = at(t.path(), NOW, &["set", "1", "--nxt", "x"]);
     assert!(code == 2 && err.trim_end().lines().last().unwrap().starts_with("error: "), "{err}");
 }
+
+#[test]
+fn a_line_goes_on_the_card_like_in_a_file() {
+    let t = board();
+    let h = t.path();
+    ok(h, &["item", "1", "one", "two"]);
+    let long = "Plain words. ".repeat(80);
+    let out = ok(h, &["text", "1", "--section", "Decisions", "--add", "- one screen, because of X", "--next", "draw it"]);
+    assert_eq!(out, "saved · card 1 · added to section \"Decisions\" (26 characters) · next: draw it\n");
+    ok(h, &["text", "1", "--section", "decisions", "--add", "- no dates"]);
+    let out = ok(h, &["text", "1", "--add", &long]);
+    assert!(out.starts_with("saved · card 1 · added to the text (") && out.lines().count() == 1 && !out.contains("summary"), "{out}");
+    assert_eq!(ok(h, &["text", "1", "--section", "Decisions"]).lines().take(2).collect::<Vec<_>>(), ["- one screen, because of X", "- no dates"]);
+    assert!(ok(h, &["text", "1"]).contains("- [ ] two"));
+    ok(h, &["text", "1", "--section", "Rules", "--set", "no dates, ever"]);
+    ok(h, &["text", "1", "--section", "Rules", "--replace", "no dates", "--with", "short dates"]);
+    let text = ok(h, &["text", "1"]);
+    assert!(text.contains("- no dates") && text.contains("short dates, ever"), "{text}");
+    assert_eq!(at(h, NOW, &["text", "1", "--add", " "]).2, 2);
+    assert_ne!(at(h, NOW, &["text", "1", "--add", "x", "--set", "y"]).2, 0);
+}
+
+#[test]
+fn a_missing_summary_and_the_gesture_are_told_once_per_card() {
+    let t = board();
+    let h = t.path();
+    ok(h, &["item", "1", "one", "two", "three"]);
+    let long = "Plain words. ".repeat(80);
+    assert!(ok(h, &["text", "1", "--section", "Plan", "--set", &long]).contains("has no summary"));
+    assert!(!ok(h, &["text", "1", "--section", "Plan", "--set", &format!("{long}more")]).contains("summary"));
+    assert!(ok(h, &["check", "1", "1"]).contains("text 1 --section \"Decisions\" --add"));
+    assert!(!ok(h, &["check", "1", "2"]).contains("--add"));
+}
+
+#[test]
+fn finish_says_what_did_takes_and_that_a_done_card_is_closed() {
+    let t = board();
+    let h = t.path();
+    ok(h, &["item", "1", "one"]);
+    ok(h, &["claim", "1"]);
+    let (_, err, code) = at(h, NOW, &["finish", "1", "--did", "18 steps, all green"]);
+    assert!(code == 2 && err.contains("--did 1-4,6") && err.contains("--note"), "{err}");
+    ok(h, &["check", "1", "1"]);
+    ok(h, &["move", "1", "done"]);
+    let out = ok(h, &["finish", "1", "--did", "1", "--proof", "commit abc1234"]);
+    assert!(out.contains("card 1 is already closed") && out.contains("nothing to release"), "{out}");
+    assert!(ok(h, &["show", "1", "--full"]).contains("abc1234"));
+}

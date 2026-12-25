@@ -104,6 +104,25 @@ pub fn save(mark: &Path, mut seen: Vec<String>) -> Result<()> {
     atomic_write(mark, json_text(&json!(seen)).as_bytes())
 }
 
+/// Returns whether seen-file key `k` is of what a command told once in the session (see `once` and `flow::claimed`), which says nothing about whether the session was opened by a hook.
+pub fn is_told(k: &str) -> bool {
+    ["brief:", "sum:", "add:"].iter().any(|t| k.starts_with(t))
+}
+
+/// Returns whether this is the first time `key` comes up in the session of the caller (see `caller`), and records it in the seen-file; None outside a session, where nothing remembers. A `sum:` key lasts as long as the session; the others are forgotten when it starts again or is compacted.
+pub fn once(home: &Path, key: &str) -> Option<bool> {
+    let Ok(Who::Session(s)) = caller(None) else { return None };
+    let mark = crate::cli::hook::seen_file(home, &s)?;
+    let _lock = lock(&mark);
+    let mut seen = crate::cli::hook::load_seen(&mark);
+    if seen.iter().any(|k| k == key) {
+        return Some(false);
+    }
+    seen.push(key.to_string());
+    let _ = save(&mark, seen);
+    Some(true)
+}
+
 /// Returns whether seen-file key `k` is of a message, an answer, an answered request or what the person did to a card (`<board>/m:...`, `<board>/r:...` or `<board>/c:...`), which stay told when a session starts again.
 pub fn is_talk(k: &str) -> bool {
     ["/m:", "/r:", "/c:"].iter().any(|t| k.contains(t))
