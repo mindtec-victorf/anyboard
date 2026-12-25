@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 pub const ROLLOUT_PREFIX: &str = "rollout-";
 pub const USER_BOARD: &str = "user";
 
-/// The writer name of a card text edited without devboard by nobody it can name (see `Board::record_edit`).
 pub const OUTSIDE: &str = "outside";
 
 #[derive(Debug, Clone)]

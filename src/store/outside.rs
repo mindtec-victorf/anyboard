@@ -6,10 +6,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-/// How long the pump and a command run in an agent session leave an edit alone before they record it as made outside: the hook of the tool call that made it (see `track::on_event`), which knows the session, comes right after.
 pub const SETTLE: Duration = Duration::from_secs(5);
 
-/// A card whose text file is no longer the one devboard last read or wrote, and when the file changed (nanoseconds since the epoch).
 pub struct Edited {
     pub board: String,
     pub card: String,

@@ -190,7 +190,6 @@ fn only_in<'a>(a: &'a str, b: &str) -> Vec<&'a str> {
     out
 }
 
-/// Longest line and longest list of lines, in characters, that `edit_note` keeps.
 const EDIT_LINE: usize = 200;
 const EDIT_LINES: usize = 1200;
 

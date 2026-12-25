@@ -80,10 +80,8 @@ fn worked(seen: &mut Vec<String>, wrote: Option<f64>, now: i64) -> Option<i64> {
     None
 }
 
-/// The seen-file key of a session that was told once about the card nobody is on (see `left`).
 pub const LEFT: &str = "left-card";
 
-/// Most bytes of the end of a conversation read to know what its session edited.
 const TAIL: u64 = 8 << 20;
 
 /// Returns the files the tool calls Edit, Write, MultiEdit and NotebookEdit name in `talk`, the lines of a Claude Code conversation, the last one first and each folder once. Lines that cannot be read count for nothing.

@@ -12,7 +12,6 @@ use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
-/// What an agent says of one step of its work on a card besides the items done: what proves it, what stays without proof, and which points left without proof before (1 for the first of `read::doubts`) the proof covers.
 #[derive(Default, Clone)]
 pub struct Step {
     pub proof: Vec<String>,
