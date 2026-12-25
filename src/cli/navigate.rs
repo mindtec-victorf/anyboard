@@ -449,12 +449,13 @@ pub struct Asked {
     pub board: Option<String>,
     pub read: bool,
     pub json: bool,
+    pub fixed: bool,
 }
 
 /// Returns the card a command reads or writes, or None for a command that names no existing card.
 pub fn asked(cmd: &Cmd) -> Option<Asked> {
     let make = |verb: &'static str, c: &Common, card: &str, read: bool| {
-        Some(Asked { verb, card: card.to_string(), board: c.board.clone().filter(|b| !b.is_empty()), read, json: c.json })
+        Some(Asked { verb, card: card.to_string(), board: c.board.clone().filter(|b| !b.is_empty()), read, json: c.json, fixed: false })
     };
     match cmd {
         Cmd::Show { c, at, .. } => make("show", c, at.last()?, true),
@@ -472,6 +473,7 @@ pub fn asked(cmd: &Cmd) -> Option<Asked> {
         Cmd::Claim { c, card, .. } => make("claim", c, card, false),
         Cmd::Time { what: TimeCmd::Add { c, card, .. } } => make("time add", c, card, false),
         Cmd::Release { c, card, .. } => make("release", c, card, false),
+        Cmd::Finish { c, card: Some(card), .. } => make("finish", c, card, false),
         Cmd::Ask { c, card, .. } => make("ask", c, card, false),
         Cmd::Reply { c, card, .. } => make("reply", c, card, false),
         Cmd::Attach { c, card, .. } => make("attach", c, card, false),
@@ -513,7 +515,7 @@ fn options(a: &Asked, found: &[(String, Value)]) -> String {
     s
 }
 
-/// Decides what follows when a command on a card failed with `e`. The card must be missing from its regular board, or the folder must have no board, and other boards must have a card with that id; else the answer is `e` itself. A read in text without `--board` whose card is on one other board returns that board, to run there. Every other case fails telling the boards that have the card and the command for each (see `options`), so a write never changes boards on its own.
+/// Decides what follows when a command on a card failed with `e`. The card must be missing from its regular board, or the folder must have no board, and other boards must have a card with that id; else the answer is `e` itself. A command in text without `--board` whose card is on one other board returns that board, to run there; a write only when the id has a letter, since a plain number names a different card on many boards, and never when it is `fixed` to its board. Every other case fails telling the boards that have the card and the command for each (see `options`).
 pub fn elsewhere(db: &Db, cwd: &Path, a: &Asked, e: BoardError) -> Result<String> {
     let current = match &a.board {
         Some(b) => Some(b.clone()),
@@ -528,7 +530,7 @@ pub fn elsewhere(db: &Db, cwd: &Path, a: &Asked, e: BoardError) -> Result<String
     let found = others(db, &a.card, current.as_deref())?;
     match found.as_slice() {
         [] => Err(e),
-        [(b, _)] if a.read && !a.json && a.board.is_none() => Ok(b.clone()),
+        [(b, _)] if !a.json && a.board.is_none() && (a.read || !a.fixed && a.card.contains(char::is_alphabetic)) => Ok(b.clone()),
         _ => {
             let head = if lost { format!("no board for {}", cwd.display()) } else { e.message() };
             Err(BoardError::NotFound(format!("{head}\n{}", options(a, &found))))
@@ -550,11 +552,43 @@ pub fn board_first(cmd: &mut Cmd) -> Result<()> {
     Ok(())
 }
 
-/// Points a read to board `board` (see `elsewhere`); any other command stays as it is.
+/// Returns the common options of a command that names a card (see `asked`), or None for any other.
+fn common(cmd: &mut Cmd) -> Option<&mut Common> {
+    match cmd {
+        Cmd::Show { c, .. } | Cmd::Files { c, .. } | Cmd::List { c, .. } | Cmd::Brief { c, .. } | Cmd::Text { c, .. } | Cmd::Set { c, .. } | Cmd::Note { c, .. } | Cmd::Check { c, .. }
+        | Cmd::Move { c, .. } | Cmd::Advance { c, .. } | Cmd::Diverge { c, .. } | Cmd::Verify { c, .. } | Cmd::Claim { c, .. } | Cmd::Time { what: TimeCmd::Add { c, .. } } | Cmd::Release { c, .. }
+        | Cmd::Finish { c, .. } | Cmd::Ask { c, .. } | Cmd::Reply { c, .. } | Cmd::Attach { c, .. } | Cmd::Detach { c, .. } | Cmd::Relate { c, .. } | Cmd::Unrelate { c, .. } | Cmd::Archive { c, .. }
+        | Cmd::Restore { c, .. } => Some(c),
+        _ => None,
+    }
+}
+
+/// Points a command on a card to board `board` (see `elsewhere`); any other command stays as it is.
 pub fn on_board(cmd: &mut Cmd, board: &str) {
-    if let Cmd::Show { c, .. } | Cmd::Files { c, .. } | Cmd::List { c, .. } | Cmd::Brief { c, .. } | Cmd::Text { c, .. } = cmd {
+    if let Some(c) = common(cmd) {
         c.board = Some(board.to_string());
     }
+}
+
+/// Signs the write `cmd` on the card of `a` with the name this agent session (`DEVBOARD_SESSION`) holds that card under, when `--by` and `--as` are not given: only where `DEVBOARD_AGENT` is empty or the session's automatic name (`claude-` and its first 8 characters), that name does not hold the card and exactly one other name of the session does. Any other command stays as it is.
+pub fn sign(cmd: &mut Cmd, a: &Asked) -> Result<()> {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let Some(session) = env("DEVBOARD_SESSION") else { return Ok(()) };
+    let own = format!("claude-{}", session.chars().take(8).collect::<String>());
+    if env("DEVBOARD_AGENT").is_some_and(|n| n != own) || matches!(cmd, Cmd::Claim { .. }) {
+        return Ok(());
+    }
+    let Some(db) = Db::open_quick(&crate::store::db::home())? else { return Ok(()) };
+    let mut st = db.conn.prepare("SELECT DISTINCT agent FROM holds WHERE session = ?1 AND card = ?2 AND until_ts > ?3 AND (?4 IS NULL OR board = ?4)").map_err(sql_err)?;
+    let names: Vec<String> = st.query_map(rusqlite::params![session, a.card, crate::model::time::now_ts(), a.board], |r| r.get(0)).map_err(sql_err)?.flatten().collect();
+    let [name] = names.as_slice() else { return Ok(()) };
+    if let Cmd::Finish { as_, .. } | Cmd::Release { as_, .. } = cmd {
+        as_.get_or_insert_with(|| name.clone());
+    }
+    if let Some(c) = common(cmd) {
+        c.by.get_or_insert_with(|| name.clone());
+    }
+    Ok(())
 }
 
 const TEXT_SHOWN: usize = 2500;
@@ -694,7 +728,7 @@ mod tests {
     #[test]
     fn a_write_is_refused_with_the_right_command() {
         let found = vec![("shell".to_string(), json!({"title": "Pacote 2", "column": "doing", "progress": 60}))];
-        let mut a = Asked { verb: "note", card: "pacote-2".into(), board: None, read: false, json: false };
+        let mut a = Asked { verb: "note", card: "pacote-2".into(), board: None, read: false, json: false, fixed: true };
         assert_eq!(options(&a, &found), "nothing was written; it is on another board:\n  shell · Pacote 2 · doing 60% → note pacote-2 ... --board shell");
         a.read = true;
         a.verb = "show";

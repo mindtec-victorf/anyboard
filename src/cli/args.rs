@@ -182,7 +182,7 @@ pub enum Cmd {
     Check {
         #[command(flatten)] c: Common,
         card: String,
-        #[arg(required = true, value_name = "ITEM", allow_negative_numbers = true)] items: Vec<i64>,
+        #[arg(required = true, value_name = "ITEM", allow_negative_numbers = true, help = "numbers and ranges: 1 3 5-7")] items: Vec<String>,
         #[arg(long, help = "untick instead")] undo: bool,
     },
     #[command(about = "one line per card; past 10 done cards, those are counted and left out (list done)")]
@@ -267,9 +267,10 @@ pub enum Cmd {
     Finish {
         #[command(flatten)] c: Common,
         #[arg(help = "default: the only card you hold")] card: Option<String>,
-        #[arg(long, value_name = "N,N", value_delimiter = ',', help = "checklist items done (1-based), such as 2,3")] did: Vec<i64>,
+        #[arg(long, value_name = "N,N", help = "checklist items done (1-based), such as 1-4,6")] did: Option<String>,
         #[arg(long, value_name = "TEXT", help = "the next step of the card")] next: Option<String>,
         #[arg(long, help = "handoff note for whoever picks it up")] note: Option<String>,
+        #[arg(long, value_name = "CARD", help = "then take CARD of the same board: claim it, start it and show its checklist; when it cannot be taken, nothing changes")] then: Option<String>,
         #[arg(long = "as", help = "your agent name (default: $DEVBOARD_AGENT)")] as_: Option<String>,
     },
     #[command(about = "the next card ready to start: in to do with a checklist, free, not blocked, not for the person and not an idea for later")]
@@ -476,11 +477,48 @@ pub enum Cmd {
     },
 }
 
+/// Returns `args` with every text that starts with `-` and has a space joined to the long option before it (`--note`, `- done` becomes `--note=- done`), so it is read as the value of that option and not as another one; one with no option before it goes to the end, after `--`, as the text of the command. An argument that is an option with its value (`--note=two words`) and everything from a `--` on stay as they are.
+fn dashed(args: impl Iterator<Item = String>) -> Vec<String> {
+    let option = |a: &str| a.strip_prefix("--").and_then(|a| a.split_once('=')).is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_lowercase() || c == '-'));
+    let (mut out, mut loose): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    for a in args {
+        if loose.first().is_some_and(|l| l == "--") {
+            loose.push(a);
+            continue;
+        }
+        match out.last_mut() {
+            _ if a == "--" => loose.insert(0, a),
+            _ if option(&a) => out.push(a),
+            Some(flag) if a.starts_with('-') && a.contains(char::is_whitespace) && flag.starts_with("--") && flag.len() > 2 && !flag.contains(['=', ' ']) => flag.push_str(&format!("={a}")),
+            _ if a.starts_with('-') && a.contains(char::is_whitespace) => loose.push(a),
+            _ => out.push(a),
+        }
+    }
+    if loose.first().is_some_and(|l| l != "--") {
+        out.push("--".into());
+    }
+    out.extend(loose);
+    out
+}
+
+/// Returns the item numbers `said` names, in order and without repeats: numbers and ranges separated by commas or spaces (`1-4,6`). Fails with `not an item number or range: <part>` for anything else and for a range that goes down or has more than 500 items.
+pub fn numbers<S: AsRef<str>>(said: &[S]) -> crate::error::Result<Vec<i64>> {
+    let mut out: Vec<i64> = Vec::new();
+    for part in said.iter().flat_map(|s| s.as_ref().split([',', ' '])).filter(|p| !p.is_empty()) {
+        let range = part.split_once('-').and_then(|(a, b)| Some((a.parse::<i64>().ok()?, b.parse::<i64>().ok()?))).filter(|(a, b)| a <= b && b - a < 500);
+        let (a, b) = part.parse().map(|n| (n, n)).ok().or(range).ok_or_else(|| crate::error::BoardError::Usage(format!("not an item number or range: {part} (such as 2 or 5-7)")))?;
+        out.extend(a..=b);
+    }
+    let mut met = std::collections::HashSet::new();
+    out.retain(|n| met.insert(*n));
+    Ok(out)
+}
+
 /// Parses the process arguments with long options accepted by unique prefix on every subcommand (`--prio` for `--priority`); prints help and exits 0 for `-h`/`--help`, prints `devboard <version>` and exits 0 for `-V`/`--version`, prints the error and exits 2 on a usage error.
 pub fn parse() -> Cli {
     use clap::{CommandFactory, FromArgMatches};
     let cmd = Cli::command().infer_long_args(true).mut_subcommands(|s| s.infer_long_args(true));
-    let matches = cmd.get_matches();
+    let matches = cmd.get_matches_from(dashed(std::env::args_os().map(|a| a.to_string_lossy().into_owned())));
     Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
 }
 
@@ -488,7 +526,7 @@ pub fn parse() -> Cli {
 pub fn parse_from(args: &[String]) -> crate::error::Result<Cli> {
     use clap::{CommandFactory, FromArgMatches};
     let cmd = Cli::command().infer_long_args(true).mut_subcommands(|s| s.infer_long_args(true));
-    let m = cmd.try_get_matches_from(std::iter::once("devboard".to_string()).chain(args.iter().cloned())).map_err(|e| crate::error::BoardError::Usage(e.to_string().trim().to_string()))?;
+    let m = cmd.try_get_matches_from(dashed(std::iter::once("devboard".to_string()).chain(args.iter().cloned()))).map_err(|e| crate::error::BoardError::Usage(e.to_string().trim().to_string()))?;
     Cli::from_arg_matches(&m).map_err(|e| crate::error::BoardError::Usage(e.to_string().trim().to_string()))
 }
 
@@ -498,4 +536,19 @@ pub fn default_by() -> String {
         .iter()
         .find_map(|k| std::env::var(k).ok().filter(|a| !a.is_empty()))
         .unwrap_or_else(|| "agent".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dashed;
+
+    #[test]
+    fn a_text_with_a_dash_is_not_an_option() {
+        let of = |a: &[&str]| dashed(a.iter().map(|s| s.to_string())).join("|");
+        assert_eq!(of(&["finish", "a", "--note", "- done it", "--then", "b"]), "finish|a|--note=- done it|--then|b");
+        assert_eq!(of(&["note", "a", "- done it", "--board", "p"]), "note|a|--board|p|--|- done it");
+        assert_eq!(of(&["set", "a", "--json", "--next=two words", "--item=-- x"]), "set|a|--json|--next=two words|--item=-- x");
+        assert_eq!(of(&["note", "a", "--", "- done it", "--board"]), "note|a|--|- done it|--board");
+        assert_eq!(of(&["check", "a", "3", "--undo"]), "check|a|3|--undo");
+    }
 }

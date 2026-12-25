@@ -226,14 +226,18 @@ fn a_card_of_another_board_is_read_there_but_never_written() {
     dev(&home, &["add", "pacote", "--title", "Pacote 2", "--board", "q"]);
     let (out, _, code) = dev(&home, &["show", "pacote"]);
     assert!(code == 0 && out.starts_with("on another board: q\n") && out.contains("Pacote 2"), "{out}");
-    let (_, err, code) = dev(&home, &["note", "pacote", "oi"]);
-    assert!(code == 2 && err.contains("nothing was written; it is on another board:") && err.contains("note pacote ... --board q"), "{err}");
-    assert!(!dev(&home, &["show", "pacote", "--board", "q", "--events", "0"]).0.contains("note oi"));
+    let (out, _, code) = dev(&home, &["note", "pacote", "oi"]);
+    assert!(code == 0 && out.starts_with("on another board: q\n"), "{out}");
+    assert!(dev(&home, &["show", "pacote", "--board", "q", "--events", "0"]).0.contains("note oi"));
+    dev(&home, &["add", "7", "--title", "Sete", "--board", "q"]);
+    let (_, err, code) = dev(&home, &["note", "7", "oi"]);
+    assert!(code == 2 && err.contains("nothing was written; it is on another board:") && err.contains("note 7 ... --board q"), "{err}");
     assert!(dev(&home, &["show", "pacote", "--board", "p"]).1.contains("show pacote --board q"));
     dev(&home, &["init", "r", "--title", "R"]);
     dev(&home, &["add", "pacote", "--title", "Outro", "--board", "r"]);
     let (_, err, code) = dev(&home, &["show", "pacote"]);
     assert!(code == 2 && err.contains("it is on 2 other boards; choose one:"), "{err}");
+    assert_eq!(dev(&home, &["note", "pacote", "oi"]).2, 2);
 }
 
 /// Checks that `where` shows the card the agent session holds with what is around it, and what is free to a session without one.
