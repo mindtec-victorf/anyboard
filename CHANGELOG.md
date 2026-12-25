@@ -19,7 +19,8 @@
 - **`check <card> <n> --note "..."`** ticks and logs what was decided and why, in one call.
 - **What comes back is shorter.** A write answers with what is new, such as `saved · Decisions, 9 lines` or `saved · ticked 9 of 18 · next item 10: ...`, without the card
   id, the percentage or the proof you just typed. The opening skips the notes that only repeat a proof, ends with only the command of the whole text and, on a
-  card with a section of decisions, leaves the ones of other sections in the index.
+  card with a section of decisions, leaves the decisions of other sections in the index; a limit written there (`Limit: ...`, `Never ...`) still comes whole. `move`
+  goes on naming the card, since it takes several.
 - **A card nobody holds opens with all of its decisions or with none.** When they do not fit, the opening says how many there are and that `claim` prints them
   whole, instead of the oldest ones.
 - **A next step older than the work says so:** `next step, written before the last 5 changes: ...` counts the edits of the text and the ticks after it.

@@ -239,7 +239,7 @@ fn a_write_answers_with_what_changed() {
     assert!(dev(h, &["item", "1", "a", "b"]).0.starts_with("saved · new item 1, 2"));
     let out = dev(h, &["check", "1", "1"]).0;
     assert!(out.starts_with("saved · column todo → doing · ticked 1 of 2 · next item 2: b"), "{out}");
-    assert_eq!(dev(h, &["move", "1", "blocked"]).0, "saved · column doing → blocked\n");
+    assert_eq!(dev(h, &["move", "1", "blocked"]).0, "saved · card 1 · column doing → blocked\n");
     assert!(dev(h, &["move", "1", "doing", "--json"]).0.contains("doing    50%"), "scripts get the card line");
 }
 
@@ -269,7 +269,7 @@ fn a_note_is_corrected_and_the_history_keeps_both() {
     assert_ne!(dev(h, &["note", "1", "x", "--instead=porta"]).2, 0, "two notes have it");
     assert_ne!(dev(h, &["note", "1", "x", "--instead", "--by", "ana"]).2, 0, "only your own");
     let (out, err, code) = dev(h, &["note", "1", "porta 8081", "--instead=8080"]);
-    assert!(code == 0 && out.contains("\"porta 8080\" → \"porta 8081\""), "{out}{err}");
+    assert!(code == 0 && out.contains("note corrected, it was \"porta 8080\""), "{out}{err}");
     assert_eq!(dev(h, &["note", "1", "pronto e testado", "--instead"]).2, 0);
     let show = dev(h, &["show", "1"]).0;
     assert!(show.contains("note porta 8081") && !show.contains("8080") && show.contains("note pronto e testado"), "{show}");

@@ -30,7 +30,9 @@ const NOTES: usize = 3;
 
 const RECENT: usize = 6;
 
-static BINDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s>*_\-–•\d.)]*(?:decis|decid|limit|restri|constrain)").expect("decision line pattern"));
+static BINDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s>*_\-–•\d.)]*(?:decis|decid|limit|restri|constrain|(?:nunca|never|nao pod(?:e|em)|must not|cannot|can't)\b|proibid|forbidden|prohibited)").expect("decision line pattern"));
+
+static DECIDED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s>*_\-–•\d.)]*(?:decis|decid)").expect("decided line pattern"));
 
 static SHA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[0-9a-f]{7,40}\b").expect("commit pattern"));
 
@@ -68,8 +70,8 @@ fn reports(name: &str) -> bool {
     has(name, &["report", "relatorio"])
 }
 
-/// Returns the decisions and limits written outside a section of their own, from the text `body` of another one: each line that starts as one (`Decision: …`, `- Limit: …`), whole, with the lines that continue its paragraph and, when it ends in a colon, the block that follows it, down to a blank line; checklist items are left out.
-fn bound(body: &str) -> Vec<&str> {
+/// Returns the decisions and limits written outside a section of their own, from the text `body` of another one: each line that starts as one (`Decision: …`, `- Limit: …`, `Never …`), whole, with the lines that continue its paragraph and, when it ends in a colon, the block that follows it, down to a blank line; checklist items are left out. With `decided`, for a card that has a section of decisions, the decisions are left out, each with its whole block, and only the limits come.
+fn bound(body: &str, decided: bool) -> Vec<&str> {
     let item = |l: &str| l.trim_start().starts_with(['-', '*', '+', '|', '#']) && !l.trim_start().starts_with("**") || l.trim_start().split_once(['.', ')']).is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
     let mut out = Vec::new();
     let mut lines = body.lines().peekable();
@@ -77,11 +79,15 @@ fn bound(body: &str) -> Vec<&str> {
         if !BINDS.is_match(&fold(l)) {
             continue;
         }
+        let first = out.len();
         out.push(l.trim_end());
         let block = l.trim_end().trim_end_matches(['*', '_']).ends_with(':');
         while block && lines.next_if(|n| n.trim().is_empty()).is_some() {}
-        while let Some(n) = lines.next_if(|n| !n.trim().is_empty() && !n.trim_start().starts_with("- [") && (block || !item(n))) {
+        while let Some(n) = lines.next_if(|n| !n.trim().is_empty() && !n.trim_start().starts_with("- [") && (block || !item(n) && !BINDS.is_match(&fold(n)))) {
             out.push(n.trim_end());
+        }
+        if decided && DECIDED.is_match(&fold(l)) {
+            out.truncate(first);
         }
     }
     out
@@ -263,7 +269,7 @@ impl<'a> Sheet<'a> {
         format!("sections, in characters: {}{more}\n{how}", names.join(" · "))
     }
 
-    /// Returns the short screen of a card whose text is too long to come whole, and what it leaves out, as parts of a line. In this order: the goal and the request, in their own words; the decisions and limits, which are the sections `binds` names, the lines elsewhere that start as one when the card has no section of decisions (see `bound` and `decides`), and the answers to questions for the person; the open items; what nobody proved; the open questions; the next step; the summary, when there is room; and the index of the other sections. With `brief`, the brief of the card comes with the goal; with `resumed`, for who had the card already, the last notes come whole after the decisions (see `notes`), of the open items only the first with how many more there are, a text with up to `room` characters keeps its other sections but the reports, without their items, and how to open a section is left for whoever prints the screen to say. `room` bounds the items and the summary; nothing else is cut, so the screen may pass it.
+    /// Returns the short screen of a card whose text is too long to come whole, and what it leaves out, as parts of a line. In this order: the goal and the request, in their own words; the decisions and limits, which are the sections `binds` names, the lines elsewhere that start as one, of which only the limits when the card has a section of decisions (see `bound` and `decides`), and the answers to questions for the person; the open items; what nobody proved; the open questions; the next step; the summary, when there is room; and the index of the other sections. With `brief`, the brief of the card comes with the goal; with `resumed`, for who had the card already, the last notes come whole after the decisions (see `notes`), of the open items only the first with how many more there are, a text with up to `room` characters keeps its other sections but the reports, without their items, and how to open a section is left for whoever prints the screen to say. `room` bounds the items and the summary; nothing else is cut, so the screen may pass it.
     pub fn short(&self, room: usize, brief: bool, resumed: bool) -> (String, Vec<String>) {
         let kept = handoff::tidy(self.md, &self.template);
         let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(_, body)| handoff::size(body, &self.template) > 0).collect();
@@ -281,7 +287,7 @@ impl<'a> Sheet<'a> {
         }
         let mut limits: Vec<String> = told.iter().filter(|s| !asks(s.0)).map(|(n, body)| format!("{n}:\n{}\n", prose(body))).collect();
         let decided = told.iter().any(|s| decides(s.0));
-        let loose: Vec<String> = left.iter().filter(|_| !decided).flat_map(|(_, body)| bound(body)).map(|l| format!("  {l}\n")).collect();
+        let loose: Vec<String> = left.iter().flat_map(|(_, body)| bound(body, decided)).map(|l| format!("  {l}\n")).collect();
         if !loose.is_empty() {
             limits.push(format!("decided or limited in other sections:\n{}", loose.concat()));
         }
@@ -313,7 +319,7 @@ impl<'a> Sheet<'a> {
         let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(_, body)| handoff::size(body, &self.template) > 0).collect();
         let mut held: Vec<String> = all.iter().filter(|s| binds(s.0) && !asks(s.0)).flat_map(|(_, body)| rules(&crate::cli::context::without_items(body))).collect();
         let decided = all.iter().any(|s| decides(s.0));
-        held.extend(all.iter().filter(|s| !decided && !binds(s.0) && !asks(s.0)).flat_map(|(_, body)| rules(&bound(body).join("\n"))));
+        held.extend(all.iter().filter(|s| !binds(s.0) && !asks(s.0)).flat_map(|(_, body)| rules(&bound(body, decided).join("\n"))));
         held.extend(self.answered());
         let next = self.next(Some(300));
         let items = checklist(self.md);
@@ -406,7 +412,10 @@ mod tests {
     #[test]
     fn a_decision_in_another_section_comes_with_its_whole_paragraph() {
         let body = "intro\n**Decisão:** abre pela\npergunta respondida\n- other\n- Limites:\n\n- one\n- two\n\n- [ ] Decidir a cor\nend";
-        assert_eq!(bound(body), ["**Decisão:** abre pela", "pergunta respondida", "- Limites:", "- one", "- two"]);
+        assert_eq!(bound(body, false), ["**Decisão:** abre pela", "pergunta respondida", "- Limites:", "- one", "- two"]);
+        assert_eq!(bound(body, true), ["- Limites:", "- one", "- two"]);
+        let old = "Decisões que valeram em novembro:\n- Corte de 6000\n- Nunca antes das 9h\n\nNão pode passar de 80 letras\n- Decisão: azul\n- never blink\nNevertheless, ok";
+        assert_eq!(bound(old, true), ["Não pode passar de 80 letras", "- never blink", "Nevertheless, ok"]);
     }
 
     #[test]

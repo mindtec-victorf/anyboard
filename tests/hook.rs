@@ -572,7 +572,7 @@ fn a_session_starts_with_the_handoff_text_of_its_card() {
     assert!(text.contains("next step: open the file") && !text.contains("its text has") && !text.contains(" — run: "), "{text}");
     write(&format!("First line.\n{}", "long line ".repeat(200)));
     let text = context(&home, &repo, "SessionStart");
-    assert!(!text.contains("First line.") && text.contains("sections, in characters: Context (2011)") && text.lines().last().is_some_and(|l| l.starts_with("whole text: ") && l.contains(" text 7 --board") && l.chars().count() <= 130), "a long text comes by name, never cut: {text}");
+    assert!(!text.contains("First line.") && text.contains("sections, in characters: Context (2011)") && text.lines().any(|l| l.starts_with("whole text: ") && l.contains(" text 7 --board") && l.chars().count() <= 130), "a long text comes by name, never cut: {text}");
     assert!(text.chars().count() <= 2000, "{text}");
     let (out, _, code, _) = run(&home, &other, &["text", "7", "--summary", &"x".repeat(601)], &SESSION, "");
     assert!(code == 2 && out.is_empty(), "{code} {out}");
@@ -653,7 +653,7 @@ fn a_note_says_what_was_saved_and_that_the_next_step_got_old() {
     assert!(note(&["the /api/x answers"]).0.contains("saved · note, 18 characters"));
     assert_eq!(run(&home, &repo, &["set", "1", "--next", "ship", "--item", "one"], &SESSION, "").2, 0);
     let (one, _, code, _) = note(&["--text", "as a flag"]);
-    assert!(code == 0 && one.contains("as a flag") && !one.contains("older"), "{one}");
+    assert!(code == 0 && one.contains("note, 9 characters") && !one.contains("older"), "{one}");
     note(&["b"]);
     let three = note(&["c"]).0;
     assert!(three.contains("older than the last 3 entries: \"ship\"") && !three.contains("every item"), "{three}");

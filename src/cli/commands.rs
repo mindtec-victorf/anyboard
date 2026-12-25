@@ -728,7 +728,8 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             if stay.is_some() && stay.as_ref() == view.get("column") {
                 warn(&format!("card {card} was already in {}; it did not move", plain(&view["column"])));
             }
-            out(&answer(&c, &old, &view, &[]));
+            let told = answer(&c, &old, &view, &[]);
+            out(&if c.json { told } else { told.replacen("saved · ", &format!("saved · card {card} · "), 1) });
         }
         Cmd::Advance { c, card } => {
             let mut db = ctx.rw()?;

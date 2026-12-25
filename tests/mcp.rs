@@ -226,7 +226,7 @@ fn an_agent_archives_and_restores_a_card() {
             write(5, "archive", json!({"board": "m"})),
         ],
     );
-    assert!(text(&a[0]).contains("card 1 · archived: true"), "{}", text(&a[0]));
+    assert!(text(&a[0]).contains("saved · archived: true"), "{}", text(&a[0]));
     assert!(!text(&a[1]).contains("Module"));
     assert!(text(&a[3]).contains("Module"));
     assert_eq!(a[4]["result"]["isError"], true);
