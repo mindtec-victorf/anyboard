@@ -1,7 +1,7 @@
 {
   "name": "devboard",
   "description": "AnyBoard (devboard): one local board for all your development work: Kanban cards with checklist, history, attachments and messages, that your AI agent updates with one deterministic command and you drive from a localhost page. Resume any project cheaply and talk to your agents asynchronously.",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "author": { "name": "Victor Ferreira" },
   "homepage": "https://github.com/mindtec-victorf/anyboard",
   "repository": "https://github.com/mindtec-victorf/anyboard",
