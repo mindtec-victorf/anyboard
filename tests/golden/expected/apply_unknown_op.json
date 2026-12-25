@@ -1,5 +1,5 @@
 {
   "stdout": "",
-  "stderr": "error: op 1: unknown op \"zap\" (add, set, note, check, ask)\n",
+  "stderr": "error: op 1: unknown op \"zap\" (add, set, move, note, check, ask, relate, unrelate, text)\n",
   "code": 2
 }
