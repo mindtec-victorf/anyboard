@@ -231,6 +231,8 @@ fn a_blocked_or_done_card_is_not_handed_over() {
     assert!(b.hand_over(&mut db, "3", "a1", &[1], "open it", None, None).unwrap_err().render().contains("is blocked"));
     card(&mut db, &b, "2", json!({}), 1);
     b.claim(&mut db, "2", "a1", "2h", None, false, None).unwrap();
+    db.person = true;
     b.set(&mut db, "2", Map::from_iter([("status".to_string(), json!("done"))]), None, "human", None, None).unwrap();
+    db.person = false;
     assert!(b.hand_over(&mut db, "2", "a1", &[], "open it", None, None).unwrap_err().render().contains("is done"));
 }

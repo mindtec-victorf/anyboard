@@ -240,7 +240,7 @@ fn a_package_is_read_and_closed_at_once() {
     assert!(out.contains("  columns: todo 4\n") && out.contains("  situations: Corrigida 2 · commit 1 · no situation 1\n"), "{out}");
     assert!(out.contains(": visto no Excel\n") && !out.contains("primeira"), "{out}");
     let (out, err, code) = p(&["move", "a", "nada", "b", "done"]);
-    assert!(code == 2 && out.contains("card a · column todo → done · ") && out.contains("card b · column todo → done"), "{out}{err}");
+    assert!(code == 2 && out.contains("card a · column todo → done") && out.contains("card b · column todo → done"), "{out}{err}");
     assert!(err.contains("card nada not moved") && err.contains("1 of 3 card(s) not moved"), "{err}");
     let (out, err, code) = p(&["move", "--under", "pai", "done"]);
     assert!(code == 0 && out.lines().count() == 2 && out.contains("card c ") && out.contains("card d "), "{out}{err}");

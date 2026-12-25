@@ -326,14 +326,15 @@ fn a_session_hears_about_the_card_it_holds_not_about_the_folder() {
     let text = context(&home, &repo, "UserPromptSubmit");
     assert_eq!(text, "", "its card was just taken, and p stays quiet");
     let text = context(&home, &repo, "SessionStart");
-    for part in ["You hold q:7 — Ship the export", "brief: CSV with accents", "next: run it in staging", "- [ ] #2 keeps accents", "text 7 --board q"] {
+    for part in ["You hold q:7 — Ship the export", "brief: CSV with accents", "next: run it in staging", "2 [ ] keeps accents", "text 7 --board q"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(!text.contains("Board ") && !text.contains("open item 1"), "only what is of the card: {text}");
     assert_eq!(run(&home, &other, &["ask", "7", "When?"], &SESSION, "").2, 0);
     assert_eq!(run(&home, &other, &["reply", "7", "1", "please hurry", "--by", "human"], &[], "").2, 0);
     let text = context(&home, &repo, "UserPromptSubmit");
-    assert!(text.contains("New on board q") && text.contains("please hurry"), "{text}");
+    assert!(text.contains("the user decided q:7#1") && text.matches("please hurry").count() == 1, "{text}");
+    assert!(!context(&home, &repo, "UserPromptSubmit").contains("please hurry"), "told once");
 }
 
 #[test]
@@ -443,13 +444,22 @@ fn a_comment_on_the_held_card_reaches_the_session_once() {
     context(&home, &repo, "SessionStart");
     assert_eq!(run(&home, &other, &["ask", "7", "When?"], &SESSION, "").2, 0);
     assert_eq!(run(&home, &other, &["reply", "7", "1", "on Friday", "--by", "human"], &[], "").2, 0);
-    context(&home, &repo, "SessionStart");
+    let text = context(&home, &repo, "SessionStart");
+    assert!(text.contains("the user decided q:7#1 \"When?\": \"on Friday\""), "the answer comes with the opening: {text}");
     let stop = |again: bool| run(&home, &repo, &["hook"], &[], &serde_json::json!({"hook_event_name": "Stop", "cwd": repo, "session_id": "s1", "stop_hook_active": again}).to_string()).0;
+    assert_eq!(stop(false), "", "the opening told it");
+    let s2 = [("DEVBOARD_SESSION", "s2"), ("DEVBOARD_AGENT", "claude-s2")];
+    assert_eq!(run(&home, &other, &["ask", "7", "Which color?"], &s2, "").2, 0);
+    assert_eq!(run(&home, &other, &["reply", "7", "2", "dark green", "--by", "human"], &[], "").2, 0);
+    context(&home, &repo, "SessionStart");
+    assert!(stop(false).contains("dark green"), "an answer to another session is not lost at the opening");
+    assert_eq!(run(&home, &other, &["reply", "7", "1", "on Monday", "--by", "human"], &[], "").2, 0);
     assert_eq!(stop(true), "");
     let v: serde_json::Value = serde_json::from_str(&stop(false)).unwrap();
-    assert!(v["decision"] == "block" && v["reason"].as_str().unwrap().contains("on Friday"), "{v}");
+    assert!(v["decision"] == "block" && v["reason"].as_str().unwrap().contains("on Monday"), "{v}");
     assert_eq!(stop(false), "");
-    assert!(!context(&home, &repo, "UserPromptSubmit").contains("on Friday"));
+    let text = context(&home, &repo, "UserPromptSubmit");
+    assert!(!text.contains("on Friday") && !text.contains("on Monday"), "{text}");
     let (out, err, code, _) = run(&home, &repo, &["watch", "--once", "--timeout", "0"], &SESSION, "");
     assert_eq!((out.as_str(), code), ("no new comment on your cards\n", 0), "{err}");
     assert_eq!(run(&home, &other, &["reply", "7", "1", "after lunch", "--by", "human"], &[], "").2, 0);

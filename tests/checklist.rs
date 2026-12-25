@@ -60,7 +60,7 @@ fn a_done_card_is_not_claimed_until_it_is_reopened() {
     let h = t.path();
     assert_eq!(dev(h, &["set", "1", "--item", "the form opens (open /login)"]).2, 0);
     let (out, _, code) = dev(h, &["check", "1", "1"]);
-    assert!(code == 0 && out.contains("moved todo → final") && out.contains("not done") && out.contains("devboard move 1 done --board p"), "{out}");
+    assert!(code == 0 && out.contains("column todo → final") && out.contains("not done") && out.contains("devboard move 1 done --board p"), "{out}");
     assert_eq!(dev(h, &["move", "1", "done"]).2, 0);
     for force in [&["claim", "1"][..], &["claim", "1", "--force"]] {
         let (_, err, code) = dev(h, force);
@@ -175,7 +175,7 @@ fn a_batch_names_every_card_that_already_exists() {
     assert!(err.contains(r#"op 3: card "n" is already added by op 1 of this batch"#) && err.contains("nothing was written: 2 cards"), "{err}");
     assert_ne!(dev(h, &["show", "n"]).2, 0);
     let (_, err, _) = add(&["n", "1"]);
-    assert!(err.trim_end().ends_with("\nnothing was written"), "{err}");
+    assert!(err.starts_with("nothing was written\nerror: op 2: card \"1\" already exists"), "{err}");
 }
 
 #[test]
@@ -299,8 +299,9 @@ fn check_and_attach_take_several_at_once_and_a_wrong_one_writes_none() {
     assert!(code != 0 && err.contains("gone.png is not a file"), "{err}");
     assert_ne!(dev(h, &["attach", "1", "--link", &a, &a2]).2, 0, "two links of one name");
     assert!(dev(h, &["files", "1"]).0.contains("no attachments"), "nothing was attached");
+    assert!(std::fs::read_dir(h.join("p/files/1")).map_or(true, |mut d| d.next().is_none()), "no copy stays behind");
     let (out, err, code) = dev(h, &["attach", "1", &a, &a2, &b]);
-    assert!(code == 0 && out.contains("attached a.png (") && out.contains("attached a-2.png (") && out.contains("attached b.png ("), "{out}{err}");
+    assert!(code == 0 && out.contains("attached a.png (") && out.contains(", a-2.png (") && out.contains(", b.png ("), "{out}{err}");
     let left: Vec<String> = std::fs::read_dir(h.join("p/files/1")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect();
     assert!(left.is_empty(), "{left:?}");
 }
