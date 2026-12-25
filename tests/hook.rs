@@ -640,7 +640,9 @@ fn another_name_of_the_same_session_is_not_another_agent() {
     let (_t, home, repo) = board("x", &[]);
     assert_eq!(run(&home, &repo, &["claim", "1", "--as", "claude-main", "--sem-checklist", "t"], &SESSION, "").2, 0);
     assert!(!run(&home, &repo, &["note", "1", "mine"], &SESSION, "").1.contains("claimed by"));
-    assert!(run(&home, &repo, &["note", "1", "theirs"], &[("DEVBOARD_SESSION", "s2"), ("DEVBOARD_AGENT", "codex-1")], "").1.contains("claimed by claude-main"));
+    let other = |args: &[&str]| run(&home, &repo, args, &[("DEVBOARD_SESSION", "s2"), ("DEVBOARD_AGENT", "codex-1")], "").1;
+    assert!(!other(&["note", "1", "theirs"]).contains("claimed by"), "a note from another agent is welcome");
+    assert!(other(&["set", "1", "--next", "theirs"]).contains("claimed by claude-main"));
 }
 
 #[test]
