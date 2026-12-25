@@ -11,6 +11,7 @@ pub mod fmt;
 pub mod handoff;
 pub mod hook;
 pub mod import;
+pub mod inbox;
 pub mod move_card;
 pub mod navigate;
 pub mod notice;

@@ -521,6 +521,12 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 out(&format!("  new item {}: {}\n", i + 1, now.2));
             }
         }
+        Cmd::Todo { c, text, note } => {
+            let mut db = ctx.rw()?;
+            let (id, view) = crate::cli::inbox::keep(&mut db, &text, note.as_deref(), &by_of(&c), &ctx.cwd)?;
+            let id = format!("{}:{id}", crate::cli::inbox::BOARD);
+            out(&if c.json { json_out(&Value::Object(view)) } else { format!("in the inbox of the user as {id}\n") });
+        }
         Cmd::Item { c, card, items } => {
             let cmd = Cmd::Set { c, card, title: None, note: None, items, item_text: Vec::new(), no_checklist: None, f: Default::default() };
             return execute(Cli { cmd }, ctx.only.clone());
@@ -682,6 +688,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let mut d = b.detail(db.as_ref().expect("db"), &card, 0)?;
             let evs = d.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
             let all = evs.len();
+            let commit = evs.iter().rev().find(|e| e["auto"] == "commit").and_then(|e| e["note"].as_str()).map(|t| format!("last {t}\n")).unwrap_or_default();
             let news: Vec<Value> = if b.kind() == "rollout" || events <= 0 || all as i64 <= events { evs } else { evs.into_iter().filter(|e| !bare_claim(e)).collect() };
             let shown = if b.kind() == "rollout" { news.clone() } else { crate::store::read::tail_of(&news, events) };
             let left = all - shown.len();
@@ -704,7 +711,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                     k["next"] = json!(crate::cli::today::clip(&next, 120));
                 }
             }
-            out(&format!("{}{}", show_text(&d, &at), navigate::left_out(left, &format!("show {} --events 0{at}", navigate::arg(&card)))));
+            out(&format!("{}{commit}{}", show_text(&d, &at), navigate::left_out(left, &format!("show {} --events 0{at}", navigate::arg(&card)))));
         }
         Cmd::History { c, limit } => {
             let db = ctx.ro()?;
