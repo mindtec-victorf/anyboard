@@ -134,7 +134,8 @@ notes, which are the history. `claim`, `where` and the start of the session say 
 ## The round — do this every time you pick up work
 
 1. **Orient.** The SessionStart text (or `devboard hint`, for the folder) tells you which board is yours, how many
-   messages wait for you and how many cards other agents hold; with a card of yours, only what is of that card. No board → stop here, or create one
+   messages wait for you and how many cards other agents hold; with a card of yours, only what is of that card. Without
+   one, it names the last card started that nobody holds: take it with `claim` if that is your work. No board → stop here, or create one
    if the person asked (`devboard init`).
 2. **Inbox first.** `devboard inbox`. Handle every message before your own plan: do what it asks, or
    explain why not, then `devboard reply <card> <n> "what you did"`. The first reply closes the message and
