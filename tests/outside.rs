@@ -78,6 +78,18 @@ fn an_edit_nobody_signed_is_recorded_as_outside_once() {
     assert!(got[0]["by"] == OUTSIDE && !got[0].contains_key("session"), "{got:?}");
 }
 
+/// Checks that a command run in an agent session, which only read the card, does not sign an older edit of its file.
+#[test]
+fn the_session_that_reads_does_not_sign_the_edit() {
+    let (t, db, b, file) = root(FIRST);
+    std::fs::write(&file, EDITED).unwrap();
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard")).args(["show", "1", "--board", "p"]).env("DEVBOARD_HOME", t.path()).env("DEVBOARD_NOTIFY", "0").env("DEVBOARD_AGENT", "reader").env("DEVBOARD_SESSION", "s2").env_remove("DEVBOARD_ROLLOUTS").env_remove("DEVBOARD_CLOUD_URL").output().unwrap();
+    assert!(o.status.success());
+    let got = texts(&db, &b);
+    assert!(got.len() == 1 && got[0]["by"] == OUTSIDE && !got[0].contains_key("session"), "{got:?}");
+}
+
 #[test]
 fn a_file_touched_without_a_change_records_nothing() {
     let (t, db, b, file) = root(FIRST);
