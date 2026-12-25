@@ -377,8 +377,8 @@ fn waits_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> Option<String
     (!parts.is_empty()).then(|| if whole.chars().count() <= 125 { whole } else { line })
 }
 
-/// Returns the line about work another session left on board `b`: the card changed last among those started and not done that nobody holds, with its code, title, next step and the command that takes it, how many more there are and, when there is room, the one that writes a note on it, at most `room` characters: the title and the next step are cut to fit. A card that is blocked or waiting, has subcards (they are the work), waits for the person or is for another agent does not count; None without any, and when the rest does not fit in `room`.
-fn left_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path, room: usize) -> Option<String> {
+/// Returns the cards of `cs` that another session left, the one changed last first: those started and not done that nobody holds. A card that is blocked or waiting, has subcards (they are the work), waits for the person or is for another agent does not count.
+fn left_cards<'a>(cs: &'a [Map<String, Value>], cwd: &Path) -> Vec<&'a Map<String, Value>> {
     let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty());
     let get = |c: &Map<String, Value>, k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let mut left: Vec<&Map<String, Value>> = cs
@@ -391,25 +391,52 @@ fn left_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path, room: usize) -> O
         let at = |c: &Map<String, Value>| crate::model::time::parse_ts(&get(c, "updated")).unwrap_or(0.0);
         at(y).total_cmp(&at(x))
     });
+    left
+}
+
+const CLAIM_IT: &str = "If your task continues this work, claim it first: that is part of the task, no need to ask";
+
+/// Returns the line about the cards `left` of board `b` (see `left_cards`): the first one with its code, title and next step, how many more there are, the command that takes it, with the words that taking it needs no leave, and, when there is room, the one that writes a note on it, at most `room` characters: the title and the next step are cut to fit; None without any, and when the rest does not fit in `room`.
+fn left_line(b: &Board, left: &[&Map<String, Value>], room: usize) -> Option<String> {
     let c = left.first()?;
-    let (id, next) = (get(c, "id"), get(c, "next"));
+    let get = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let (id, next) = (get("id"), get("next"));
     let head = format!("Started, and nobody is on it: {}:{id} — ", b.id);
     let more = if left.len() > 1 { format!(" · +{} more", left.len() - 1) } else { String::new() };
     let cid = crate::cli::navigate::arg(&id);
-    let take = format!(" · take it: devboard claim {cid} --board {}{more}", b.id);
+    let take = format!("{more}. {CLAIM_IT}: devboard claim {cid} --board {}", b.id);
     let noted = format!("{take} · notes go on it: text {cid} --add \"...\"");
     let left_by = |tail: &str| room.checked_sub(head.chars().count() + tail.chars().count());
     let tail = if left_by(&noted).is_some_and(|n| n >= 60) { noted } else { take };
     let free = left_by(&tail).filter(|n| *n >= 20)?;
     let next = if next.is_empty() || free < 50 { String::new() } else { format!(" · next: {next}") };
-    let title = context::clip(&get(c, "title"), if next.is_empty() { free } else { free / 2 });
+    let title = context::clip(&get("title"), if next.is_empty() { free } else { free / 2 });
     let next = if next.is_empty() { next } else { format!(" {}", context::clip(&next, free - title.chars().count() - 1)) };
     Some(format!("{head}{title}{next}{tail}"))
 }
 
+/// Returns what a session without a card reads of `c`, the only card another session left on board `b` (see `left_cards`), in at most `room` characters: its code and title, that taking it needs no leave with the command, its file (see `handoff::path`), and what `Sheet::left` gives of it, whose decisions hold for who does not take it too.
+fn left_card(db: &Db, b: &Board, c: &Map<String, Value>, room: usize) -> crate::error::Result<String> {
+    let get = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("");
+    let id = get("id");
+    let detail = b.detail(&db.conn, id, 0)?;
+    let head = format!("Started, and nobody is on it: {}:{id} — {}\n{CLAIM_IT}: {} claim {} --board {}.", b.id, context::clip(get("title"), 120), cli_invocation(), crate::cli::navigate::arg(id), crate::cli::navigate::arg(&b.id));
+    let file = format!("\nfile (edit it like any .md): {}\n", crate::cli::handoff::path(b, id));
+    let hold = " These rules hold either way.";
+    let used = [head.as_str(), hold, &file].iter().map(|s| s.chars().count()).sum::<usize>();
+    let (text, rules) = crate::cli::screen::Sheet::new(db, b, id, &detail).left(room.saturating_sub(used));
+    Ok(format!("{head}{}{file}{}", if rules { hold } else { "" }, text.trim_end()))
+}
+
+/// Most characters of the text that opens a session without a card, with the marks of the block, when one card waits for somebody to go on with it.
+const LEFT: usize = 1200;
+
+/// Most characters of the same text when several cards wait, or none.
+const SEVERAL: usize = 400;
+
 const NEWS: &str = "`check` and `finish` also take --proof, --unproven and --next; a long card opens as a short screen with an index; `move <card>... done` and `move --under <card> done` close many; `item <card> --remove <n>` and `note <card> \"...\" --instead` undo a mistake; `show <card> --mine` lists your items.";
 
-/// Returns the text that opens a session, or None when `f` has no board or there is nothing for the session: with no card, one line about what waits for it on the board of the folder (see `waits_line`) and one about the work another session left there (see `left_line`), at most 300 characters with the marks of the block; with cards, only the capsule of those (see `context::capsule`), whose room is `context::LIMIT` characters without the `taken` of what goes before it. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told yet (see `notice::waiting_keys`), its own questions and the stale cards the text names; the lines about stale cards and comments it was told already stay in `seen`. A session with cards whose `seen` is from an earlier version of AnyBoard also gets one line with what changed for agents (`NEWS`), once per version.
+/// Returns the text that opens a session, or None when `f` has no board or there is nothing for the session: with no card, one line about what waits for it on the board of the folder (see `waits_line`) and what another session left there: the only card, in up to `LEFT` characters with the marks of the block (see `left_card`), or one line about several, in up to `SEVERAL` (see `left_line`); with cards, only the capsule of those (see `context::capsule`), whose room is `context::LIMIT` characters without the `taken` of what goes before it. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told yet (see `notice::waiting_keys`), its own questions and the stale cards the text names; the lines about stale cards and comments it was told already stay in `seen`. A session with cards whose `seen` is from an earlier version of AnyBoard also gets one line with what changed for agents (`NEWS`), once per version.
 fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<String>, taken: usize) -> crate::error::Result<Option<String>> {
     let mut waits = None;
     let waiting = if session.is_empty() { Vec::new() } else { notice::waiting_keys(db, session, seen).unwrap_or_default() };
@@ -421,11 +448,17 @@ fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<Stri
         let cs = b.cards_with(&db.conn, false)?;
         if i == 0 {
             waits = waits_line(b, &cs, cwd);
-            let room = 300 - wrapped("").chars().count();
+            let left = left_cards(&cs, cwd);
+            let room = if left.len() == 1 { LEFT } else { SEVERAL } - wrapped("").chars().count();
             let brief = waits.as_ref().map(|w| w.split(" — devboard today").next().unwrap_or(w).to_string());
             let used = brief.as_ref().map_or(0, |w| w.chars().count() + 1);
-            let both = left_line(b, &cs, cwd, room - used).map(|l| brief.into_iter().chain([l]).collect::<Vec<_>>().join("\n"));
-            waits = both.or_else(|| left_line(b, &cs, cwd, room)).or(waits);
+            let found = match left.as_slice() {
+                [one] => Some(left_card(db, b, one, room - used)?),
+                _ => left_line(b, &left, room - used),
+            };
+            if let Some(l) = found {
+                waits = Some(brief.into_iter().chain([l]).collect::<Vec<_>>().join("\n"));
+            }
         }
         seen.extend(news(db, b, &cs, cwd)?.into_iter().map(|(k, _)| format!("{}/{k}", b.id)).filter(|k| !waiting.contains(k)));
     }

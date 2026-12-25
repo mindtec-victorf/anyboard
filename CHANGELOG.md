@@ -34,8 +34,10 @@
   only when a message or a card waits for it.
 - **`claude -p` with a card ends when its answer does.** The background wait for comments (`hook --wait`) leaves at once in a session with no person, which
   Claude Code marks with `CLAUDE_CODE_SESSION_ATTENDED=0`. In the terminal and in the desktop app a comment still wakes the session.
-- **Work another session left is named when a new one opens** in the same folder: the last card started, not done and that nobody holds, with its title, next
-  step and the command that takes it, and `+N more`. That opening has at most 300 characters. The card is not taken on its own.
+- **Work another session left is named when a new one opens** in the same folder: the cards started, not done and that nobody holds. When there is
+  only one, the opening gives its goal, decisions and limits, next step, open items and file, in at most 1,200 characters. A decision comes whole or is counted
+  as left out. When there are several, one line names the last one, in at most 400. The opening says that taking the card is part of the task and needs no
+  leave. The card is not taken on its own.
 - **A long card opens as a short screen.** `claim`, a request that names a card and a session that comes back give the card whole up to 1,500 characters. A longer
   one gives its goal in the original words, decisions and limits, open items, what is not proven, open questions, the next step, and the other sections by name
   and size. Decisions and limits are never cut. Ticking the last item still gives the whole text.
