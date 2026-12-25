@@ -755,7 +755,7 @@ fn work_another_session_left_is_named_when_a_new_one_opens() {
         ok(&["set", id, "--item", "opens", "--start", "--next", &"run it in staging and compare ".repeat(9), "--board", "p"], &[], at);
     }
     let text = context(&home, &repo, "SessionStart");
-    assert!(text.contains("nobody is on it: p:21 — Export 21") && text.contains("next: run it in staging") && text.contains("devboard claim 21 --board p · +1 more"), "{text}");
+    assert!(text.contains("nobody is on it: p:21 — Export 21") && text.contains("next: run it in staging") && text.contains("devboard claim 21 --board p · +1 more · notes go on it: text 21 --add"), "{text}");
     assert!(text.contains("assigned here") && text.chars().count() <= 300, "{}: {text}", text.chars().count());
     ok(&["claim", "21", "--board", "p"], &[("DEVBOARD_SESSION", "s2"), ("DEVBOARD_AGENT", "claude-s2")], "2026-12-01T11:00:00-03:00");
     let (out, ..) = run(&home, &repo, &["hook"], &[("DEVBOARD_NOW", "2026-12-01T11:05:00-03:00")], &serde_json::json!({"session_id": "s3", "hook_event_name": "SessionStart", "cwd": repo}).to_string());
