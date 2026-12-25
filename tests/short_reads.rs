@@ -140,6 +140,18 @@ fn a_line_goes_on_the_card_like_in_a_file() {
 }
 
 #[test]
+fn a_tick_takes_a_note_in_the_same_call() {
+    let t = board();
+    let h = t.path();
+    ok(h, &["item", "1", "one", "two"]);
+    let out = ok(h, &["check", "1", "1", "--note", "kept one tab, because two hide the total"]);
+    assert!(out.contains("ticked 1: one") && out.contains("note: kept one tab"), "{out}");
+    assert!(ok(h, &["show", "1"]).contains("kept one tab, because two hide the total"));
+    assert_eq!(at(h, NOW, &["check", "1", "2", "--note", " "]).2, 2);
+    assert!(ok(h, &["show", "1"]).contains("- [ ] #2 two"), "a blank note ticks nothing");
+}
+
+#[test]
 fn a_missing_summary_and_the_gesture_are_told_once_per_card() {
     let t = board();
     let h = t.path();

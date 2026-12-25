@@ -26,6 +26,10 @@ const ITEMS: usize = 3;
 
 const INDEXED: usize = 15;
 
+const NOTES: usize = 3;
+
+const RECENT: usize = 6;
+
 static BINDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s>*_\-–•\d.)]*(?:decis|decid|limit|restri|constrain)").expect("decision line pattern"));
 
 static SHA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[0-9a-f]{7,40}\b").expect("commit pattern"));
@@ -151,8 +155,8 @@ impl<'a> Sheet<'a> {
         s
     }
 
-    /// Returns the open checklist items, each `  <n>. <text cut to ITEM>` with its owner on a card agents divided, up to `room` characters and at least `ITEMS` of them, under a line with how many are open and done; empty without a checklist.
-    fn items(&self, room: usize) -> String {
+    /// Returns the open checklist items, each `  <n>. <text cut to ITEM>` with its owner on a card agents divided, up to `room` characters and at least `ITEMS` of them, or with `one` only the first, under a line with how many are open and done; empty without a checklist.
+    fn items(&self, room: usize, one: bool) -> String {
         let all = checklist(self.md);
         if all.is_empty() {
             return String::new();
@@ -161,7 +165,7 @@ impl<'a> Sheet<'a> {
         let mut s = format!("open items: {} of {} ({} done)\n", open.len(), all.len(), all.len() - open.len());
         let mut told = 0;
         for l in &open {
-            if told >= ITEMS && s.chars().count() + l.chars().count() > room {
+            if (one && told > 0) || (told >= ITEMS && s.chars().count() + l.chars().count() > room) {
                 break;
             }
             s.push_str(l);
@@ -173,7 +177,23 @@ impl<'a> Sheet<'a> {
         s
     }
 
-    /// Returns the index of the sections `left`, (heading, content), as one line with their sizes, the last ones first and at most `INDEXED` of them, and, unless `told`, the command that reads one; a report with a later one after it is told as older than it, with its commit. Empty without any.
+    /// Returns the last notes of the card, whole, the oldest first, each as `  <day and time> <who>: <note>` under a line of its own: the last one always, and up to `NOTES` while they fit in `room` characters. What the board records on its own (`auto`) is no note.
+    fn notes(&self, room: usize) -> String {
+        let events = self.detail.get("events").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object).cloned().collect();
+        let said = |e: &Map<String, Value>| e.get("kind").and_then(Value::as_str) == Some("note") && !truthy(e.get("auto")) && truthy(e.get("note"));
+        let mut told: Vec<String> = Vec::new();
+        for e in crate::store::read::with_fixes(events).iter().rev().filter(|e| said(e)).take(NOTES) {
+            let get = |k: &str| e.get(k).map(plain).unwrap_or_default();
+            let l = format!("  {} {}: {}\n", get("ts").chars().take(16).collect::<String>().replace('T', " "), get("by"), get("note").trim());
+            if !told.is_empty() && told.iter().map(|t| t.chars().count()).sum::<usize>() + l.chars().count() > room {
+                break;
+            }
+            told.push(l);
+        }
+        if told.is_empty() { String::new() } else { format!("last notes:\n{}", told.into_iter().rev().collect::<String>()) }
+    }
+
+    /// Returns the index of the sections `left`, (heading, content), as one line with their sizes, the last ones first and at most `INDEXED` of them, or `RECENT` when `told`, and, unless `told`, the command that reads one; a report with a later one after it is told as older than it, with its commit. Empty without any.
     fn index(&self, left: &[(&str, String)], told: bool) -> String {
         if left.is_empty() {
             return String::new();
@@ -183,17 +203,20 @@ impl<'a> Sheet<'a> {
             let old = if reports(n) && newest != Some(i) { format!(", older than \"{}\"{}", clip(left[newest.unwrap_or(i)].0, 40), commit(body)) } else { String::new() };
             format!("{} ({}{old})", clip(n, 60), body.trim().chars().count())
         };
-        let names: Vec<String> = left.iter().enumerate().rev().take(INDEXED).map(name).collect();
-        let more = if left.len() > INDEXED { format!(" · +{}", left.len() - INDEXED) } else { String::new() };
+        let most = if told { RECENT } else { INDEXED };
+        let names: Vec<String> = left.iter().enumerate().rev().take(most).map(name).collect();
+        let more = if left.len() > most { format!(" · +{}", left.len() - most) } else { String::new() };
         let how = if told { String::new() } else { format!("  open one: {} text {} --section \"<name>\"\n", cli_invocation(), self.at()) };
         format!("sections, in characters: {}{more}\n{how}", names.join(" · "))
     }
 
-    /// Returns the short screen of a card whose text is too long to come whole, and what it leaves out, as parts of a line. In this order: the goal and the request, in their own words; the decisions and limits, which are the sections `binds` names, the lines elsewhere that start as one (see `bound`), and the answers to questions for the person; the open items; what nobody proved; the open questions; the next step; the summary, when there is room; and the index of the other sections. With `brief`, the brief of the card comes with the goal; with `resumed`, how to open a section is left for whoever prints the screen to say. `room` bounds the items and the summary; nothing else is cut, so the screen may pass it.
+    /// Returns the short screen of a card whose text is too long to come whole, and what it leaves out, as parts of a line. In this order: the goal and the request, in their own words; the decisions and limits, which are the sections `binds` names, the lines elsewhere that start as one (see `bound`), and the answers to questions for the person; the open items; what nobody proved; the open questions; the next step; the summary, when there is room; and the index of the other sections. With `brief`, the brief of the card comes with the goal; with `resumed`, for who had the card already, the last notes come whole after the decisions (see `notes`), of the open items only the first with how many more there are, a text with up to `room` characters keeps its other sections but the reports, without their items, and how to open a section is left for whoever prints the screen to say. `room` bounds the items and the summary; nothing else is cut, so the screen may pass it.
     pub fn short(&self, room: usize, brief: bool, resumed: bool) -> (String, Vec<String>) {
         let kept = handoff::tidy(self.md, &self.template);
         let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(_, body)| handoff::size(body, &self.template) > 0).collect();
-        let (told, left): (Vec<_>, Vec<_>) = all.into_iter().partition(|(n, _)| asks(n) || binds(n));
+        let small = resumed && self.fits(room);
+        let (told, left): (Vec<_>, Vec<_>) = all.into_iter().partition(|(n, _)| asks(n) || binds(n) || (small && !reports(n) && !handoff::is_summary(n)));
+        let prose = |body: &str| if small { crate::cli::context::without_items(body) } else { body.trim().to_string() };
         let mut goal: Vec<String> = told.iter().filter(|s| asks(s.0)).map(|(n, body)| format!("{n}: {}\n", body.trim())).collect();
         if brief && truthy(self.detail.get("brief")) {
             goal.insert(0, format!("brief: {}\n", plain(&self.detail["brief"])));
@@ -203,7 +226,7 @@ impl<'a> Sheet<'a> {
         if size > 0 {
             goal.push(if size <= handoff::SUMMARY { format!("{start}\n") } else { format!("text before the first section ({size} characters): {} text {}\n", cli_invocation(), self.at()) });
         }
-        let mut limits: Vec<String> = told.iter().filter(|s| !asks(s.0)).map(|(n, body)| format!("{n}:\n{}\n", body.trim())).collect();
+        let mut limits: Vec<String> = told.iter().filter(|s| !asks(s.0)).map(|(n, body)| format!("{n}:\n{}\n", prose(body))).collect();
         let loose: Vec<String> = left.iter().flat_map(|(_, body)| bound(body)).map(|l| format!("  {l}\n")).collect();
         if !loose.is_empty() {
             limits.push(format!("decided or limited in other sections:\n{}", loose.concat()));
@@ -214,10 +237,12 @@ impl<'a> Sheet<'a> {
         }
         let next = self.detail.get("next").filter(|n| truthy(Some(n))).map(|n| format!("next step: {}\n", plain(n))).unwrap_or_default();
         let summary = left.iter().find(|s| handoff::is_summary(s.0)).map(|(_, body)| format!("summary{}: {}\n", self.newer.as_ref().map(|n| format!(" (section \"{}\" is newer)", clip(n, 60))).unwrap_or_default(), body.trim())).unwrap_or_default();
-        let (before, pending) = (goal.concat() + &limits.concat(), self.pending());
         let count = |s: &str| s.chars().count();
+        let (before, pending) = (goal.concat() + &limits.concat(), self.pending());
+        let notes = if resumed { self.notes(room.saturating_sub(count(&before) + count(&pending) + count(&next)) / 2) } else { String::new() };
+        let before = before + &notes;
         let used = count(&before) + count(&pending) + count(&next) + count(&self.index(&left, false));
-        let items = self.items(room.saturating_sub(used));
+        let items = self.items(room.saturating_sub(used), resumed);
         let fits = used + count(&items) + count(&summary) <= room;
         let left: Vec<(&str, String)> = left.into_iter().filter(|s| !(fits && handoff::is_summary(s.0))).collect();
         let done = checklist(self.md).iter().filter(|i| i.1).count();
@@ -227,13 +252,16 @@ impl<'a> Sheet<'a> {
         (before + &items + &pending + &next + if fits { &summary } else { "" } + &self.index(&left, resumed), out)
     }
 
-    /// Returns what one reads of a card one takes or takes up again, in about `room` characters, `over` of them used by what comes before: the whole text when it has up to `room` characters or the short screen would be no shorter, with the answers to questions for the person and what is pending (see `pending`), or the short screen, with the command that gives the whole text unless the card is `resumed`, when its brief comes instead and `handoff::tail` gives the commands. A card whose text says nothing beyond its items gives those, whole while they fit.
+    /// Returns what one reads of a card one takes or takes up again, in about `room` characters, `over` of them used by what comes before: the whole text when it has up to `room` characters or the short screen would be no shorter, with the answers to questions for the person and what is pending (see `pending`), or the short screen, with the command that gives the whole text. A card that is `resumed` always comes as the short screen, with its brief, and `handoff::tail` gives the commands. A card whose text says nothing beyond its items gives those, whole while they fit.
     pub fn opening(&self, room: usize, over: usize, resumed: bool) -> String {
+        if resumed {
+            return self.short(room.saturating_sub(over), true, true).0;
+        }
         let whole = self.text();
         let size = whole.chars().count();
         if size > room {
-            let how = if resumed { String::new() } else { format!("the whole text ({size} characters): {} text {}\n", cli_invocation(), self.at()) };
-            let short = self.short(room.saturating_sub(over + how.chars().count()), resumed, resumed).0 + &how;
+            let how = format!("the whole text ({size} characters): {} text {}\n", cli_invocation(), self.at());
+            let short = self.short(room.saturating_sub(over + how.chars().count()), false, false).0 + &how;
             if short.chars().count() < size {
                 return short;
             }
@@ -244,7 +272,7 @@ impl<'a> Sheet<'a> {
         let text = match (whole.is_empty(), list.chars().count() <= room) {
             (false, _) => format!("the card, whole:\n{whole}---\n"),
             (true, true) => list,
-            (true, false) => self.items(room.saturating_sub(over)),
+            (true, false) => self.items(room.saturating_sub(over), false),
         };
         text + &decided + &self.pending()
     }
@@ -289,9 +317,19 @@ mod tests {
     }
 
     #[test]
+    fn a_card_taken_up_again_says_the_goal_the_last_notes_and_one_item() {
+        let mut d = Map::new();
+        let note = |ts: &str, text: &str| json!({"kind": "note", "ts": ts, "by": "ana", "note": text});
+        let events = json!([note("2026-12-01T10:00:00-03:00", "first"), note("2026-12-01T11:00:00-03:00", "chose the tab, because of X"), {"kind": "note", "auto": "commit", "ts": "2026-12-01T12:00:00-03:00", "by": "ana", "note": "commit 1a2b3c4"}]);
+        let md = "# T\n\n## Decisions\n\n- one tab\n\n## Goal\n\nONE screen\n\n## Context\n\nwhy\n\n- [x] a\n- [ ] b\n- [ ] c\n\n## Report\n\nold report\n";
+        let s = sheet(&mut d, md, json!({"brief": "in my words", "events": events})).opening(OPENING, 0, true);
+        assert_eq!(s, "brief: in my words\nGoal: ONE screen\nDecisions:\n- one tab\nContext:\nwhy\nlast notes:\n  2026-12-01 10:00 ana: first\n  2026-12-01 11:00 ana: chose the tab, because of X\nopen items: 2 of 3 (1 done)\n  2. b\n  +1 more open: ".to_string() + &cli_invocation() + " show 7 --full --board p\nsections, in characters: Report (10)\n");
+    }
+
+    #[test]
     fn a_card_that_fits_comes_whole_with_what_is_pending() {
         let mut d = Map::new();
-        let s = sheet(&mut d, "# T\n\n## Context\n\nwhy\n\n- [x] a\n- [ ] b\n", json!({"unproven": ["offline"]})).opening(OPENING, 0, true);
+        let s = sheet(&mut d, "# T\n\n## Context\n\nwhy\n\n- [x] a\n- [ ] b\n", json!({"unproven": ["offline"]})).opening(OPENING, 0, false);
         assert_eq!(s, "the card, whole:\n# T\n\n## Context\n\nwhy\n\n- [x] #1 a\n- [ ] #2 b\n---\nnot proven yet:\n  1. offline\n");
     }
 
@@ -299,7 +337,7 @@ mod tests {
     fn many_open_items_are_counted_past_the_room() {
         let mut d = Map::new();
         let md: String = (1..=40).map(|n| format!("- [ ] item {n} {}\n", "x".repeat(60))).collect();
-        let s = sheet(&mut d, &md, json!({})).items(500);
+        let s = sheet(&mut d, &md, json!({})).items(500, false);
         assert!(s.starts_with("open items: 40 of 40 (0 done)\n  1. item 1 ") && s.contains(" more open: ") && s.ends_with(" show 7 --full --board p\n") && s.chars().count() < 600, "{s}");
     }
 }

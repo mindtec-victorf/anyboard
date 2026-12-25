@@ -338,9 +338,14 @@ pub fn whole(md: &str, view: &Map<String, Value>, template: &str) -> String {
     if size(md, template) == 0 { String::new() } else { format!("{}\n", numbered(&crate::cli::crew::marked(&tidy(md, template), view)).trim()) }
 }
 
+/// Returns the file with the text of card `cid` of `b`, as the shell of the caller takes the path.
+pub fn path(b: &Board, cid: &str) -> String {
+    crate::model::paths::in_shell(&b.md_path(cid), std::env::var("DEVBOARD_WSL_DISTRO").ok().as_deref())
+}
+
 /// Returns the line that says where the text of card `cid` of `b` is, as the shell of the caller takes the path.
 pub fn file_line(b: &Board, cid: &str) -> String {
-    format!("the card is this file, edit it like any .md: {}", crate::model::paths::in_shell(&b.md_path(cid), std::env::var("DEVBOARD_WSL_DISTRO").ok().as_deref()))
+    format!("the card is this file, edit it like any .md: {}", path(b, cid))
 }
 
 /// Returns what tells someone who has not taken card `cid` of `b` yet where to write, for `where` and `show`: the line of `place` the first time in the session, and after it only `file_line` with `file`; empty for a card that is done, for a reader limited to some boards and, but for the file, outside a session (see `notice::once`).

@@ -44,7 +44,7 @@ nothing.
 | `devboard text <card> --section "Decisions" --add "..."` | puts a line at the end of that part, as you work: decisions, rules, values. `--add -` reads stdin; without `--section`, the end of the text; `--after "<excerpt>"` or `--before "<excerpt>"`, by the line that has it |
 | `devboard text <card> --find "..."` | only the lines that have these words, with number and section |
 | `devboard text <card> --section "Context" --set "..." --next "..."` | writes one part and the next step; `--set -` reads stdin; `--replace "<old>" --with "<new>"` changes a piece, of one part with `--section` |
-| `devboard check <card> 1 3 --next "..."` | items done, and the next step; the last one gives the whole text to compare with, in Final, still yours |
+| `devboard check <card> 1 3 --note "..." --next "..."` | items done, what you decided on the way and why, and the next step; the last one gives the whole text to compare with, in Final, still yours |
 | `devboard check <card> 2 --proof "..." --unproven "..."` | what proves the step (a text, a commit or a file, which is attached) and what nobody proved, which shows on the card until `check <card> --proves <n> --proof "..."`. `finish` takes the same |
 | `devboard set <card> --item-text <n> "..."` · `item <card> --remove <n>` | corrects the text of an item · takes it out; the history keeps the old text |
 | `devboard attach <card> a.png b.pdf` | evidence, one or more files |
@@ -116,7 +116,8 @@ notes, which are the history. `claim`, `where` and the start of the session say 
 
 - Read it whole: `devboard text <card>`. For a whole package, `text <card> --tree` adds every open card under it. Ticking
   the last item gives it whole too, to compare with what you did.
-- `claim` and the start of a session give the card whole up to 1,500 characters. A longer one opens as a short screen: goal,
+- A session that comes back to its card gets the brief, the goal, the decisions, the last notes and the next open item.
+- `claim` gives the card whole up to 1,500 characters. A longer one opens as a short screen: goal,
   decisions and limits, open items, what is not proven, open questions, next step, and the other sections by name and size.
   Decisions and limits are never cut, so keep them under headings that say so ("Decisions", "Limits", "Rules").
 - Keep a summary on top: `devboard text <card> --summary "..."`, up to 600 characters: what was decided and why, where it

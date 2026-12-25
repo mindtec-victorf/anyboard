@@ -156,7 +156,13 @@ pub fn untold(seen: &mut Vec<String>, facts: Vec<(String, String)>) -> Vec<Strin
     out
 }
 
-/// Returns the text that puts a session back on its cards: for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, how many messages wait for an answer, its place on a card agents divided (see `crew::standing`), what is blocked or waiting, its situation, and what `Sheet::opening` gives of it, whole or as the short screen, in the room the cards share: `screen::OPENING` characters, or `limit` when it is less; at the end, how to get the rest (see `handoff::tail`). A title is cut to 120 characters and a one-line field to 300, shared among the cards; decisions, limits, what nobody proved and open questions are never cut, so they may pass `limit`.
+/// Returns the lines of `text` that are no checklist item, trimmed around.
+pub fn without_items(text: &str) -> String {
+    let items: Vec<usize> = crate::model::derive::checklist(text).into_iter().map(|i| i.0).collect();
+    text.split('\n').enumerate().filter(|(i, _)| !items.contains(i)).map(|(_, l)| l).collect::<Vec<_>>().join("\n").trim().to_string()
+}
+
+/// Returns the text that puts a session back on its cards: for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, how many messages wait for an answer, its place on a card agents divided (see `crew::standing`), what is blocked or waiting, its situation, where its file is (see `handoff::path`), and the short screen `Sheet::opening` gives of it, in the room the cards share: `screen::OPENING` characters, or `limit` when it is less; at the end, how to get the rest (see `handoff::tail`). A title is cut to 120 characters and a one-line field to 300, shared among the cards; decisions, limits, what nobody proved and open questions are never cut, so they may pass `limit`.
 pub fn capsule(db: &Db, cards: &[OwnCard], held: bool, limit: usize) -> crate::error::Result<String> {
     let share = cards.len().max(1);
     let last = match cards {
@@ -179,15 +185,12 @@ pub fn capsule(db: &Db, cards: &[OwnCard], held: bool, limit: usize) -> crate::e
             lines.push(format!("  {n} open message(s), answer them first: {} inbox --board {}", cli_invocation(), arg(&c.board)));
         }
         lines.extend(c.crew.iter().map(|l| format!("  {}", clip(l, 300))));
-        let whole = sheet.fits(room);
-        for key in ["blocked", "waiting", "next", "situation"] {
-            if truthy(c.view.get(key)) && (whole || key != "next") {
+        for key in ["blocked", "waiting", "situation"] {
+            if truthy(c.view.get(key)) {
                 lines.push(format!("  {key}: {}", clip(&get(key), 300 / share)));
             }
         }
-        if whole && truthy(c.view.get("brief")) {
-            lines.push(format!("  brief: {}", get("brief")));
-        }
+        lines.push(format!("  file (edit it like any .md): {}", handoff::path(&b, c.id())));
         let over = size(&lines) + last.chars().count() / share;
         lines.push(sheet.opening(room, over, true).trim_end().to_string());
         out.extend(lines.into_iter().filter(|l| !l.is_empty()));

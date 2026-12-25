@@ -23,7 +23,8 @@ Find and read
 Work
   claim <card>              tell others you are on it (needs a checklist: set <card> --item \"...\")
   item <card> \"...\"         add a checklist item
-  check <card> <n>          tick checklist item n
+  check <card> <n> --note \"...\"
+                            tick checklist item n, and say what you decided on the way and why
   set <card> --next \"...\"   change fields
   text <card> --section \"Decisions\" --add \"...\"
                             your notes while you work: decisions, rules, values and why; --add appends a line
@@ -193,13 +194,14 @@ pub enum Cmd {
     Todo { #[arg(long, hide = true)] board: Option<String>, #[arg(long, help = "who writes (default: $DEVBOARD_AGENT, else agent)")] by: Option<String>, #[arg(long, help = "machine-readable output")] json: bool, #[arg(help = "what it is, in one line; the user reads only this")] text: String, #[arg(long, help = "the details, in Markdown")] note: Option<String> },
     #[command(about = "log a milestone on a card, or correct a note of yours with --instead; the history keeps the old one")]
     Note { #[command(flatten)] c: Common, card: String, #[arg(long, value_name = "WORDS", num_args = 0..=1, require_equals = true, default_missing_value = "", help = "the text takes the place of your last note, or of the one that has WORDS in it (--instead=\"words\")")] instead: Option<String>, #[arg(required_unless_present = "said")] text: Option<String>, #[arg(long = "text", id = "said", value_name = "TEXT", conflicts_with = "text", help = "the note, as a flag")] said: Option<String> },
-    #[command(about = "record a step without leaving the card: tick checklist items (1-based), all of them or none, with --proof, --unproven and --next; the last item takes the card to Final, and `move <card> done` closes it")]
+    #[command(about = "record a step without leaving the card: tick checklist items (1-based), all of them or none, with --proof, --unproven, --note (what was decided and why) and --next; the last item takes the card to Final, and `move <card> done` closes it")]
     Check {
         #[command(flatten)] c: Common,
         card: String,
         #[arg(required_unless_present_any = ["proof", "unproven", "proves"], value_name = "ITEM", allow_negative_numbers = true, help = "numbers and ranges: 1 3 5-7")] items: Vec<String>,
         #[arg(long, conflicts_with_all = ["proof", "unproven", "proves"], help = "untick instead")] undo: bool,
         #[arg(long, help = "the next step now, saved with the ticks")] next: Option<String>,
+        #[arg(long, help = "a note in the same call: what was decided on the way and why")] note: Option<String>,
         #[arg(long, value_name = "TEXT|FILE", help = "what proves the step: a command and its result, a commit, or a file, which is attached; repeat it")] proof: Vec<String>,
         #[arg(long, value_name = "TEXT", help = "what nobody proved; it shows on the card until --proves; repeat it")] unproven: Vec<String>,
         #[arg(long, value_name = "N,N", help = "with --proof: the points not proven yet that it covers, by the number show gives")] proves: Option<String>,
