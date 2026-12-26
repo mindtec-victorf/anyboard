@@ -153,6 +153,11 @@ pub fn upcoming(db: &Db, b: &Board, cid: &str) -> String {
     b.detail(&db.conn, cid, 0).map_or(String::new(), |d| Sheet::new(db, b, cid, &d).upcoming())
 }
 
+/// Returns the line that says how many decisions and rules the parent of card `cid` of board `b` has and the command that reads them (see `Sheet::above`); empty without any, and for a card that cannot be read.
+pub fn above(db: &Db, b: &Board, cid: &str) -> String {
+    b.detail(&db.conn, cid, 0).map_or(String::new(), |d| Sheet::new(db, b, cid, &d).above(0))
+}
+
 /// Returns `text` on one line, whole up to `STEP` characters; a longer one ends with its last sentence that fits, or cut with `…` when none does, and says that `claim` gives the rest.
 fn first_words(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");

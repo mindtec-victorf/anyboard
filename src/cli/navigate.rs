@@ -545,7 +545,7 @@ pub fn where_text(w: &Value, here: Option<&str>, cli: &str) -> String {
     s + &format!("Go to ({cli} ...)\n  how it is   today --board {}\n  a card      show <card>{at}\n  your notes  text <card> --section \"Decisions\" --add \"...\"{at}  (as you work, on the card)\n  the column  list doing{at}\n  the board   list{at}\n", arg(&bid))
 }
 
-/// Runs `devboard where` (see `gather`) for the agent `as_`, else the session and agent of the environment, and returns what it prints: the text, with where to write on the card when there is only one (see `handoff::hint`), or every card with `json`.
+/// Runs `devboard where` (see `gather`) for the agent `as_`, else the session and agent of the environment, and returns what it prints: the text, with what the parent holds (see `screen::above`) and where to write on the card when there is only one (see `handoff::hint`), or every card with `json`.
 pub fn whereabouts(db: &Db, board: Option<&str>, cwd: &Path, json: bool, as_: Option<&str>) -> Result<String> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let w = gather(db, &env("DEVBOARD_SESSION").unwrap_or_default(), board, cwd, as_.or(env("DEVBOARD_AGENT").as_deref()), as_.is_some())?;
@@ -554,7 +554,10 @@ pub fn whereabouts(db: &Db, board: Option<&str>, cwd: &Path, json: bool, as_: Op
     }
     let here = if db.only.is_some() { None } else { resolve(Some(db), cwd)? };
     let hint = match w["cards"].as_array().map(Vec::as_slice) {
-        Some([c]) => crate::cli::handoff::hint(db, &Board::open(&db.conn, &db.home, &get(c, "board"))?, &get(c, "id"), false),
+        Some([c]) => {
+            let (b, id) = (Board::open(&db.conn, &db.home, &get(c, "board"))?, get(c, "id"));
+            crate::cli::screen::above(db, &b, &id) + &crate::cli::handoff::hint(db, &b, &id, false)
+        }
         _ => String::new(),
     };
     Ok(where_text(&w, here.as_deref(), &cli_invocation()) + &hint)

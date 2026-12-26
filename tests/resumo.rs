@@ -224,6 +224,34 @@ fn where_leads_to_the_whole_package_and_it_tells_the_open_questions() {
 }
 
 #[test]
+fn reading_the_text_says_the_parent_has_decisions_and_leaves_the_text_clean() {
+    let t = board();
+    let h = t.path();
+    for a in [&["add", "3", "--title", "Child", "--parent", "1"][..], &["text", "3", "--section", "Decisions", "--set", "- the deadline is 60 days"]] {
+        assert_eq!(dev(h, a).2, 0, "{a:?}");
+    }
+    let reads = [&["text", "3"][..], &["text", "3", "--section", "Decisions"], &["text", "3", "--find", "deadline"]];
+    for a in reads {
+        let (out, err, _) = dev(h, a);
+        assert!(!(out + &err).contains("parent card"), "a parent without decisions: {a:?}");
+    }
+    assert_eq!(dev(h, &["text", "1", "--section", "Decisions", "--set", "- the deadline is 79 days"]).2, 0);
+    let told = "the parent card 1 has 1 decision(s) and rule(s) that hold here too; read them before you do anything:";
+    for a in reads {
+        let (out, err, code) = dev(h, a);
+        assert!(code == 0 && err.contains(told) && err.contains(" text 1 --board p") && !out.contains("parent card"), "{a:?}: {out}{err}");
+    }
+    for a in [&["where", "3"][..], &["show", "3"]] {
+        assert!(dev(h, a).0.contains("parent card 1"), "{a:?}");
+    }
+    assert!(!dev(h, &["text", "3", "--json"]).1.contains("parent card"));
+    assert!(!dev(h, &["text", "3", "--add", "x", "--section", "Notes"]).1.contains("parent card"), "a write");
+    let saved = dev(h, &["text", "3"]).0;
+    assert_eq!(dev(h, &["text", "3", "--set", &saved]).2, 0);
+    assert_eq!(dev(h, &["text", "3"]).0, saved);
+}
+
+#[test]
 fn a_card_comes_with_the_decisions_of_its_parent() {
     let t = board();
     let h = t.path();

@@ -1,6 +1,6 @@
 use crate::cli::commands::{board_of, by_of, Ctx};
 use crate::cli::args::Common;
-use crate::cli::fmt::{line as card_line, out};
+use crate::cli::fmt::{line as card_line, out, warn};
 use crate::cli::hook::cli_invocation;
 use crate::cli::navigate::arg;
 use crate::cli::screen::{binds, held, reports};
@@ -444,7 +444,7 @@ fn written(name: &str, body: &str) -> Vec<String> {
     sections(&text).into_iter().map(|(n, b)| format!("section {n:?} ({} characters)", b.trim().chars().count())).collect()
 }
 
-/// Runs `text`: with `find`, prints the lines that have every word of it, each as `<number in the file> · <section> · <line>`; else prints the text of a card without what nobody wrote (see `tidy`), or its section `part` as it is, or with `under` the card and the open ones under it (see `tree`); a card whose text hands nothing over yet starts with its brief. Or writes the text as `rewritten` says, or with `add` puts those lines at the end of the text or of `part` (see `put`, for `near`), `set` or `add` being `-` for the text on stdin, and with `next` the card's next step too. A write logs a `text` event that keeps the text before it (see `Board::rewrite`). With a blank `short` and nothing to write, prints the summary and its `tail`. With any other `short` it also writes the summary of the card, up to `SUMMARY` characters, in the section the text has for it or a new one; the answer to a write is one line that names every section it wrote, with its size: a `## ` heading inside the new content makes one of its own. After a write other than `add` that leaves a text longer than that without a summary, or with an older one, the line says how to write it, each once per session and card. The text is read and written in one transaction. Fails when the section to read does not exist, naming the ones there are, and for `next` without a text to write.
+/// Runs `text`: a reading, but with `--json`, first tells on stderr, apart from the text, that the parent card has decisions and rules that hold here too (see `screen::above`). With `find`, prints the lines that have every word of it, each as `<number in the file> · <section> · <line>`; else prints the text of a card without what nobody wrote (see `tidy`), or its section `part` as it is, or with `under` the card and the open ones under it (see `tree`); a card whose text hands nothing over yet starts with its brief. Or writes the text as `rewritten` says, or with `add` puts those lines at the end of the text or of `part` (see `put`, for `near`), `set` or `add` being `-` for the text on stdin, and with `next` the card's next step too. A write logs a `text` event that keeps the text before it (see `Board::rewrite`). With a blank `short` and nothing to write, prints the summary and its `tail`. With any other `short` it also writes the summary of the card, up to `SUMMARY` characters, in the section the text has for it or a new one; the answer to a write is one line that names every section it wrote, with its size: a `## ` heading inside the new content makes one of its own. After a write other than `add` that leaves a text longer than that without a summary, or with an older one, the line says how to write it, each once per session and card. The text is read and written in one transaction. Fails when the section to read does not exist, naming the ones there are, and for `next` without a text to write.
 #[allow(clippy::too_many_arguments)]
 pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<String>, near: Option<(bool, String)>, replace: Option<(String, String)>, part: Option<&str>, next: Option<&str>, under: bool, short: Option<&str>, find: Option<&str>) -> Result<()> {
     if let Some(n) = short.map(|s| s.trim().chars().count()).filter(|n| *n > SUMMARY) {
@@ -455,6 +455,13 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
     }
     let mut db = ctx.rw()?;
     let (tb, tc, _) = board_of(ctx, Some(&db), c)?.target(&db, card)?;
+    let writes = set.is_some() || add.is_some() || replace.is_some() || short.is_some_and(|s| !s.trim().is_empty());
+    if !c.json && (under || !writes) {
+        let above = crate::cli::screen::above(&db, &tb, &tc);
+        if !above.is_empty() {
+            warn(above.trim_end());
+        }
+    }
     if under {
         out(&format!("{}\n", tree(&db, &tb, &tc)?));
         return Ok(());

@@ -1108,7 +1108,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
         Cmd::Where { c, card: Some(card), .. } => {
             let db = ctx.ro()?.expect("ro always opens");
             let b = board_of(&ctx, Some(&db), &c)?;
-            let hint = b.target(&db, &card).ok().filter(|_| !c.json).map(|(tb, tc, _)| crate::cli::handoff::hint(&db, &tb, &tc, true)).unwrap_or_default();
+            let hint = b.target(&db, &card).ok().filter(|_| !c.json).map(|(tb, tc, _)| crate::cli::screen::above(&db, &tb, &tc) + &crate::cli::handoff::hint(&db, &tb, &tc, true)).unwrap_or_default();
             out(&(navigate::surroundings(&db, &b, &card, c.json)? + &hint));
         }
         Cmd::Where { c, as_, card: None } => {

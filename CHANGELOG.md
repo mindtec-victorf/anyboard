@@ -33,6 +33,7 @@
   started, with how many decisions it has and the command to go on with it, and the description of the board, whole up to 300 characters. When no card is ready it opens with the one left started, as before,
   and `next` names that one too.
 - **The decisions of the parent card come with the card** in `show`, `claim` and when a session goes on with it: all of them, or how many there are and the command.
+  Reading with `text` says on stderr that the parent has them, so a text saved to a file and written back does not change; `where` says it too.
 - **A next step older than the work says so:** `next step, written before the last 5 changes: ...` counts the edits of the text and the ticks after it.
 - `release` says when you wrote on the card and ticked nothing since you took it, with the command that ticks.
 - **A loose line added to an empty section, or to one of list entries, becomes a list entry.**
