@@ -85,15 +85,16 @@ pub fn is_within(child: &Path, parent: &Path) -> bool {
 
 /// Returns path `p` as the shell of the caller takes it, with forward slashes: in a Windows build started from WSL (`distro` set) `C:\rest` becomes `/mnt/c/rest` and `\\wsl.localhost\<distro>\rest` becomes `/rest`.
 pub fn in_shell(p: &Path, distro: Option<&str>) -> String {
-    let p = p.to_string_lossy();
-    let p = p.strip_prefix(r"\\?\").unwrap_or(&p).replace('\\', "/");
-    let Some(distro) = distro.filter(|d| !d.is_empty()) else { return p.to_string() };
-    if let Some(rest) = p.strip_prefix(&format!("//wsl.localhost/{distro}/")) {
-        return format!("/{rest}");
+    let p = p.to_string_lossy().replace('/', "\\");
+    let p = p.strip_prefix(r"\\?\").unwrap_or(&p);
+    let slashed = |s: &str| s.replace('\\', "/");
+    let Some(distro) = distro.filter(|d| !d.is_empty()) else { return slashed(p) };
+    if let Some(rest) = p.strip_prefix(&format!(r"\\wsl.localhost\{distro}\")) {
+        return format!("/{}", slashed(rest));
     }
-    match p.split_once(":/") {
-        Some((drive, rest)) if drive.len() == 1 => format!("/mnt/{}/{rest}", drive.to_ascii_lowercase()),
-        _ => p.to_string(),
+    match p.split_once(r":\") {
+        Some((drive, rest)) if drive.len() == 1 => format!("/mnt/{}/{}", drive.to_ascii_lowercase(), slashed(rest)),
+        _ => slashed(p),
     }
 }
 
