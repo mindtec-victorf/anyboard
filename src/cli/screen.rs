@@ -30,6 +30,8 @@ const NOTES: usize = 3;
 
 const RECENT: usize = 6;
 
+const STEP: usize = 200;
+
 pub const ABOVE: usize = 1000;
 
 static BINDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s>*_\-–•\d.)]*(?:decis|decid|limit|restri|constrain|(?:nunca|never|nao pod(?:e|em)|must not|cannot|can't)\b|proibid|forbidden|prohibited)").expect("decision line pattern"));
@@ -59,7 +61,7 @@ fn asks(name: &str) -> bool {
 }
 
 /// Returns whether the section `name` keeps decisions or limits, which no reading cuts: a word of its heading starts with decis, decid, limit, restri, constrain, rule or regra.
-fn binds(name: &str) -> bool {
+pub fn binds(name: &str) -> bool {
     has(name, &["decis", "decid", "limit", "restri", "constrain", "rule", "regra"])
 }
 
@@ -69,7 +71,7 @@ pub fn decides(name: &str) -> bool {
 }
 
 /// Returns whether the section `name` is a report: a word of its heading starts with report or relatorio.
-fn reports(name: &str) -> bool {
+pub fn reports(name: &str) -> bool {
     has(name, &["report", "relatorio"])
 }
 
@@ -132,7 +134,7 @@ fn rules(text: &str) -> Vec<String> {
 }
 
 /// Returns the decisions and limits of card text `md`, each whole (see `rules`), in the order of the text: those of the sections `binds` names, without their checklist items, then the lines of the others that start as one (see `bound`).
-fn held(md: &str, template: &str) -> Vec<String> {
+pub fn held(md: &str, template: &str) -> Vec<String> {
     let kept = handoff::tidy(md, template);
     let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(n, body)| !asks(n) && handoff::size(body, template) > 0).collect();
     let decided = all.iter().any(|s| decides(s.0));
@@ -144,6 +146,22 @@ fn held(md: &str, template: &str) -> Vec<String> {
 /// Returns how many decisions and limits the text of card `cid` of `b` has (see `held`), 0 when it cannot be read.
 pub fn rules_on(db: &Db, b: &Board, cid: &str) -> usize {
     b.read_card(&db.conn, cid).map_or(0, |(card, md, _)| held(&md, &b.render_template(&card.get("title").map(plain).unwrap_or_default())).len())
+}
+
+/// Returns the line about what comes next on card `cid` of board `b` for who has not taken it (see `Sheet::upcoming`); empty for a card that cannot be read.
+pub fn upcoming(db: &Db, b: &Board, cid: &str) -> String {
+    b.detail(&db.conn, cid, 0).map_or(String::new(), |d| Sheet::new(db, b, cid, &d).upcoming())
+}
+
+/// Returns `text` on one line, whole up to `STEP` characters; a longer one ends with its last sentence that fits, or cut with `…` when none does, and says that `claim` gives the rest.
+fn first_words(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= STEP {
+        return line;
+    }
+    let part: String = line.chars().take(STEP).collect();
+    let end = [". ", "! ", "? "].iter().filter_map(|s| part.rfind(s)).max().filter(|i| *i >= STEP / 4);
+    format!("{} (claim gives the rest)", end.map_or_else(|| clip(&line, STEP), |i| part[..=i].to_string()))
 }
 
 /// Returns the text before the first `## ` heading of `md`, without the title.
@@ -188,17 +206,30 @@ impl<'a> Sheet<'a> {
         format!("{} --board {}", arg(&self.card), arg(&self.board))
     }
 
-    /// Returns the line of the next step, cut to `most` characters when given, empty without one; when the text was edited or items were ticked after the step was written, by anyone, it says how many of these changes there were. A step whose writing is not in the events of the detail counts as up to date.
-    fn next(&self, most: Option<usize>) -> String {
-        let Some(next) = self.detail.get("next").filter(|n| truthy(Some(n))).map(plain) else { return String::new() };
+    /// Returns the mark of a next step that got old, `, written before the last <n> changes`: how many times the text was edited or items were ticked, by anyone, after the step was written; empty without any, and for a step whose writing is not in the events of the detail.
+    fn aged(&self) -> String {
         let events = self.detail.get("events").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
         let after = events.iter().rposition(|e| e["changes"].get("next").is_some()).map_or(0, |i| events[i..].iter().filter(|e| matches!(e["kind"].as_str(), Some("text" | "check"))).count());
-        let old = match after {
+        match after {
             0 => String::new(),
             1 => ", written before the last change".into(),
             n => format!(", written before the last {n} changes"),
-        };
-        format!("next step{old}: {}\n", most.map_or(next.clone(), |m| clip(&next, m)))
+        }
+    }
+
+    /// Returns the line of the next step with its mark (see `aged`), cut to `most` characters when given, empty without one.
+    fn next(&self, most: Option<usize>) -> String {
+        let Some(next) = self.detail.get("next").filter(|n| truthy(Some(n))).map(plain) else { return String::new() };
+        format!("next step{}: {}\n", self.aged(), most.map_or(next.clone(), |m| clip(&next, m)))
+    }
+
+    /// Returns the line that tells who has not taken the card what comes next on it: its next step with its mark (see `aged`), else its first open item with the number, each cut as `first_words` does; empty without both.
+    fn upcoming(&self) -> String {
+        if let Some(next) = self.detail.get("next").filter(|n| truthy(Some(n))).map(plain) {
+            return format!("its next step{}: {}\n", self.aged(), first_words(&next));
+        }
+        let open = checklist(self.md).into_iter().enumerate().find(|(_, item)| !item.1);
+        open.map(|(i, item)| format!("its next step, the first open item: {}. {}\n", i + 1, first_words(&item.2))).unwrap_or_default()
     }
 
     /// Returns the whole text of the card as `handoff::whole` gives it.
@@ -496,6 +527,20 @@ mod tests {
         assert_eq!(step(json!([set, {"kind": "text"}])), "next step, written before the last change: ship\n");
         assert_eq!(step(json!([set, {"kind": "text"}, {"kind": "check"}, {"kind": "set", "changes": {"priority": [1, 2]}}])), "next step, written before the last 2 changes: ship\n");
         assert_eq!(step(json!([{"kind": "text"}])), "next step: ship\n");
+    }
+
+    #[test]
+    fn who_has_not_taken_the_card_reads_its_step_else_its_first_open_item() {
+        let of = |md: &str, extra: Value| sheet(&mut Map::new(), md, extra).upcoming();
+        let md = "# T\n\n- [x] a\n- [ ] b\n- [ ] c\n";
+        let whole = "x".repeat(STEP);
+        assert_eq!(of(md, json!({"next": whole})), format!("its next step: {whole}\n"));
+        let old = json!([{"kind": "set", "changes": {"next": [null, "ship"]}}, {"kind": "check"}]);
+        assert_eq!(of(md, json!({"next": "ship", "events": old})), "its next step, written before the last change: ship\n");
+        assert_eq!(of(md, json!({"next": format!("{}. {whole}", "y".repeat(60))})), format!("its next step: {}. (claim gives the rest)\n", "y".repeat(60)));
+        assert_eq!(of(md, json!({"next": format!("{whole}z")})), format!("its next step: {}… (claim gives the rest)\n", "x".repeat(STEP - 1)));
+        assert_eq!(of(md, json!({})), "its next step, the first open item: 2. b\n");
+        assert_eq!(of("# T\n\n- [x] a\n", json!({})), "");
     }
 
     #[test]

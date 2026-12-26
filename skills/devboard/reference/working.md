@@ -101,7 +101,7 @@ holds you to it.
    so do `set --start` and `add --start` (give `add` a `--md-file` with `- [ ]` items). A card that really needs none (a rename, a one-line fix) passes with
    `--sem-checklist "<why>"`, and the reason goes in its history.
 4. **Work, and tick each item when it is done:** `devboard check <card> <n>`, or several at once: `check <card> 1 2 3`.
-   The last tick leaves the card in Final, with its next step and your claim. `move <card> done` or `finish` closes it.
+   The last tick leaves the card in Final, with its next step and your claim. `move <card> done`, or `finish` with a proof there or on the card, closes it.
    To correct an item, `set <card> --item-text <n> "..."` keeps its tick; `item <card> --remove <n>` takes it out. The history keeps the old text.
 5. **Prove it:** compare the real pages with the approved screens and record it with `devboard verify <card>` (see Organizing the board, in `organizing.md`).
 

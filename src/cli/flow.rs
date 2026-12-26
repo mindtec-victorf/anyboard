@@ -36,7 +36,7 @@ fn only_held(db: &Db, board: Option<&str>, as_: Option<&str>) -> Result<(Board, 
     }
 }
 
-/// Returns the lines about the next card of board `b` that `agent` can start, only among the subcards of card `under` when given and leaving out card `but`: its id and title with the command that takes it, else the first free item of a card other agents divided, else, without `under`, the started card nobody holds that changed last (see `hook::left_cards`), or that none is ready, and how many cards wait for a checklist when none is.
+/// Returns the lines about the next card of board `b` that `agent` can start, only among the subcards of card `under` when given and leaving out card `but`: its id and title with the command that takes it, else the first free item of a card other agents divided, else, without `under`, the started card nobody holds that changed last (see `hook::left_cards`), or that none is ready, and how many cards wait for a checklist when none is. Without `under`, a whole card comes with what is next on it (see `screen::upcoming`).
 fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&str>, under: Option<&str>) -> Result<String> {
     let ready = b.ready(&db.conn, agent, &ctx.cwd)?;
     let id = |c: &Map<String, Value>| c.get("id").map(plain).unwrap_or_default();
@@ -44,13 +44,17 @@ fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&s
     let title = |c: &Map<String, Value>| c.get("title").map(plain).unwrap_or_default();
     let picked = ready.first(&other);
     let started = if picked.is_none() && under.is_none() { crate::cli::hook::left_cards(&b.cards_with(&db.conn, false)?, &ctx.cwd).into_iter().find(|c| other(c)).cloned() } else { None };
+    let ahead = |c: &Map<String, Value>| {
+        let line = if under.is_none() { crate::cli::screen::upcoming(db, b, &id(c)) } else { String::new() };
+        if line.is_empty() { line } else { format!("  {line}") }
+    };
     Ok(match (picked, started) {
         (Some((c, None)), _) => {
             let take = if under.is_some() { format!("claim {}", arg(&id(c))) } else { "next --claim".into() };
-            format!("next ready card: {} · {}\n  start: {} {take} --board {}\n", id(c), title(c), cli_invocation(), b.id)
+            format!("next ready card: {} · {}\n{}  start: {} {take} --board {}\n", id(c), title(c), ahead(c), cli_invocation(), b.id)
         }
         (Some((c, Some((n, text)))), _) => format!("next free item: {} · {} · {n}. {text}\n  start: {} claim {} --item {n} --board {}\n", id(c), title(c), cli_invocation(), id(c), b.id),
-        (None, Some(c)) => format!("started, and nobody is on it: {} · {}\n  go on with it: {} claim {} --board {}\n", id(&c), title(&c), cli_invocation(), arg(&id(&c)), arg(&b.id)),
+        (None, Some(c)) => format!("started, and nobody is on it: {} · {}\n{}  go on with it: {} claim {} --board {}\n", id(&c), title(&c), ahead(&c), cli_invocation(), arg(&id(&c)), arg(&b.id)),
         (None, None) if under.is_some() => String::new(),
         (None, None) if ready.unplanned > 0 => format!("no card is ready: {} in To do need a checklist first (devboard set <card> --item \"...\")\n", ready.unplanned),
         (None, None) => "no card is ready\n".into(),
@@ -344,7 +348,8 @@ pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Valu
     if !sheet.fits(OPENING) {
         card.remove("next");
     }
-    let head = format!("{first}{}\n{}{}\n", line(&card), briefs(ctx, tb, db, cid, agent)?, handoff::place(tb, cid, ctx.only.is_none()));
+    let first_words = handoff::undecided(detail.get("md").and_then(Value::as_str).unwrap_or(""), &tb.render_template(detail.get("title").and_then(Value::as_str).unwrap_or("")));
+    let head = format!("{first}{}\n{}{}\n", line(&card), briefs(ctx, tb, db, cid, agent)?, handoff::place(tb, cid, ctx.only.is_none(), first_words));
     once(&ctx.home, &format!("add:here:{}:{cid}", tb.id));
     let watch = how_to_watch(&ctx.home);
     Ok(format!("{head}{}{watch}", sheet.opening(OPENING, head.chars().count() + watch.chars().count(), false)))

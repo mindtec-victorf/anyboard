@@ -86,6 +86,7 @@ fn finish_leaves_a_done_card_without_a_next_step() {
     let (_t, mut db, b) = root();
     card(&mut db, &b, "1", json!({"next": "old"}), 2);
     b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    b.log_step(&mut db, "1", "a1", &devboard::store::flow::Step { proof: vec!["cargo test: ok".into()], ..Default::default() }, None).unwrap();
     let v = b.finish(&mut db, "1", "a1", &[1, 2], Some("more"), None, None).unwrap();
     assert!(v["column"] == "done" && v.get("next").is_none_or(Value::is_null), "{v:?}");
     assert!(claim_of(&b.events(&db.conn, "1").unwrap()).is_none());
@@ -147,6 +148,19 @@ fn a_reopened_card_gets_its_last_next_back() {
 }
 
 #[test]
+fn finish_without_a_proof_leaves_the_card_in_final_with_its_next_step() {
+    let (_t, mut db, b) = root();
+    card(&mut db, &b, "1", json!({"next": "publish"}), 2);
+    b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    let v = b.finish(&mut db, "1", "a1", &[1, 2], None, None, None).unwrap();
+    assert_eq!((&v["column"], &v["next"], &v["claimed_by"]), (&json!("final"), &json!("publish"), &Value::Null));
+    assert_eq!(kinds(&db, &b, "1"), ["create", "claim", "check", "check", "set", "release"]);
+    b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    assert_eq!(b.finish(&mut db, "1", "a1", &[1], None, None, None).unwrap()["column"], "final");
+    assert!(b.audit(&db.conn).unwrap().is_empty());
+}
+
+#[test]
 fn finish_closes_a_card_the_last_tick_left_in_final_and_a_next_step_alone_does_not() {
     let (_t, mut db, b) = root();
     card(&mut db, &b, "1", json!({}), 1);
@@ -155,6 +169,7 @@ fn finish_closes_a_card_the_last_tick_left_in_final_and_a_next_step_alone_does_n
     let v = b.finish(&mut db, "1", "a1", &[], Some("publish"), None, None).unwrap();
     assert_eq!((&v["column"], &v["next"]), (&json!("final"), &json!("publish")));
     b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    b.log_step(&mut db, "1", "a1", &devboard::store::flow::Step { proof: vec!["cargo test: ok".into()], ..Default::default() }, None).unwrap();
     let v = b.finish(&mut db, "1", "a1", &[1], None, None, None).unwrap();
     assert!(v["column"] == "done" && v.get("next").is_none_or(Value::is_null), "{v:?}");
     assert!(b.audit(&db.conn).unwrap().is_empty());

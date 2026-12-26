@@ -188,7 +188,7 @@ fn a_card_is_written_in_the_middle_searched_and_opened_as_a_file() {
     let near = ok(h, &["where", "1"]);
     assert!(near.contains("the card is this file") && !near.contains("write decisions"), "{near}");
     ok(h, &["text", "1", "--section", "Decisions", "--add", "- one screen"]);
-    assert!(ok(h, &["text", "1", "--section", "Decisions", "--add", "- no dates"]).contains("saved · Decisions, 2 lines"));
+    assert!(ok(h, &["text", "1", "--section", "Decisions", "--add", "- no dates"]).contains("saved · Decisions, 2 lines · no why given\n"));
     ok(h, &["text", "1", "--add", "- blue, because of contrast", "--after", "one screen"]);
     assert_eq!(ok(h, &["text", "1", "--section", "Decisions"]), "- one screen\n- blue, because of contrast\n- no dates\n");
     let (_, err, code) = at(h, NOW, &["text", "1", "--add", "x", "--before", "- "]);

@@ -1,6 +1,12 @@
 # Changelog
 
 ## 1.20.0
+- **`finish` closes a card only with a proof.** When nothing proves the work, in the command (`--proof`) or on the card (an attachment, a proof written before or a
+  comparison that passed), the last item ticked leaves it in Final, as `check` does, and the answer has the command that closes it.
+- **A rule or a value without its reason is told:** `text --add` and `--with` in Decisions, Rules, Limits or a list of loose lines end with `no why given`.
+- **`claim` of a card with no decision** asks first for the rules the task gives.
+- **The card you are pointed to says its next step:** the opening of a session and `next` tell it, or the first open item of a card without one.
+- **A compaction does not copy the card.** When the session holds a card, the new PreCompact hook asks for a summary with only what is not on the card yet.
 - **For you is one list of what waits for you:** Answer, Test and Do. A question with options is answered in one click, and one the agent goes on without says what
   holds meanwhile. Only an agent with nothing to go on with counts as stopped. **Clean-up,** beside it, lists the old pending cards with the reason each looks settled, and archives the ones you mark.
 - **An open card shows its question first,** with the options and the paragraph the agent wrote about it.

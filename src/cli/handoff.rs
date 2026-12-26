@@ -3,6 +3,7 @@ use crate::cli::args::Common;
 use crate::cli::fmt::{line as card_line, out};
 use crate::cli::hook::cli_invocation;
 use crate::cli::navigate::arg;
+use crate::cli::screen::{binds, held, reports};
 use crate::error::{BoardError, Result};
 use crate::model::derive::{changed_sections, checklist, sections};
 use crate::query::fold;
@@ -12,6 +13,11 @@ use crate::store::read::state_of;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::LazyLock;
+
+const NO_WHY: &str = "no why given";
+
+static WHY: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\b(?:because|since|reasons?|why|due to|owing to|so that|given that|porque|por que|pois|motivos?|razao|razoes|por causa|por isso|ja que|visto que|dado que|uma vez que|devido)\b").expect("reason pattern"));
 
 /// Returns the bytes of card text `md` under the heading `## <name>`, up to the next `## ` heading or the end; None without that heading. Case and accents of the name do not matter, and headings inside fenced code blocks do not count.
 pub fn section(md: &str, name: &str) -> Option<Range<usize>> {
@@ -366,16 +372,25 @@ pub fn hint(db: &Db, b: &Board, cid: &str, file: bool) -> String {
         return String::new();
     }
     match crate::cli::notice::once(&db.home, &format!("add:here:{}:{cid}", b.id)) {
-        Some(true) => place(b, cid, true) + "\n",
+        Some(true) => place(b, cid, true, false) + "\n",
         _ if file => file_line(b, cid) + "\n",
         _ => String::new(),
     }
 }
 
-/// Returns the line that says what one decides while working on card `cid` of `b` goes in the card text, with the command that adds a line to a section, what to do when a decision changes and, for a `local` caller, the file of the card (see `file_line`).
-pub fn place(b: &Board, cid: &str, local: bool) -> String {
+/// Returns the line that says what one decides while working on card `cid` of `b` goes in the card text, with the command that adds a line to a section, what to do when a decision changes and, for a `local` caller, the file of the card (see `file_line`). With `first`, for a card taken with no decision yet (see `undecided`), it asks for the rules of the task before the decisions, instead of telling what to do when one changes.
+pub fn place(b: &Board, cid: &str, local: bool, first: bool) -> String {
     let file = if local { format!(". {}", file_line(b, cid).replacen('t', "T", 1)) } else { String::new() };
-    format!("write decisions, rules and values here as you work, each with its why: {} text {} --section \"Decisions\" --add \"<rule>, because <why>\" --board {}; one changed: edit its line, the history keeps the old one{file}", cli_invocation(), arg(cid), arg(&b.id))
+    let write = format!("{} text {} --section \"Decisions\" --add \"<rule>, because <why>\" --board {}", cli_invocation(), arg(cid), arg(&b.id));
+    if first {
+        return format!("first write the rules the task gives you, whole: whoever goes on, you after a compaction included, sees only this card; then each decision, with its why: {write}{file}");
+    }
+    format!("write decisions, rules and values here as you work, each with its why: {write}; one changed: edit its line, the history keeps the old one{file}")
+}
+
+/// Returns whether card text `md`, of a card whose text started as `template`, has no decision, limit or rule yet (see `screen::held`).
+pub fn undecided(md: &str, template: &str) -> bool {
+    held(md, template).is_empty()
 }
 
 /// Returns the text that replaces `cur`: `set` as the whole text, or as the content of `section` when given (see `with_section`), or `cur` with its only copy of `replace.0`, looked for only inside `section` when given, changed to `replace.1`; None when nothing asks for a change. Fails when the part to replace is not there exactly once, when a whole new text is blank, and when the change would leave a card that has a checklist without one.
@@ -408,6 +423,19 @@ fn rewritten(cur: &str, set: Option<&str>, replace: Option<(&str, &str)>, sectio
 pub fn counted(name: &str, body: &str) -> String {
     let n = body.lines().filter(|l| !l.trim().is_empty()).count();
     format!("{name}, {n} line{}", if n == 1 { "" } else { "s" })
+}
+
+/// Returns whether changing a card text from `cur` to `new` wrote a decision, rule or value without its reason: a section that keeps them has lines it did not have, and no word of those lines gives a reason (see `WHY`), case and accents aside. The sections that keep them are those `screen::binds` names and those that are only a list of loose lines (`- ...`), as `added` creates them, but for a report, the summary and the sections of the text `template` a new card starts with.
+fn unreasoned(cur: &str, new: &str, template: &str) -> bool {
+    let (was, own) = (sections(cur), sections(template));
+    let there = |all: &[(&str, String)], name: &str| all.iter().find(|s| fold(s.0) == fold(name)).map(|s| s.1.clone());
+    sections(new).into_iter().any(|(name, body)| {
+        let old = there(&was, name).unwrap_or_default();
+        let fresh: Vec<&str> = body.lines().filter(|l| !l.trim().is_empty() && !old.lines().any(|o| o == *l)).collect();
+        let loose = body.lines().filter(|l| !l.trim().is_empty()).all(|l| l.starts_with("- ") && !l.starts_with("- ["));
+        let keeps = binds(name) || (loose && !reports(name) && !is_summary(name) && there(&own, name).is_none());
+        keeps && !fresh.is_empty() && !WHY.is_match(&fold(&fresh.join("\n")))
+    })
 }
 
 /// Returns the sections that writing `body` under the heading `name` leaves in a card text, each as `section "<heading>" (<n> characters)`: the one of `name` and one more for each `## ` heading of `body` (see `derive::sections`).
@@ -478,17 +506,20 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
         };
         let mut told: Vec<String> = wrote.into_iter().chain(named.as_deref().zip(short).into_iter().flat_map(|(n, s)| written(n, s))).collect();
         told.extend(next.map(|_| "next".to_string()));
+        let template = tb.render_template(fields.get("title").and_then(Value::as_str).unwrap_or(""));
+        let bare = (add.is_some() || replace.is_some()) && unreasoned(&cur, &new, &template);
         if add.is_some() {
+            told.extend(bare.then(|| NO_WHY.to_string()));
             out(&format!("saved · {}\n", told.join(" · ")));
             return Ok(());
         }
-        let template = tb.render_template(fields.get("title").and_then(Value::as_str).unwrap_or(""));
         let all = parts(&new, &template);
         let none = summary(&new).is_none();
         if all.iter().map(|p| p.1).sum::<usize>() > SUMMARY && (none || newer(&db, &tb.id, &tc, &new, &template).is_some()) && crate::cli::notice::once(&ctx.home, &format!("sum:{}:{}:{tc}", if none { "none" } else { "old" }, tb.id)) != Some(false) {
             let why = if none { "has no summary" } else { "has a summary older than this" };
             told.push(format!("the card {why}; write it, up to {SUMMARY} characters: text {} --summary \"...\" --board {}", arg(&tc), arg(&tb.id)));
         }
+        told.extend(bare.then(|| NO_WHY.to_string()));
         out(&format!("saved · {}\n{}", told.join(" · "), unlisted(&cur, &new, &tc, &tb.id)));
         return Ok(());
     }
@@ -549,6 +580,23 @@ mod tests {
         assert!(err.contains("no line has") && err.contains("closest: 8 [B] - one more; 3 [A] - one"), "{err}");
         assert!(put(md, Some("C"), "- x", Some((true, "one"))).is_err());
         assert_eq!(having(md, None, "ONE more").unwrap().iter().map(|r| (r.n, r.section)).collect::<Vec<_>>(), [(8, "B")]);
+    }
+
+    #[test]
+    fn a_rule_or_a_value_without_a_reason_is_noticed() {
+        let template = "# T\n\n## Goal\n\n## Decisions\n";
+        let bare = |section: &str, line: &str| unreasoned(template, &added(template, Some(section), line).unwrap(), template);
+        for (section, line) in [("Decisions", "the limit is 80"), ("Regras da casa", "- sempre em reais"), ("Limites", "duas telas"), ("Accounts", "north: 12-3")] {
+            assert!(bare(section, line), "{section}: {line}");
+        }
+        for (section, line) in [("Decisions", "the limit is 80, because the field is short"), ("Decisões", "em reais, JÁ QUE o cliente lê assim"), ("Accounts", "north: 12-3 (motivo: a antiga fechou)"), ("Report", "ran it, all green"), ("Summary", "two screens"), ("Goal", "one screen"), ("Plan", "first this\nthen that")] {
+            assert!(!bare(section, line), "{section}: {line}");
+        }
+        let was = "## Decisions\n\n- north: 12-3\n- south: 4-5, because it moved\n";
+        assert!(unreasoned(was, &was.replace("12-3", "67-8"), template));
+        assert!(!unreasoned(was, &was.replace("12-3", "67-8, since the old one closed"), template));
+        assert!(!unreasoned(was, &was.replace("- north: 12-3\n", ""), template), "nothing new was written");
+        assert!(undecided(template, template) && !undecided(was, template));
     }
 
     #[test]

@@ -538,8 +538,8 @@ impl Board {
         Ok(())
     }
 
-    /// Pins card `cid`, read in the open transaction after a write to its checklist, to the column where Final cards land when an agent's write completed it (see `complete`) from a state `before` that was not Done and it now sits in To do, Doing or Done: only a move or `finish` closes a card for an agent. Takes that pin off again, whoever writes, once the card is no longer complete, so its column follows the checklist. Returns the change of `status` as [old, new], for `log_pin`, or None when it changed nothing; a person's tick (`WriteCtx::person`) never pins.
-    fn hold_final(&self, ctx: &WriteCtx, cid: &str, before: Option<&str>) -> Result<Option<Value>> {
+    /// Pins card `cid`, read in the open transaction after a write to its checklist, to the column where Final cards land when an agent's write completed it (see `complete`) from a state `before` that was not Done and it now sits in To do, Doing or Done: only a move, or a `finish` with a proof, closes a card for an agent. Takes that pin off again, whoever writes, once the card is no longer complete, so its column follows the checklist. Returns the change of `status` as [old, new], for `log_pin`, or None when it changed nothing; a person's tick (`WriteCtx::person`) never pins.
+    pub(super) fn hold_final(&self, ctx: &WriteCtx, cid: &str, before: Option<&str>) -> Result<Option<Value>> {
         let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
         let old = card.get("status").cloned().unwrap_or(Value::Null);
         let new = if self.complete(&ctx.tx, cid)? {
@@ -562,7 +562,7 @@ impl Board {
     }
 
     /// Logs the change of `status` that `hold_final` returned in a `set` event by `by`, with `held` true when it pinned the card; does nothing for None.
-    fn log_pin(&self, ctx: &WriteCtx, cid: &str, pin: Option<Value>, by: &str, src: Option<&str>) -> Result<()> {
+    pub(super) fn log_pin(&self, ctx: &WriteCtx, cid: &str, pin: Option<Value>, by: &str, src: Option<&str>) -> Result<()> {
         let Some(pin) = pin else { return Ok(()) };
         let extra = if pin[1].is_null() { vec![] } else { vec![("held", json!(true))] };
         self.append_event(ctx, cid, by, "set", Some(Map::from_iter([("status".to_string(), pin)])), None, extra, src)?;

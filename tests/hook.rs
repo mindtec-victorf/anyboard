@@ -318,6 +318,21 @@ fn context(home: &Path, repo: &Path, event: &str) -> String {
 }
 
 #[test]
+fn a_compaction_keeps_out_the_card_the_session_holds() {
+    let (t, home, repo) = board("x", &[]);
+    let before = |repo: &Path| {
+        let (out, err, code, _) = run(&home, repo, &["hook"], &[], &payload("PreCompact", repo));
+        assert_eq!(code, 0, "{err}");
+        out
+    };
+    assert_eq!(before(&repo), "", "no card, no words");
+    other_board(t.path(), &home, &["opens in Excel"]);
+    let out = before(&repo);
+    assert!(out.starts_with("You hold on AnyBoard: q:7. ") && out.contains(" text 7 --section \"<name>\" --board q)") && out.contains("not on the card yet"), "{out}");
+    assert!(out.chars().count() < 10_000 && !out.contains("hookSpecificOutput"), "{out}");
+}
+
+#[test]
 fn a_session_hears_about_the_card_it_holds_not_about_the_folder() {
     let (t, home, repo) = board("x", &[]);
     assert!(context(&home, &repo, "SessionStart").contains("Board p:"));
@@ -747,6 +762,9 @@ fn finish_then_takes_the_next_card_or_changes_nothing() {
         d(&["set", id, "--item", "one", "--item", "two"]);
     }
     let out = d(&["finish", "b", "--did", "1-4"]).0;
+    assert!(out.contains("card b is in final (") && out.contains("devboard move b done") && !out.contains("in done"), "nothing proves it: {out}");
+    d(&["claim", "b"]);
+    let out = d(&["finish", "b", "--did", "1-4", "--proof", "cargo test: ok"]).0;
     assert!(out.contains("card b is in done (every item is ticked); released") && !out.contains("next ready card") && !out.contains("no card is ready"), "a card without a parent suggests nothing: {out}");
     d(&["claim", "f1"]);
     let out = d(&["finish", "f1", "--did", "1"]).0;
@@ -754,7 +772,7 @@ fn finish_then_takes_the_next_card_or_changes_nothing() {
     d(&["claim", "f2"]);
     d(&["check", "f2", "1", "2"]);
     d(&["claim", "f1"]);
-    let out = d(&["finish", "f1", "--did", "2"]).0;
+    let out = d(&["finish", "f1", "--did", "2", "--proof", "seen"]).0;
     assert!(out.contains("card f1 is in done") && !out.contains("no card is ready"), "no sibling is ready: {out}");
 }
 
@@ -916,7 +934,7 @@ fn a_session_opens_with_the_card_next_gives_and_names_the_one_left_started() {
     ok(&["text", "20", "--section", "Decisions", "--set", "- comma, because Excel"]);
     let opened = || context(&home, &repo, "SessionStart");
     let next = ok(&["next"]);
-    assert!(next.starts_with("started, and nobody is on it: 20 · Left halfway\n") && next.contains(" claim 20 --board p"), "{next}");
+    assert!(next.starts_with("started, and nobody is on it: 20 · Left halfway\n  its next step, the first open item: 1. opens\n  go on with it: ") && next.contains(" claim 20 --board p"), "{next}");
     assert!(opened().contains("Started, and nobody is on it: p:20") && opened().contains("- comma, because Excel"), "{}", opened());
     for (id, priority) in [("21", "2"), ("22", "1")] {
         ok(&["add", id, "--title", &format!("Planned {id}"), "--priority", priority]);
@@ -924,10 +942,12 @@ fn a_session_opens_with_the_card_next_gives_and_names_the_one_left_started() {
     }
     ok(&["brief", "--set", "Payments first, then the site."]);
     let text = opened();
-    assert!(ok(&["next"]).starts_with("next ready card: 22 "));
-    assert!(text.contains("next here: p:22 — Planned 22 (priority 1) · take it: ") && text.contains(" claim 22 --board p\nalso started, nobody on it: p:20 — Left halfway · 1 decision(s) and rule(s) on it · to continue it: ") && text.contains(" claim 20 --board p\nboard: Payments first, then the site.\n"), "{text}");
+    assert!(ok(&["next"]).starts_with("next ready card: 22 · Planned 22\n  its next step, the first open item: 1. done when seen\n  start: "));
+    assert!(text.contains("next here: p:22 — Planned 22 (priority 1) · take it: ") && text.contains(" claim 22 --board p\nits next step, the first open item: 1. done when seen\nalso started, nobody on it: p:20 — Left halfway · 1 decision(s) and rule(s) on it · to continue it: ") && text.contains(" claim 20 --board p\nits next step, the first open item: 1. opens\nboard: Payments first, then the site.\n"), "{text}");
     assert!(!text.contains("Started, and nobody") && !text.contains("comma"), "{text}");
     ok(&["brief", "--set", &"Payments first. ".repeat(20)]);
+    ok(&["set", "22", "--next", "draw the form"]);
     let text = opened();
+    assert!(text.contains(" claim 22 --board p\nits next step: draw the form\nalso started"), "{text}");
     assert!(!text.contains("Payments") && text.contains("what the board is for, in ") && text.contains(" brief --board p"), "{text}");
 }

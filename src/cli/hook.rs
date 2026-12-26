@@ -8,6 +8,16 @@ use crate::store::read::messages_of;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
+const COMPACTION_SAFE: &str = "What is written on a card is safe: its decisions, rules, next step and open items come back to you, whole, right after this compaction, and its other sections are one command away";
+
+const COMPACTION_KEEP: &str = "So do not copy the card into the summary. Write a short summary, with only:
+1. What the person asked, in their own words, and any limit they gave.
+2. The step under way, with the data it still needs.
+3. Facts, decisions and values that are NOT on the card yet, and the rules the task gave at the start that are not on the card yet, under the words \"not on the card yet\", so that you write them there first.
+4. How you have been working: the exact commands, scripts and filters that worked. If long output filled this conversation, name it and how you will read it from now on: save it whole to a file first, then print only the lines you need. Never cut output that comes only once.
+5. Errors, and what fixed them.
+Do not list the content of files already written: name the file. Leave out any part that would be empty.";
+
 /// Returns whether plain `devboard` runs the plugin that owns `launcher` in the commands of an agent: its `bin` folder, which Claude Code adds to the PATH of the commands it runs, or that of another installed version of it (a folder beside it named as a version, for a session older than the last update) is in `path`, or `in_plugin` says this is a process of the plugin itself (a hook or an MCP server, whose own PATH may not have it) and the folder has the command.
 fn short_name_works(launcher: &str, path: Option<&std::ffi::OsStr>, in_plugin: bool) -> bool {
     let Some(root) = Path::new(launcher).parent().and_then(Path::parent) else { return false };
@@ -432,7 +442,7 @@ fn left_card(db: &Db, b: &Board, c: &Map<String, Value>, room: usize) -> crate::
     Ok(format!("{head}{}{file}{}", if rules { hold } else { "" }, text.trim_end()))
 }
 
-/// Returns the lines about the card `next` gives on board `b` (see `Ready::first`) for a session with none, `pick` being that card with, when only a part of it is free, the number and text of the item: its code, title, priority and the command that takes it; then, in one line, the first of the cards `left` (see `left_cards`), how many more there are, how many decisions and limits it has (see `screen::rules_on`) and the command to go on with it; then the description of the board, whole up to `ORDER` characters, else only the command that shows it.
+/// Returns the lines about the card `next` gives on board `b` (see `Ready::first`) for a session with none, `pick` being that card with, when only a part of it is free, the number and text of the item: its code, title, priority and the command that takes it, and, for a whole card, what comes next on it in a line of its own (see `screen::upcoming`); then, in one line, the first of the cards `left` (see `left_cards`), how many more there are, how many decisions and limits it has (see `screen::rules_on`) and the command to go on with it, with what comes next on it too; then the description of the board, whole up to `ORDER` characters, else only the command that shows it.
 fn next_here(db: &Db, b: &Board, pick: (&Map<String, Value>, Option<(i64, &str)>), left: &[&Map<String, Value>]) -> String {
     let (card, item) = pick;
     let title = |c: &Map<String, Value>| {
@@ -444,6 +454,10 @@ fn next_here(db: &Db, b: &Board, pick: (&Map<String, Value>, Option<(i64, &str)>
     let of = item.map(|(n, _)| format!(" --item {n}")).unwrap_or_default();
     let (cli, board) = (cli_invocation(), crate::cli::navigate::arg(&b.id));
     let mut s = format!("next here: {}{priority}{part} · take it: {cli} claim {}{of} --board {board}", title(card), crate::cli::navigate::arg(card.get("id").and_then(Value::as_str).unwrap_or("")));
+    let ahead = |id: &str| Some(crate::cli::screen::upcoming(db, b, id)).filter(|l| !l.is_empty()).map(|l| format!("\n{}", l.trim_end())).unwrap_or_default();
+    if item.is_none() {
+        s.push_str(&ahead(card.get("id").and_then(Value::as_str).unwrap_or("")));
+    }
     if let Some(c) = left.first() {
         let more = if left.len() > 1 { format!(" · +{} more", left.len() - 1) } else { String::new() };
         let id = c.get("id").and_then(Value::as_str).unwrap_or("");
@@ -451,7 +465,7 @@ fn next_here(db: &Db, b: &Board, pick: (&Map<String, Value>, Option<(i64, &str)>
             0 => String::new(),
             n => format!(" · {n} decision(s) and rule(s) on it"),
         };
-        s.push_str(&format!("\nalso started, nobody on it: {}{more}{rules} · to continue it: {cli} claim {} --board {board}", title(c), crate::cli::navigate::arg(id)));
+        s.push_str(&format!("\nalso started, nobody on it: {}{more}{rules} · to continue it: {cli} claim {} --board {board}{}", title(c), crate::cli::navigate::arg(id), ahead(id)));
     }
     if let Some(brief) = b.meta.get("brief").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
         let size = brief.chars().count();
@@ -605,7 +619,19 @@ pub fn wake(home: &Path, stdin: &str) -> crate::error::Result<bool> {
     })
 }
 
-/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the claims the session still works on and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet and, after a long stretch of work with nothing written on a board, the reminder to record it (see `notice::on_stop` and `unrecorded`). The first request of a session that names a card puts it on that card and answers like SessionStart (see `adopt`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered. What the person answered or did to the cards of the session comes first, from whatever folder (see `answers::untold`).
+/// Returns what a compaction of `session` is told to keep in its summary, as plain text, which Claude Code takes as instructions when a PreCompact hook ends with 0: the card holds what is written on it and comes back when the session goes on, so the summary has only the rest. It names each card the session holds, with the command that reads one of its sections; None when it holds none.
+fn compaction(home: &Path, session: &str) -> crate::error::Result<Option<String>> {
+    let Some(db) = open_quiet(home)? else { return Ok(None) };
+    let f = context::focus(&db, session, context::MAX_CARDS)?;
+    if !f.held {
+        return Ok(None);
+    }
+    let cards = f.cards.iter().map(|c| format!("{}:{}", c.board, c.id())).collect::<Vec<_>>().join(", ");
+    let read = f.cards.iter().map(|c| format!("{} text {} --section \"<name>\" --board {}", cli_invocation(), crate::cli::navigate::arg(c.id()), crate::cli::navigate::arg(&c.board))).collect::<Vec<_>>().join("; ");
+    Ok(Some(format!("You hold on AnyBoard: {cards}. {COMPACTION_SAFE} ({read}). {COMPACTION_KEEP}")))
+}
+
+/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. PreCompact prints plain text, not JSON, and only for a session that holds a card (see `compaction`). With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the claims the session still works on and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet and, after a long stretch of work with nothing written on a board, the reminder to record it (see `notice::on_stop` and `unrecorded`). The first request of a session that names a card puts it on that card and answers like SessionStart (see `adopt`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered. What the person answered or did to the cards of the session comes first, from whatever folder (see `answers::untold`).
 pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Result<Option<String>> {
     let payload: Value = if stdin.trim().is_empty() { json!({}) } else { serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))? };
     let event = payload.get("hook_event_name").and_then(Value::as_str).filter(|e| !e.is_empty()).unwrap_or("SessionStart").to_string();
@@ -615,6 +641,9 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
             let _ = crate::cli::track::on_event(home, &event, &payload, &session);
         }
         return Ok(None);
+    }
+    if event == "PreCompact" {
+        return compaction(home, &session);
     }
     if !session.is_empty() {
         match event.as_str() {

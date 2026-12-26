@@ -1,5 +1,5 @@
 {
-  "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreCompact\",\"additionalContext\":\"<devboard>\\nBoard p: 1 card(s) assigned here \\u2014 devboard today --board p\\n</devboard>\"}}\n",
+  "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"Notification\",\"additionalContext\":\"<devboard>\\nBoard p: 1 card(s) assigned here \\u2014 devboard today --board p\\n</devboard>\"}}\n",
   "stderr": "",
   "code": 0
 }
