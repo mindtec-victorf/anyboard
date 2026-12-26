@@ -1,7 +1,3 @@
-//! `Sheet`: what the short screen of a card is built from, taken from its detail (see `Board::detail`).
-//!
-//! `OPENING` is the size of the screen of a card one takes or takes up again; `READING` is the size of a card one reads in the middle of the work. Both leave out text by section, never by a piece, and say what is out.
-
 use crate::cli::commands::checklist_text;
 use crate::cli::context::clip;
 use crate::cli::hook::cli_invocation;

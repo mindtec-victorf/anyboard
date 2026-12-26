@@ -85,8 +85,8 @@ pub fn is_within(child: &Path, parent: &Path) -> bool {
 
 /// Returns path `p` as the shell of the caller takes it, with forward slashes: in a Windows build started from WSL (`distro` set) `C:\rest` becomes `/mnt/c/rest` and `\\wsl.localhost\<distro>\rest` becomes `/rest`.
 pub fn in_shell(p: &Path, distro: Option<&str>) -> String {
-    let p = p.to_string_lossy().replace('\\', "/");
-    let p = p.strip_prefix("//?/").unwrap_or(&p);
+    let p = p.to_string_lossy();
+    let p = p.strip_prefix(r"\\?\").unwrap_or(&p).replace('\\', "/");
     let Some(distro) = distro.filter(|d| !d.is_empty()) else { return p.to_string() };
     if let Some(rest) = p.strip_prefix(&format!("//wsl.localhost/{distro}/")) {
         return format!("/{rest}");
