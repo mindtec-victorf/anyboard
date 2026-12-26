@@ -225,7 +225,7 @@ fn for_you_takes_no_writes_from_a_guest() {
 fn mcp_opens_for_you_only_for_who_sees_every_board() {
     let s = start();
     for_you(&s);
-    let (bad, out) = tool(&s, "ana.claude", "viewer", "p,user", "summary", json!({"board": "user"}));
+    let (bad, out) = tool(&s, "ana.claude", "viewer", "p,user", "summary", json!({"board": "user", "all": true}));
     assert!(bad && out.contains("unknown board user") && !out.contains("q:1"), "{out}");
     let (bad, out) = tool(&s, "ana.claude", "viewer", "p,user", "show", json!({"board": "user", "card": "q:1"}));
     assert!(bad && !out.contains("segredo"), "{out}");
@@ -233,7 +233,7 @@ fn mcp_opens_for_you_only_for_who_sees_every_board() {
     let rows: Value = serde_json::from_str(&list).unwrap();
     let row = rows.as_array().unwrap().iter().find(|r| r["id"] == "user").cloned().unwrap();
     assert_eq!((row["cards"].as_i64(), row["requests_open"].as_i64()), (Some(1), Some(0)), "{row}");
-    let (bad, out) = tool(&s, "dona.claude", "viewer", "p,q,user", "summary", json!({"board": "user"}));
+    let (bad, out) = tool(&s, "dona.claude", "viewer", "p,q,user", "summary", json!({"board": "user", "all": true}));
     assert!(!bad && out.contains("q:1") && out.contains("p:1"), "{out}");
 }
 
@@ -351,8 +351,8 @@ fn mcp_runs_as_the_guest() {
     let s = start();
     let (bad, list) = tool(&s, "ana.claude", "viewer", "p", "boards", json!({}));
     assert!(!bad && list.contains("\"id\":\"p\"") && !list.contains("\"id\":\"q\""), "{list}");
-    assert!(tool(&s, "ana.claude", "viewer", "p", "summary", json!({"board": "q"})).0);
-    assert!(!tool(&s, "ana.claude", "viewer", "p", "summary", json!({"board": "p"})).0);
+    assert!(tool(&s, "ana.claude", "viewer", "p", "summary", json!({"board": "q", "all": true})).0);
+    assert!(!tool(&s, "ana.claude", "viewer", "p", "summary", json!({"board": "p", "all": true})).0);
     assert!(tool(&s, "ana.claude", "viewer", "p", "search", json!({"query": "A"})).0);
     assert!(tool(&s, "ana.claude", "editor", "p", "search", json!({"query": "board:q A", "board": "p"})).0);
     assert!(tool(&s, "ana.claude", "editor", "p", "create_board", json!({"board": "z", "title": "Z"})).0);
@@ -385,12 +385,12 @@ fn mcp_creates_the_board_the_gateway_listed() {
 fn mcp_run_runs_steps_in_order_on_the_board_of_the_run() {
     let s = start();
     let add = |card: &str, title: &str| json!({"tool": "update", "arguments": {"ops": [{"op": "add", "card": card, "title": title}]}});
-    let steps = json!([add("2", "Bravo"), {"tool": "summary", "arguments": {"board": "q"}}]);
+    let steps = json!([add("2", "Bravo"), {"tool": "summary", "arguments": {"board": "q", "all": true}}]);
     let (bad, out) = tool(&s, "ana.claude", "editor", "p", "run", json!({"board": "p", "steps": steps}));
     assert!(!bad && out.contains("[1] summary") && out.contains("Bravo"), "{out}");
     let (bad, out) = tool(&s, "ana.claude", "editor", "p", "run", json!({"board": "p", "steps": [{"tool": "verify", "arguments": {"card": 1}}, add("3", "Charlie")]}));
     assert!(bad && out.contains("your own machine") && out.contains("stopped at step 0 (verify): 1 step(s) not run"), "{out}");
-    assert!(!tool(&s, "ana.claude", "editor", "p", "summary", json!({"board": "p"})).1.contains("Charlie"));
+    assert!(!tool(&s, "ana.claude", "editor", "p", "summary", json!({"board": "p", "all": true})).1.contains("Charlie"));
     assert!(tool(&s, "ana.claude", "viewer", "p", "run", json!({"board": "p", "steps": [add("3", "Charlie")]})).0);
     assert!(tool(&s, "ana.claude", "editor", "p", "run", json!({"steps": [{"tool": "boards"}]})).0);
     for inner in ["run", "create_board"] {
@@ -408,7 +408,7 @@ fn a_remote_caller_is_checked_on_every_step() {
     let (bad, out) = tool(&s, "ana.claude", "editor", "p", "run", json!({"board": "p", "steps": [{"tool": "column_template", "arguments": {"name": "Base", "from": "q"}}]}));
     assert!(bad && out.contains("unknown board q; the boards you can open on this server: p."), "{out}");
     assert!(tool(&s, "ana.claude", "editor", "p", "run", json!({"board": "q", "steps": [{"tool": "summary"}]})).0);
-    assert!(tool(&s, "ana.claude", "editor", "p", "run", json!({"steps": [{"tool": "summary", "arguments": {"board": "p"}}]})).0);
+    assert!(tool(&s, "ana.claude", "editor", "p", "run", json!({"steps": [{"tool": "summary", "arguments": {"board": "p", "all": true}}]})).0);
     let (_, hist) = call(&s, "GET", "/api/b/p/history?limit=5", "ana", "editor", "p", None);
     assert!(!hist.to_string().contains("escondido"), "{hist}");
 }
@@ -599,7 +599,7 @@ fn mcp_keeps_a_hidden_board_out_of_every_tool() {
     let mut calls = vec![
         ("boards", json!({})),
         ("boards", json!({"all": true})),
-        ("summary", json!({"board": "p"})),
+        ("summary", json!({"board": "p", "all": true})),
         ("show", json!({"board": "p", "card": card, "events": 0})),
         ("inbox", json!({"board": "p"})),
         ("requests", json!({"board": "p"})),
@@ -610,7 +610,7 @@ fn mcp_keeps_a_hidden_board_out_of_every_tool() {
         ("search", json!({"query": "SEGREDO-Q"})),
         ("search", json!({"query": "SEGREDO-Q board:q", "board": "p"})),
         ("show", json!({"board": "q", "card": 2})),
-        ("summary", json!({"board": "q"})),
+        ("summary", json!({"board": "q", "all": true})),
         ("where", json!({})),
         ("where", json!({"board": "p"})),
         ("where", json!({"board": "q"})),
@@ -719,7 +719,7 @@ fn a_related_card_of_a_hidden_board_shows_nothing_of_it() {
     assert_eq!(code, 200, "{wrote}");
     seen.push(wrote.to_string());
     seen.push(call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None).1.to_string());
-    for (name, args) in [("show", json!({"board": "p", "card": "1", "events": 0})), ("summary", json!({"board": "p"}))] {
+    for (name, args) in [("show", json!({"board": "p", "card": "1", "events": 0})), ("summary", json!({"board": "p", "all": true}))] {
         seen.push(tool(&s, "ana.claude", "editor", "p", name, args).1);
     }
     for text in &seen {

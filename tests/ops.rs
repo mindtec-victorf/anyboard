@@ -231,7 +231,7 @@ fn text_op_rewrites_the_card_text_and_keeps_the_old_one() {
     let ev = c["events"].as_array().unwrap().last().cloned().unwrap();
     assert_eq!((ev["kind"].clone(), ev["md"].clone(), ev["was"].clone()), (json!("text"), json!("- [x] a\n- [ ] b\n"), json!("- [ ] a\n")), "{ev}");
     assert_eq!(ops(&s, "p", json!([{"op": "text", "card": "1", "md": "x", "etag": etag}])).0, 409);
-    assert_eq!(ops(&s, "p", json!([{"op": "text", "card": "1"}])).1["error"], "op 1: text needs md");
+    assert_eq!(ops(&s, "p", json!([{"op": "text", "card": "1"}])).1["error"], "op 1: text needs md or add");
     let n = c["events"].as_array().unwrap().len();
     assert_eq!(ops(&s, "p", json!([{"op": "text", "card": "1", "md": "- [x] a\n- [ ] b\n"}])).0, 200);
     assert_eq!(card(&s, "1")["events"].as_array().unwrap().len(), n);

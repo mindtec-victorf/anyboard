@@ -1,5 +1,6 @@
 mod cloud;
 pub mod live;
+mod mine;
 mod ops;
 
 use crate::error::{BoardError, Result};
@@ -437,7 +438,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     }
 }
 
-/// Serves GET routes (see the HTTP API section of the compatibility contract), and `/setup`, the Claude Code instructions of `setup_text` for the origin of the request's Host, in Markdown. With a guest, a board it may not open answers 404, a board other than For you answers `readonly: true` to a viewer (the page then offers no writes; a commenter keeps the page as an editor sees it and gets 403 on the writes it may not make), the board list, Today (`/api/today`, see `today::gather`), the search and the live events leave those boards out, and For you (`user`) shows only cards of the boards it may open (a card of another board answers 404); `/api/board-templates` (the board templates of this machine, or of the space behind AnyBoard Cloud, see `board_templates::list`) lists to a guest only the templates saved from a board it may open.
+/// Serves GET routes (see the HTTP API section of the compatibility contract), and `/setup`, the Claude Code instructions of `setup_text` for the origin of the request's Host, in Markdown. With a guest, a board it may not open answers 404, a board other than For you answers `readonly: true` to a viewer (the page then offers no writes; a commenter keeps the page as an editor sees it and gets 403 on the writes it may not make), the board list, Today (`/api/today`, see `today::gather`, with what waits for the person under `mine`, see `mine::gather`), what waits for too long (`/api/cleanup`, see `mine::cleanup`), the search and the live events leave those boards out, and For you (`user`) shows only cards of the boards it may open (a card of another board answers 404); `/api/board-templates` (the board templates of this machine, or of the space behind AnyBoard Cloud, see `board_templates::list`) lists to a guest only the templates saved from a board it may open.
 async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: HeaderMap, who: Option<Arc<Guest>>) -> Response {
     let hidden = |bid: &str| who.as_ref().is_some_and(|g| !g.sees(bid));
     let board_of = match parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -501,7 +502,14 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             Ok((200, json!(seen)))
         }, false)
         .await,
-        ["api", "today"] => blocking(move || Ok((200, crate::special::today::gather(&ro_as(&home, &who)?, None)?)), false).await,
+        ["api", "today"] => blocking(move || {
+            let db = ro_as(&home, &who)?;
+            let mut day = crate::special::today::gather(&db, None)?;
+            day["mine"] = mine::gather(&db, who.as_ref().map(|g| g.user.as_str()))?;
+            Ok((200, day))
+        }, false)
+        .await,
+        ["api", "cleanup"] => blocking(move || Ok((200, mine::cleanup(&ro_as(&home, &who)?, who.as_ref().map(|g| g.user.as_str()), who.is_none())?)), false).await,
         ["api", "board-templates"] => blocking(move || {
             let all = crate::cli::board_templates::list(&ro(&home)?)?;
             let seen: Vec<_> = all.into_iter().filter(|t| who.as_ref().is_none_or(|g| t.get("board").and_then(Value::as_str).is_some_and(|b| g.sees(b)))).collect();
@@ -551,6 +559,10 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
                     ["inbox"] => arr(b.inbox(&db, "agent")?),
                     ["requests"] => arr(b.inbox(&db, "user")?),
                     ["claims"] => arr(b.claims(&db)?),
+                    ["cards", cid, "decision", n] => {
+                        let (tb, tc, _) = b.target(&db, cid)?;
+                        mine::decision(&db, &tb, &tc, n.parse().unwrap_or(0), who.as_ref().map(|g| g.user.as_str()))?
+                    }
                     ["cards", cid] => Value::Object(b.detail(&db, cid, events)?),
                     _ => return Err(BoardError::NotFound("not found".into())),
                 }))

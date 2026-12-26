@@ -3,6 +3,7 @@ use crate::model::card::canonical;
 use crate::model::derive::retitle;
 use crate::store::board::{insert_event, same_value, Board};
 use crate::store::db::{sql_err, Db};
+use crate::store::outside;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashSet};
@@ -96,7 +97,7 @@ fn updated(card: &Map<String, Value>) -> f64 {
     card.get("updated").and_then(Value::as_str).and_then(crate::model::time::parse_ts).unwrap_or(0.0)
 }
 
-/// Merges changes from another copy of board `bid` (in the shape `changes` returns) in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), takes the board metadata when a new board event came with it, archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: the copy with the newer `updated` wins, the local copy on a tie; a field only the older copy changed (see `touched`, over its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change; the card text (with its checklist) comes whole from the winner, or from the older copy when only that one touched it, with its heading following the merged title (see `derive::retitle`); a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
+/// Merges changes from another copy of board `bid` (in the shape `changes` returns), after recording the card texts edited here without devboard (see `outside::record_board`), in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), takes the board metadata when a new board event came with it, archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: the copy with the newer `updated` wins, the local copy on a tie; a field only the older copy changed (see `touched`, over its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change; the card text (with its checklist) comes whole from the winner, or from the older copy when only that one touched it, with its heading following the merged title (see `derive::retitle`); a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
 pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i64, i64)> {
     crate::model::ids::check_id("board", bid)?;
     let home = db.home.clone();
@@ -113,6 +114,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
     let empty = Vec::new();
     let list = |v: Option<&Value>| v.and_then(Value::as_array).unwrap_or(&empty).clone();
     let only = db.only.clone();
+    outside::record_board(db, bid)?;
     db.write(|ctx| {
         let before = max_seq(&ctx.tx)?;
         if !exists {
@@ -623,6 +625,11 @@ pub fn pump(home: PathBuf) {
         let live = Arc::new(AtomicBool::new(false));
         listen(home.clone(), wake, live.clone());
         let every = pull_every();
+        let edits = || {
+            let _ = outside::record(&home, outside::SETTLE);
+            Instant::now()
+        };
+        let mut swept = edits();
         let mut seen = newest(&home);
         let mut ok = round(&home, true);
         let (mut tried, mut pulled) = (Instant::now(), Instant::now());
@@ -630,6 +637,9 @@ pub fn pump(home: PathBuf) {
             let mut ask = asked.recv_timeout(TICK.min(every)).is_ok();
             while asked.try_recv().is_ok() {
                 ask = true;
+            }
+            if swept.elapsed() >= outside::SETTLE {
+                swept = edits();
             }
             let pull = ask || (!live.load(Ordering::SeqCst) && pulled.elapsed() >= every) || (tried.elapsed() >= RETRY && (!ok || failing(&home)));
             let send = ok && newest(&home) != seen;

@@ -119,7 +119,7 @@ The skill teaches every agent the same routine:
 1. **Pick a name** for the session: `export DEVBOARD_AGENT=claude-main`. The first word picks the icon on the page
    (`claude`, `gemini`, `copilot`, `cursor`, `codex`; anything else gets a generic one).
 2. **Read your messages first:** `devboard inbox`, then `devboard reply <card> <n> "what I did"`.
-3. **Look at the board:** `devboard summary` and `devboard who`.
+3. **Look at the board:** `devboard summary --all` and `devboard who`.
 4. **Claim a free card:** `devboard claim <card> --note "what I'm about to do"`.
 5. **Record progress as it happens:** `devboard note`, `devboard check`, `devboard attach`, `devboard set --next`.
 6. **Hand off when done:** `devboard release <card> --note "done / next / watch out"`.
@@ -220,20 +220,21 @@ Scripts and services use the HTTP API: `GET /api/boards`, `GET /api/b/<board>`, 
 | `init <id> --title T --repo <folder>` | Create a board linked to a folder |
 | `add <card> --title T` | Add a card (`--priority`, `--tag`, `--estimate`, `--due`, `--next`, `--for`) |
 | `set <card> ...` | Change a card (`--progress`, `--block`, `--wait`, `--next`, `--spent`, `--status`, `--for`/`--unassign`, `--note`) |
-| `note <card> "text"` | Record a milestone |
-| `check <card> <n>` | Tick checklist item *n* (`--undo` to untick) |
-| `move <card> <column>` | Move a card: `todo`, `blocked`, `doing`, `final`, `done` (`--rank` sets its place; lower goes first) |
+| `note <card> "text"` | Record a milestone (`--instead` corrects your last one) |
+| `check <card> <n>` | Tick checklist item *n* (`--undo` to untick); `--proof "text"` and `--unproven "text"` say what is proven and what is not |
+| `item <card> "text"` | Add a checklist item (`--remove <n>` takes it out; the history keeps it) |
+| `move <card>... <column>` | Move one or more cards, or every subcard of one with `--under <card>`: `todo`, `blocked`, `doing`, `final`, `done` (`--rank` sets its place; lower goes first) |
 | `claim <card>` · `release <card>` · `who` | Claim a card, release it, list claims |
-| `finish [<card>] --did 2,3 --next "text"` | End your work in one step: tick items, save the next step, release the card; shows what is open and the next ready card |
+| `finish [<card>] --did 2,3 --next "text"` | End your work in one step: tick items, save the next step, release the card; shows the column with its reason, what is open and the next ready card under the same parent. `--test "text"` instead of `--next` hands it to the person to test |
 | `claim <card> --item <n>` | Take one checklist item, so several agents share the card |
 | `time add <card> 1h30` · `time import <file.jsonl>` | Add time you typed · import time other programs recorded |
 | `next` | Show the next card ready to start (`--claim` takes it) |
 | `watch` | Print each new comment on the cards you hold until your session ends (`--once` waits for one). In Claude Code the plugin does it for you: a comment wakes a session that stopped with the card |
 | `inbox` · `reply <card> <n> "text"` | Read messages · answer one (`inbox --watch` keeps printing as messages arrive) |
-| `ask <card> "text"` · `requests` | Ask the person for something · list what waits for them (`--all`: every board) |
+| `ask <card> "text"` · `requests` | Ask the person for something (`--option` gives answers to pick, `--suggest` the recommended one, `--meanwhile` what holds until then) · list what waits for them (`--all`: every board) |
 | `attach <card> <file>` · `files <card>` · `detach <card> <name>` | Attachments (`--link` keeps the file where it is) |
 | `summary` · `show <card>` · `history` · `pending` | Read the board (`--json` for scripts; `summary --watch` reprints on every change) |
-| `where` · `list <column or card>` | Your board and card with what is around it, or what is free to take · the cards of a column or the subcards of a card, a page at a time |
+| `where` · `list <column or card>` | Your board and card with what is around it, or what is free to take · the cards of a column, or the subcards of a card with their count by column and situation, a page at a time |
 | `search "<query>"` | Find cards across boards, the most likely first, with similar cards when nothing matches: `for:me is:blocked tag:x p:high col:doing claimed:<agent> board:<id> has:files re:<regex>` and free text |
 | `boards` · `archive <id>` · `unarchive <id>` | Manage boards |
 | `apply <file.json>` | Run many changes at once; nothing is written if one is invalid |

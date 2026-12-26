@@ -124,7 +124,29 @@ pub fn line(c: &Map<String, Value>) -> String {
     s
 }
 
-/// Returns the one-line form of an event: the first 16 characters of its time with `T` as a space, `#<card>` when the event carries a card, who, the kind, the changes as `k: old → new` joined by `; `, the note and, when it has one, `(back: <way back to the agent session>)`, joined by single spaces.
+/// Returns the one-line answer of a write on a card whose view went from `was` to `now`: `saved`, each field that changed as `<field>: <new value>`, or only its name when the value has more than 20 characters, `column <a> → <b>` and the texts of `more`, joined by ` · `; `nothing changed` when there is none of these. The fields that only put the card in its column are left out when the column changed.
+pub fn told(was: &Map<String, Value>, now: &Map<String, Value>, more: &[String]) -> String {
+    let get = |m: &Map<String, Value>, k: &str| m.get(k).filter(|v| truthy(Some(v))).cloned().unwrap_or(Value::Null);
+    let moved = get(was, "column") != get(now, "column");
+    let mut parts = Vec::new();
+    for k in crate::model::card::allowed_fields() {
+        let new = get(now, k);
+        if k != "progress" && get(was, k) != new && !(moved && matches!(k, "status" | "started")) {
+            let new = fmt_value(&new);
+            parts.push(if new.chars().count() > 20 { k.to_string() } else { format!("{k}: {new}") });
+        }
+    }
+    if moved {
+        parts.push(format!("column {} → {}", plain(&get(was, "column")), plain(&get(now, "column"))));
+    }
+    parts.extend(more.iter().cloned());
+    if parts.is_empty() {
+        return "nothing changed".into();
+    }
+    format!("saved · {}", parts.join(" · "))
+}
+
+/// Returns the one-line form of an event: the first 16 characters of its time with `T` as a space, `#<card>` when the event carries a card, who, the kind, the changes as `k: old → new` joined by `; `, the note, with ` (corrects "<old text>")` when it corrects another (see `Board::renote`) and, when it has one, `(back: <way back to the agent session>)`, joined by single spaces.
 pub fn ev_line(e: &Map<String, Value>) -> String {
     let changes = match e.get("changes") {
         Some(Value::Object(ch)) => ch
@@ -151,6 +173,9 @@ pub fn ev_line(e: &Map<String, Value>) -> String {
     }
     if let Some(n) = e.get("note").filter(|n| truthy(Some(n))) {
         head.push(plain(n));
+    }
+    if let Some(was) = e.get("was").filter(|_| e.contains_key("fixes")) {
+        head.push(format!("(corrects \"{}\")", plain(was)));
     }
     if let Some(b) = e.get("back").and_then(Value::as_str) {
         head.push(format!("(back: {b})"));

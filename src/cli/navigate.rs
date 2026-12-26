@@ -116,7 +116,48 @@ fn list_text(head: &str, cards: &[Value], column: &str, page: usize, cmd: &str) 
     Ok(format!("{head}\n{}{}", rows(&cards[shown.clone()], column), page_line(&shown, cards.len(), page, cmd)))
 }
 
-/// Returns the cards of a column or the subcards of a card of board `b`, `PAGE` a page. A column (its key or title) also lists the cards of other columns that stand for the same status, like `summary --column`; a card lists its own subcards, not the ones under them. JSON has every card, whatever the page: {board, column, cards} or {board, card: {id, title}, cards}. Fails when the name is both a column and a card, saying how to choose, and with `<name> is not a column or a card of board <id>; columns: ...` when it is neither.
+/// Returns how many of `cards` have each value `of` gives them, the most first, as `<value> <n>` joined by ` · `; past `most` values the rest are summed as `other <n>`.
+fn tally(cards: &[Value], most: usize, of: impl Fn(&Value) -> String) -> String {
+    let mut found: Vec<(String, usize)> = Vec::new();
+    for c in cards {
+        let v = of(c);
+        match found.iter_mut().find(|f| fold(&f.0) == fold(&v)) {
+            Some(f) => f.1 += 1,
+            None => found.push((v, 1)),
+        }
+    }
+    found.sort_by_key(|f| std::cmp::Reverse(f.1));
+    let rest: usize = found.iter().skip(most).map(|f| f.1).sum();
+    found.truncate(most);
+    if rest > 0 {
+        found.push(("other".into(), rest));
+    }
+    found.iter().map(|(v, n)| format!("{v} {n}")).collect::<Vec<_>>().join(" · ")
+}
+
+/// Returns the group a card's situation counts in: its first words, up to a `:`, `;`, `,`, `(`, a dash between spaces or a full stop, cut to 40 characters; `commit` for one that starts with a commit, and `no situation` for none.
+fn situation(c: &Value) -> String {
+    let s = get(c, "situation");
+    let mut end = s.find([':', ';', ',', '(', '\n']).unwrap_or(s.len());
+    for mark in [". ", " - ", " – ", " — "] {
+        end = end.min(s.find(mark).unwrap_or(end));
+    }
+    let first = s[..end].trim().trim_end_matches('.');
+    if first.is_empty() {
+        return "no situation".into();
+    }
+    if fold(first).split_whitespace().next() == Some("commit") { "commit".into() } else { crate::cli::context::clip(first, 40) }
+}
+
+/// Returns the last note an agent or a person left among a card's events, on its own or with a release, as `<time> <who>: <note>` cut to 160 characters; None when there is none.
+fn last_note(events: Vec<Map<String, Value>>) -> Option<String> {
+    let get = |e: &Map<String, Value>, k: &str| e.get(k).map(plain).unwrap_or_default();
+    let events = crate::store::read::with_fixes(events);
+    let e = events.iter().rev().find(|e| matches!(get(e, "kind").as_str(), "note" | "release") && !e.contains_key("auto") && !matches!(get(e, "note").trim(), "" | "session ended"))?;
+    Some(crate::cli::context::clip(&format!("{} {}: {}", crate::model::time::short_time(&get(e, "ts")), get(e, "by"), get(e, "note")), 160))
+}
+
+/// Returns the cards of a column or the subcards of a card of board `b`, `PAGE` a page. A column (its key or title) also lists the cards of other columns that stand for the same status, like `summary --column`; a card lists its own subcards, not the ones under them, after how many are in each column and in each situation, with the last note of each. JSON has every card, whatever the page: {board, column, cards} or {board, card: {id, title}, cards}. Fails when the name is both a column and a card, saying how to choose, and with `<name> is not a column or a card of board <id>; columns: ...` when it is neither.
 pub fn list(db: &Db, b: &AnyBoard, l: &Listing) -> Result<String> {
     let meta = b.meta(db);
     let column = if l.card { None } else { column_named(&meta, l.what) };
@@ -158,7 +199,19 @@ pub fn list(db: &Db, b: &AnyBoard, l: &Listing) -> Result<String> {
             }
             let done = d["children"].get(1).and_then(Value::as_i64).unwrap_or(0);
             let flag = if l.card { " --card" } else { "" };
-            list_text(&format!("{} · {} · {} subcard(s), {done} done", get(&d, "id"), get(&d, "title"), kids.len()), &kids, "", l.page, &format!("list {name}{flag}{at}"))
+            let views: Vec<Value> = b.cards_with(db, false)?.into_iter().map(Value::Object).collect();
+            let kids: Vec<Value> = kids.into_iter().map(|k| views.iter().find(|v| v["id"] == k["id"]).cloned().unwrap_or(k)).collect();
+            let shown = page_of(kids.len(), l.page, PAGE)?;
+            let mut s = format!("{} · {} · {} subcard(s), {done} done\n", get(&d, "id"), get(&d, "title"), kids.len());
+            s.push_str(&format!("  columns: {}\n  situations: {}\n", tally(&kids, usize::MAX, |k| get(k, "column")), tally(&kids, 6, situation)));
+            let own = b.writable().ok();
+            for (row, k) in rows(&kids[shown.clone()], "").lines().zip(&kids[shown.clone()]) {
+                s.push_str(&format!("{row}\n"));
+                if let Some(note) = own.map(|o| o.events(&db.conn, &get(k, "id"))).transpose()?.and_then(last_note) {
+                    s.push_str(&format!("      {note}\n"));
+                }
+            }
+            Ok(s + &page_line(&shown, kids.len(), l.page, &format!("list {name}{flag}{at}")))
         }
         (None, None) => Err(BoardError::NotFound(format!("{} is not a column or a card of board {}; columns: {}", quoted(l.what), quoted(&b.id()), lanes::keys(&meta).join(", ")))),
     }
@@ -489,10 +542,10 @@ pub fn where_text(w: &Value, here: Option<&str>, cli: &str) -> String {
             s.push_str(&format!("  +{} more: list todo{at}\n", free.len() - FEW));
         }
     }
-    s + &format!("Go to ({cli} ...)\n  how it is   today --board {}\n  a card      show <card>{at}\n  the column  list doing{at}\n  the board   list{at}\n", arg(&bid))
+    s + &format!("Go to ({cli} ...)\n  how it is   today --board {}\n  a card      show <card>{at}\n  your notes  text <card> --section \"Decisions\" --add \"...\"{at}  (as you work, on the card)\n  the column  list doing{at}\n  the board   list{at}\n", arg(&bid))
 }
 
-/// Runs `devboard where` (see `gather`) for the agent `as_`, else the session and agent of the environment, and returns what it prints: the text, or every card with `json`.
+/// Runs `devboard where` (see `gather`) for the agent `as_`, else the session and agent of the environment, and returns what it prints: the text, with what the parent holds (see `screen::above`) and where to write on the card when there is only one (see `handoff::hint`), or every card with `json`.
 pub fn whereabouts(db: &Db, board: Option<&str>, cwd: &Path, json: bool, as_: Option<&str>) -> Result<String> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let w = gather(db, &env("DEVBOARD_SESSION").unwrap_or_default(), board, cwd, as_.or(env("DEVBOARD_AGENT").as_deref()), as_.is_some())?;
@@ -500,7 +553,14 @@ pub fn whereabouts(db: &Db, board: Option<&str>, cwd: &Path, json: bool, as_: Op
         return Ok(json_out(&w));
     }
     let here = if db.only.is_some() { None } else { resolve(Some(db), cwd)? };
-    Ok(where_text(&w, here.as_deref(), &cli_invocation()))
+    let hint = match w["cards"].as_array().map(Vec::as_slice) {
+        Some([c]) => {
+            let (b, id) = (Board::open(&db.conn, &db.home, &get(c, "board"))?, get(c, "id"));
+            crate::cli::screen::above(db, &b, &id) + &crate::cli::handoff::hint(db, &b, &id, false)
+        }
+        _ => String::new(),
+    };
+    Ok(where_text(&w, here.as_deref(), &cli_invocation()) + &hint)
 }
 
 pub struct Asked {
@@ -523,12 +583,12 @@ pub fn asked(cmd: &Cmd) -> Option<Asked> {
         Cmd::Where { c, card: Some(card), .. } => make("where", c, card, true),
         Cmd::List { c, what: Some(what), column: false, .. } => make("list", c, what, true),
         Cmd::Brief { c, card: Some(card), set, replace, .. } => make("brief", c, card, set.is_none() && replace.is_none()),
-        Cmd::Text { c, card, set, replace, summary, .. } => make("text", c, card, set.is_none() && replace.is_none() && summary.as_deref().is_none_or(str::is_empty)),
+        Cmd::Text { c, card, set, add, replace, summary, .. } => make("text", c, card, set.is_none() && add.is_none() && replace.is_none() && summary.as_deref().is_none_or(str::is_empty)),
         Cmd::Set { c, card, .. } => make("set", c, card, false),
         Cmd::Item { c, card, .. } => make("item", c, card, false),
         Cmd::Note { c, card, .. } => make("note", c, card, false),
         Cmd::Check { c, card, .. } => make("check", c, card, false),
-        Cmd::Move { c, card, .. } => make("move", c, card, false),
+        Cmd::Move { c, at, under: None, .. } if at.len() == 2 => make("move", c, &at[0], false),
         Cmd::Advance { c, card } => make("advance", c, card, false),
         Cmd::Diverge { c, card, .. } => make("diverge", c, card, false),
         Cmd::Verify { c, card, .. } => make("verify", c, card, false),
@@ -653,28 +713,6 @@ pub fn sign(cmd: &mut Cmd, a: &Asked) -> Result<()> {
     Ok(())
 }
 
-const TEXT_SHOWN: usize = 8000;
-
-/// Returns the card text `md` as it is up to `TEXT_SHOWN` characters. For a longer one, never a piece of it: its summary (see `handoff::summary`), its other sections by name and size, its open checklist items (at most 20), and `cmd`, which prints it whole.
-pub fn shortened(md: &str, cmd: &str) -> String {
-    let size = md.chars().count();
-    if size <= TEXT_SHOWN {
-        return md.to_string();
-    }
-    let mut s = crate::cli::handoff::summary(md).map(|t| format!("summary: {t}\n")).unwrap_or_default();
-    for (name, n) in crate::cli::handoff::parts(md, "") {
-        s.push_str(&format!("  section {name} ({n} characters)\n"));
-    }
-    let open: Vec<&str> = md.lines().map(str::trim).filter(|l| l.starts_with("- [ ]")).collect();
-    for l in open.iter().take(20) {
-        s.push_str(&format!("{l}\n"));
-    }
-    if open.len() > 20 {
-        s.push_str(&format!("  +{} more open items\n", open.len() - 20));
-    }
-    s + &format!("  the text has {size} characters; whole: {cmd}\n")
-}
-
 /// Returns the line that says how many of a card's or board's events were left out and the command that shows all, or nothing when none was.
 pub fn left_out(n: usize, cmd: &str) -> String {
     if n == 0 { String::new() } else { format!("  {n} event(s) left out: {cmd}\n") }
@@ -683,17 +721,6 @@ pub fn left_out(n: usize, cmd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Checks that a text stays whole up to the limit and a longer one gives its summary, sections and open items instead of a piece.
-    #[test]
-    fn a_long_text_comes_by_its_summary_and_sections_never_cut() {
-        let short = "ação\n".repeat(1500);
-        assert_eq!(shortened(&short, "x"), short);
-        let md = format!("# T\n\n## Resumo\n\nVale o B.\n\n## Report\n\n{}\n## Checklist\n\n- [x] feito\n- [ ] falta\n", "ação\n".repeat(2000));
-        let s = shortened(&md, "show 1 --full");
-        assert!(s.starts_with("summary: Vale o B.\n  section Report (8000 characters)\n- [ ] falta\n") && !s.contains("feito") && !s.contains("ação"), "{s}");
-        assert!(s.ends_with("characters; whole: show 1 --full\n"), "{s}");
-    }
 
     /// Returns `n` cards of column doing with ids `c1`, `c2`, ...
     fn cards(n: usize) -> Vec<Value> {

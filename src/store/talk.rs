@@ -78,8 +78,8 @@ impl Board {
         self.message_n(db, cid, n)
     }
 
-    /// An agent asks the person for something: logs a message to `user` with the card's previous assignee (with the agent session it came from, see `append_event`, so that session hears about the open question), assigns the card to `user` (a `set` event, only when it was not already), and shows a desktop notice; fails with `request is empty` for blank text.
-    pub fn ask(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+    /// An agent asks the person for something: logs a message to `user` with the card's previous assignee (with the agent session it came from, see `append_event`, so that session hears about the open question), assigns the card to `user` (a `set` event, only when it was not already), and shows a desktop notice; fails with `request is empty` for blank text. The event also carries the `extra` keys, such as the options of the answer (see `choices`).
+    pub fn ask(&self, db: &mut Db, cid: &str, text: &str, extra: Vec<(&str, Value)>, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         let text = text.trim();
         if text.is_empty() {
@@ -89,7 +89,8 @@ impl Board {
             let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
             let n = next_n(&self.events(&ctx.tx, cid)?);
             let prev = card.get("assignee").cloned().unwrap_or(Value::Null);
-            self.append_event(ctx, cid, &by, "message", None, Some(text), vec![("n", json!(n)), ("to", json!("user")), ("prev_assignee", prev.clone())], src)?;
+            let keys = [vec![("n", json!(n)), ("to", json!("user")), ("prev_assignee", prev.clone())], extra].concat();
+            self.append_event(ctx, cid, &by, "message", None, Some(text), keys, src)?;
             if prev.as_str() != Some("user") {
                 card.insert("assignee".into(), json!("user"));
                 card.insert("updated".into(), json!(now()));
@@ -203,6 +204,24 @@ impl Board {
         out.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
         Ok(out.into_iter().map(|x| x.3).collect())
     }
+}
+
+/// Returns the keys a question to the person carries besides its text, those that have something: `options`, the answers they can pick, trimmed; `suggest`, the number of the one the asker recommends (1 for the first); `meanwhile`, what holds until they answer. Fails with `an option is empty` for a blank option and with `suggest must be the number of an option, 1 to <k>; got <n>` for any other number.
+pub fn choices(options: &[String], suggest: Option<i64>, meanwhile: Option<&str>) -> Result<Vec<(&'static str, Value)>> {
+    let options: Vec<&str> = options.iter().map(|o| o.trim()).collect();
+    if options.contains(&"") {
+        return Err(BoardError::Usage("an option is empty".into()));
+    }
+    if let Some(n) = suggest.filter(|n| *n < 1 || *n > options.len() as i64) {
+        return Err(BoardError::Usage(format!("suggest must be the number of an option, 1 to {}; got {n}", options.len())));
+    }
+    let mut out = Vec::new();
+    if !options.is_empty() {
+        out.push(("options", json!(options)));
+    }
+    out.extend(suggest.map(|n| ("suggest", json!(n))));
+    out.extend(meanwhile.map(str::trim).filter(|m| !m.is_empty()).map(|m| ("meanwhile", json!(m))));
+    Ok(out)
 }
 
 /// Returns the next message number of a card from its events: the highest number any `message` event used plus one (deleted messages count), or 1.

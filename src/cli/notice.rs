@@ -104,9 +104,28 @@ pub fn save(mark: &Path, mut seen: Vec<String>) -> Result<()> {
     atomic_write(mark, json_text(&json!(seen)).as_bytes())
 }
 
-/// Returns whether seen-file key `k` is of a message, an answer or an answered request (`<board>/m:...` or `<board>/r:...`), which stay told when a session starts again.
+/// Returns whether seen-file key `k` is of what a command told once in the session (see `once` and `flow::claimed`), which says nothing about whether the session was opened by a hook.
+pub fn is_told(k: &str) -> bool {
+    ["brief:", "sum:", "add:"].iter().any(|t| k.starts_with(t))
+}
+
+/// Returns whether this is the first time `key` comes up in the session of the caller (see `caller`), and records it in the seen-file; None outside a session, where nothing remembers. A `sum:` key lasts as long as the session; the others are forgotten when it starts again or is compacted.
+pub fn once(home: &Path, key: &str) -> Option<bool> {
+    let Ok(Who::Session(s)) = caller(None) else { return None };
+    let mark = crate::cli::hook::seen_file(home, &s)?;
+    let _lock = lock(&mark);
+    let mut seen = crate::cli::hook::load_seen(&mark);
+    if seen.iter().any(|k| k == key) {
+        return Some(false);
+    }
+    seen.push(key.to_string());
+    let _ = save(&mark, seen);
+    Some(true)
+}
+
+/// Returns whether seen-file key `k` is of a message, an answer, an answered request or what the person did to a card (`<board>/m:...`, `<board>/r:...` or `<board>/c:...`), which stay told when a session starts again.
 pub fn is_talk(k: &str) -> bool {
-    k.contains("/m:") || k.contains("/r:")
+    ["/m:", "/r:", "/c:"].iter().any(|t| k.contains(t))
 }
 
 /// Returns the comments on held card `h` that `seen` does not have, oldest message first. A comment is a message or an answer that neither the session nor, for one that names no session, the agent of the claim wrote, and that came after the claim began or is what an open message to the agents waits on (its last answer, else the message). Keys: `<board>/m:<card>:<n>` for a message, which also counts as told when one of its answers was; `<board>/m:<card>:<n>:<k>` for its k-th answer, and also `<board>/r:<card>:<n>` for the answer that closed a request to the person; these are the keys of the prompt's news.
@@ -126,9 +145,9 @@ fn comments(db: &Db, h: &Held, seen: &[String]) -> Result<Vec<Comment>> {
         let answers: Vec<&Map<String, Value>> = m.get("replies").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object).collect();
         let waits = m.get("open") == Some(&json!(true)) && get(&m, "to") == "agent";
         let key = format!("{}/m:{}:{n}", h.board, h.card);
-        let mut add = |c: &Map<String, Value>, keys: Vec<String>| {
+        let mut add = |c: &Map<String, Value>, keys: Vec<String>, more: String| {
             let line = format!(
-                "New comment on your card {}:{} {} by {}: {} | answer: {} reply {} {n} \"...\" --board {}",
+                "New comment on your card {}:{} {} by {}: {}{more} | answer: {} reply {} {n} \"...\" --board {}",
                 h.board,
                 h.card,
                 quoted(&clip(&title, TITLE)),
@@ -142,7 +161,7 @@ fn comments(db: &Db, h: &Held, seen: &[String]) -> Result<Vec<Comment>> {
         };
         let told = seen.iter().any(|k| *k == key || k.strip_prefix(key.as_str()).is_some_and(|rest| rest.starts_with(':')));
         if !told && !own(&m) && (late(&m) || (waits && answers.is_empty())) {
-            add(&m, vec![key.clone()]);
+            add(&m, vec![key.clone()], String::new());
         }
         for (i, a) in answers.iter().copied().enumerate() {
             let mut keys = vec![format!("{key}:{}", i + 1)];
@@ -151,7 +170,7 @@ fn comments(db: &Db, h: &Held, seen: &[String]) -> Result<Vec<Comment>> {
                 keys.push(format!("{}/r:{}:{n}", h.board, h.card));
             }
             if !keys.iter().any(|k| seen.contains(k)) && !own(a) && (late(a) || (waits && i + 1 == answers.len())) {
-                add(a, keys);
+                add(a, keys, crate::cli::answers::replaced(db, &b, &h.card, &m, i));
             }
         }
     }

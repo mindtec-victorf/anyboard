@@ -40,7 +40,7 @@ fn safe_name_cases() {
         std::fs::write(t.path().join(raw), b"x").unwrap();
         let (out, err, code) = dev(&home, &repo, &["attach", "1", &t.path().join(raw).to_string_lossy()], &[]);
         assert_eq!(code, 0, "{err}");
-        assert!(out.starts_with(&format!("1: attached {want} (copy, 1 B")), "{raw:?} -> {out}");
+        assert!(out.starts_with(&format!("saved · 1: attached {want} (copy, 1 B")), "{raw:?} -> {out}");
         assert!(home.join("p/files/1").join(want).is_file());
     }
 }
@@ -85,9 +85,9 @@ fn external_md_edit_same_size_is_seen() {
     std::fs::write(&md, "- [ ] a\n").unwrap();
     dev(&home, &repo, &["init", "p", "--title", "P", "--repo", "."], &[]);
     dev(&home, &repo, &["add", "1", "--title", "A", "--md-file", &md.to_string_lossy()], &[]);
-    assert!(dev(&home, &repo, &["summary"], &[]).0.contains("   0%"));
+    assert!(dev(&home, &repo, &["summary", "--all"], &[]).0.contains("   0%"));
     std::fs::write(home.join("p/cards/1.md"), "- [x] a\n").unwrap();
-    let out = dev(&home, &repo, &["summary"], &[]).0;
+    let out = dev(&home, &repo, &["summary", "--all"], &[]).0;
     assert!(out.contains(" 100%"), "{out}");
     assert!(dev(&home, &repo, &["show", "1"], &[]).0.contains("- [x] #1 a"));
 }

@@ -18,6 +18,8 @@ fn dev(home: &Path, url: &str, args: &[&str]) -> Output {
         .args(args)
         .env_remove("DEVBOARD_ROLLOUTS")
         .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env_remove("DEVBOARD_SESSION")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
         .env("DEVBOARD_HOME", home)
         .env("DEVBOARD_NOTIFY", "0")
         .env("DEVBOARD_CLOUD_URL", url)
@@ -59,7 +61,7 @@ fn two_machines_meet_through_the_cloud_and_offline_work_waits() {
     ok(&a, &url, &["add", "1", "--title", "Hero", "--board", "s"]);
     assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("s: sent 1 cards"));
     assert!(ok(&b, &url, &["sync", "--board", "s"]).contains("got"));
-    assert!(ok(&b, &url, &["summary", "--board", "s"]).contains("Hero"));
+    assert!(ok(&b, &url, &["summary", "--all", "--board", "s"]).contains("Hero"));
 
     ok(&b, &url, &["note", "1", "nota da maquina b", "--board", "s"]);
     ok(&a, &url, &["add", "2", "--title", "Rodape", "--board", "s"]);
@@ -71,7 +73,7 @@ fn two_machines_meet_through_the_cloud_and_offline_work_waits() {
     ok(&b, &url, &["sync", "--board", "s"]);
     ok(&a, &url, &["sync", "--board", "s"]);
     assert!(ok(&a, &url, &["show", "1", "--board", "s", "--events", "0"]).contains("nota da maquina b"));
-    assert!(ok(&b, &url, &["summary", "--board", "s"]).contains("Rodape"));
+    assert!(ok(&b, &url, &["summary", "--all", "--board", "s"]).contains("Rodape"));
     let once = ok(&b, &url, &["show", "1", "--board", "s", "--events", "0"]);
     assert_eq!(once.matches("nota da maquina b").count(), 1, "{once}");
     ok(&b, &url, &["sync", "--board", "s"]);
@@ -146,7 +148,7 @@ fn archiving_and_restoring_a_column_and_a_card_reach_the_other_machine() {
     at(&a, &url, "2026-01-01T11:00:00+00:00", &["archive", "--column", "review", "--board", "s"]);
     ok(&a, &url, &["sync", "--board", "s"]);
     ok(&b, &url, &["sync", "--board", "s"]);
-    let sum = ok(&b, &url, &["summary", "--board", "s"]);
+    let sum = ok(&b, &url, &["summary", "--all", "--board", "s"]);
     assert!(!sum.contains("Hero") && !sum.contains("Rodape"), "{sum}");
     assert!(ok(&b, &url, &["columns", "--board", "s"]).contains("archived"));
 
@@ -154,7 +156,7 @@ fn archiving_and_restoring_a_column_and_a_card_reach_the_other_machine() {
     at(&b, &url, "2026-01-01T12:00:00+00:00", &["restore", "--column", "review", "--board", "s"]);
     ok(&b, &url, &["sync", "--board", "s"]);
     ok(&a, &url, &["sync", "--board", "s"]);
-    let sum = ok(&a, &url, &["summary", "--board", "s"]);
+    let sum = ok(&a, &url, &["summary", "--all", "--board", "s"]);
     assert!(sum.contains("Hero") && sum.contains("Rodape"), "{sum}");
     assert!(!ok(&a, &url, &["columns", "--board", "s"]).contains("archived"));
 }
@@ -197,7 +199,7 @@ fn a_synced_board_goes_up_on_its_own_after_a_write_and_waits_out_a_failure() {
     assert!(!bare(&cloud, &["boards"]).contains("Site"), "a board that never synced stays here");
     ok(&a, &url, &["sync", "--board", "s"]);
     ok(&a, &url, &["add", "2", "--title", "Rodape", "--board", "s"]);
-    assert!(until(15.0, || bare(&cloud, &["summary", "--board", "s"]).contains("Rodape")));
+    assert!(until(15.0, || bare(&cloud, &["summary", "--all", "--board", "s"]).contains("Rodape")));
     assert!(until(15.0, || !sending(&a)));
 
     let mut mcp = Command::new(env!("CARGO_BIN_EXE_devboard"))
@@ -214,7 +216,7 @@ fn a_synced_board_goes_up_on_its_own_after_a_write_and_waits_out_a_failure() {
     let add = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "run", "arguments": {"board": "s", "steps": [{"tool": "update", "arguments": {"ops": [{"op": "add", "card": "3", "title": "Pelo MCP"}]}}]}}});
     writeln!(mcp.stdin.take().unwrap(), "{add}").unwrap();
     assert!(mcp.wait_with_output().unwrap().status.success());
-    assert!(until(15.0, || bare(&cloud, &["summary", "--board", "s"]).contains("Pelo MCP")));
+    assert!(until(15.0, || bare(&cloud, &["summary", "--all", "--board", "s"]).contains("Pelo MCP")));
     assert!(until(15.0, || !sending(&a)));
 
     let other = t.path().join("other");
@@ -226,7 +228,7 @@ fn a_synced_board_goes_up_on_its_own_after_a_write_and_waits_out_a_failure() {
     assert!(until(5.0, || sending(&a)), "the failed write starts a sender");
     assert!(until(15.0, || !sending(&a)));
     ok(&a, &url, &["add", "5", "--title", "Cedo demais", "--board", "s"]);
-    assert!(!until(3.0, || sending(&a) || bare(&cloud, &["summary", "--board", "s"]).contains("Cedo demais")), "within 30 s of a failure no sender starts");
+    assert!(!until(3.0, || sending(&a) || bare(&cloud, &["summary", "--all", "--board", "s"]).contains("Cedo demais")), "within 30 s of a failure no sender starts");
     let waiting = bare(&a, &["sync", "--board", "s", "--status"]);
     assert!(waiting.contains(" events pending") && !waiting.contains("s: 0 events pending"), "{waiting}");
 }
@@ -319,7 +321,7 @@ fn the_page_server_brings_a_synced_board_up_to_date_when_it_starts() {
         .unwrap());
     let arrived = (0..100).any(|_| {
         std::thread::sleep(std::time::Duration::from_millis(200));
-        bare(&a, &["summary", "--board", "s"]).contains("Da nuvem")
+        bare(&a, &["summary", "--all", "--board", "s"]).contains("Da nuvem")
     });
     assert!(arrived);
 }
@@ -423,6 +425,29 @@ fn relations_and_text_edits_travel_both_ways() {
     assert_eq!(back["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "text").count(), 2);
 }
 
+/// Checks that a card text edited without devboard goes to the other machine, and that a newer change of another field there does not bring the old text back.
+#[test]
+fn a_file_edited_outside_travels_through_the_cloud() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["add", "1", "--title", "Hero", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    std::fs::write(a.join("s/cards/1.md"), "## Plan\nby hand\n").unwrap();
+    ok(&b, &url, &["set", "1", "--next", "ship", "--board", "s"]);
+    for home in [&b, &a, &b] {
+        ok(home, &url, &["sync", "--board", "s"]);
+    }
+    for home in [&a, &b] {
+        let got: serde_json::Value = serde_json::from_str(&ok(home, &url, &["show", "1", "--board", "s", "--events", "0", "--json"])).unwrap();
+        assert_eq!((&got["md"], &got["next"]), (&serde_json::json!("## Plan\nby hand\n"), &serde_json::json!("ship")), "{got}");
+        let texts: Vec<&serde_json::Value> = got["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "text").collect();
+        assert!(texts.len() == 1 && texts[0]["by"] == "outside", "{texts:?}");
+    }
+}
+
 #[test]
 fn a_tag_color_goes_through_the_cloud_with_the_board() {
     let t = tempfile::tempdir().unwrap();
@@ -465,7 +490,7 @@ fn a_column_template_and_the_column_made_from_it_reach_the_other_machine() {
     ok(&b, &url, &["sync", "--board", "s"]);
     ok(&a, &url, &["sync", "--board", "s"]);
     assert!(ok(&a, &url, &["columns", "--board", "s"]).contains("gravacao-2 \"Gravação 2\""));
-    let sum = ok(&a, &url, &["summary", "--board", "s"]);
+    let sum = ok(&a, &url, &["summary", "--all", "--board", "s"]);
     assert!(sum.contains("1 todo") && sum.contains("2 video") && sum.contains("3 gravacao-2"), "{sum}");
 }
 
@@ -590,8 +615,8 @@ fn two_boards_go_in_one_request() {
     let keys: Vec<&String> = batches[0]["boards"].as_object().unwrap().keys().collect();
     assert_eq!(keys, ["s", "t"]);
     assert!(requests(&seen, "POST /api/sync/s").is_empty() && requests(&seen, "POST /api/sync/t").is_empty());
-    assert!(bare(&cloud, &["summary", "--board", "s"]).contains("Hero"));
-    assert!(bare(&cloud, &["summary", "--board", "t"]).contains("Banner"));
+    assert!(bare(&cloud, &["summary", "--all", "--board", "s"]).contains("Hero"));
+    assert!(bare(&cloud, &["summary", "--all", "--board", "t"]).contains("Banner"));
     for b in ["s", "t"] {
         assert!(bare(&a, &["sync", "--board", b, "--status"]).contains(&format!("{b}: 0 events pending")));
     }
@@ -606,7 +631,7 @@ fn a_refused_board_does_not_stop_the_batch() {
     two_boards(&a);
     round_on(&a, &url, "s,t");
     assert_eq!(requests(&seen, "POST /api/sync").len(), 1);
-    assert!(bare(&cloud, &["summary", "--board", "s"]).contains("Hero"));
+    assert!(bare(&cloud, &["summary", "--all", "--board", "s"]).contains("Hero"));
     assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 0 events pending"));
     let refused = bare(&a, &["sync", "--board", "t", "--status"]);
     assert!(!refused.contains("t: 0 events pending") && refused.contains("synced up to local seq 0"), "{refused}");
@@ -623,8 +648,8 @@ fn an_old_cloud_falls_back_to_one_request_per_board() {
         round_on(&a, &url, "s,t");
         assert_eq!(requests(&seen, "POST /api/sync").len(), 1, "{code}");
         assert_eq!((requests(&seen, "POST /api/sync/s").len(), requests(&seen, "POST /api/sync/t").len()), (1, 1), "{code}: {:?}", seen.lock().unwrap());
-        assert!(bare(&cloud, &["summary", "--board", "s"]).contains("Hero"), "{code}");
-        assert!(bare(&cloud, &["summary", "--board", "t"]).contains("Banner"), "{code}");
+        assert!(bare(&cloud, &["summary", "--all", "--board", "s"]).contains("Hero"), "{code}");
+        assert!(bare(&cloud, &["summary", "--all", "--board", "t"]).contains("Banner"), "{code}");
         for b in ["s", "t"] {
             assert!(bare(&a, &["sync", "--board", b, "--status"]).contains(&format!("{b}: 0 events pending")), "{code}");
         }
@@ -1053,19 +1078,19 @@ fn a_board_switched_off_stays_out() {
     ok(&a, &url, &["add", "2", "--title", "Fica so aqui", "--board", "t"]);
     ok(&a, &url, &["add", "2", "--title", "Vai junto", "--board", "s"]);
     assert!(until(20.0, || shows_on(&cloud, "s", "Vai junto")));
-    assert!(!bare(&cloud, &["summary", "--board", "t"]).contains("Fica so aqui"));
+    assert!(!bare(&cloud, &["summary", "--all", "--board", "t"]).contains("Fica so aqui"));
     ok(&a, &url, &["init", "w", "--title", "Novo"]);
     ok(&a, &url, &["add", "1", "--title", "Novo card", "--board", "w"]);
     assert!(until(20.0, || shows_on(&cloud, "w", "Novo card")));
-    assert!(!bare(&cloud, &["summary", "--board", "t"]).contains("Fica so aqui"), "a board off stays off while others are added");
+    assert!(!bare(&cloud, &["summary", "--all", "--board", "t"]).contains("Fica so aqui"), "a board off stays off while others are added");
     let (_, back) = post_cloud(&page, "/api/cloud/boards/t", serde_json::json!({"on": true}));
     assert!(back["boards"].as_array().unwrap().iter().any(|b| b["id"] == "t" && b["on"] == true), "{back}");
-    assert!(bare(&cloud, &["summary", "--board", "t"]).contains("Fica so aqui"), "switching it back on sends what was waiting");
+    assert!(bare(&cloud, &["summary", "--all", "--board", "t"]).contains("Fica so aqui"), "switching it back on sends what was waiting");
 }
 
 /// Returns whether the summary of board `board` on data root `home` shows `text`, false while the board is missing.
 fn shows_on(home: &Path, board: &str, text: &str) -> bool {
-    let o = Command::new(env!("CARGO_BIN_EXE_devboard")).args(["summary", "--board", board]).env_remove("DEVBOARD_CLOUD_URL").env("DEVBOARD_HOME", home).output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard")).args(["summary", "--all", "--board", board]).env_remove("DEVBOARD_CLOUD_URL").env("DEVBOARD_HOME", home).output().unwrap();
     String::from_utf8_lossy(&o.stdout).contains(text)
 }
 

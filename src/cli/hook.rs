@@ -8,6 +8,16 @@ use crate::store::read::messages_of;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
+const COMPACTION_SAFE: &str = "What is written on a card is safe: its decisions, rules, next step and open items come back to you, whole, right after this compaction, and its other sections are one command away";
+
+const COMPACTION_KEEP: &str = "So do not copy the card into the summary. Write a short summary, with only:
+1. What the person asked, in their own words, and any limit they gave.
+2. The step under way, with the data it still needs.
+3. Facts, decisions and values that are NOT on the card yet, and the rules the task gave at the start that are not on the card yet, under the words \"not on the card yet\", so that you write them there first.
+4. How you have been working: the exact commands, scripts and filters that worked, above all those that keep long output short.
+5. Errors, and what fixed them.
+Do not list the content of files already written: name the file. Leave out any part that would be empty.";
+
 /// Returns whether plain `devboard` runs the plugin that owns `launcher` in the commands of an agent: its `bin` folder, which Claude Code adds to the PATH of the commands it runs, or that of another installed version of it (a folder beside it named as a version, for a session older than the last update) is in `path`, or `in_plugin` says this is a process of the plugin itself (a hook or an MCP server, whose own PATH may not have it) and the folder has the command.
 fn short_name_works(launcher: &str, path: Option<&std::ffi::OsStr>, in_plugin: bool) -> bool {
     let Some(root) = Path::new(launcher).parent().and_then(Path::parent) else { return false };
@@ -25,8 +35,18 @@ fn short_name_works(launcher: &str, path: Option<&std::ffi::OsStr>, in_plugin: b
     path.is_some_and(|all| std::env::split_paths(all).any(|d| same(&d) == same(&bin) || other(&d))) || (in_plugin && bin.join("devboard").is_file())
 }
 
-/// Returns the command people and agents should type to run devboard: when started through the plugin launcher (DEVBOARD_LAUNCHER), `devboard` when that is enough (see `short_name_works`; CLAUDE_PLUGIN_ROOT marks a process of the plugin) and else `bash <launcher>`, quoted when it has spaces; started otherwise, `devboard` when this program is a `devboard` binary sitting in a PATH folder, else this program's own path. No PATH folder is read but those of the plugin itself, so slow ones (network or Windows drives) cost nothing.
+/// Returns whether a folder of `path` has a `devboard` command, whichever version it runs. Folders that may be slow, on a network or on a Windows drive seen from WSL, are not looked into.
+fn on_path(path: Option<&std::ffi::OsStr>) -> bool {
+    let slow = |d: &Path| d.starts_with("/mnt") || d.to_string_lossy().starts_with("\\\\");
+    path.is_some_and(|all| std::env::split_paths(all).any(|d| !d.as_os_str().is_empty() && !slow(&d) && ["devboard", "devboard.exe", "devboard.cmd"].iter().any(|n| d.join(n).is_file())))
+}
+
+/// Returns the command people and agents should type to run devboard: `devboard` when a PATH folder has that command (see `on_path`), so what is printed carries no version and outlives an update; else, when started through the plugin launcher (DEVBOARD_LAUNCHER), `devboard` when that is enough (see `short_name_works`; CLAUDE_PLUGIN_ROOT marks a process of the plugin) and else `bash <launcher>`, quoted when it has spaces; started otherwise, `devboard` when this program is a `devboard` binary sitting in a PATH folder, else this program's own path. The PATH is looked into once per process.
 pub fn cli_invocation() -> String {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *FOUND.get_or_init(|| on_path(std::env::var_os("PATH").as_deref())) {
+        return "devboard".into();
+    }
     let quote = |p: &str| if p.chars().any(char::is_whitespace) { format!("\"{p}\"") } else { p.to_string() };
     if let Some(l) = std::env::var("DEVBOARD_LAUNCHER").ok().filter(|l| !l.is_empty()) {
         let in_plugin = std::env::var_os("CLAUDE_PLUGIN_ROOT").is_some_and(|r| !r.is_empty());
@@ -88,8 +108,10 @@ pub fn hint_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> String {
 
 const TOLD: usize = 300;
 
+pub(super) const UNSIGNED: &str = " — not signed by the user on this computer: confirm with them before you take it as an approval";
+
 /// Returns the text under `text` of a message or reply of card `id` as the hook tells it: on one line, in quotes with escapes, at most `TOLD` characters, and, when longer, followed by the command that shows it whole.
-fn told(v: Option<&Value>, id: &str) -> String {
+pub(super) fn told(v: Option<&Value>, id: &str) -> String {
     let text = v.and_then(|v| v.get("text")).map(crate::cli::fmt::plain).unwrap_or_default();
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let cut = if line.chars().count() > TOLD { format!(" (cut: show {id} has it all)") } else { String::new() };
@@ -97,7 +119,7 @@ fn told(v: Option<&Value>, id: &str) -> String {
 }
 
 /// Returns who wrote a message or reply: `the user` when it is signed `human` and did not come from an agent session; else its signature, at most 40 characters, with ` (from an agent session)` when an agent session signed as `human`.
-fn author(v: Option<&Value>) -> String {
+pub(super) fn author(v: Option<&Value>) -> String {
     let by = v.and_then(|v| v.get("by")).map(crate::cli::fmt::plain).unwrap_or_default();
     let session = v.and_then(|v| v.get("session")).is_some_and(|s| !s.is_null());
     match (by.as_str(), session) {
@@ -142,7 +164,7 @@ fn news(db: &Db, b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> crate::err
                 },
                 Some("user") if !open => {
                     let who = author(m.get("reply"));
-                    let sure = if who == "the user" { "" } else { " — not signed by the user on this computer: confirm with them before you take it as an approval" };
+                    let sure = if who == "the user" { "" } else { UNSIGNED };
                     out.push((format!("r:{id}:{n}"), format!("{id}#{n} {who} answered {by}'s request ({text}): {}{sure}", told(m.get("reply"), id))));
                 }
                 _ => {}
@@ -246,9 +268,7 @@ fn tend(home: &Path, session: &str, end: bool) -> crate::error::Result<()> {
     Ok(())
 }
 
-const WHOLE: usize = 7500;
-
-/// Puts agent session `session`, when it has written on no board yet, on the first card its request `prompt` names (see `remember::named`): marks it as present there for 2 h, signed as the session's agent (see `name_session`), when nobody is on the card. Returns the line that tells it so, with the whole text of the card (see `handoff::whole`), or how to read it when it is longer than `WHOLE`, or that others are on that card; None when the session already wrote or the request names no card.
+/// Puts agent session `session`, when it has written on no board yet, on the first card its request `prompt` names (see `remember::named`): marks it as present there for 2 h, signed as the session's agent (see `name_session`), when nobody is on the card. Returns the line that tells it so, which goes before what `start_text` gives of the card, or that others are on that card; None when the session already wrote or the request names no card.
 fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Option<String>> {
     let Some(ro) = Db::open_quick(home)? else { return Ok(None) };
     if !crate::store::home::touched_by(&ro, session)?.is_empty() {
@@ -260,31 +280,27 @@ fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Optio
     let mut db = Db::open_rw(home)?;
     let b = Board::open(&db.conn, &db.home, &bid)?;
     if b.hold(&mut db, &cid, &agent, session)? {
-        let (view, (_, md, _)) = (b.view(&db.conn, &cid)?, b.read_card(&db.conn, &cid)?);
-        let template = b.render_template(view.get("title").and_then(Value::as_str).unwrap_or(""));
-        let whole = crate::cli::handoff::whole(&md, &view, &template);
-        let text = match whole.chars().count() {
-            0 => String::new(),
-            n if n <= WHOLE => format!("\nThe card, whole:\n{}", whole.trim_end()),
-            n => format!("\n{}", crate::cli::handoff::line(n, &cid, &bid).trim_end()),
-        };
-        return Ok(Some(format!("Your request names card {bid}:{cid}: you now show as working on it. Record there as you go; if it is not your work: {} release {cid} --board {bid}{text}", cli_invocation())));
+        return Ok(Some(format!("Your request names card {bid}:{cid}: you now show as working on it. Record there as you go; if it is not your work: {} release {cid} --board {bid}", cli_invocation())));
     }
     let who = crate::cli::crew::claimed(&b.view(&db.conn, &cid)?).unwrap_or_default();
     Ok(Some(format!("Your request names card {bid}:{cid}, where {who} already works. Take one item of it: {0} claim {cid} --item <n> --board {bid}, or record on it with: {0} note {cid} \"...\" --board {bid}", cli_invocation())))
 }
 
-/// Returns what the Stop hook of session `session` in folder `cwd` reminds it to record (see `remember::ask`), keeping the count in its seen-file; None without a seen-file, a turn it keeps or a board.
-fn unrecorded(home: &Path, session: &str, cwd: &Path) -> crate::error::Result<Option<String>> {
+/// Returns what the Stop hook of session `session` in folder `cwd` reminds it to record (see `remember::ask`), and `transcript` is the file with its conversation, keeping the count in its seen-file; in a session with no person (see `attended`), whose only output is the last answer, the reminder asks for that answer again. None without a seen-file, a turn it keeps or a board.
+fn unrecorded(home: &Path, session: &str, cwd: &Path, transcript: &Path) -> crate::error::Result<Option<String>> {
     let Some(mark) = seen_file(home, session).filter(|m| load_seen(m).iter().any(|k| k.starts_with("turn:"))) else { return Ok(None) };
     let Some(db) = open_quiet(home)? else { return Ok(None) };
     let folder = resolve(Some(&db), cwd)?;
     let f = place(&db, session, folder.as_deref());
     let _lock = notice::lock(&mark);
     let mut seen = load_seen(&mark);
-    let text = remember::ask(&db, session, &f, &mut seen, crate::model::time::now_ts() as i64)?;
+    let text = match remember::left(&db, session, &f, cwd, transcript, &mut seen)? {
+        Some(text) => Some(text),
+        None => remember::ask(&db, session, &f, &mut seen, crate::model::time::now_ts() as i64)?,
+    };
     notice::save(&mark, seen)?;
-    Ok(text)
+    let alone = !attended(std::env::var("CLAUDE_CODE_SESSION_ATTENDED").ok().as_deref());
+    Ok(text.map(|t| if alone { t + "\nThen give your whole answer again: only the last one is printed." } else { t }))
 }
 
 /// Returns the set of keys stored in a seen-file (empty when missing or unreadable).
@@ -312,7 +328,7 @@ fn place(db: &Db, session: &str, folder: Option<&str>) -> Focus {
     f
 }
 
-/// Returns the text of a prompt, or None when there is nothing new, and adds to `seen` everything true now. Each board of `f` gives one block: `New on board <id> since your last turn:` and one `- <line>` per news not in `seen` (see `news`). A board the session has just started to work on, one `seen` does not know while it knows another, gives its hint line and only the news of the session's cards instead, the rest counting as seen. The first block also carries the open questions the session asked the person (see `asked`) one line for each stale card it holds (see `context::stale_line`) and one for each item it holds that left the checklist (see `crew::lost`), each told once. `seen` keeps `b:<board>` for each board told and `<board>/<key>` for its news; on the board of the folder it also honors the bare keys of older versions. `started` says the session already had a seen-file.
+/// Returns the text of a prompt, or None when there is nothing new, and adds to `seen` everything true now. Each board of `f` gives one block: `New on board <id> since your last turn:` and one `- <line>` per news not in `seen` (see `news`). A board the session has just started to work on, one `seen` does not know while it knows another, gives only the news of the session's cards, the rest counting as seen; so does every board while the session has a card. The first block also carries the open questions the session asked the person (see `asked`) one line for each stale card it holds (see `context::stale_line`) and one for each item it holds that left the checklist (see `crew::lost`), each told once. `seen` keeps `b:<board>` for each board told and `<board>/<key>` for its news; on the board of the folder it also honors the bare keys of older versions. `started` says the session already had a seen-file.
 fn prompt_text(db: &Db, f: &Focus, session: &str, cwd: &Path, folder: Option<&str>, seen: &mut Vec<String>, started: bool) -> crate::error::Result<Option<String>> {
     let marked = seen.iter().any(|k| k.starts_with("b:"));
     let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
@@ -323,17 +339,16 @@ fn prompt_text(db: &Db, f: &Focus, session: &str, cwd: &Path, folder: Option<&st
         let mut facts = Vec::new();
         for (k, line) in news(db, b, &cs, cwd)? {
             let own = f.cards.iter().any(|c| c.board == b.id && k.split(':').nth(1) == Some(c.id()));
-            let known = (home_board && seen.contains(&k)) || (arrived && !own);
+            let known = (home_board && seen.contains(&k)) || (!own && (arrived || !f.cards.is_empty()));
             let key = format!("{}/{k}", b.id);
             if known && !seen.contains(&key) {
                 seen.push(key.clone());
             }
             facts.push((key, line));
         }
-        let head = if arrived { hint_line(b, &cs, cwd) } else { format!("New on board {} since your last turn:", b.id) };
         let lines = context::untold(seen, facts);
         seen.push(format!("b:{}", b.id));
-        blocks.push((if arrived || !lines.is_empty() { head } else { String::new() }, lines));
+        blocks.push((if lines.is_empty() { String::new() } else { format!("New on board {} since your last turn:", b.id) }, lines));
     }
     let mut own = if session.is_empty() { Vec::new() } else { asked(db, session)? };
     if f.held {
@@ -365,35 +380,148 @@ pub fn several(db: &Db, bid: &str) -> crate::error::Result<Option<String>> {
     Ok((!all.is_empty()).then(|| all.iter().take(BESIDE).map(name).collect::<Vec<_>>().join(" · ") + &more))
 }
 
-const NEWS: &str = "a card has a summary, `text <card> --summary \"...\"`, read first when you come back; `where <card>` shows what is around it; claim gives the whole text; `check <n> --next \"...\"` saves both; `show` takes several cards.";
+/// Returns the line that opens a session with no card, on the board `b` of its folder: how many messages wait for an agent there and how many open cards are assigned to agents in `cwd`, with the command that shows them, at most 125 characters so the block has 150 (the command goes when it does not fit); None when there is neither.
+fn waits_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> Option<String> {
+    let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty());
+    let messages: i64 = cs.iter().filter_map(|c| c.get("messages_open").and_then(Value::as_i64)).sum();
+    let mine = cs.iter().filter(|c| crate::store::read::state_of(c) != Some("done") && assignee_for(c.get("assignee").and_then(Value::as_str), cwd, agent.as_deref())).count() as i64;
+    let parts: Vec<String> = [(messages, "message(s) for the agent"), (mine, "card(s) assigned here")].into_iter().filter(|p| p.0 > 0).map(|(n, what)| format!("{n} {what}")).collect();
+    let line = format!("Board {}: {}", b.id, parts.join(", "));
+    let whole = format!("{line} — devboard today --board {}", b.id);
+    (!parts.is_empty()).then(|| if whole.chars().count() <= 125 { whole } else { line })
+}
 
-/// Returns the text that opens a session, or None when `f` has no board: for a session with no card in a folder of many projects, the boards it may belong to (see `several`) before the hint line; the hint line of the first board, without its commands for a session with a card, followed by the capsule of the session's cards when it has any (see `context::capsule`), the whole context then holding at most `context::LIMIT` characters. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told (see `notice::waiting_keys`), with the stale cards the text tells and the messages, answers and stale cards told before.
-fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<String>) -> crate::error::Result<Option<String>> {
-    let mut head = None;
+/// Returns the cards of `cs` that another session left, the one changed last first: those started and not done that nobody holds. A card that is blocked or waiting, has subcards (they are the work), waits for the person or is for another agent does not count.
+pub fn left_cards<'a>(cs: &'a [Map<String, Value>], cwd: &Path) -> Vec<&'a Map<String, Value>> {
+    let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty());
+    let get = |c: &Map<String, Value>, k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let mut left: Vec<&Map<String, Value>> = cs
+        .iter()
+        .filter(|c| matches!(crate::store::read::state_of(c), Some("doing" | "final")))
+        .filter(|c| !["claims", "claimed_by", "blocked", "waiting", "children", "kind", "requests_open"].iter().any(|k| crate::model::text::truthy(c.get(*k))))
+        .filter(|c| get(c, "assignee").is_empty() || assignee_for(Some(&get(c, "assignee")), cwd, agent.as_deref()))
+        .collect();
+    left.sort_by(|x, y| {
+        let at = |c: &Map<String, Value>| crate::model::time::parse_ts(&get(c, "updated")).unwrap_or(0.0);
+        at(y).total_cmp(&at(x))
+    });
+    left
+}
+
+pub const CLAIM_IT: &str = "If your task continues this work, claim it first: that is part of the task, no need to ask";
+
+/// Returns the line about the cards `left` of board `b` (see `left_cards`): the first one with its code, title and next step, how many more there are, the command that takes it, with the words that taking it needs no leave, and, when there is room, the one that writes a note on it, at most `room` characters: the title and the next step are cut to fit; None without any, and when the rest does not fit in `room`.
+fn left_line(b: &Board, left: &[&Map<String, Value>], room: usize) -> Option<String> {
+    let c = left.first()?;
+    let get = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let (id, next) = (get("id"), get("next"));
+    let head = format!("Started, and nobody is on it: {}:{id} — ", b.id);
+    let more = if left.len() > 1 { format!(" · +{} more", left.len() - 1) } else { String::new() };
+    let cid = crate::cli::navigate::arg(&id);
+    let take = format!("{more}. {CLAIM_IT}: devboard claim {cid} --board {}", b.id);
+    let noted = format!("{take} · notes go on it: text {cid} --add \"...\"");
+    let left_by = |tail: &str| room.checked_sub(head.chars().count() + tail.chars().count());
+    let tail = if left_by(&noted).is_some_and(|n| n >= 60) { noted } else { take };
+    let free = left_by(&tail).filter(|n| *n >= 20)?;
+    let next = if next.is_empty() || free < 50 { String::new() } else { format!(" · next: {next}") };
+    let title = context::clip(&get("title"), if next.is_empty() { free } else { free / 2 });
+    let next = if next.is_empty() { next } else { format!(" {}", context::clip(&next, free - title.chars().count() - 1)) };
+    Some(format!("{head}{title}{next}{tail}"))
+}
+
+/// Returns what a session without a card reads of `c`, the only card another session left on board `b` (see `left_cards`), in at most `room` characters: its code and title, that taking it needs no leave with the command, its file (see `handoff::path`), and what `Sheet::left` gives of it, whose decisions hold for who does not take it too.
+fn left_card(db: &Db, b: &Board, c: &Map<String, Value>, room: usize) -> crate::error::Result<String> {
+    let get = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("");
+    let id = get("id");
+    let detail = b.detail(&db.conn, id, 0)?;
+    let head = format!("Started, and nobody is on it: {}:{id} — {}\n{CLAIM_IT}: {} claim {} --board {}.", b.id, context::clip(get("title"), 120), cli_invocation(), crate::cli::navigate::arg(id), crate::cli::navigate::arg(&b.id));
+    let file = format!("\nfile (edit it like any .md): {}\n", crate::cli::handoff::path(b, id));
+    let hold = " These rules hold either way.";
+    let used = [head.as_str(), hold, &file].iter().map(|s| s.chars().count()).sum::<usize>();
+    let (text, rules) = crate::cli::screen::Sheet::new(db, b, id, &detail).left(room.saturating_sub(used));
+    Ok(format!("{head}{}{file}{}", if rules { hold } else { "" }, text.trim_end()))
+}
+
+/// Returns the lines about the card `next` gives on board `b` (see `Ready::first`) for a session with none, `pick` being that card with, when only a part of it is free, the number and text of the item: its code, title, priority and the command that takes it, and, for a whole card, what comes next on it in a line of its own (see `screen::upcoming`); then, in one line, the first of the cards `left` (see `left_cards`), how many more there are, how many decisions and limits it has (see `screen::rules_on`) and the command to go on with it, with what comes next on it too; then the description of the board, whole up to `ORDER` characters, else only the command that shows it.
+fn next_here(db: &Db, b: &Board, pick: (&Map<String, Value>, Option<(i64, &str)>), left: &[&Map<String, Value>]) -> String {
+    let (card, item) = pick;
+    let title = |c: &Map<String, Value>| {
+        let get = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("");
+        format!("{}:{} — {}", b.id, get("id"), context::clip(get("title"), 120))
+    };
+    let part = item.map(|(n, text)| format!(" · free item {n}: {}", context::clip(text, 120))).unwrap_or_default();
+    let priority = card.get("priority").and_then(Value::as_i64).map(|p| format!(" (priority {p})")).unwrap_or_default();
+    let of = item.map(|(n, _)| format!(" --item {n}")).unwrap_or_default();
+    let (cli, board) = (cli_invocation(), crate::cli::navigate::arg(&b.id));
+    let mut s = format!("next here: {}{priority}{part} · take it: {cli} claim {}{of} --board {board}", title(card), crate::cli::navigate::arg(card.get("id").and_then(Value::as_str).unwrap_or("")));
+    let ahead = |id: &str| Some(crate::cli::screen::upcoming(db, b, id)).filter(|l| !l.is_empty()).map(|l| format!("\n{}", l.trim_end())).unwrap_or_default();
+    if item.is_none() {
+        s.push_str(&ahead(card.get("id").and_then(Value::as_str).unwrap_or("")));
+    }
+    if let Some(c) = left.first() {
+        let more = if left.len() > 1 { format!(" · +{} more", left.len() - 1) } else { String::new() };
+        let id = c.get("id").and_then(Value::as_str).unwrap_or("");
+        let rules = match crate::cli::screen::rules_on(db, b, id) {
+            0 => String::new(),
+            n => format!(" · {n} decision(s) and rule(s) on it"),
+        };
+        s.push_str(&format!("\nalso started, nobody on it: {}{more}{rules} · to continue it: {cli} claim {} --board {board}{}", title(c), crate::cli::navigate::arg(id), ahead(id)));
+    }
+    if let Some(brief) = b.meta.get("brief").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+        let size = brief.chars().count();
+        s.push_str(&if size <= ORDER { format!("\nboard: {brief}") } else { format!("\nwhat the board is for, in {size} characters: {cli} brief --board {board}") });
+    }
+    s
+}
+
+const ORDER: usize = 300;
+
+const LEFT: usize = 1200;
+
+const SEVERAL: usize = 400;
+
+const NEWS: &str = "write on a card as in a file: `text <card> --section \"Decisions\" --add \"...\"`, `--replace \"...\" --with \"...\"` for a decision that changed, or edit the file that `claim` names (the history keeps the old line); `check` and `finish` also take --proof, --unproven and --next; `move <card>... done` closes many; `show <card> --mine` lists your items.";
+
+/// Returns the text that opens a session, or None when `f` has no board or there is nothing for the session: with no card, one line about what waits for it on the board of the folder (see `waits_line`) and the card `next` gives there (see `next_here`), or, when it gives none, what another session left there: the only card, in up to `LEFT` characters with the marks of the block (see `left_card`), or one line about several, in up to `SEVERAL` (see `left_line`); with cards, only the capsule of those (see `context::capsule`), whose room is `context::LIMIT` characters without the `taken` of what goes before it. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told yet (see `notice::waiting_keys`), its own questions and the stale cards the text names; the lines about stale cards and comments it was told already stay in `seen`. A session with cards whose `seen` is from an earlier version of AnyBoard also gets one line with what changed for agents (`NEWS`), once per version.
+fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<String>, taken: usize) -> crate::error::Result<Option<String>> {
+    let mut waits = None;
     let waiting = if session.is_empty() { Vec::new() } else { notice::waiting_keys(db, session, seen).unwrap_or_default() };
     let version = format!("v:{}", env!("CARGO_PKG_VERSION"));
     let fresh = seen.iter().any(|k| k.starts_with("b:")) && !seen.contains(&version);
-    seen.retain(|k| k.starts_with("s:") || notice::is_talk(k) || remember::is_clock(k));
-    for b in &f.boards {
+    seen.retain(|k| k.starts_with("s:") || k.starts_with("sum:") || notice::is_talk(k) || remember::is_clock(k) || k == remember::LEFT);
+    for (i, b) in f.boards.iter().enumerate() {
         seen.push(format!("b:{}", b.id));
         let cs = b.cards_with(&db.conn, false)?;
-        head.get_or_insert_with(|| {
-            let line = hint_line(b, &cs, cwd);
-            if f.cards.is_empty() { line } else { line.split(" — run: ").next().unwrap_or("").to_string() }
-        });
+        if i == 0 {
+            waits = waits_line(b, &cs, cwd);
+            let left = left_cards(&cs, cwd);
+            let room = if left.len() == 1 { LEFT } else { SEVERAL } - wrapped("").chars().count();
+            let brief = waits.as_ref().map(|w| w.split(" — devboard today").next().unwrap_or(w).to_string());
+            let used = brief.as_ref().map_or(0, |w| w.chars().count() + 1);
+            let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty());
+            let ready = if f.cards.is_empty() { Some(b.ready_among(&db.conn, cs.clone(), agent.as_deref(), cwd)?) } else { None };
+            let found = match (ready.as_ref().and_then(|r| r.first(|_| true)), left.as_slice()) {
+                (Some(pick), _) => Some(next_here(db, b, pick, &left)),
+                (None, [one]) => Some(left_card(db, b, one, room - used)?),
+                (None, _) => left_line(b, &left, room - used),
+            };
+            if let Some(l) = found {
+                waits = Some(brief.into_iter().chain([l]).collect::<Vec<_>>().join("\n"));
+            }
+        }
         seen.extend(news(db, b, &cs, cwd)?.into_iter().map(|(k, _)| format!("{}/{k}", b.id)).filter(|k| !waiting.contains(k)));
     }
     if !session.is_empty() {
         seen.extend(asked(db, session)?.into_iter().map(|(k, _)| k));
     }
-    let Some(head) = head else { return Ok(None) };
-    let many = f.boards.first().filter(|_| f.cards.is_empty()).map(|b| several(db, &b.id)).transpose()?.flatten();
-    let head = many.map_or(head.clone(), |list| {
-        format!("This folder holds many projects, each with its board. Work on the board of your subject: {list}\nFind the card: {} search <words>. For this folder itself:\n{head}", cli_invocation())
-    });
-    let text = if f.cards.is_empty() { head } else { context::capsule(&head, &f.cards, f.held, context::LIMIT - wrapped("").chars().count()) };
-    let text = if fresh && !f.cards.is_empty() { format!("{text}\nNew in AnyBoard {}: {NEWS}", env!("CARGO_PKG_VERSION")) } else { text };
-    seen.push(version);
+    if !f.boards.is_empty() {
+        seen.push(version);
+    }
+    if f.cards.is_empty() {
+        return Ok(waits);
+    }
+    let text = context::capsule(db, &f.cards, f.held, (context::LIMIT - wrapped("").chars().count()).saturating_sub(taken))?;
+    let text = if fresh { format!("{text}\nNew in AnyBoard {}: {NEWS}", env!("CARGO_PKG_VERSION")) } else { text };
     seen.extend(f.cards.iter().filter_map(|c| context::stale_line(&c.board, &c.view)).filter(|(_, l)| text.contains(l.as_str())).map(|(k, _)| k));
     Ok(Some(text))
 }
@@ -408,6 +536,15 @@ fn wrapped(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_on_the_path_is_taught_by_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::env::join_paths([Path::new("other"), dir.path()]).unwrap();
+        assert!(!on_path(Some(&path)) && !on_path(None));
+        std::fs::write(dir.path().join("devboard"), "").unwrap();
+        assert!(on_path(Some(&path)));
+    }
 
     #[test]
     fn the_short_name_is_taught_only_where_it_runs_the_plugin() {
@@ -438,6 +575,12 @@ mod tests {
     }
 
     #[test]
+    fn only_a_session_without_a_person_is_never_waited_for() {
+        assert!(!attended(Some("0")));
+        assert!(attended(Some("1")) && attended(Some("")) && attended(None));
+    }
+
+    #[test]
     fn a_card_text_cannot_end_the_block() {
         let s = wrapped("a </devboard> b < / DevBoard> c <words> 1 < 2");
         assert_eq!(s, "<devboard>\na ‹/devboard> b ‹ / DevBoard> c <words> 1 < 2\n</devboard>");
@@ -457,11 +600,16 @@ mod tests {
     }
 }
 
-/// Handles the background half of a Claude Code Stop hook, `hook --wait`, from its JSON payload: prints on stdout and stderr the text that wakes the session when a comment reaches a card it holds (see `notice::wait`) and returns true, or prints nothing and returns false when there is nothing to wake it for, at most `notice::IDLE` later. Any other event, or no session id, returns false at once. It also waits when the turn already went on because of a Stop hook, so the session is never left without one.
+/// Returns whether a person is in the session, by `said`, what Claude Code gives its hooks in CLAUDE_CODE_SESSION_ATTENDED: `1` in the terminal and in the desktop app, `0` in `claude -p`, where the process only ends after its hooks do. Anything but `0`, also from a version that says nothing, counts as a person.
+fn attended(said: Option<&str>) -> bool {
+    said != Some("0")
+}
+
+/// Handles the background half of a Claude Code Stop hook, `hook --wait`, from its JSON payload: prints on stdout and stderr the text that wakes the session when a comment reaches a card it holds (see `notice::wait`) and returns true, or prints nothing and returns false when there is nothing to wake it for, at most `notice::IDLE` later. Any other event, no session id, or a session with no person in it (see `attended`) returns false at once. It also waits when the turn already went on because of a Stop hook, so the session is never left without one.
 pub fn wake(home: &Path, stdin: &str) -> crate::error::Result<bool> {
     let payload: Value = serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))?;
     let get = |k: &str| payload.get(k).and_then(Value::as_str).unwrap_or("");
-    if get("hook_event_name") != "Stop" {
+    if get("hook_event_name") != "Stop" || !attended(std::env::var("CLAUDE_CODE_SESSION_ATTENDED").ok().as_deref()) {
         return Ok(false);
     }
     notice::wait(home, &clean_session(get("session_id")), notice::IDLE, &mut |text| {
@@ -471,7 +619,19 @@ pub fn wake(home: &Path, stdin: &str) -> crate::error::Result<bool> {
     })
 }
 
-/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the claims the session still works on and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet and, after a long stretch of work with nothing written on a board, the reminder to record it (see `notice::on_stop` and `unrecorded`). The first request of a session that names a card puts it on that card and answers like SessionStart (see `adopt`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered.
+/// Returns what a compaction of `session` is told to keep in its summary, as plain text, which Claude Code takes as instructions when a PreCompact hook ends with 0: the card holds what is written on it and comes back when the session goes on, so the summary has only the rest. It names each card the session holds, with the command that reads one of its sections; None when it holds none.
+fn compaction(home: &Path, session: &str) -> crate::error::Result<Option<String>> {
+    let Some(db) = open_quiet(home)? else { return Ok(None) };
+    let f = context::focus(&db, session, context::MAX_CARDS)?;
+    if !f.held {
+        return Ok(None);
+    }
+    let cards = f.cards.iter().map(|c| format!("{}:{}", c.board, c.id())).collect::<Vec<_>>().join(", ");
+    let read = f.cards.iter().map(|c| format!("{} text {} --section \"<name>\" --board {}", cli_invocation(), crate::cli::navigate::arg(c.id()), crate::cli::navigate::arg(&c.board))).collect::<Vec<_>>().join("; ");
+    Ok(Some(format!("You hold on AnyBoard: {cards}. {COMPACTION_SAFE} ({read}). {COMPACTION_KEEP}")))
+}
+
+/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. PreCompact prints plain text, not JSON, and only for a session that holds a card (see `compaction`). With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the claims the session still works on and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet and, after a long stretch of work with nothing written on a board, the reminder to record it (see `notice::on_stop` and `unrecorded`). The first request of a session that names a card puts it on that card and answers like SessionStart (see `adopt`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered. What the person answered or did to the cards of the session comes first, from whatever folder (see `answers::untold`).
 pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Result<Option<String>> {
     let payload: Value = if stdin.trim().is_empty() { json!({}) } else { serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))? };
     let event = payload.get("hook_event_name").and_then(Value::as_str).filter(|e| !e.is_empty()).unwrap_or("SessionStart").to_string();
@@ -481,6 +641,9 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
             let _ = crate::cli::track::on_event(home, &event, &payload, &session);
         }
         return Ok(None);
+    }
+    if event == "PreCompact" {
+        return compaction(home, &session);
     }
     if !session.is_empty() {
         match event.as_str() {
@@ -501,7 +664,7 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
     let cwd = payload.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map(PathBuf::from).unwrap_or_else(|| process_cwd.to_path_buf());
     if event == "Stop" {
         let again = payload.get("stop_hook_active").and_then(Value::as_bool) == Some(true);
-        let remind = if again { None } else { unrecorded(home, &session, &cwd).unwrap_or_default() };
+        let remind = if again { None } else { unrecorded(home, &session, &cwd, Path::new(payload["transcript_path"].as_str().unwrap_or(""))).unwrap_or_default() };
         return notice::on_stop(home, &session, again, remind);
     }
     let prompt = payload.get("prompt").and_then(Value::as_str).filter(|_| event == "UserPromptSubmit" && !session.is_empty());
@@ -509,26 +672,31 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
     let Some(db) = open_quiet(home)? else { return Ok(None) };
     let folder = resolve(Some(&db), &cwd)?;
     let f = place(&db, &session, folder.as_deref());
-    if f.boards.is_empty() {
-        return Ok(None);
-    }
     let seen_path = seen_file(home, &session);
     let _lock = seen_path.as_deref().and_then(notice::lock);
     let mut seen = seen_path.as_deref().map(load_seen).unwrap_or_default();
-    let started = seen_path.as_ref().is_some_and(|p| p.exists()) && (seen.is_empty() || seen.iter().any(|k| !k.starts_with("brief:")));
+    let started = seen_path.as_ref().is_some_and(|p| p.exists()) && (seen.is_empty() || seen.iter().any(|k| !notice::is_told(k)));
+    let (own, left) = crate::cli::answers::untold(&db, &session, &mut seen).unwrap_or_default();
+    if f.boards.is_empty() && own.is_empty() {
+        return Ok(None);
+    }
+    let own = own.iter().map(|l| format!("- {l}\n")).collect::<String>();
+    let taken = own.chars().count();
     let text = if event == "UserPromptSubmit" {
         if seen_path.is_none() {
             return Ok(None);
         }
         let text = match adopted {
-            Some(line) => start_text(&db, &f, &session, &cwd, &mut seen)?.map(|t| format!("{line}\n{t}")).or(Some(line)),
+            Some(line) => start_text(&db, &f, &session, &cwd, &mut seen, taken)?.map(|t| format!("{line}\n{t}")).or(Some(line)),
             None => prompt_text(&db, &f, &session, &cwd, folder.as_deref(), &mut seen, started)?,
         };
         remember::began(&mut seen, crate::model::time::now_ts() as i64);
         text
     } else {
-        start_text(&db, &f, &session, &cwd, &mut seen)?
+        start_text(&db, &f, &session, &cwd, &mut seen, taken)?
     };
+    seen.retain(|k| !left.contains(k));
+    let text = if own.is_empty() { text } else { Some(own + text.as_deref().unwrap_or("")).map(|t| t.trim_end().to_string()) };
     if let Some(path) = seen_path {
         notice::save(&path, seen)?;
     }

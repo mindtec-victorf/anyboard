@@ -1,7 +1,7 @@
 use devboard::cli::{args, commands};
 use std::io::Write;
 
-/// Parses the command line (help exits 0, usage errors exit 2) and runs the command on a thread with a 32 MiB stack; after a command that succeeds, other than `hook`, `hint`, `sync` and `logout`, what waits on a synced board is handed to the one sender of the data folder without waiting for the network (see `sync::nudge`). An error is printed to stderr as `error: …` or `conflict: …` and becomes the exit code (1 findings, 2 errors, 3 conflicts).
+/// Parses the command line (help exits 0, usage errors exit 2) and runs the command on a thread with a stack of `args::STACK` bytes (in a debug build the clap commands take 2.1 MiB to build, more than the 1 MiB Windows gives the main thread); after a command that succeeds, other than `hook`, `hint`, `sync` and `logout`, what waits on a synced board is handed to the one sender of the data folder without waiting for the network (see `sync::nudge`). An error is printed to stderr as `error: …` or `conflict: …` and becomes the exit code (1 findings, 2 errors, 3 conflicts).
 fn main() {
     let run = || {
         let cli = args::parse();
@@ -17,7 +17,7 @@ fn main() {
             devboard::sync::nudge(&devboard::store::db::home());
         }
     };
-    let done = std::thread::Builder::new().stack_size(32 << 20).spawn(run).map(|t| t.join());
+    let done = std::thread::Builder::new().stack_size(args::STACK).spawn(run).map(|t| t.join());
     if !matches!(done, Ok(Ok(()))) {
         std::process::exit(101);
     }

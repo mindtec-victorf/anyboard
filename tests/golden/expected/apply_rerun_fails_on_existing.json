@@ -1,5 +1,5 @@
 {
   "stdout": "",
-  "stderr": "error: op 1: card \"3\" already exists: \"Fraud checks\", in column doing (see it: devboard show 3 --board p; change it: devboard set 3 --board p)\nop 5: card \"4\" already exists: \"Passkey\", in column todo (see it: devboard show 4 --board p; change it: devboard set 4 --board p)\nnothing was written: 2 cards of this batch already exist\n",
+  "stderr": "op 5: card \"4\" already exists: \"Passkey\", in column todo (see it: devboard show 4 --board p; change it: devboard set 4 --board p)\nnothing was written: 2 cards of this batch already exist\nerror: op 1: card \"3\" already exists: \"Fraud checks\", in column doing (see it: devboard show 3 --board p; change it: devboard set 3 --board p)\n",
   "code": 2
 }

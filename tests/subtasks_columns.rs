@@ -50,6 +50,28 @@ fn subtasks_sum_into_the_parent() {
 }
 
 #[test]
+fn an_archived_subtask_waits_for_nobody_and_a_done_one_still_counts() {
+    let t = board();
+    let h = t.path();
+    for id in ["2", "3", "4"] {
+        dev(h, &["add", id, "--title", id, "--parent", "1"]);
+    }
+    dev(h, &["move", "2", "done"]);
+    dev(h, &["archive", "--card", "2"]);
+    dev(h, &["archive", "--card", "3"]);
+    let p = card(h, "1");
+    assert_eq!((p["progress"].as_i64(), p["children"].clone()), (Some(50), serde_json::json!([2, 1])));
+    assert!(p["subtasks"].as_array().unwrap().iter().all(|k| k["id"] != "3"), "{p}");
+    dev(h, &["restore", "--card", "3"]);
+    assert_eq!(card(h, "1")["children"], serde_json::json!([3, 1]));
+    dev(h, &["add", "9", "--title", "Other"]);
+    dev(h, &["add", "10", "--title", "Dropped", "--parent", "9"]);
+    dev(h, &["archive", "--card", "10"]);
+    assert_eq!(dev(h, &["set", "9", "--progress", "40"]).2, 0, "no subtask counts any more");
+    assert_eq!((card(h, "9")["progress"].as_i64(), card(h, "9").get("children")), (Some(40), None));
+}
+
+#[test]
 fn a_parent_waits_for_a_subtask_that_is_only_in_final() {
     let t = board();
     let h = t.path();
@@ -138,24 +160,24 @@ fn archived_cards_and_columns_leave_the_board_and_come_back() {
     let h = t.path();
     dev(h, &["add", "2", "--title", "Two"]);
     dev(h, &["add", "3", "--title", "Three"]);
-    assert!(dev(h, &["archive", "--card", "2"]).0.contains("| archived"));
-    assert!(!dev(h, &["summary"]).0.contains("Two"));
+    assert!(dev(h, &["archive", "--card", "2"]).0.contains("archived: true"));
+    assert!(!dev(h, &["summary", "--all"]).0.contains("Two"));
     assert!(!dev(h, &["search", "Two"]).0.contains("Two"));
     assert!(dev(h, &["search", "Two is:archived"]).0.contains("Two"));
     assert_eq!(card(h, "2")["archived"], true);
     assert!(dev(h, &["show", "2", "--events", "0"]).0.contains("archived: — → true"));
     assert_eq!(dev(h, &["restore", "--card", "2"]).2, 0);
-    assert!(dev(h, &["summary"]).0.contains("Two"));
+    assert!(dev(h, &["summary", "--all"]).0.contains("Two"));
     assert_eq!(dev(h, &["column", "later", "--status", "todo"]).2, 0);
     dev(h, &["move", "3", "later"]);
     let (out, _, code) = dev(h, &["archive", "--column", "later"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("later [todo, manual] archived · 1 card(s)"), "{out}");
-    assert!(!dev(h, &["summary"]).0.contains("Three"));
-    let page: Value = serde_json::from_str(&dev(h, &["summary", "--json"]).0).unwrap();
+    assert!(!dev(h, &["summary", "--all"]).0.contains("Three"));
+    let page: Value = serde_json::from_str(&dev(h, &["summary", "--all", "--json"]).0).unwrap();
     assert!(page["board"]["lanes"].as_array().unwrap().iter().all(|l| l["key"] != "later"));
     assert_eq!(dev(h, &["restore", "--column", "later"]).2, 0);
     assert_eq!(card(h, "3")["column"], "later");
     assert!(card(h, "3").get("archived").is_none());
-    assert!(dev(h, &["summary"]).0.contains("Three"));
+    assert!(dev(h, &["summary", "--all"]).0.contains("Three"));
 }

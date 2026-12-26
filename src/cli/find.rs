@@ -49,19 +49,23 @@ fn turn(c: &Card) -> u8 {
     }
 }
 
-/// Returns where a card with text `md` has `words`, as `in <place>[: <excerpt>]`: `in id` or `in title` when these have them all, else the line of the next step (`next`), the situation, the checklist or the text that has the most words; empty when no line has any.
+/// Returns where a card with text `md` has `words`, as `in <place>[: <excerpt>]`: `in id` or `in title` when these have them all, else the line of the next step (`next`), the situation, the checklist or the text, as `text (<section>)` under a heading, that has the most words; empty when no line has any.
 fn place(c: &Card, md: &str, words: &[String]) -> String {
     match rank(c, words) {
         0 | 1 => return "in id".into(),
         2 => return "in title".into(),
         _ => {}
     }
-    let lines = md.lines().map(|l| (if l.trim_start().starts_with("- [") { "checklist" } else { "text" }, l));
-    let mut best: Option<(usize, &str, &str, &String)> = None;
-    for (at, l) in [("next", text(c, "next")), ("situation", text(c, "situation"))].into_iter().chain(lines) {
+    let lines = crate::cli::handoff::rows(md).into_iter().map(|r| match (r.line.trim_start().starts_with("- ["), r.section) {
+        (true, _) => ("checklist".to_string(), r.line),
+        (_, "") => ("text".to_string(), r.line),
+        (_, section) => (format!("text ({section})"), r.line),
+    });
+    let mut best: Option<(usize, String, &str, &String)> = None;
+    for (at, l) in [("next".to_string(), text(c, "next")), ("situation".to_string(), text(c, "situation"))].into_iter().chain(lines) {
         let folded = fold(l);
         let had: Vec<&String> = words.iter().filter(|w| folded.contains(w.as_str())).collect();
-        if had.len() > best.map_or(0, |b| b.0) {
+        if had.len() > best.as_ref().map_or(0, |b| b.0) {
             best = Some((had.len(), at, l, had[0]));
         }
     }
@@ -386,6 +390,7 @@ mod tests {
         let md = "# Segurança\n\nO uso cresce.\n\n- [ ] Limite de uso por conta\n";
         assert_eq!(place(&c, md, &words("limite de uso")), "in checklist: - [ ] Limite de uso por conta");
         assert_eq!(place(&c, md, &words("cresce")), "in text: O uso cresce.");
+        assert_eq!(place(&c, &format!("{md}\n## Regras\n\nnunca encolhe\n"), &words("encolhe")), "in text (Regras): nunca encolhe");
         assert_eq!(place(&c, md, &words("ver")), "in next: ver o uso");
         assert_eq!(place(&c, md, &words("central")), "in id");
         assert_eq!(hit_text(1, "shell", &c, "in id"), " 1 seguranca-central · Segurança\n    shell · \n    in id\n");

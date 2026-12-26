@@ -2,17 +2,42 @@
 
 ## What a card is
 
-A card is one complete package: a feature, a fix, or a bounded block of work that stands on its own.
-Its subcards are the subblocks of that package, not loose errands.
+A card is one result you can prove and hand over alone: a feature, a fix, or a bounded block of work.
 
-- **The title carries the card, not the number.** Someone reads "Fraud checks" and knows the card; the
-  number is only a handle. Write the title so it names the whole package.
-- **A parent closes only when its package is whole** — every subcard delivered, and the feature, fix or
-  block complete and plain enough that the dev or the owner gets it at a glance.
-- **Write for whoever owns the outcome, not only the dev.** Say in plain words what the package does; a
-  dev detail belongs inside as an example, never as the whole card.
-- **The PR delivers a stable version.** A card's package ships as a PR that leaves the implementation
-  working, never half-applied.
+- **The title carries the card, not the number.** Write it so it names the whole result.
+- **Write for whoever owns the outcome.** Say in plain words what it does; a dev detail is an example inside.
+- **A parent closes only when its package is whole,** and it ships working, never half-applied.
+
+| Choice | Good | Bad |
+|---|---|---|
+| Card | "Password reset by e-mail" | "Auth adjustments, round 3" |
+| Checklist item | "expired link is refused (cargo test reset)" | "tests" |
+| Subcard | "Reset e-mail template" (delivered on its own) | "Create the migration" (only serves the parent) |
+| Split | "Reset by e-mail" + "Reset by SMS" | "Reset: database" + "Reset: screen" |
+| Join | one card for three one-line text fixes on a screen | three cards for them |
+| Parent | one delivery, up to 10 open subcards | a feedback bucket that keeps receiving subcards |
+| Priority | three cards at 1, ordered by drag | twenty cards at 1 |
+| Blocked | `--wait "DBA: index on Orders"` | "blocked" |
+| Done | items ticked, commit or screenshot attached | "works here" |
+| Silent for 7 days | refresh the next step, return to todo, or archive with the reason | left in doing |
+
+Past 10 checklist items or 10 open subcards, split by result. Several sessions on one card claim its items
+(`claim <card> --item <n>`) and need no subcards.
+
+## Columns
+
+Five are enough. Add one only for a stage where cards really wait, write its entry and exit condition (`--when`), and
+remove a column that stays empty.
+
+| Column | Enters when | Leaves when |
+|---|---|---|
+| todo | the result is named and someone could start it | a session claims it, checklist written |
+| blocked | it says who or what it waits for | that answer or card arrives |
+| doing | a session is working on it now | items are done, or it goes back to todo or blocked |
+| final | the work is done and a named check is pending | the check passes (done) or fails (doing) |
+| done | every item is ticked and the evidence is on the card | only a reopen (`move <card> doing`) |
+
+`move` pins a card to its column; `set <card> --status auto` lets the column follow the items again.
 
 ## Writing cards people can trust
 
@@ -24,8 +49,8 @@ Its subcards are the subblocks of that package, not loose errands.
 
 ## Organizing the board
 
-- **One card per stage**, in the order it runs; **priority gives the order** (1 first).
-- **A front with several stages:** one parent card, the stages as its subcards (`--parent`).
+- **Priority gives the order** (1 first), with at most 3 cards at 1 in todo. One session holds one card: finish,
+  release or block it before you take another.
 - **Cards hold the final state only.** Feedback or a changed plan rewrites the title, next and checklist; the
   reason goes in a `note`, never as a new card or a decisions file.
 - **Done means delivered:** move a card to Done only with its evidence (commit, PR, attachment) in a note.

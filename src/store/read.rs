@@ -23,7 +23,7 @@ pub fn sort_ids(ids: &mut [String]) {
     });
 }
 
-/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee`, `session` and `host` kept when present, and `back`, the way back to the session that wrote it, see `board::back_link`; `replies` empty); each `reply` to it adds {ts, by, text, plus session, host and back the same way} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread. A `react` event turns its writer's reaction `emoji` on (or off, with `on` false) on message n, or on its first answer written by `reply_by` at `reply_ts`, see `react_on`.
+/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee`, `session`, `host` and the choices of a question, `options`, `suggest` and `meanwhile`, kept when present, and `back`, the way back to the session that wrote it, see `board::back_link`; `replies` empty); each `reply` to it adds {ts, by, text, plus session, host and back the same way} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread. A `react` event turns its writer's reaction `emoji` on (or off, with `on` false) on message n, or on its first answer written by `reply_by` at `reply_ts`, see `react_on`.
 pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
     said_of(evs).0
 }
@@ -45,7 +45,7 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                 m.insert("open".into(), json!(true));
                 m.insert("reply".into(), Value::Null);
                 m.insert("replies".into(), json!([]));
-                for k in ["prev_assignee", "session", "host"] {
+                for k in ["prev_assignee", "session", "host", "options", "suggest", "meanwhile"] {
                     if let Some(v) = ev.get(k) {
                         m.insert(k.into(), v.clone());
                     }
@@ -158,6 +158,11 @@ pub fn hand_back(msg: &Map<String, Value>) -> String {
     }
 }
 
+/// Returns whether card view `v` waits for the person to test it: it is assigned to `user` in a column that stands for final. Its open items close after their ok.
+pub fn to_test(v: &Map<String, Value>) -> bool {
+    state_of(v) == Some("final") && v.get("assignee").and_then(Value::as_str) == Some("user")
+}
+
 /// Replays a card's events into its current attachments (the last `attach` of a name wins; `detach` removes it), each as {name, size, sha1, mode, path, ts, by}.
 pub fn files_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
     filed_of(evs).0
@@ -195,6 +200,21 @@ pub fn filed_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map
     (out.into_iter().map(|(_, r)| r).collect(), gone.into_iter().map(|(_, r)| r).collect())
 }
 
+/// Returns the events `evs` with each corrected note in the words of its last correction, at the place and time of the first one, and without the events that only corrected it (see `Board::renote`).
+pub fn with_fixes(evs: Vec<Map<String, Value>>) -> Vec<Map<String, Value>> {
+    let mut out: Vec<Map<String, Value>> = Vec::with_capacity(evs.len());
+    for e in evs {
+        let old = e.get("fixes").and_then(|ts| out.iter().rposition(|o| o.get("kind") == e.get("kind") && o.get("ts") == Some(ts) && o.get("note") == e.get("was")));
+        match old {
+            Some(i) => {
+                out[i].insert("note".into(), e.get("note").cloned().unwrap_or(Value::Null));
+            }
+            None => out.push(e),
+        }
+    }
+    out
+}
+
 /// Returns a card's (progress, column, status its column stands for) from its fields, its text and its subtask rows: its own progress when it has no checklist and no subtasks, else the mean over its checklist items (0 or 100 each) and its subtasks (100 when done, else their progress or 0), rounded half to even and never above 99 while a subtask is not done; a card with a subtask in a column standing for doing, final or done counts as started.
 fn settle(card: &Map<String, Value>, md: &str, kids: Option<&[(Map<String, Value>, Option<String>)]>, lanes: &[Lane]) -> (Option<i64>, String, Option<String>) {
     let items = derive::checklist(md);
@@ -222,6 +242,12 @@ fn settle(card: &Map<String, Value>, md: &str, kids: Option<&[(Map<String, Value
 
 type Row = (Map<String, Value>, Option<String>);
 
+/// Returns whether subtask `row` of the stored card `card` counts in its parent: always, but for one that left the board, archived itself or in an archived column of `lanes`, before it was done.
+fn counts(card: &Map<String, Value>, row: &Row, lanes: &[Lane]) -> bool {
+    let gone = crate::model::text::truthy(card.get("archived")) || lanes.iter().any(|l| l.archived && row.0.get("column") == Some(&json!(l.key)));
+    !gone || row.1.as_deref() == Some("done")
+}
+
 struct Tree {
     raw: HashMap<String, (Map<String, Value>, String)>,
     kids_of: HashMap<String, Vec<String>>,
@@ -229,14 +255,15 @@ struct Tree {
 }
 
 impl Tree {
-    /// Returns the subtask row ({id, title, column, progress}, with `delivered: true` when its situation is a commit that names it and it is not done; the status its column stands for) of card `id`, settling its own subtasks first so progress climbs the whole tree; rows already built are reused, and a subtask already on `path` (a cycle) is left out.
+    /// Returns the subtask row ({id, title, column, progress}, with `delivered: true` when its situation is a commit that names it and it is not done; the status its column stands for) of card `id`, settling its own subtasks that count (see `counts`) first so progress climbs the whole tree; rows already built are reused, and a subtask already on `path` (a cycle) is left out.
     fn row(&mut self, id: &str, lanes: &[Lane], path: &mut Vec<String>) -> Row {
         if let Some(r) = self.rows.get(id) {
             return r.clone();
         }
         path.push(id.to_string());
         let ids: Vec<String> = self.kids_of.get(id).into_iter().flatten().filter(|k| !path.contains(k)).cloned().collect();
-        let kids: Vec<Row> = ids.iter().map(|k| self.row(k, lanes, path)).collect();
+        let mut kids: Vec<Row> = ids.iter().map(|k| self.row(k, lanes, path)).collect();
+        kids.retain(|r| r.0.get("id").and_then(Value::as_str).is_none_or(|k| counts(&self.raw[k].0, r, lanes)));
         path.pop();
         let (card, md) = &self.raw[id];
         let (prog, col, state) = settle(card, md, (!kids.is_empty()).then_some(kids.as_slice()), lanes);
@@ -308,7 +335,7 @@ impl Board {
         Ok(lines.iter().filter_map(|l| serde_json::from_str(l).ok()).collect())
     }
 
-    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims in the order the agents came, the board's columns, and per parent card its subtasks (divider and link cards left out) in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
+    /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims in the order the agents came, the board's columns, and per parent card its subtasks (divider and link cards left out, and those that do not count, see `counts`) in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
     pub fn projections(&self, conn: &Connection) -> Result<Projections> {
         let mut p = Projections {
             messages_open: HashMap::new(),
@@ -336,7 +363,8 @@ impl Board {
         let parents: Vec<String> = tree.kids_of.keys().cloned().collect();
         for parent in parents {
             let ids = tree.kids_of[&parent].clone();
-            let list = ids.iter().map(|id| tree.row(id, &p.lanes, &mut vec![parent.clone()])).collect();
+            let list = ids.iter().map(|id| (id, tree.row(id, &p.lanes, &mut vec![parent.clone()]))).collect::<Vec<_>>();
+            let list = list.into_iter().filter(|(id, r)| counts(&tree.raw[*id].0, r, &p.lanes)).map(|(_, r)| r).collect();
             p.children.insert(parent, list);
         }
         let mut st = conn
@@ -395,7 +423,7 @@ impl Board {
         v
     }
 
-    /// Adds `stale` to the views of the cards that are behind (see `derive::Pulse::stale`), among those that are open (not archived, no divider or link) in a column standing for doing or final. One query reads the kind, time and `auto` of the events of those cards alone, whatever the number of cards. The same events give `updated`: the time of the last note somebody wrote, when it is later than the last change stored, for those cards and for a view given alone; the stored card keeps its own.
+    /// Adds `stale` to the views of the cards that are behind (see `derive::Pulse::stale`), among those that are open (not archived, no divider or link) in a column standing for doing or final, except those the person is to test (see `to_test`). One query reads the kind, time and `auto` of the events of those cards alone, whatever the number of cards. The same events give `updated`: the time of the last note somebody wrote, when it is later than the last change stored, for those cards and for a view given alone; the stored card keeps its own.
     fn mark_stale(&self, conn: &Connection, views: &mut [Map<String, Value>]) -> Result<()> {
         let open = |v: &&Map<String, Value>| matches!(state_of(v), Some("doing" | "final")) && !v.contains_key("archived") && !v.contains_key("kind");
         let one = views.len() == 1;
@@ -430,7 +458,7 @@ impl Board {
             if let Some(ts) = noted.get(&id).filter(|ts| time(ts) > v.get("updated").and_then(Value::as_str).map_or(0.0, time)) {
                 v.insert("updated".into(), json!(ts));
             }
-            let stale = pulses.get(&id).filter(|_| open(&&*v)).and_then(|p| p.stale(now));
+            let stale = pulses.get(&id).filter(|_| open(&&*v) && !to_test(v)).and_then(|p| p.stale(now));
             if let Some(s) = stale {
                 v.insert("stale".into(), s);
             }
@@ -454,6 +482,12 @@ impl Board {
         let (mut card, md, etag) = self.read_card(conn, cid)?;
         card.remove("status");
         Ok(state_of(&self.build_view(card, &md, etag, &self.projections(conn)?)) == Some("done"))
+    }
+
+    /// Returns the derived state card `cid` would have if its text were `md`.
+    pub(super) fn state_with(&self, conn: &Connection, cid: &str, md: &str) -> Result<Option<String>> {
+        let (card, _, etag) = self.read_card(conn, cid)?;
+        Ok(state_of(&self.build_view(card, md, etag, &self.projections(conn)?)).map(str::to_string))
     }
 
     /// Returns the views of every card that is not archived (see `build_view`) in display order, reading each card row once, the projections once, and each card text from the cache when its file has not changed (see `file_stamp`).
@@ -504,7 +538,7 @@ impl Board {
         Ok(out)
     }
 
-    /// Returns a card view (with `stale` when it is behind, see `mark_stale`) plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `files`, `unsaid` (only when some message was deleted: the deleted messages, see `said_of`), `detached` (only when some detached file can still come back: those records, see `filed_of` and `kept`), `worked` (the whole seconds agents spent on it, see `worked_of`) and `times` (only when it has some: its time lines, see `worktime::lines`).
+    /// Returns a card view (with `stale` when it is behind, see `mark_stale`) plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `unproven` (only when it has some: see `doubts`), `files`, `unsaid` (only when some message was deleted: the deleted messages, see `said_of`), `detached` (only when some detached file can still come back: those records, see `filed_of` and `kept`), `worked` (the whole seconds agents spent on it, see `worked_of`) and `times` (only when it has some: its time lines, see `worktime::lines`).
     pub fn detail(&self, conn: &Connection, cid: &str, events: i64) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
         let p = self.projections(conn)?;
@@ -526,6 +560,10 @@ impl Board {
         v.insert("md".into(), json!(md));
         v.insert("events".into(), Value::Array(shown));
         let (said, unsaid) = said_of(&evs);
+        let doubts = doubts(&evs);
+        if !doubts.is_empty() {
+            v.insert("unproven".into(), json!(doubts));
+        }
         let (files, detached) = filed_of(&evs);
         let detached: Vec<Map<String, Value>> = detached.into_iter().filter(|f| self.kept(cid, f)).collect();
         v.insert("messages".into(), Value::Array(said.into_iter().map(Value::Object).collect()));
@@ -601,6 +639,22 @@ impl Board {
         }
         Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()[..12].to_string())
     }
+}
+
+/// Returns what agents said they did not prove on a card, from its events `evs`, the oldest first and each text once: the texts a `note` event carries in `unproven`, without those a later one carries in `proves` (see `Board::log_step`).
+pub fn doubts(evs: &[Map<String, Value>]) -> Vec<String> {
+    let mut left: Vec<String> = Vec::new();
+    for e in evs.iter().filter(|e| e.get("kind").and_then(Value::as_str) == Some("note")) {
+        let texts = |k: &str| e.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect::<Vec<_>>();
+        let proved = texts("proves");
+        left.retain(|t| !proved.contains(t));
+        for t in texts("unproven") {
+            if !left.contains(&t) {
+                left.push(t);
+            }
+        }
+    }
+    left
 }
 
 /// Returns the last `n` items (all items for n = 0; a negative n drops the first |n|).

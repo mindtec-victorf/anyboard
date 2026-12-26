@@ -72,7 +72,7 @@ fn migrate_roundtrip_bytes() {
 fn migrate_moves_legacy_and_keeps_the_rest() {
     let (_t, dir) = fixture("rich");
     let home = dir.join("home");
-    let (_, err, code) = dev(&home, &dir, &["summary", "--board", "p"]);
+    let (_, err, code) = dev(&home, &dir, &["summary", "--all", "--board", "p"]);
     assert_eq!(code, 0, "{err}");
     assert!(err.starts_with("migrated 3 boards, 5 cards, "), "{err}");
     assert!(err.contains("old files kept in"), "{err}");
@@ -85,7 +85,7 @@ fn migrate_moves_legacy_and_keeps_the_rest() {
     assert_eq!(legacy.len(), 1);
     let stamp = legacy[0].path();
     assert!(stamp.join("p/board.json").is_file() && stamp.join("p/cards/1.jsonl").is_file() && stamp.join("_archive.jsonl").is_file());
-    let (_, err2, _) = dev(&home, &dir, &["summary", "--board", "p"]);
+    let (_, err2, _) = dev(&home, &dir, &["summary", "--all", "--board", "p"]);
     assert!(!err2.contains("migrated"), "migration message is shown once");
 }
 
@@ -105,8 +105,8 @@ fn migrate_reads_match_python() {
     let home = dir.join("home");
     let exp: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("expected.json")).unwrap()).unwrap();
     let runs: [(&str, Vec<&str>); 14] = [
-        ("summary", vec!["summary", "--board", "p"]),
-        ("summary_src", vec!["summary", "--board", "src"]),
+        ("summary", vec!["summary", "--all", "--board", "p"]),
+        ("summary_src", vec!["summary", "--all", "--board", "src"]),
         ("show_1", vec!["show", "1", "--events", "0", "--board", "p"]),
         ("show_3", vec!["show", "3", "--json", "--events", "0", "--board", "p"]),
         ("show_linked", vec!["show", "src:a1", "--board", "p"]),
@@ -118,7 +118,7 @@ fn migrate_reads_match_python() {
         ("files_1", vec!["files", "1", "--board", "p"]),
         ("pending", vec!["pending", "--board", "p"]),
         ("audit", vec!["audit", "--board", "p"]),
-        ("user", vec!["summary", "--board", "user"]),
+        ("user", vec!["summary", "--all", "--board", "user"]),
     ];
     for (key, args) in runs {
         let (out, err, code) = dev(&home, &dir, &args);
@@ -142,7 +142,7 @@ fn migrate_torn_and_orphans() {
     assert!(out.contains("cards/1.jsonl:3: unreadable event line"), "{out}");
     assert!(out.contains("orphan cards/3.md (no 3.json)"), "{out}");
     assert!(home.join("notaboard/cards/1.md").exists());
-    assert_eq!(dev(&home, &dir, &["summary", "--board", "d"]).2, 0);
+    assert_eq!(dev(&home, &dir, &["summary", "--all", "--board", "d"]).2, 0);
 }
 
 #[test]
@@ -186,7 +186,7 @@ fn stray_conflict_goes_to_conflicts() {
     let home = dir.join("home");
     assert_eq!(dev(&home, &dir, &["migrate"]).2, 0);
     std::fs::write(home.join("p/cards/2.jsonl"), "{\"ts\": \"2026-12-01T10:00:00-03:00\", \"by\": \"x\", \"kind\": \"note\", \"note\": \"different past\"}\n").unwrap();
-    let (_, err, code) = dev(&home, &dir, &["summary", "--board", "p"]);
+    let (_, err, code) = dev(&home, &dir, &["summary", "--all", "--board", "p"]);
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("conflicts"), "{err}");
     assert!(home.join("_legacy-0.x/conflicts/p/cards/2.jsonl").is_file());
@@ -200,15 +200,15 @@ fn rebuild_recomputes_projections() {
     let (_t, dir) = fixture("rich");
     let home = dir.join("home");
     assert_eq!(dev(&home, &dir, &["migrate"]).2, 0);
-    let before = dev(&home, &dir, &["summary", "--board", "p"]).0;
+    let before = dev(&home, &dir, &["summary", "--all", "--board", "p"]).0;
     let conn = rusqlite::Connection::open(home.join("devboard.db")).unwrap();
     conn.execute_batch("DELETE FROM messages; DELETE FROM files; DELETE FROM claims;").unwrap();
     drop(conn);
-    assert_ne!(dev(&home, &dir, &["summary", "--board", "p"]).0, before);
+    assert_ne!(dev(&home, &dir, &["summary", "--all", "--board", "p"]).0, before);
     let (out, _, code) = dev(&home, &dir, &["rebuild"]);
     assert_eq!(code, 0);
     assert!(out.starts_with("rebuilt"), "{out}");
-    assert_eq!(dev(&home, &dir, &["summary", "--board", "p"]).0, before);
+    assert_eq!(dev(&home, &dir, &["summary", "--all", "--board", "p"]).0, before);
 }
 
 #[test]
@@ -243,7 +243,7 @@ fn unreadable_legacy_file_does_not_block_other_boards() {
     let (_t, dir) = fixture("rich");
     let home = dir.join("home");
     std::fs::write(home.join("p/cards/2.json"), b"{\"id\": \"2\", \"title\": \"caf\xe9\"}\n").unwrap();
-    let (out, err, code) = dev(&home, &dir, &["summary", "--board", "src"]);
+    let (out, err, code) = dev(&home, &dir, &["summary", "--all", "--board", "src"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("Alpha"), "{out}");
     assert!(err.contains("conflicting file"), "{err}");
@@ -251,7 +251,7 @@ fn unreadable_legacy_file_does_not_block_other_boards() {
     let (out, _, code) = dev(&home, &dir, &["validate", "--board", "p"]);
     assert_eq!(code, 1);
     assert!(out.contains("_legacy-0.x/conflicts/p/cards/2.json: unreadable"), "{out}");
-    let (_, err2, code2) = dev(&home, &dir, &["summary", "--board", "src"]);
+    let (_, err2, code2) = dev(&home, &dir, &["summary", "--all", "--board", "src"]);
     assert_eq!((code2, err2.as_str()), (0, ""));
 }
 
@@ -263,7 +263,7 @@ fn torn_card_json_is_skipped_not_imported() {
     let (_, err, code) = dev(&home, &dir, &["migrate"]);
     assert_eq!(code, 0, "{err}");
     assert!(err.starts_with("migrated 3 boards, 4 cards"), "{err}");
-    let (out, _, code) = dev(&home, &dir, &["summary", "--board", "p"]);
+    let (out, _, code) = dev(&home, &dir, &["summary", "--all", "--board", "p"]);
     assert_eq!(code, 0);
     assert!(!out.contains("None"), "{out}");
     let (_, _, code) = dev(&home, &dir, &["show", "1", "--board", "p"]);
@@ -279,7 +279,7 @@ fn folder_without_board_json_is_ignored_quietly() {
     assert_eq!(dev(&home, &dir, &["migrate"]).2, 0);
     std::fs::create_dir_all(home.join("loose/cards")).unwrap();
     std::fs::write(home.join("loose/cards/1.json"), "{\"id\": \"1\", \"title\": \"x\"}\n").unwrap();
-    let (_, err, code) = dev(&home, &dir, &["summary", "--board", "p"]);
+    let (_, err, code) = dev(&home, &dir, &["summary", "--all", "--board", "p"]);
     assert_eq!((code, err.as_str()), (0, ""));
 }
 
@@ -291,7 +291,7 @@ fn failed_legacy_move_does_not_block_commands() {
     let home = dir.join("home");
     let cards = home.join("src/cards");
     std::fs::set_permissions(&cards, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let (out, err, code) = dev(&home, &dir, &["summary", "--board", "src"]);
+    let (out, err, code) = dev(&home, &dir, &["summary", "--all", "--board", "src"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("Alpha"));
     assert!(err.contains("warning: could not move") && err.contains("src/cards/a1.json"), "{err}");

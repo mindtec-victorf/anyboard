@@ -174,6 +174,50 @@ pub fn changed_sections(was: &str, now: &str) -> Vec<String> {
     changed.chain(gone).collect()
 }
 
+/// Returns the lines of `a` that `b` does not have, in order; a line that repeats counts once per copy, and one that only changed place is left out.
+fn only_in<'a>(a: &'a str, b: &str) -> Vec<&'a str> {
+    let mut left: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for l in b.lines() {
+        *left.entry(l).or_default() += 1;
+    }
+    let mut out = Vec::new();
+    for l in a.lines() {
+        match left.get_mut(l).filter(|n| **n > 0) {
+            Some(n) => *n -= 1,
+            None => out.push(l),
+        }
+    }
+    out
+}
+
+const EDIT_LINE: usize = 200;
+const EDIT_LINES: usize = 1200;
+
+/// Returns what an edit changed from card text `was` to `now`: the names of the sections (see `changed_sections`) and `+<added> -<removed> lines`, then one line each for the old lines (`- <line>`) and the new ones (`+ <line>`), blank ones left out. Each is cut to `EDIT_LINE` characters. The old and the new lines have half of `EDIT_LINES` each, and `… <n> more` counts those of either that did not fit.
+pub fn edit_note(was: &str, now: &str) -> String {
+    let (gone, added) = (only_in(was, now), only_in(now, was));
+    let mut head = changed_sections(was, now).join(", ");
+    if !head.is_empty() {
+        head.push_str(" · ");
+    }
+    let mut out = format!("{head}+{} -{} lines", added.len(), gone.len());
+    for (mark, lines) in [('-', gone), ('+', added)] {
+        let lines: Vec<&str> = lines.into_iter().filter(|l| !l.trim().is_empty()).collect();
+        let mut room = EDIT_LINES / 2;
+        for (i, l) in lines.iter().enumerate() {
+            let line = if l.chars().count() > EDIT_LINE { l.chars().take(EDIT_LINE - 1).chain(['…']).collect() } else { l.to_string() };
+            let size = line.chars().count();
+            if size > room {
+                out.push_str(&format!("\n{mark} … {} more", lines.len() - i));
+                break;
+            }
+            room -= size;
+            out.push_str(&format!("\n{mark} {line}"));
+        }
+    }
+    out
+}
+
 /// Returns card text with one `- [ ] <item>` line per item (trimmed; blank items are skipped) added to its checklist: right after the last checklist item when the text has one, else at the end of the first `## Checklist` section (any case; after a blank line when the section has other text), else in a new `## Checklist` section at the end. Keeps the BOM and writes `\r\n` line ends when the text has any; returns the text unchanged when there is no item to add.
 pub fn add_items(md: &str, items: &[String]) -> String {
     let new: Vec<String> = items.iter().map(|i| i.trim()).filter(|i| !i.is_empty()).map(|i| format!("- [ ] {i}")).collect();
@@ -231,6 +275,22 @@ pub fn retext(md: &str, n: i64, text: &str) -> Result<(String, String)> {
         return Err(BoardError::Usage("the text of a checklist item is one line and not empty".into()));
     }
     edit_item(md, n, |prefix, mark, _| format!("{prefix}{mark} {text}"))
+}
+
+/// Returns (new text, text the item had) without checklist item `n` (1-based) and the indented lines that continue it, up to a blank line or the next item; everything else stays byte for byte as it was. Fails like `toggle` when `n` is out of range.
+pub fn remove_item(md: &str, n: i64) -> Result<(String, String)> {
+    let items = checklist(md);
+    if n < 1 || n as usize > items.len() {
+        return Err(BoardError::Usage(format!("checklist has {} item(s); got {n}", items.len())));
+    }
+    let (at, _, text) = items[n as usize - 1].clone();
+    let bom = if md.starts_with(BOM) { "\u{feff}" } else { "" };
+    let mut raw: Vec<&str> = md[bom.len()..].split('\n').collect();
+    let deep = |l: &str| l.len() - l.trim_start().len();
+    let own = deep(raw[at]);
+    let more = raw[at + 1..].iter().take_while(|l| !l.trim().is_empty() && deep(l) > own && match_item(l.trim_end_matches('\r')).is_none()).count();
+    raw.drain(at..=at + more);
+    Ok((format!("{bom}{}", raw.join("\n")), text))
 }
 
 /// Returns card text with its first `# ` heading outside fenced code blocks changed from `old` to `new`, everything else byte for byte as it was; None when it has no such heading or the heading is not `old` (spaces around it aside).
@@ -297,6 +357,14 @@ mod add_items_tests {
         for md in ["", "Login", "## Login\n", "# Outro\n# Login\n"] {
             assert_eq!(retitle(md, "Login", "Entrada"), None, "{md:?}");
         }
+    }
+
+    #[test]
+    fn a_removed_item_takes_its_own_lines_and_nothing_else() {
+        let md = "- [x] a\r\n  more of a\r\n  - [ ] under a\r\n- [ ] b\r\n\r\nend";
+        assert_eq!(remove_item(md, 1).unwrap(), ("  - [ ] under a\r\n- [ ] b\r\n\r\nend".into(), "a".into()));
+        assert_eq!(remove_item(md, 3).unwrap().0, "- [x] a\r\n  more of a\r\n  - [ ] under a\r\n\r\nend");
+        assert!(remove_item(md, 4).is_err() && remove_item(md, 0).is_err());
     }
 
     #[test]

@@ -1,1 +1,1 @@
-{"setup":[["init","p","--title","P","--repo","{repo}"],["archive","p"]],"run":["summary","--board","p"]}
+{"setup":[["init","p","--title","P","--repo","{repo}"],["archive","p"]],"run":["summary", "--all","--board","p"]}

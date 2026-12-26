@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 pub const ROLLOUT_PREFIX: &str = "rollout-";
 pub const USER_BOARD: &str = "user";
 
+pub const OUTSIDE: &str = "outside";
+
 #[derive(Debug, Clone)]
 pub struct Board {
     pub id: String,
@@ -161,19 +163,72 @@ impl Board {
         Ok((self.move_(db, cid, &next, by, None, src, None)?, lane.when.clone()))
     }
 
-    /// Writes a card's text file atomically inside the transaction (restored if it fails) and records it in the text cache.
+    /// Writes a card's text file atomically inside the transaction (restored if it fails) and records it in the text cache. An edit the file got without devboard and that no event tells yet is logged first (see `log_edit`), so replacing the text never loses it from the history.
     pub fn write_card_md(&self, ctx: &mut WriteCtx, cid: &str, text: &str) -> Result<()> {
+        self.log_edit(ctx, cid, OUTSIDE, None)?;
         let path = self.md_path(cid);
         ctx.write_md(&path, text)?;
-        if let Some((mtime, size)) = file_stamp(&path) {
-            ctx.tx
-                .execute(
-                    "INSERT OR REPLACE INTO md_cache (board, card, mtime_ns, size, text) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![self.id, cid, mtime, size, text.as_bytes()],
-                )
-                .map_err(sql_err)?;
+        match raw_stamp(&path) {
+            Some(stamp) => self.cache_md(ctx, cid, stamp, text.as_bytes()),
+            None => Ok(()),
         }
+    }
+
+    /// Records `text`, read from or written to the file of card `cid` when its stamp was `stamp` (see `raw_stamp`), in the text cache: the last text of the card that devboard knows.
+    fn cache_md(&self, ctx: &WriteCtx, cid: &str, stamp: (i64, i64), text: &[u8]) -> Result<()> {
+        ctx.tx
+            .execute(
+                "INSERT OR REPLACE INTO md_cache (board, card, mtime_ns, size, text) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![self.id, cid, stamp.0, stamp.1, text],
+            )
+            .map_err(sql_err)?;
         Ok(())
+    }
+
+    /// Returns the last text of card `cid` that devboard knows (see `cache_md`), None when it knows none.
+    fn known_md(&self, conn: &Connection, cid: &str) -> Result<Option<Vec<u8>>> {
+        conn.query_row("SELECT text FROM md_cache WHERE board = ?1 AND card = ?2", params![self.id, cid], |r| r.get(0)).optional().map_err(sql_err)
+    }
+
+    /// Logs the edit the text file of card `cid` got without devboard, in the open transaction, and returns whether there was one: a `text` event by `by`, from agent session `session` when given, like the one of `rewrite` (`md`, `was`), whose note names the sections that changed and has the old and the new lines (see `derive::edit_note`). The text before is the last one devboard knows (see `cache_md`); the file's becomes that one, so an edit is logged once. Logs nothing when both are the same, when no text is known yet, and for a card or a file that does not exist.
+    fn log_edit(&self, ctx: &WriteCtx, cid: &str, by: &str, session: Option<&str>) -> Result<bool> {
+        let path = self.md_path(cid);
+        let Some(stamp) = raw_stamp(&path) else { return Ok(false) };
+        let stored: Option<i64> = ctx.tx.query_row("SELECT 1 FROM cards WHERE board = ?1 AND id = ?2", params![self.id, cid], |r| r.get(0)).optional().map_err(sql_err)?;
+        if stored.is_none() {
+            return Ok(false);
+        }
+        let known = self.known_md(&ctx.tx, cid)?;
+        let text = std::fs::read(&path)?;
+        self.cache_md(ctx, cid, stamp, &text)?;
+        let Some(was) = known.filter(|k| *k != text) else { return Ok(false) };
+        let (was, md) = (String::from_utf8_lossy(&was).into_owned(), String::from_utf8_lossy(&text).into_owned());
+        let parts = derive::edit_note(&was, &md);
+        let mut extra = vec![("md", json!(md)), ("was", json!(was))];
+        if let Some(s) = session {
+            extra.push(("session", json!(s)));
+            extra.extend(host_session().map(|h| ("host", json!(h))));
+        }
+        self.append_event(ctx, cid, by, "text", None, Some(&parts), extra, None)?;
+        Ok(true)
+    }
+
+    /// Records the edit the text file of card `cid` got without devboard, as `by` (`OUTSIDE` when nobody knows who), from agent session `session` when given: the event of `log_edit`, then what `rewrite` does after a new text (`updated`, Final instead of Done, `next`). Returns whether there was one; the file is never written.
+    pub fn record_edit(&self, db: &mut Db, cid: &str, by: &str, session: Option<&str>) -> Result<bool> {
+        let by = check_by(by)?;
+        db.write(|ctx| {
+            let before = self.state(&ctx.tx, cid).unwrap_or_default();
+            if !self.log_edit(ctx, cid, &by, session)? {
+                return Ok(false);
+            }
+            let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
+            card.insert("updated".into(), json!(now()));
+            self.store_card(ctx, &card)?;
+            let pin = self.hold_final(ctx, cid, before.as_deref())?;
+            self.log_pin(ctx, cid, pin, &by, None)?;
+            self.carry_next(ctx, cid, before.as_deref(), &by, None)?;
+            Ok(true)
+        })
     }
 
     /// Returns a card's text bytes: the cached copy when the file's size and nanosecond modification time still match it, else the file itself (also when its time has whole seconds only), empty when missing.
@@ -228,7 +283,7 @@ impl Board {
         Ok(())
     }
 
-    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, the agent session, src (when given), and updates the message, claim and file projections from it. The agent session is added when an agent writes (`WriteCtx::person` false), the extra keys carry no `session` and `DEVBOARD_SESSION` is set: `session` from it, and `host` as `host_session` gives it.
+    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, the agent session, src (when given), and updates the message, claim and file projections from it. The agent session is added when an agent writes (`WriteCtx::person` false), `by` is not `OUTSIDE`, the extra keys carry no `session` and `DEVBOARD_SESSION` is set: `session` from it, and `host` as `host_session` gives it.
     #[allow(clippy::too_many_arguments)]
     pub fn append_event(
         &self,
@@ -254,7 +309,7 @@ impl Board {
         for (k, v) in extra {
             ev.insert(k.into(), v);
         }
-        if !ctx.person && !ev.contains_key("session") {
+        if !ctx.person && by != OUTSIDE && !ev.contains_key("session") {
             if let Some(s) = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty()) {
                 ev.insert("session".into(), json!(s));
                 if let Some(h) = host_session() {
@@ -410,7 +465,7 @@ impl Board {
             if !is_nothing(changes.get("progress")) && !derive::checklist(&md).is_empty() {
                 return Err(BoardError::Usage("progress comes from the checklist; use check".into()));
             }
-            if !is_nothing(changes.get("progress")) && !self.children_ids(&ctx.tx, cid)?.is_empty() {
+            if !is_nothing(changes.get("progress")) && self.projections(&ctx.tx)?.children.get(cid).is_some_and(|k| !k.is_empty()) {
                 return Err(BoardError::Usage("progress comes from the subtasks".into()));
             }
             if let Some(p) = changes.get("parent").and_then(Value::as_str) {
@@ -483,8 +538,8 @@ impl Board {
         Ok(())
     }
 
-    /// Pins card `cid`, read in the open transaction after a write to its checklist, to the column where Final cards land when an agent's write completed it (see `complete`) from a state `before` that was not Done and it now sits in To do, Doing or Done: only a move or `finish` closes a card for an agent. Takes that pin off again, whoever writes, once the card is no longer complete, so its column follows the checklist. Returns the change of `status` as [old, new], for `log_pin`, or None when it changed nothing; a person's tick (`WriteCtx::person`) never pins.
-    fn hold_final(&self, ctx: &WriteCtx, cid: &str, before: Option<&str>) -> Result<Option<Value>> {
+    /// Pins card `cid`, read in the open transaction after a write to its checklist, to the column where Final cards land when an agent's write completed it (see `complete`) from a state `before` that was not Done and it now sits in To do, Doing or Done: only a move, or a `finish` with a proof, closes a card for an agent. Takes that pin off again, whoever writes, once the card is no longer complete, so its column follows the checklist. Returns the change of `status` as [old, new], for `log_pin`, or None when it changed nothing; a person's tick (`WriteCtx::person`) never pins.
+    pub(super) fn hold_final(&self, ctx: &WriteCtx, cid: &str, before: Option<&str>) -> Result<Option<Value>> {
         let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
         let old = card.get("status").cloned().unwrap_or(Value::Null);
         let new = if self.complete(&ctx.tx, cid)? {
@@ -507,16 +562,19 @@ impl Board {
     }
 
     /// Logs the change of `status` that `hold_final` returned in a `set` event by `by`, with `held` true when it pinned the card; does nothing for None.
-    fn log_pin(&self, ctx: &WriteCtx, cid: &str, pin: Option<Value>, by: &str, src: Option<&str>) -> Result<()> {
+    pub(super) fn log_pin(&self, ctx: &WriteCtx, cid: &str, pin: Option<Value>, by: &str, src: Option<&str>) -> Result<()> {
         let Some(pin) = pin else { return Ok(()) };
         let extra = if pin[1].is_null() { vec![] } else { vec![("held", json!(true))] };
         self.append_event(ctx, cid, by, "set", Some(Map::from_iter([("status".to_string(), pin)])), None, extra, src)?;
         Ok(())
     }
 
-    /// Returns the derived state of card `cid` (todo, blocked, doing, final or done) as read on `conn`.
+    /// Returns the derived state of card `cid` (todo, blocked, doing, final or done) as read on `conn`, with the last text devboard knows: ticks made straight in the file count only once their edit is logged (see `record_edit`), so no write takes them for the state the card already had.
     pub(super) fn state(&self, conn: &Connection, cid: &str) -> Result<Option<String>> {
-        Ok(crate::store::read::state_of(&self.view(conn, cid)?).map(str::to_string))
+        match self.known_md(conn, cid)? {
+            Some(md) => self.state_with(conn, cid, &String::from_utf8_lossy(&md)),
+            None => Ok(crate::store::read::state_of(&self.view(conn, cid)?).map(str::to_string)),
+        }
     }
 
     /// Returns the references of card `cid` (see `is_ref`, in card order) with no passing `verified` event logged after the card's last change, a change being its `create`, `set`, `check` or `items` event.
@@ -561,11 +619,7 @@ impl Board {
         let conn = &ctx.tx;
         let after = self.state(conn, cid)?;
         let Some(after) = after.filter(|a| (a == "final" || a == "done") && before != Some(a.as_str())) else { return Ok(()) };
-        let open = self.open_divergences(conn, cid)?;
-        if !open.is_empty() {
-            let ns: Vec<String> = open.iter().map(|n| format!("#{n}")).collect();
-            return Err(BoardError::Usage(format!("card {cid} has a divergence waiting for the person: {} (they accept or refuse it on the card)", ns.join(", "))));
-        }
+        self.require_answered(conn, cid)?;
         let asks = if after == "done" { self.open_questions(conn, cid)? } else { Vec::new() };
         if !asks.is_empty() {
             let ns = asks.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
@@ -587,20 +641,43 @@ impl Board {
             }
             ctx.warnings.push(format!("card {cid} is in {after} with open checklist items: {list}"));
         }
-        let missing = self.unproven(&ctx.tx, cid)?;
+        self.require_proven(&ctx.tx, cid, &after)
+    }
+
+    /// Fails with `card <cid> has a divergence waiting for the person: #<n> (they accept or refuse it on the card)` while one of the divergences of card `cid` is unanswered.
+    pub(super) fn require_answered(&self, conn: &Connection, cid: &str) -> Result<()> {
+        let open = self.open_divergences(conn, cid)?;
+        if open.is_empty() {
+            return Ok(());
+        }
+        let ns: Vec<String> = open.iter().map(|n| format!("#{n}")).collect();
+        Err(BoardError::Usage(format!("card {cid} has a divergence waiting for the person: {} (they accept or refuse it on the card)", ns.join(", "))))
+    }
+
+    /// Fails with `card <cid> needs proof before <after>: <references> (run devboard verify <cid>)` when a reference of card `cid` has no proof (see `unproven`).
+    pub(super) fn require_proven(&self, conn: &Connection, cid: &str, after: &str) -> Result<()> {
+        let missing = self.unproven(conn, cid)?;
         if missing.is_empty() {
             return Ok(());
         }
         Err(BoardError::Usage(format!("card {cid} needs proof before {after}: {} (run devboard verify {cid})", missing.join(", "))))
     }
 
-    /// Returns the open checklist items of card `cid` as (number, text), 1-based in text order, leaving out the items a divergence names (a `diverged` event with that `item`).
+    /// Returns the open checklist items of card `cid` as (number, text), 1-based in text order, leaving out the items a divergence names (a `diverged` event with that `item`, whose number follows the items removed after it, see `remove_items`).
     pub fn open_items(&self, conn: &Connection, cid: &str) -> Result<Vec<(i64, String)>> {
         let (_, md, _) = self.read_card(conn, cid)?;
         let mut st = conn
-            .prepare("SELECT CAST(json_extract(line, '$.item') AS INTEGER) FROM events WHERE board = ?1 AND card = ?2 AND kind = 'diverged' AND json_extract(line, '$.item') IS NOT NULL")
+            .prepare("SELECT CAST(json_extract(line, '$.item') AS INTEGER), kind = 'diverged' FROM events WHERE board = ?1 AND card = ?2 AND json_extract(line, '$.item') IS NOT NULL AND (kind = 'diverged' OR (kind = 'items' AND json_extract(line, '$.removed') IS NOT NULL)) ORDER BY seq")
             .map_err(sql_err)?;
-        let excused: Vec<i64> = st.query_map(params![self.id, cid], |r| r.get::<_, i64>(0)).map_err(sql_err)?.filter_map(|n| n.ok()).collect();
+        let mut excused: Vec<i64> = Vec::new();
+        for (n, diverged) in st.query_map(params![self.id, cid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))).map_err(sql_err)?.flatten() {
+            if diverged {
+                excused.push(n);
+            } else {
+                excused.retain(|x| *x != n);
+                excused.iter_mut().filter(|x| **x > n).for_each(|x| *x -= 1);
+            }
+        }
         Ok(derive::checklist(&md)
             .into_iter()
             .enumerate()
@@ -660,24 +737,30 @@ impl Board {
 
     /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back, with the names of the sections that changed as its note (see `derive::changed_sections`); an agent's text that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`); writes nothing when the text is the same, and fails like `note` for a missing card.
     pub fn rewrite(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        self.rewrite_with(db, cid, by, src, |_| Ok(text.to_string()))?;
+        self.view(&db.conn, cid)
+    }
+
+    /// Does what `rewrite` says with the text `make` returns for the current one, read in the same transaction, so what another session wrote just before is never lost; returns the text before and the one after. Writes nothing when `make` fails.
+    pub fn rewrite_with(&self, db: &mut Db, cid: &str, by: &str, src: Option<&str>, make: impl FnOnce(&str) -> Result<String>) -> Result<(String, String)> {
         let by = check_by(by)?;
         db.write(|ctx| {
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
+            let text = make(&md)?;
             if md == text {
-                return Ok(());
+                return Ok((md, text));
             }
             let was = self.state(&ctx.tx, cid)?;
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
-            self.write_card_md(ctx, cid, text)?;
+            self.write_card_md(ctx, cid, &text)?;
             let pin = self.hold_final(ctx, cid, was.as_deref())?;
-            let parts = derive::changed_sections(&md, text).join(", ");
+            let parts = derive::changed_sections(&md, &text).join(", ");
             self.append_event(ctx, cid, &by, "text", None, Some(&parts).filter(|p| !p.is_empty()).map(String::as_str), vec![("md", json!(text)), ("was", json!(md))], src)?;
             self.log_pin(ctx, cid, pin, &by, src)?;
             self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
-            Ok(())
-        })?;
-        self.view(&db.conn, cid)
+            Ok((md, text))
+        })
     }
 
     /// Adds `to` (`<board>:<card>` or `<board>/<card>`) to the card's `related` list, or removes it with `on` false, through `set` (a `set` event with the list before and after); fails with `a card cannot be related to itself`, and writes nothing when the list stays the same.
@@ -745,6 +828,72 @@ impl Board {
             Ok(())
         })?;
         self.view(&db.conn, cid)
+    }
+
+    /// Takes the checklist items `ns` (numbers from 1, as they are before the call) out of a card's text (see `derive::remove_item`), all of them or none, updates `updated` and logs one `items` event per item, the last one first, with the note `- <item>`, `item` and `removed`, its text, so the history keeps it. A card whose other items are all ticked is then complete, with the checks and the column of a tick (see `check_all`). Fails when no item would be left, when another agent holds one of them, for a number out of range and like `note` for a missing card.
+    pub fn remove_items(&self, db: &mut Db, cid: &str, ns: &[i64], by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        let by = check_by(by)?;
+        let mut ns = ns.to_vec();
+        ns.sort_unstable_by(|a, b| b.cmp(a));
+        ns.dedup();
+        db.write(|ctx| {
+            let (mut card, mut md, _) = self.read_card(&ctx.tx, cid)?;
+            let claims = crate::store::claims::claims_of(&self.events(&ctx.tx, cid)?);
+            let mut gone = Vec::new();
+            for n in &ns {
+                let (new_md, text) = derive::remove_item(&md, *n)?;
+                if let Some(c) = claims.iter().find(|c| c.agent != by && c.item.as_deref() == Some(text.as_str())) {
+                    return Err(BoardError::Usage(format!("{} works on item {n} of card {cid}; nothing was removed", c.agent)));
+                }
+                gone.push((*n, text));
+                md = new_md;
+            }
+            if derive::checklist(&md).is_empty() {
+                return Err(BoardError::Usage(format!("card {cid} would have no checklist; correct the item instead: devboard set {cid} --item-text <n> \"...\"")));
+            }
+            let was = self.state(&ctx.tx, cid)?;
+            let had_open = !self.open_items(&ctx.tx, cid)?.is_empty();
+            card.insert("updated".into(), json!(now()));
+            self.store_card(ctx, &card)?;
+            self.write_card_md(ctx, cid, &md)?;
+            for (n, text) in gone {
+                self.append_event(ctx, cid, &by, "items", None, Some(&format!("- {text}")), vec![("item", json!(n)), ("removed", json!(text))], src)?;
+            }
+            let pin = self.hold_final(ctx, cid, was.as_deref())?;
+            self.require_tick(ctx, cid, was.as_deref(), had_open)?;
+            self.log_pin(ctx, cid, pin, &by, src)?;
+            self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
+            Ok(())
+        })?;
+        self.view(&db.conn, cid)
+    }
+
+    /// Corrects a note `by`, or the agent session `session`, left on a card: the last one, or the only one that has `part` in it when `part` is not empty. The history keeps the old note, and a new `note` event has the text `text` with `fixes`, the time of the old one, and `was`, its text (see `read::with_fixes`). Notes an automatic record wrote do not count. Returns the text the note had. Fails with `note is empty` for blank text, when there is no such note, when several have `part`, when the note already says `text`, and like `note` for a missing card.
+    #[allow(clippy::too_many_arguments)]
+    pub fn renote(&self, db: &mut Db, cid: &str, part: &str, text: &str, by: &str, session: Option<&str>, src: Option<&str>) -> Result<String> {
+        let by = check_by(by)?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(BoardError::Usage("note is empty".into()));
+        }
+        db.write(|ctx| {
+            self.read_card(&ctx.tx, cid)?;
+            let get = |e: &Map<String, Value>, k: &str| e.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            let mut mine = crate::store::read::with_fixes(self.events(&ctx.tx, cid)?);
+            mine.retain(|e| get(e, "kind") == "note" && !e.contains_key("auto") && (get(e, "by") == by || session.is_some_and(|s| get(e, "session") == s)) && get(e, "note").contains(part));
+            let old = match mine.as_slice() {
+                [] => return Err(BoardError::Usage(format!("no note of yours on card {cid}{}", if part.is_empty() { String::new() } else { format!(" with {part:?} in it") }))),
+                [.., last] if part.is_empty() => last,
+                [one] => one,
+                many => return Err(BoardError::Usage(format!("{} notes of yours on card {cid} have {part:?} in them; give a longer part", many.len()))),
+            };
+            let was = get(old, "note");
+            if was == text {
+                return Err(BoardError::Usage("the note already says that".into()));
+            }
+            self.append_event(ctx, cid, &by, "note", None, Some(text), vec![("fixes", old["ts"].clone()), ("was", json!(was))], src)?;
+            Ok(was)
+        })
     }
 
     /// Ticks (or unticks) checklist item `n` (1-based) of a card: `check_all` with one item.
@@ -954,12 +1103,17 @@ pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value
 
 /// Returns (modification time in nanoseconds, size) of a file usable as a cache key, or None when the file is missing or its filesystem keeps whole-second times only (a change within the same second could not be told apart).
 pub fn file_stamp(path: &Path) -> Option<(i64, i64)> {
-    let m = std::fs::metadata(path).ok()?;
-    let ns = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i64;
-    if ns % 1_000_000_000 == 0 {
-        return None;
-    }
-    Some((ns, m.len() as i64))
+    raw_stamp(path).filter(|(ns, _)| ns % 1_000_000_000 != 0)
+}
+
+/// Returns (modification time in nanoseconds, size) of a file, whatever precision its filesystem keeps, or None when it is missing.
+pub fn raw_stamp(path: &Path) -> Option<(i64, i64)> {
+    stamp_of(&std::fs::metadata(path).ok()?)
+}
+
+/// Returns the stamp of `raw_stamp` from a file's metadata.
+pub fn stamp_of(m: &std::fs::Metadata) -> Option<(i64, i64)> {
+    Some((m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i64, m.len() as i64))
 }
 
 /// Returns the id under which the app running this agent session shows it: `CLAUDE_CODE_HOST_SESSION_ID` (a `local_…` session of the Claude desktop app), else `CLAUDE_CODE_REMOTE_SESSION_ID` (a `session_…` cloud session of claude.ai/code), else None; empty values count as unset.

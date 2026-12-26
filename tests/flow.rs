@@ -86,6 +86,7 @@ fn finish_leaves_a_done_card_without_a_next_step() {
     let (_t, mut db, b) = root();
     card(&mut db, &b, "1", json!({"next": "old"}), 2);
     b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    b.log_step(&mut db, "1", "a1", &devboard::store::flow::Step { proof: vec!["cargo test: ok".into()], ..Default::default() }, None).unwrap();
     let v = b.finish(&mut db, "1", "a1", &[1, 2], Some("more"), None, None).unwrap();
     assert!(v["column"] == "done" && v.get("next").is_none_or(Value::is_null), "{v:?}");
     assert!(claim_of(&b.events(&db.conn, "1").unwrap()).is_none());
@@ -147,6 +148,19 @@ fn a_reopened_card_gets_its_last_next_back() {
 }
 
 #[test]
+fn finish_without_a_proof_leaves_the_card_in_final_with_its_next_step() {
+    let (_t, mut db, b) = root();
+    card(&mut db, &b, "1", json!({"next": "publish"}), 2);
+    b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    let v = b.finish(&mut db, "1", "a1", &[1, 2], None, None, None).unwrap();
+    assert_eq!((&v["column"], &v["next"], &v["claimed_by"]), (&json!("final"), &json!("publish"), &Value::Null));
+    assert_eq!(kinds(&db, &b, "1"), ["create", "claim", "check", "check", "set", "release"]);
+    b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    assert_eq!(b.finish(&mut db, "1", "a1", &[1], None, None, None).unwrap()["column"], "final");
+    assert!(b.audit(&db.conn).unwrap().is_empty());
+}
+
+#[test]
 fn finish_closes_a_card_the_last_tick_left_in_final_and_a_next_step_alone_does_not() {
     let (_t, mut db, b) = root();
     card(&mut db, &b, "1", json!({}), 1);
@@ -155,6 +169,7 @@ fn finish_closes_a_card_the_last_tick_left_in_final_and_a_next_step_alone_does_n
     let v = b.finish(&mut db, "1", "a1", &[], Some("publish"), None, None).unwrap();
     assert_eq!((&v["column"], &v["next"]), (&json!("final"), &json!("publish")));
     b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    b.log_step(&mut db, "1", "a1", &devboard::store::flow::Step { proof: vec!["cargo test: ok".into()], ..Default::default() }, None).unwrap();
     let v = b.finish(&mut db, "1", "a1", &[1], None, None, None).unwrap();
     assert!(v["column"] == "done" && v.get("next").is_none_or(Value::is_null), "{v:?}");
     assert!(b.audit(&db.conn).unwrap().is_empty());
@@ -197,4 +212,42 @@ fn two_agents_never_take_the_same_card() {
     let got: Vec<Map<String, Value>> = runs.into_iter().filter_map(|r| r.join().unwrap()).collect();
     let ids: HashSet<&str> = got.iter().map(|v| v["id"].as_str().unwrap()).collect();
     assert_eq!((got.len(), ids.len()), (3, 3), "{got:?}");
+}
+
+#[test]
+fn handing_over_leaves_the_open_items_to_the_person() {
+    let (_t, mut db, b) = root();
+    card(&mut db, &b, "1", json!({"assignee": "agent:a1"}), 3);
+    b.claim_item(&mut db, "1", "a1", "2h", None, 3, false, None).unwrap();
+    assert!(b.hand_over(&mut db, "1", "a1", &[1], " ", None, None).unwrap_err().render().contains("say what to test"));
+    b.claim_item(&mut db, "1", "a2", "2h", None, 1, false, None).unwrap();
+    assert!(b.hand_over(&mut db, "1", "a1", &[1], "open it", None, None).unwrap_err().render().contains("other agents still work"));
+    b.release(&mut db, "1", "a2", None, None).unwrap();
+    let v = b.hand_over(&mut db, "1", "a1", &[1, 2], " open the Meetings page ", None, None).unwrap();
+    assert_eq!((&v["column"], &v["assignee"], &v["next"]), (&json!("final"), &json!("user"), &json!("open the Meetings page")));
+    assert_eq!(v["checklist"], json!([3, 2]));
+    assert!(v.get("claimed_by").is_none_or(Value::is_null));
+    db.conn.execute("UPDATE events SET ts = '2026-01-01T10:00:00-03:00'", []).unwrap();
+    assert!(b.view(&db.conn, "1").unwrap().get("stale").is_none(), "it waits for the person");
+    b.set(&mut db, "1", Map::from_iter([("assignee".to_string(), json!("agent:a1"))]), None, "human", None, None).unwrap();
+    db.conn.execute("UPDATE events SET ts = '2026-01-01T10:00:00-03:00'", []).unwrap();
+    assert!(b.view(&db.conn, "1").unwrap().get("stale").is_some());
+}
+
+#[test]
+fn a_blocked_or_done_card_is_not_handed_over() {
+    let (_t, mut db, b) = root();
+    card(&mut db, &b, "1", json!({"refs": ["page:http://127.0.0.1/a@http://127.0.0.1/b"]}), 2);
+    b.claim(&mut db, "1", "a1", "2h", None, false, None).unwrap();
+    assert!(b.hand_over(&mut db, "1", "a1", &[1], "open it", None, None).unwrap_err().render().contains("needs proof before final"));
+    assert_eq!(b.view(&db.conn, "1").unwrap()["checklist"], json!([2, 0]), "nothing was written");
+    card(&mut db, &b, "3", json!({"blocked": "no key"}), 1);
+    b.claim(&mut db, "3", "a1", "2h", None, false, None).unwrap();
+    assert!(b.hand_over(&mut db, "3", "a1", &[1], "open it", None, None).unwrap_err().render().contains("is blocked"));
+    card(&mut db, &b, "2", json!({}), 1);
+    b.claim(&mut db, "2", "a1", "2h", None, false, None).unwrap();
+    db.person = true;
+    b.set(&mut db, "2", Map::from_iter([("status".to_string(), json!("done"))]), None, "human", None, None).unwrap();
+    db.person = false;
+    assert!(b.hand_over(&mut db, "2", "a1", &[], "open it", None, None).unwrap_err().render().contains("is done"));
 }

@@ -1,5 +1,94 @@
 # Changelog
 
+## 1.20.0
+- **`finish` closes a card only with a proof.** When nothing proves the work, in the command (`--proof`) or on the card (an attachment, a proof written before or a
+  comparison that passed), the last item ticked leaves it in Final, as `check` does, and the answer has the command that closes it.
+- **A rule or a value without its reason is told:** `text --add` and `--with` in Decisions, Rules, Limits or a list of loose lines end with `no why given`.
+- **`claim` of a card with no decision** asks first for the rules the task gives.
+- **The card you are pointed to says its next step:** the opening of a session and `next` tell it, or the first open item of a card without one.
+- **A compaction does not copy the card.** When the session holds a card, the new PreCompact hook asks for a summary with only what is not on the card yet.
+- **For you is one list of what waits for you:** Answer, Test and Do. A question with options is answered in one click, and one the agent goes on without says what
+  holds meanwhile. Only an agent with nothing to go on with counts as stopped. **Clean-up,** beside it, lists the old pending cards with the reason each looks settled, and archives the ones you mark.
+- **An open card shows its question first,** with the options and the paragraph the agent wrote about it.
+- **Writing on a card costs the same as in a file.** `text <card> --section "Decisions" --add "..."` puts a line at the end of the section, creates it when
+  missing and answers in one short line; `--add -` reads stdin, and without `--section` it goes at the end of the text. Two sessions that add at the same time
+  lose nothing. In the MCP `update`, the `text` op takes `add` and `section`. The help, `claim` and `check` teach the gesture.
+- **A line can go in the middle:** `--add "..." --after "<excerpt>"` or `--before "<excerpt>"`, by the line that has the excerpt. When none or several have it,
+  the error shows the candidate lines with number and section.
+- **The text says what holds today.** A new fact is `--add`; a decision that changed is edited in its place, and the history keeps the old one. The help,
+  `claim`, `where`, `show` and `check` say so. `--add` answers with how many lines the section has.
+- **The card is a file you can edit.** `claim`, `where <card>` and the short screen of `show` give its path, as your shell takes it. `where` and `show` tell
+  where to write notes before you take the card, once per session and card.
+- **`text <card> --find "word"`** prints only the lines that have it, with number and section; `search` says the section of the line it found.
+- **A session that comes back to its card,** also after a compaction, reads the brief and the goal in the original words, the decisions, the last notes whole
+  and only the next open item, with how many more there are. Older reports stay in the index.
+- **`check <card> <n> --note "..."`** ticks and logs what was decided and why, in one call.
+- **What comes back is shorter.** A write answers with what is new, such as `saved · Decisions, 9 lines` or `saved · ticked 9 of 18 · next item 10: ...`, without the card
+  id, the percentage or the proof you just typed. The opening skips the notes that only repeat a proof, ends with only the command of the whole text and, on a
+  card with a section of decisions, leaves the decisions of other sections in the index; a limit written there (`Limit: ...`, `Never ...`) still comes whole. `move`
+  goes on naming the card, since it takes several.
+- **A card nobody holds opens with all of its decisions or with none.** When they do not fit, the opening says how many there are and that `claim` prints them
+  whole, instead of the oldest ones.
+- **A session with no card opens with the card `next` gives,** by the same rule, with its priority and the command that takes it, then the first card somebody left
+  started, with how many decisions it has and the command to go on with it, and the description of the board, whole up to 300 characters. When no card is ready it opens with the one left started, as before,
+  and `next` names that one too.
+- **The decisions of the parent card come with the card** in `show`, `claim` and when a session goes on with it: all of them, or how many there are and the command.
+  Reading with `text` says on stderr that the parent has them, so a text saved to a file and written back does not change; `where` says it too.
+- **A next step older than the work says so:** `next step, written before the last 5 changes: ...` counts the edits of the text and the ticks after it.
+- `release` says when you wrote on the card and ticked nothing since you took it, with the command that ticks.
+- **A loose line added to an empty section, or to one of list entries, becomes a list entry.**
+- **An item is ticked by its text too:** `check <card> "opens in Excel"` and `finish --did "opens in Excel"` take a text only one item has. When several have
+  it, the error lists them with their numbers.
+- **`finish --test "..." --next "..."` keeps both:** the card shows what to test, and the step that comes after goes in the handoff note.
+- **`--board` given twice with the same board is accepted;** with two boards, the error names both.
+- **`text --section X --replace a --with b` works** and looks only inside that section.
+- **The line that asks for a summary comes once per session and card,** and never after `--add`.
+- **`finish --did` with words** says it takes item numbers, with an example. `finish` on a card that is already done says it is closed instead of failing.
+- **An edit made straight in a card's file enters the history.** The file is `<home>/<board>/cards/<card>.md`. An edit by a Claude Code session, with Edit,
+  Write or a command that names the file, is signed by that session. Any other is recorded as `outside` by the next command, the open app or the sync. The entry
+  names the sections and shows the old and the new lines. Ticking the last item in the file takes the card to Final, not Done, as `check` does. The sync now sends these edits; before, the other machine could overwrite them.
+- **`finish` says which column the card is in and why** (`card 7 is in doing (1 of 3 item(s) open); released`). The next card it suggests is under the same
+  parent; without one ready there, it suggests nothing.
+- **`move` takes several cards** (`move 3 4 5 done`) or every subcard of a card (`move --under 1 done`). Each card answers on its own, and one that is refused
+  does not stop the others.
+- **`list <card>` counts the subcards by column and by situation** and shows the last note of each.
+- **`item <card> --remove <n>` takes an item out, and `note <card> "..." --instead` corrects your last note** (`--instead="words"`: the one with those words).
+  The history keeps the old text.
+- **A write answers in one line with what changed** (`saved · next: ship · column todo → doing`) instead of the whole card line. An error is always the last line. With `--json` it is as before.
+- **`show` keeps checklist changes out of the events,** where they hid the notes; `--events 0` has them. `show <card> --mine` lists only the items this session
+  holds, added, corrected or ticked.
+- **A session with a card hears only about that card,** at the start and during the work. Without a card, it opens with one line of at most 150 characters, and
+  only when a message or a card waits for it.
+- **`claude -p` with a card ends when its answer does.** The background wait for comments (`hook --wait`) leaves at once in a session with no person, which
+  Claude Code marks with `CLAUDE_CODE_SESSION_ATTENDED=0`. In the terminal and in the desktop app a comment still wakes the session.
+- **Work another session left is named when a new one opens** in the same folder: the cards started, not done and that nobody holds. When there is
+  only one, the opening gives its goal, decisions and limits, next step, open items and file, in at most 1,200 characters. A decision comes whole or is counted
+  as left out. When there are several, one line names the last one, in at most 400. The opening says that taking the card is part of the task and needs no
+  leave. The card is not taken on its own.
+- **Who edits files without writing on a card hears about the one left there,** once per session, at the end of the turn: which card, how to write on it and how to
+  take it. Only when there is a single one, and never in a session that only read. Edits made through the shell are not noticed.
+- **The commands that teach `--add` ask for the why** of each rule.
+- **A long card opens as a short screen.** `claim`, a request that names a card and a session that comes back give the card whole up to 1,500 characters. A longer
+  one gives its goal in the original words, decisions and limits, open items, what is not proven, open questions, the next step, and the other sections by name
+  and size. Decisions and limits are never cut. Ticking the last item still gives the whole text.
+- **`show` answers in about 3,000 characters,** and its last line says what is out and the command that shows it (`show <card> --full`). An older report is one
+  entry, ticked items are a count and routine events stay out; nothing recorded changes. The MCP tool does the same, with `full`.
+- **`summary` shows only the cards in progress** and counts the others; `summary --all` lists every card, as before.
+- **`check` and `finish` record a whole step:** `--proof` (a text, a commit or a file, which is attached), `--unproven` and `--next`. What is not proven shows on
+  the card until `--proves <n> --proof "..."` covers it. A commit never clears it by itself.
+- **A claim that ran out comes back when its session writes on the card,** if nobody took the card.
+- **`text --section` with `##` headings in the content** answers with every section it wrote, not only the first.
+- **Printed commands say `devboard`,** with no version in the path, whenever that command is on the PATH.
+- **The skill fits in one screen,** with a few commands and rules; the rest is in its references.
+- **A subcard archived before it was done no longer counts as pending** in its parent. One archived when done still counts as done.
+- **A question can carry its answers:** `ask <card> "..." --option "..." --option "..." --suggest 1 --meanwhile "..."`, also in the MCP tool.
+- **The answer goes back to the session that asked,** on its next request or when it opens, from any folder. It says when it replaces an earlier answer and
+  which cards still cite that one. The session also hears when you close, move or archive a card it created.
+- **`finish --test "..."` hands a card to you to test:** it goes to Final, assigned to you, with what to test as its next step. Items that only close after
+  your ok do not count as behind.
+- **A new summary is asked for only when it fell behind:** a new section, or more than 600 characters changed since it was written.
+- **A numbered list on a card with no checklist** gets one line that says how to make each entry an item.
+
 ## 1.19.0
 - **A card has a summary, and its text is never cut.** `text <card> --summary "..."` keeps up to 600 characters on what was decided, where it stands and what
   to avoid. A session that comes back reads it whole, with the other sections by name and size. Before, it read the start of the text up to 1,200 characters.

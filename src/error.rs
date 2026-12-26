@@ -21,15 +21,21 @@ impl BoardError {
         }
     }
 
-    /// Returns the stderr line without its newline: `conflict: <msg>` for `Claimed`/`Conflict`, `error: <msg>` for the others, and an empty string for `Findings`, whose findings were already printed.
+    /// Returns what stderr gets without its last newline, the error always on the last line: a message of several lines has its first one moved to the end (see `headline_last`). It is `conflict: <msg>` for `Claimed`/`Conflict`, `error: <msg>` for the others, and an empty string for `Findings`, whose findings were already printed.
     pub fn render(&self) -> String {
         match self {
             BoardError::Findings => String::new(),
-            BoardError::Claimed(m) | BoardError::Conflict(m, _) => format!("conflict: {m}"),
-            BoardError::Usage(m) | BoardError::NotFound(m) | BoardError::ReadOnly(m) | BoardError::Io(m) => {
-                format!("error: {m}")
-            }
+            BoardError::Claimed(m) | BoardError::Conflict(m, _) => headline_last(&format!("conflict: {m}")),
+            BoardError::Usage(m) | BoardError::NotFound(m) | BoardError::ReadOnly(m) | BoardError::Io(m) => headline_last(&format!("error: {m}")),
         }
+    }
+}
+
+/// Returns `text` with its first line, without a colon at its end, moved after the others, so a reader of the last line only still sees the error; a text of one line stays as it is.
+pub fn headline_last(text: &str) -> String {
+    match text.trim_end().split_once('\n') {
+        Some((first, rest)) => format!("{}\n{}", rest.trim_matches(['\r', '\n']), first.trim_end().trim_end_matches(':')),
+        None => text.to_string(),
     }
 }
 

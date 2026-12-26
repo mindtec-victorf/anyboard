@@ -6,11 +6,13 @@ use crate::model::text::plain;
 use crate::model::time::parse_ts;
 use crate::store::board::Board;
 use crate::store::db::{sql_err, Db};
-use crate::store::home::{list_boards, archived, session_mark};
+use crate::store::home::{list_boards, archived, resolve, session_mark};
 use crate::store::read::state_of;
 use regex::Regex;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{Map, Value};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 const UNTOLD: i64 = 30 * 60;
@@ -78,6 +80,62 @@ fn worked(seen: &mut Vec<String>, wrote: Option<f64>, now: i64) -> Option<i64> {
     None
 }
 
+pub const LEFT: &str = "left-card";
+
+const TAIL: u64 = 8 << 20;
+
+/// Returns the files the tool calls Edit, Write, MultiEdit and NotebookEdit name in `talk`, the lines of a Claude Code conversation, the last one first and each folder once. Lines that cannot be read count for nothing.
+fn edited(talk: &str) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for l in talk.lines().rev().filter(|l| l.contains("\"tool_use\"") && l.contains("_path\"")) {
+        let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+        for t in v["message"]["content"].as_array().into_iter().flatten() {
+            if t["type"] != "tool_use" || !matches!(t["name"].as_str(), Some("Edit" | "Write" | "MultiEdit" | "NotebookEdit")) {
+                continue;
+            }
+            let file = ["file_path", "notebook_path"].iter().find_map(|k| t["input"][*k].as_str()).map(PathBuf::from);
+            out.extend(file.filter(|f| !out.iter().any(|o| o.parent() == f.parent())));
+        }
+    }
+    out
+}
+
+/// Returns the last `TAIL` bytes of the file `transcript` as text, empty when it cannot be read.
+fn talk(transcript: &Path) -> String {
+    let mut bytes = Vec::new();
+    if let Ok(mut f) = std::fs::File::open(transcript) {
+        let from = f.metadata().map_or(0, |m| m.len().saturating_sub(TAIL));
+        let _ = f.seek(SeekFrom::Start(from)).and_then(|_| f.read_to_end(&mut bytes));
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Returns the text that tells agent session `session` of folder `cwd`, once, about the only card of the board of `f` that another session left (see `hook::left_cards`), with the command that writes on it and the one that takes it, when the session wrote on no board and its conversation, the file `transcript`, says it edited files of that board (see `edited`); it leaves `LEFT` in `seen` and starts the count of `ask` again. None in any other case, such as a session that only read.
+pub fn left(db: &Db, session: &str, f: &Focus, cwd: &Path, transcript: &Path, seen: &mut Vec<String>) -> Result<Option<String>> {
+    let Some(b) = f.boards.first().filter(|_| f.cards.is_empty() && !seen.iter().any(|k| k == LEFT)) else { return Ok(None) };
+    if last_write(db, session)?.is_some() {
+        return Ok(None);
+    }
+    let cards = b.cards_with(&db.conn, false)?;
+    let [c] = crate::cli::hook::left_cards(&cards, cwd)[..] else { return Ok(None) };
+    let here = |file: &PathBuf| file.parent().is_some_and(|p| matches!(resolve(Some(db), &cwd.join(p)), Ok(Some(bid)) if bid == b.id));
+    if !edited(&talk(transcript)).iter().any(here) {
+        return Ok(None);
+    }
+    seen.push(LEFT.to_string());
+    take(seen, "turn");
+    take(seen, "work");
+    let get = |k: &str| c.get(k).map(plain).unwrap_or_default();
+    let (cli, id, at) = (cli_invocation(), arg(&get("id")), arg(&b.id));
+    Ok(Some(format!(
+        "You changed files here and wrote on no card. {}:{} — {} is started, and nobody is on it.\n- if your work goes on with it, leave what the next session needs, each rule with its why: {cli} text {id} --section \"Decisions\" --add \"<rule>, because <why>\" --board {at}\n- {}: {cli} claim {id} --board {at}\n- if it does not, go on: nothing to record",
+        b.id,
+        get("id"),
+        clip(&get("title"), 120),
+        crate::cli::hook::CLAIM_IT
+    )))
+}
+
 /// Returns the text that asks agent session `session` to record its work before it stops, or None while it has worked less than `UNTOLD` seconds since it last wrote on a board (see `worked`): for each card of `f` it holds, one command that saves the state, the next step and a note, or, when every item of the card is ticked, that adds an item for the new work; for a session on no card, the commands that update the card it last wrote on, when there is one (see `context::wrote_on`), and how to find or create the one of this work on the board of `f`, how to leave in the inbox what has no board, with leave to go on when the work belongs to none; in a folder of many projects it lists their boards (see `hook::several`).
 pub fn ask(db: &Db, session: &str, f: &Focus, seen: &mut Vec<String>, now: i64) -> Result<Option<String>> {
     let Some(board) = f.boards.first() else { return Ok(None) };
@@ -102,7 +160,12 @@ pub fn ask(db: &Db, session: &str, f: &Focus, seen: &mut Vec<String>, now: i64) 
         let (id, at) = (arg(c.id()), arg(&c.board));
         let next = c.view.get("next").filter(|n| !n.is_null()).map(|n| format!(" (next step on it now: {})", clip(&plain(n), 160))).unwrap_or_default();
         let item = if full(&c.view) { " --item \"<what this new work delivers>\"" } else { "" };
-        s.push_str(&format!("\n- {}:{}{next}: {cli} set {id} --situation \"<where it stands>\" --next \"<next step>\" --note \"<what you did>\"{item} --board {at}", c.board, c.id()));
+        let who = c.view.get("claimed_by").and_then(|v| v.get("agent")).and_then(Value::as_str).unwrap_or("");
+        let unticked = match f.boards.iter().find(|b| b.id == c.board) {
+            Some(b) => unticked(b, db, c.id(), who)?.map(|t| format!("; {t}: {cli} check {id} <n> <n> --board {at}")).unwrap_or_default(),
+            None => String::new(),
+        };
+        s.push_str(&format!("\n- {}:{}{next}: {cli} set {id} --situation \"<where it stands>\" --next \"<next step>\" --note \"<what you did>\"{item} --board {at}{unticked}", c.board, c.id()));
     }
     Ok(Some(s))
 }
@@ -112,17 +175,18 @@ fn full(view: &Map<String, Value>) -> bool {
     view.get("checklist").and_then(Value::as_array).is_some_and(|c| c.len() == 2 && c[0] == c[1] && c[1].as_i64() != Some(0))
 }
 
-/// Returns the line `check` prints on a card view that still has open items: the next step as it stands and how to change it with the ticks, `card` being the id as typed; empty for a card without a next step or with every item ticked.
-pub fn step(view: &Map<String, Value>, card: &str) -> String {
+/// Returns what `check` says of the next step of a card view of board `bid` that still has open items: the step as it stands, once per session and step (see `notice::once`); None for a card without a next step or with every item ticked.
+pub fn step(home: &Path, bid: &str, view: &Map<String, Value>) -> Option<String> {
     let next = view.get("next").filter(|n| !n.is_null() && !full(view)).map(plain);
-    next.map(|n| format!("  next step is still \"{}\"; if it changed: check {} <n> --next \"...\"\n", clip(&n, 80), arg(card))).unwrap_or_default()
+    let first = |n: &String| crate::cli::notice::once(home, &format!("add:next:{bid}:{}:{}", view.get("id").map(plain).unwrap_or_default(), clip(n, 40))) != Some(false);
+    next.filter(first).map(|n| format!("next step is still \"{}\"", clip(&n, 60)))
 }
 
-/// Returns the lines about what got old on card `cid`, or nothing, for a card that is not done. Counting its notes, ticks and attachments, automatic records left out: when those written after the next step last changed are a multiple of `NEXT_EVERY`, one line asks whether the step still holds, and a second one says when the text of the card, if it hands something over, was not written since then either; when the items are open and the entries since the last tick (or since the card began) are a multiple of `NEXT_EVERY`, one line says how many are ticked and how to tick more.
-pub fn old_next(b: &Board, db: &Db, cid: &str) -> Result<String> {
+/// Returns what got old on card `cid`, as parts of a one-line answer (none for a card that is done or up to date). Counting its notes, ticks and attachments, automatic records left out: when those written after the next step last changed are a multiple of `NEXT_EVERY`, one part asks whether the step still holds, and a second one says when the text of the card, if it hands something over, was not written since then either; when the items are open and the entries since the last tick (or since the card began) are a multiple of `NEXT_EVERY`, one part says how many are ticked and how to tick more.
+pub fn old_next(b: &Board, db: &Db, cid: &str) -> Result<Vec<String>> {
     let view = b.view(&db.conn, cid)?;
     if state_of(&view) == Some("done") {
-        return Ok(String::new());
+        return Ok(Vec::new());
     }
     let events = b.events(&db.conn, cid)?;
     let kind = |e: &Map<String, Value>| e.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
@@ -131,34 +195,47 @@ pub fn old_next(b: &Board, db: &Db, cid: &str) -> Result<String> {
         (after > 0 && after % NEXT_EVERY == 0).then_some(after)
     };
     let (id, at) = (arg(cid), arg(&b.id));
-    let mut s = String::new();
+    let mut s = Vec::new();
     if let Some(next) = view.get("next").filter(|n| !n.is_null()) {
         let set = events.iter().rposition(|e| e.get("changes").and_then(|c| c.get("next")).is_some());
         if let Some(after) = due(set) {
-            s.push_str(&format!("  the next step is older than the last {after} entries: \"{}\"; still right? set {id} --next \"...\" --board {at}\n", clip(&plain(next), 120)));
+            s.push(format!("the next step is older than the last {after} entries: \"{}\"; still right? set {id} --next \"...\" --board {at}", clip(&plain(next), 60)));
             let (_, md, _) = b.read_card(&db.conn, cid)?;
             let title = view.get("title").and_then(Value::as_str).unwrap_or("");
             if events.iter().rposition(|e| kind(e) == "text") <= set && crate::cli::handoff::size(&md, &b.render_template(title)) > 0 {
-                s.push_str(&format!("  the text of the card is as old; what changed goes in it: text {id} --section \"<heading>\" --set \"...\" --board {at}\n"));
+                s.push(format!("the text of the card is as old: text {id} --section \"<heading>\" --set \"...\""));
             }
         }
     }
     if let Some([all, done]) = view.get("checklist").and_then(Value::as_array).map(Vec::as_slice).filter(|c| c.len() == 2 && c[0] != c[1]) {
         if let Some(after) = due(events.iter().rposition(|e| kind(e) == "check")) {
-            s.push_str(&format!("  {} of {} items ticked, none in the last {after} entries; tick what is done: check {id} <n> <n> --board {at}\n", plain(done), plain(all)));
+            s.push(format!("{} of {} items ticked, none in the last {after} entries: check {id} <n> <n> --board {at}", plain(done), plain(all)));
         }
     }
     Ok(s)
 }
 
-/// Returns what `note` prints under the card line: the text as it was saved, cut to 120 characters, with its size; for a card with every item ticked, how to add an item for new work; and that the next step got old, when it did (see `old_next`).
-pub fn noted(b: &Board, db: &Db, cid: &str, text: &str) -> Result<String> {
+/// Returns how many items of card `cid` are ticked and that none was since `agent` took it, when it wrote in the text of the card in that time and items are open; None in any other case. The time starts at the first claim of `agent` after its last release.
+pub fn unticked(b: &Board, db: &Db, cid: &str, agent: &str) -> Result<Option<String>> {
+    let items = crate::model::derive::checklist(&b.read_card(&db.conn, cid)?.1);
+    let done = items.iter().filter(|i| i.1).count();
+    let events = b.events(&db.conn, cid)?;
+    let own = |e: &Map<String, Value>, kind: &str, key: &str| e.get("kind").and_then(Value::as_str) == Some(kind) && e.get(key).and_then(Value::as_str) == Some(agent);
+    let since = &events[events.iter().rposition(|e| own(e, "release", "agent")).map_or(0, |i| i + 1)..];
+    let since = since.iter().position(|e| own(e, "claim", "agent")).map_or(&[][..], |i| &since[i..]);
+    let wrote = since.iter().any(|e| own(e, "text", "by")) && !since.iter().any(|e| own(e, "check", "by"));
+    Ok((wrote && done < items.len()).then(|| format!("{done} of {} items ticked, none since you took it", items.len())))
+}
+
+/// Returns what `note` answers with, as the parts of one line: the size of the text as it was saved; for a card with every item ticked, how to add an item for new work; and that the next step got old, when it did (see `old_next`).
+pub fn noted(b: &Board, db: &Db, cid: &str, text: &str) -> Result<Vec<String>> {
     let text = text.trim();
-    let mut s = format!("  note saved ({} characters): {}\n", text.chars().count(), clip(text, 120));
+    let mut s = vec![format!("note, {} characters", text.chars().count())];
     if full(&b.view(&db.conn, cid)?) {
-        s.push_str(&format!("  every item of this card is ticked; for new work, add an item: set {} --item \"...\" --board {}\n", arg(cid), arg(&b.id)));
+        s.push(format!("every item is ticked; for new work, add an item: item {} \"...\" --board {}", arg(cid), arg(&b.id)));
     }
-    Ok(s + &old_next(b, db, cid)?)
+    s.extend(old_next(b, db, cid)?);
+    Ok(s)
 }
 
 #[cfg(test)]
@@ -180,6 +257,15 @@ mod tests {
         began(&mut seen, 98_000);
         assert_eq!(worked(&mut seen, Some(95_500.0), 98_001), Some(1800));
         assert_eq!(seen, ["b:p"], "told once, then counted from zero");
+    }
+
+    #[test]
+    fn only_a_tool_that_writes_counts_as_an_edit() {
+        let call = |name: &str, key: &str, file: &str| serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "x"}, {"type": "tool_use", "name": name, "input": {key: file}}]}}).to_string();
+        assert!(edited(&call("Read", "file_path", "/r/a.rs")).is_empty());
+        assert!(edited("half a line \"tool_use\" \"file_path\"\n").is_empty());
+        let talk = [call("Edit", "file_path", "/r/a.rs"), call("Write", "file_path", "/r/b.rs"), call("NotebookEdit", "notebook_path", "/n/c.ipynb")].join("\n");
+        assert_eq!(edited(&talk), [PathBuf::from("/n/c.ipynb"), PathBuf::from("/r/b.rs")]);
     }
 
     #[test]

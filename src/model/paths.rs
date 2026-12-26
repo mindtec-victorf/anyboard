@@ -83,6 +83,21 @@ pub fn is_within(child: &Path, parent: &Path) -> bool {
     c.len() >= p.len() && c[..p.len()] == p[..]
 }
 
+/// Returns path `p` as the shell of the caller takes it, with forward slashes: in a Windows build started from WSL (`distro` set) `C:\rest` becomes `/mnt/c/rest` and `\\wsl.localhost\<distro>\rest` becomes `/rest`.
+pub fn in_shell(p: &Path, distro: Option<&str>) -> String {
+    let p = p.to_string_lossy().replace('/', "\\");
+    let p = p.strip_prefix(r"\\?\").unwrap_or(&p);
+    let slashed = |s: &str| s.replace('\\', "/");
+    let Some(distro) = distro.filter(|d| !d.is_empty()) else { return slashed(p) };
+    if let Some(rest) = p.strip_prefix(&format!(r"\\wsl.localhost\{distro}\")) {
+        return format!("/{}", slashed(rest));
+    }
+    match p.split_once(r":\") {
+        Some((drive, rest)) if drive.len() == 1 => format!("/mnt/{}/{}", drive.to_ascii_lowercase(), slashed(rest)),
+        _ => slashed(p),
+    }
+}
+
 /// Returns the Windows form of the WSL path `p` for the distro `distro`: `/mnt/<drive>/rest` becomes `<DRIVE>:\rest`, any other absolute POSIX path becomes `\\wsl.localhost\<distro>\rest`; None when `distro` is None or empty, or `p` does not start with `/`.
 pub fn from_wsl(p: &str, distro: Option<&str>) -> Option<PathBuf> {
     let distro = distro.filter(|d| !d.is_empty())?;
@@ -98,7 +113,17 @@ pub fn from_wsl(p: &str, distro: Option<&str>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::from_wsl;
+    use super::{from_wsl, in_shell};
+
+    #[test]
+    fn a_path_is_told_as_the_shell_takes_it() {
+        let p = |p: &str, distro| in_shell(std::path::Path::new(p), distro);
+        assert_eq!(p(r"C:\Users\Ana\1.md", None), "C:/Users/Ana/1.md");
+        assert_eq!(p(r"C:\Users\Ana\1.md", Some("Ubuntu")), "/mnt/c/Users/Ana/1.md");
+        assert_eq!(p(r"\\wsl.localhost\Ubuntu\home\ana\1.md", Some("Ubuntu")), "/home/ana/1.md");
+        assert_eq!(p("/home/ana/1.md", None), "/home/ana/1.md");
+    }
+
     use std::path::PathBuf;
 
     /// Checks that WSL paths become Windows paths: a drive under /mnt, a Linux path with a space, a bare drive, and the cases that are left alone (relative, no distro, already Windows).

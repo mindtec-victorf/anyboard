@@ -61,8 +61,8 @@ fn the_card_text_is_the_handoff_and_claim_gives_it_whole() {
     assert_eq!(dev(h, &["set", "1", "--item", "entra (abrir a tela)"]).2, 0);
     let (out, _, _) = dev(h, &["claim", "1", "--as", "codex-1"]);
     assert!(!out.contains("handoff:"), "an untouched text has nothing to hand over: {out}");
-    assert!(out.contains("not in a file") && out.contains(" text 1 --section \"Report\" --set - --board p"), "{out}");
-    let (_, err, code) = dev(h, &["text", "1", "--section", "Decisions", "--set", "- passkey, porque a senha vaza"]);
+    assert!(out.contains("first write the rules the task gives you, whole: ") && !out.contains("write decisions, rules") && out.contains(". The card is this file, edit it like any .md: ") && out.contains(" text 1 --section \"Decisions\" --add \"<rule>, because <why>\" --board p"), "{out}");
+    let (_, err, code) = dev(h, &["text", "1", "--section", "Decisions", "--add", "- passkey, porque a senha vaza"]);
     assert_eq!(code, 0, "{err}");
     let (out, _, _) = dev(h, &["text", "1"]);
     assert!(out.contains("## Decisions\n\n- passkey, porque a senha vaza") && out.contains("- [ ] entra"), "{out}");
@@ -105,7 +105,7 @@ fn where_with_a_card_shows_what_is_around_it() {
     assert!(out.contains("same column (1):\n  2 · Free") && out.contains("todo 3 · ") && out.contains("whole card: show 1 --board p"), "{out}");
     assert!(dev(h, &["where", "3"]).0.contains("parent:\n  1 · Login"));
     let (out, _, _) = dev(h, &["text", "1", "--summary"]);
-    assert!(out.starts_with("no summary yet") && out.contains("This is a summary. Whole text: ") && out.contains(" where 1 --board p"), "{out}");
+    assert!(out.starts_with("no summary yet") && out.contains("\nwhole text: ") && out.contains(" text 1 --board p"), "{out}");
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn item_and_update_work_like_set() {
     let h = t.path();
     let (out, err, code) = dev(h, &["add-item", "1", "abre (ver a tela)", "salva (recarregar)"]);
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains("new item 1: abre (ver a tela)") && out.contains("new item 2: salva (recarregar)"), "{out}");
+    assert!(out.contains("new item 1, 2"), "{out}");
     let (out, err, code) = dev(h, &["update", "1", "--next", "testar"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("next: testar") && !out.contains("new item"), "{out}");
@@ -187,7 +187,8 @@ fn one_read_takes_up_a_card_and_the_open_ones_under_it() {
     assert!(!out.contains("resumo de Fechado"), "{out}");
     let (out, _, _) = dev(h, &["show", "3"]);
     assert!(out.contains("- [ ] #2 fecha") && !out.contains("items here") && !out.contains("## Goal"), "{out}");
-    assert!(dev(h, &["set", "3", "--item-text", "2", "fecha com Esc"]).0.contains("item 2: fecha → fecha com Esc"));
+    assert!(dev(h, &["set", "3", "--item-text", "2", "fecha com Esc"]).0.contains("item 2 changed"));
+    assert!(dev(h, &["show", "3"]).0.contains("- [ ] #2 fecha com Esc"));
     assert_ne!(dev(h, &["text", "3", "--next", "x"]).2, 0);
 }
 
@@ -220,4 +221,49 @@ fn where_leads_to_the_whole_package_and_it_tells_the_open_questions() {
     assert!(out.contains("question to the person #1 from ") && out.contains(": Qual cor?"), "{out}");
     let (out, _, _) = dev(h, &["requests"]);
     assert!(out.contains("duas opções prontas") && out.matches("Qual cor?").count() == 1, "{out}");
+}
+
+#[test]
+fn reading_the_text_says_the_parent_has_decisions_and_leaves_the_text_clean() {
+    let t = board();
+    let h = t.path();
+    for a in [&["add", "3", "--title", "Child", "--parent", "1"][..], &["text", "3", "--section", "Decisions", "--set", "- the deadline is 60 days"]] {
+        assert_eq!(dev(h, a).2, 0, "{a:?}");
+    }
+    let reads = [&["text", "3"][..], &["text", "3", "--section", "Decisions"], &["text", "3", "--find", "deadline"]];
+    for a in reads {
+        let (out, err, _) = dev(h, a);
+        assert!(!(out + &err).contains("parent card"), "a parent without decisions: {a:?}");
+    }
+    assert_eq!(dev(h, &["text", "1", "--section", "Decisions", "--set", "- the deadline is 79 days"]).2, 0);
+    let told = "the parent card 1 has 1 decision(s) and rule(s) that hold here too; read them before you do anything:";
+    for a in reads {
+        let (out, err, code) = dev(h, a);
+        assert!(code == 0 && err.contains(told) && err.contains(" text 1 --board p") && !out.contains("parent card"), "{a:?}: {out}{err}");
+    }
+    for a in [&["where", "3"][..], &["show", "3"]] {
+        assert!(dev(h, a).0.contains("parent card 1"), "{a:?}");
+    }
+    assert!(!dev(h, &["text", "3", "--json"]).1.contains("parent card"));
+    assert!(!dev(h, &["text", "3", "--add", "x", "--section", "Notes"]).1.contains("parent card"), "a write");
+    let saved = dev(h, &["text", "3"]).0;
+    assert_eq!(dev(h, &["text", "3", "--set", &saved]).2, 0);
+    assert_eq!(dev(h, &["text", "3"]).0, saved);
+}
+
+#[test]
+fn a_card_comes_with_the_decisions_of_its_parent() {
+    let t = board();
+    let h = t.path();
+    for a in [&["add", "3", "--title", "Child", "--parent", "1"][..], &["set", "3", "--item", "one"], &["text", "1", "--section", "Decisions", "--set", "- the deadline is 79 days"]] {
+        assert_eq!(dev(h, a).2, 0, "{a:?}");
+    }
+    let told = "decisions of the parent card 1, which hold here too:\n- the deadline is 79 days\n";
+    for a in [&["show", "3"][..], &["claim", "3", "--as", "codex-1"]] {
+        assert!(dev(h, a).0.contains(told), "{a:?}: {}", dev(h, &["show", "3"]).0);
+    }
+    assert!(!dev(h, &["show", "2"]).0.contains("parent card"));
+    assert_eq!(dev(h, &["text", "1", "--section", "Decisions", "--set", &"- the deadline is 79 days\n".repeat(60)]).2, 0);
+    let (out, _, _) = dev(h, &["show", "3"]);
+    assert!(out.contains("the parent card 1 has 60 decision(s) and rule(s) that hold here too;") && !out.contains("79 days"), "{out}");
 }

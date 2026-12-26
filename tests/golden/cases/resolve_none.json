@@ -1,1 +1,1 @@
-{"setup":[["init","p","--title","Project","--repo","{repo}"]],"cwd":"outside","run":["summary"]}
+{"setup":[["init","p","--title","Project","--repo","{repo}"]],"cwd":"outside","run":["summary", "--all"]}

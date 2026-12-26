@@ -104,7 +104,7 @@ fn sse_reset_on_future_since() {
 fn watch_reprints_summary() {
     let s = start();
     let child = Command::new(env!("CARGO_BIN_EXE_devboard"))
-        .args(["summary", "--board", "p", "--watch"])
+        .args(["summary", "--all", "--board", "p", "--watch"])
         .env_remove("DEVBOARD_ROLLOUTS")
         .env("DEVBOARD_HOME", &s.home)
         .env("DEVBOARD_NOTIFY", "0")

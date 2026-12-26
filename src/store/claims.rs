@@ -279,6 +279,22 @@ impl Board {
         Ok(due)
     }
 
+    /// Gives agent session `session` back the claim `agent` had on a card when it ran out and nobody is on the card now, as it was: the whole card, the item while it is still open, else the presence, for the same length and with the same note. A claim that was released, or that another session made, does not come back. The event carries `auto: true` like the one of `hold`. Returns whether a claim was written.
+    pub fn renew(&self, db: &mut Db, cid: &str, agent: &str, session: &str) -> Result<bool> {
+        let events = self.events(&db.conn, cid)?;
+        let all = claims_at(&events, 0.0);
+        let Some(old) = all.iter().find(|c| c.agent == agent && c.session.as_deref() == Some(session)).filter(|_| claims_of(&events).is_empty()) else { return Ok(false) };
+        let (_, md, _) = self.read_card(&db.conn, cid)?;
+        let want = match &old.item {
+            None if old.presence => Want::Presence,
+            None => Want::Any,
+            Some(text) => free_items(&md, &[], None).into_iter().find(|i| i.1 == *text).map_or(Want::Presence, |i| Want::Item(i.0)),
+        };
+        let ttl = events.iter().rev().find(|e| e.get("kind") == Some(&json!("claim")) && e.get("agent") == Some(&json!(agent))).and_then(|e| e.get("ttl")).and_then(Value::as_str).unwrap_or("2h");
+        db.write(|ctx| self.claim_on(ctx, cid, agent, ttl, old.note.as_deref(), want, true, false, None, Some(session)))?;
+        Ok(true)
+    }
+
     /// Writes a claim of what `want` says in the open transaction. The event carries agent, ttl, until (ISO), until_ts (epoch seconds), `item` (the text of the item) or `presence` when the claim has them, `auto: true` when `auto` says nobody asked for it, and, when `session` is given, that agent session and, when the app running it names it (see `host_session`), that name as `host`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn claim_on(&self, ctx: &WriteCtx, cid: &str, agent: &str, ttl: &str, note: Option<&str>, want: Want, auto: bool, force: bool, src: Option<&str>, session: Option<&str>) -> Result<()> {
@@ -347,6 +363,12 @@ impl Board {
             return Err(BoardError::Claimed(format!("card {} is claimed by {who}, not {agent}", quoted(cid))));
         }
         Ok(list)
+    }
+
+    /// Returns whether `agent` has a claim of card `cid` to end (see `held_with`).
+    pub fn holds(&self, conn: &Connection, cid: &str, agent: &str) -> Result<bool> {
+        self.read_card(conn, cid)?;
+        Ok(self.held_with(conn, cid, agent).is_ok())
     }
 
     /// Drops `agent`'s claim on a card, leaving those of the others, with an optional handoff note; fails as `held_with` says.
