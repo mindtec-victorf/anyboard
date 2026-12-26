@@ -590,6 +590,6 @@ mod tests {
         let mut d = Map::new();
         let md: String = (1..=40).map(|n| format!("- [ ] item {n} {}\n", "x".repeat(60))).collect();
         let s = sheet(&mut d, &md, json!({})).items(500, false);
-        assert!(s.starts_with("open items: 40 of 40 (0 done)\n  1. item 1 ") && s.contains(" more open: ") && s.ends_with(" show 7 --full --board p\n") && s.chars().count() < 600, "{s}");
+        assert!(s.starts_with("open items: 40 of 40 (0 done)\n  1. item 1 ") && s.contains(" more open: ") && s.ends_with(" show 7 --full --board p\n") && s.chars().count() < 540 + cli_invocation().chars().count(), "{s}");
     }
 }

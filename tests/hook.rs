@@ -101,7 +101,7 @@ fn hook_never_migrates() {
     std::fs::write(home.join("p/board.json"), board.to_string()).unwrap();
     let (out, _, code, _) = run(&home, t.path(), &["hook"], &[], &serde_json::json!({"hook_event_name": "SessionStart", "cwd": repo}).to_string());
     assert_eq!(code, 0);
-    assert!(out.contains("Board p: 4 cards"), "{out}");
+    assert!(out.contains("Board p: 1 card(s) assigned here") && out.contains("p:10"), "{out}");
     assert!(!home.join("devboard.db").exists() && home.join("p/board.json").exists(), "the hook must not migrate");
 }
 
