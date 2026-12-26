@@ -84,7 +84,7 @@ fn a_step_keeps_what_is_not_proven_until_a_proof_covers_it() {
     assert_eq!(doubts(&ok(h, &["claim", "1"])), (false, false, true));
     std::fs::write(h.join("proof.txt"), "ok").unwrap();
     let out = ok(h, &["finish", "1", "--did", "2", "--proof", h.join("proof.txt").to_str().unwrap(), "--unproven", "print"]);
-    assert!(out.contains("2. print"), "{out}");
+    assert!(out.contains("2 not proven yet"), "{out}");
     let show = ok(h, &["show", "1"]);
     assert!(show.contains("1. Excel") && show.contains("2. print") && show.contains("proof.txt"), "{show}");
 }

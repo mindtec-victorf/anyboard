@@ -187,7 +187,8 @@ fn one_read_takes_up_a_card_and_the_open_ones_under_it() {
     assert!(!out.contains("resumo de Fechado"), "{out}");
     let (out, _, _) = dev(h, &["show", "3"]);
     assert!(out.contains("- [ ] #2 fecha") && !out.contains("items here") && !out.contains("## Goal"), "{out}");
-    assert!(dev(h, &["set", "3", "--item-text", "2", "fecha com Esc"]).0.contains("item 2: fecha → fecha com Esc"));
+    assert!(dev(h, &["set", "3", "--item-text", "2", "fecha com Esc"]).0.contains("item 2 changed"));
+    assert!(dev(h, &["show", "3"]).0.contains("- [ ] #2 fecha com Esc"));
     assert_ne!(dev(h, &["text", "3", "--next", "x"]).2, 0);
 }
 
