@@ -14,7 +14,7 @@ const COMPACTION_KEEP: &str = "So do not copy the card into the summary. Write a
 1. What the person asked, in their own words, and any limit they gave.
 2. The step under way, with the data it still needs.
 3. Facts, decisions and values that are NOT on the card yet, and the rules the task gave at the start that are not on the card yet, under the words \"not on the card yet\", so that you write them there first.
-4. How you have been working: the exact commands, scripts and filters that worked. If long output filled this conversation, name it and how you will read it from now on: save it whole to a file first, then print only the lines you need. Never cut output that comes only once.
+4. How you have been working: the exact commands, scripts and filters that worked, above all those that keep long output short.
 5. Errors, and what fixed them.
 Do not list the content of files already written: name the file. Leave out any part that would be empty.";
 
