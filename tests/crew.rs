@@ -118,3 +118,25 @@ fn three_sessions_record_on_one_card_at_once_and_nothing_is_lost() {
     }
     assert!(text.contains("decided in the file") && text.contains("after the file"), "{text}");
 }
+
+#[test]
+fn a_line_lost_to_an_old_copy_is_told_once_with_the_way_back() {
+    let t = root();
+    let file = t.path().join("p").join("cards").join("1.md");
+    let old = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(dev(t.path(), "cris", &["text", "p:1", "--section", "Decisions", "--add", "use A, because B"]).2, 0);
+    std::fs::write(&file, format!("{old}\n- from beto\n")).unwrap();
+    let (_, err, _) = dev(t.path(), "dani", &["show", "p/1"]);
+    assert!(err.contains("cris wrote: - use A, because B") && err.contains("text 1 --section Decisions --add \"use A, because B\" --board p"), "{err}");
+    assert!(!dev(t.path(), "dani", &["show", "p:1"]).1.contains("cris wrote"), "once for each");
+    assert!(dev(t.path(), "cris", &["note", "p:1", "x"]).1.contains("cris wrote"), "who lost it is told too");
+    assert_eq!(dev(t.path(), "cris", &["text", "p:1", "--section", "Decisions", "--append", "use A, because B"]).2, 0);
+    assert!(!dev(t.path(), "leo", &["show", "p:1"]).1.contains("cris wrote"), "back in the text");
+    let now = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, now.replace("- use A, because B", "- use C")).unwrap();
+    let hook = r#"{"hook_event_name":"PostToolUse","session_id":"cris","tool_name":"Edit","tool_input":{"file_path":"FILE"}}"#.replace("FILE", &file.to_str().unwrap().replace('\\', "/"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_devboard")).arg("hook").env("DEVBOARD_HOME", t.path()).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut c.stdin.take().unwrap(), hook.as_bytes()).unwrap();
+    c.wait().unwrap();
+    assert!(!dev(t.path(), "rui", &["show", "p:1"]).1.contains("cris wrote"), "an edit of the text as it is loses nothing");
+}

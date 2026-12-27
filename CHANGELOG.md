@@ -11,7 +11,11 @@
   other program to find it.
 - **`show` is shorter:** a card is printed whole up to 1,500 characters, not 3,000; above that comes the short screen, which leaves the last events out when it already
   tells what was recorded after the next step. `--full` still prints everything.
-- **The usual wrong forms work:** `--board` before the command, `--card <id>`, `done <card>`, `create`, `items`, `log`, `status`, `find`, `context`, `batch`, `add <id> "title"`,
+- **A line lost to an old copy of the card file is told.** When a file saved over a newer text takes out what another agent wrote, who opens or writes on the card next
+  sees, once, the line, whose it was and the command that brings it back. It is told for a day, while the line is still out.
+- **`<board>:<card>` and `<board>/<card>` name a card in every command,** without `--board`.
+- **`add --item`** gives the new card its checklist, and `history <card>` has only the events of that card.
+- **The usual wrong forms work:** `check <card> --item 1`, `note -m`, `comment`, `get` and `view` for `show`, `text --append`, `--board` before the command, `--card <id>`, `done <card>`, `create`, `items`, `log`, `status`, `find`, `context`, `batch`, `add <id> "title"`,
   `--assignee`, `--waiting`, and `finish <card>` with nothing else, which only releases it.
 - **The skill has two modes.** Who was given a card reads only the operator's page; who talks with the person about the project reads the orchestrator's.
 - **New skill `organize`,** run only on request: it compares each next step with the records after it, corrects what has proof and proposes the rest in one batch.

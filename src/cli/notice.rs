@@ -1,5 +1,6 @@
 use crate::cli::context::clip;
 use crate::cli::fmt::say;
+use crate::cli::navigate::arg;
 use crate::cli::hook::{clean_session, cli_invocation, load_seen, seen_file};
 use crate::error::{BoardError, Result};
 use crate::model::text::{json_text, plain, quoted};
@@ -112,7 +113,12 @@ pub fn is_told(k: &str) -> bool {
 /// Returns whether this is the first time `key` comes up in the session of the caller (see `caller`), and records it in the seen-file; None outside a session, where nothing remembers. A `sum:` key lasts as long as the session; the others are forgotten when it starts again or is compacted.
 pub fn once(home: &Path, key: &str) -> Option<bool> {
     let Ok(Who::Session(s)) = caller(None) else { return None };
-    let mark = crate::cli::hook::seen_file(home, &s)?;
+    once_by(home, &s, key)
+}
+
+/// Does what `once` says for the session or agent `who`; None when it has no seen-file.
+fn once_by(home: &Path, who: &str, key: &str) -> Option<bool> {
+    let mark = crate::cli::hook::seen_file(home, who)?;
     let _lock = lock(&mark);
     let mut seen = crate::cli::hook::load_seen(&mark);
     if seen.iter().any(|k| k == key) {
@@ -121,6 +127,34 @@ pub fn once(home: &Path, key: &str) -> Option<bool> {
     seen.push(key.to_string());
     let _ = save(&mark, seen);
     Some(true)
+}
+
+/// Returns the lines that tell session or agent `who`, whose writes are signed `by`, once each, what a file saved over a newer text took out of card `cid` of `b` (see `Board::missing`): whose it was and the command that brings it back; at most 5, the rest counted. Empty without any.
+pub fn lost(db: &Db, b: &Board, cid: &str, who: &str, by: &str) -> Result<String> {
+    let new: Vec<Value> = b.missing(&db.conn, cid, by)?.into_iter().filter(|l| once_by(&db.home, who, &format!("{}/c:{cid}:lost:{}", b.id, plain(&l["line"]))) != Some(false)).collect();
+    if new.is_empty() {
+        return Ok(String::new());
+    }
+    let items = crate::model::derive::checklist(&String::from_utf8_lossy(&b.read_md(&db.conn, cid)));
+    let (cli, id, at) = (cli_invocation(), arg(cid), arg(&b.id));
+    let mut s = format!("card {}:{cid}: a file saved over a newer text took out {} line(s):", b.id, new.len());
+    for l in new.iter().take(5) {
+        let line = plain(&l["line"]);
+        let item = line.strip_prefix("- [x] ").or(line.strip_prefix("- [ ] "));
+        let back = match (item, item.and_then(|i| items.iter().position(|t| t.2 == i))) {
+            (Some(_), Some(n)) => format!("check {id} {}", n + 1),
+            (Some(i), None) => format!("item {id} {}", arg(i)),
+            _ => {
+                let section = Some(plain(&l["section"])).filter(|s| !s.is_empty()).map(|s| format!(" --section {}", arg(&s))).unwrap_or_default();
+                format!("text {id}{section} --add {}", arg(line.strip_prefix("- ").unwrap_or(&line)))
+            }
+        };
+        s.push_str(&format!("\n  {} wrote: {line}\n    bring it back: {cli} {back} --board {at}", plain(&l["by"])));
+    }
+    if new.len() > 5 {
+        s.push_str(&format!("\n  +{} more: {cli} show {id} --events 0 --board {at}", new.len() - 5));
+    }
+    Ok(s)
 }
 
 /// Returns whether seen-file key `k` is of a message, an answer, an answered request or what the person did to a card (`<board>/m:...`, `<board>/r:...` or `<board>/c:...`), which stay told when a session starts again.

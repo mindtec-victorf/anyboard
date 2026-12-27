@@ -293,7 +293,8 @@ fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Optio
     let b = Board::open(&db.conn, &db.home, &bid)?;
     b.hold(&mut db, &cid, &agent, session)?;
     let with = crate::cli::crew::others(&b.view(&db.conn, &cid)?, &agent).map(|who| format!(", beside {who}")).unwrap_or_default();
-    Ok(Some(format!("Your request names card {bid}:{cid}: you now show as working on it{with}. Record there as you go; if it is not your work: {} release {cid} --board {bid}", cli_invocation())))
+    let lost = Some(crate::cli::notice::lost(&db, &b, &cid, session, &agent)?).filter(|l| !l.is_empty()).map(|l| format!("\n{l}")).unwrap_or_default();
+    Ok(Some(format!("Your request names card {bid}:{cid}: you now show as working on it{with}. Record there as you go; if it is not your work: {} release {cid} --board {bid}{lost}", cli_invocation())))
 }
 
 /// Returns what the Stop hook of session `session` in folder `cwd` reminds it to record (see `remember::ask`), and `transcript` is the file with its conversation, keeping the count in its seen-file; in a session with no person (see `attended`), whose only output is the last answer, the reminder asks for that answer again. None without a seen-file, a turn it keeps or a board.
@@ -490,7 +491,7 @@ const LEFT: usize = 1200;
 
 const SEVERAL: usize = 400;
 
-const NEWS: &str = "write on a card as in a file: `text <card> --section \"Decisions\" --add \"...\"`, `--replace \"...\" --with \"...\"` for a decision that changed, or edit the file that `claim` names (the history keeps the old line); `check` and `finish` also take --proof, --unproven and --next; `move <card>... done` closes many; `show <card> --mine` lists your items.";
+const NEWS: &str = "a claim only says who is on a card, and no command refuses because of it; a card is also named `<board>:<card>` in every command; the records after the next step come under it.";
 
 /// Returns the text that opens a session, or None when `f` has no board or there is nothing for the session: with no card, one line about what waits for it on the board of the folder (see `waits_line`) and the card `next` gives there (see `next_here`), or, when it gives none, what another session left there: the only card, in up to `LEFT` characters with the marks of the block (see `left_card`), or one line about several, in up to `SEVERAL` (see `left_line`); with cards, only the capsule of those (see `context::capsule`), whose room is `context::LIMIT` characters without the `taken` of what goes before it. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told yet (see `notice::waiting_keys`), its own questions and the stale cards the text names; the lines about stale cards and comments it was told already stay in `seen`. A session with cards whose `seen` is from an earlier version of AnyBoard also gets one line with what changed for agents (`NEWS`), once per version.
 fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<String>, taken: usize) -> crate::error::Result<Option<String>> {

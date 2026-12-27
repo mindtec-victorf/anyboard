@@ -3,7 +3,7 @@
 Your card has the decisions, the checklist and the next step. You need nothing else of the board, and you may look at
 all of it.
 
-1. **Start:** `devboard claim <card> --board <board>`. Read what it prints: decisions and limits hold for you. Under the
+1. **Start:** `devboard claim <board>:<card>`. Read what it prints: decisions and limits hold for you. Under the
    next step come the last things recorded after it; when they already did it, go to the next open item.
 2. **Work, and record as you go:**
 
@@ -19,8 +19,8 @@ all of it.
 
 3. **End:** `finish <card> --did 1-4 --proof "..." --next "<what is left>"`. Answer with the proof and one line of what is left.
 
-The card text is also a file, whose path `claim` gives: read and edit it like any `.md`. Add `--board <board>` when the
-card is not on the board of your folder.
+The card text is also a file, whose path `claim` gives: read and edit it like any `.md`. Every command takes
+`<board>:<card>` for `<card>`. Told that a file took out a line of someone? Run the command it gives, unless it was on purpose.
 
 You may also see what comes next (`where <card>`), comment on another card (`note`), create a subcard
 (`add <id> "..." --parent <card>`) and take the next one (`next --claim`).

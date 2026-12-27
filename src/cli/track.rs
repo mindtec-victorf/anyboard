@@ -101,7 +101,7 @@ fn edits(home: &Path, payload: &Value, session: &str) -> Result<()> {
     let agent = name_of(held(home, session)?.as_ref(), session);
     let mut db = Db::open_rw(home)?;
     for e in mine {
-        Board::open(&db.conn, &db.home, &e.board)?.record_edit(&mut db, &e.card, &agent, Some(session))?;
+        Board::open(&db.conn, &db.home, &e.board)?.record_edit(&mut db, &e.card, &agent, Some(session), payload["tool_name"] != "Edit")?;
     }
     Ok(())
 }

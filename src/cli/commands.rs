@@ -466,6 +466,7 @@ pub fn run(cli: Cli) -> Result<()> {
 
 /// Runs one parsed command like `run`, seeing only the boards of `only` when set: a remote MCP caller behind AnyBoard Cloud (see `Db::only`). When the card it names is not on its board but is on others, the command may go to the board that has it, saying so on the first line, and anything else fails naming those boards (see `navigate::elsewhere`).
 pub fn run_as(mut cli: Cli, only: Option<Vec<String>>) -> Result<()> {
+    navigate::addressed(&mut cli.cmd);
     if navigate::board_first(&mut cli.cmd, |b| Ok(Ctx { only: only.clone(), ..Ctx::from_env() }.ro()?.is_some_and(|db| Board::open(&db.conn, &db.home, b).is_ok())))? {
         let Cmd::Show { at, .. } = &cli.cmd else { return Ok(()) };
         for card in at {
@@ -488,14 +489,41 @@ pub fn run_as(mut cli: Cli, only: Option<Vec<String>>) -> Result<()> {
     }
     let piped = matches!(&cli.cmd, Cmd::Text { set: Some(s), .. } | Cmd::Text { add: Some(s), .. } if s == "-");
     let again = (!piped).then(|| cli.clone());
-    let Err(e) = execute(cli, only.clone()) else { return Ok(()) };
+    let by = cli.cmd.clone();
+    let Err(e) = execute(cli, only.clone()) else {
+        if only.is_none() {
+            let _ = tell_lost(&asked, asked.board.as_deref(), navigate::signer(by));
+        }
+        return Ok(());
+    };
     let ctx = Ctx { only: only.clone(), ..Ctx::from_env() };
     let asked = navigate::Asked { fixed: again.is_none() || only.is_some(), ..asked };
     let board = navigate::elsewhere(ctx.ro()?.as_ref().expect("db"), &ctx.cwd, &asked, e)?;
     let Some(mut again) = again else { return Ok(()) };
     out(&format!("on another board: {board}\n"));
     navigate::on_board(&mut again.cmd, &board);
-    execute(again, only)
+    let (by, own) = (navigate::signer(again.cmd.clone()), only.is_none());
+    execute(again, only)?;
+    if own {
+        let _ = tell_lost(&asked, Some(&board), by);
+    }
+    Ok(())
+}
+
+/// Prints to stderr what a file saved over a newer text took out of the card of `asked`, on `board` or the board of the folder, that the caller was not told yet (see `notice::lost`); `by` signs the caller's writes.
+fn tell_lost(asked: &navigate::Asked, board: Option<&str>, by: String) -> Result<()> {
+    let ctx = Ctx::from_env();
+    let Some(db) = ctx.ro()? else { return Ok(()) };
+    let (b, id, _) = pick(Some(&db), board, &ctx.cwd)?.target(&db, &asked.card)?;
+    let who = match crate::cli::notice::caller(None) {
+        Ok(crate::cli::notice::Who::Session(s) | crate::cli::notice::Who::Agent(s)) => s,
+        Err(_) => "person".into(),
+    };
+    let told = crate::cli::notice::lost(&db, &b, &id, &who, &by)?;
+    if !told.is_empty() {
+        warn(&told);
+    }
+    Ok(())
 }
 
 /// Runs a `move` of several cards, or with `--under` of the subcards of a card that are neither archived nor in the column yet, as one `move` per card, each with its own answer; a card that is refused does not stop the others. Fails with how many were refused, each told above, and with a usage error when no card or no column is named or a `--rank` comes with several cards.
@@ -554,13 +582,18 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let b = Board::init(&mut db, &id, &title, &repo, template.as_deref(), &ctx.cwd)?;
             out(&format!("board {} created at {}\n", b.id, ctx.home.join(&b.id).display()));
         }
-        Cmd::Add { c, card, said, title, md_file, no_checklist, f } => {
+        Cmd::Add { c, card, said, title, md_file, items, no_checklist, f } => {
             let title = title.or(said).unwrap_or_default();
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let md = match md_file {
                 Some(p) => Some(std::fs::read_to_string(&p).map_err(|e| os_error(&e, &p))?),
                 None => None,
+            };
+            let md = match md {
+                md if items.is_empty() => md,
+                Some(text) => Some(crate::model::derive::add_items(&text, &items)),
+                None => Some(crate::model::derive::add_items(&b.writable()?.render_template(&title), &items)),
             };
             let reason = no_checklist.as_deref().map(str::trim).filter(|r| !r.is_empty());
             if f.start && reason.is_none() {
@@ -906,7 +939,22 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let out_of = if out_of.is_empty() { String::new() } else { format!("left out: {}; ", out_of.join(", ")) };
             out(&format!("{head}---\n{body}{tail}{out_of}the whole card: {whole}\n"));
         }
-        Cmd::History { c, limit } => {
+        Cmd::History { c, card: Some(card), limit } => {
+            let db = ctx.ro()?.expect("ro always opens");
+            let (tb, tc, _) = board_of(&ctx, Some(&db), &c)?.target(&db, &card)?;
+            tb.read_card(&db.conn, &tc)?;
+            let mut evs = tb.events(&db.conn, &tc)?;
+            evs.reverse();
+            let left = if limit > 0 { evs.len().saturating_sub(limit as usize) } else { 0 };
+            evs.truncate(evs.len() - left);
+            if c.json {
+                out(&json_out(&Value::Array(evs.into_iter().map(Value::Object).collect())));
+                return Ok(());
+            }
+            let more = navigate::left_out(left, &format!("history {} --limit 0 --board {}", navigate::arg(&tc), navigate::arg(&tb.id)));
+            out(&(evs.iter().map(|e| ev_line(e) + "\n").collect::<String>() + &more));
+        }
+        Cmd::History { c, limit, .. } => {
             let db = ctx.ro()?;
             let b = board_of(&ctx, db.as_ref(), &c)?;
             let evs = b.history(db.as_ref().expect("db"), limit)?;

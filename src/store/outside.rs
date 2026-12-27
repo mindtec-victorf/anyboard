@@ -74,7 +74,7 @@ pub fn record_board(db: &mut Db, bid: &str) -> Result<usize> {
 fn record_all(db: &mut Db, found: &[Edited]) -> Result<usize> {
     let mut n = 0;
     for e in found {
-        n += usize::from(Board::open(&db.conn, &db.home, &e.board)?.record_edit(db, &e.card, OUTSIDE, None)?);
+        n += usize::from(Board::open(&db.conn, &db.home, &e.board)?.record_edit(db, &e.card, OUTSIDE, None, true)?);
     }
     Ok(n)
 }

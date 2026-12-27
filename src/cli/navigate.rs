@@ -685,6 +685,32 @@ fn common(cmd: &mut Cmd) -> Option<&mut Common> {
     }
 }
 
+/// Returns the name that signs the writes of `cmd`: `--by`, else the default one.
+pub fn signer(mut cmd: Cmd) -> String {
+    common(&mut cmd).and_then(|c| c.by.clone()).unwrap_or_else(crate::cli::args::default_by)
+}
+
+/// Turns each card `cmd` names as `<board>:<card>` or `<board>/<card>` into the card alone, on that board: the board becomes `--board`. A command with another `--board` stays as it is, since the cards of For you and the linked ones are named so there.
+pub fn addressed(cmd: &mut Cmd) {
+    let (c, cards): (&mut Common, Vec<&mut String>) = match cmd {
+        Cmd::Show { c, at, .. } if at.len() == 1 => (c, at.iter_mut().collect()),
+        Cmd::Move { c, at, under, .. } => (c, at.iter_mut().chain(under.as_mut()).collect()),
+        Cmd::Brief { c, card, .. } | Cmd::Finish { c, card, .. } | Cmd::Where { c, card, .. } | Cmd::History { c, card, .. } | Cmd::Archive { c, card, .. } | Cmd::Restore { c, card, .. } => (c, card.iter_mut().collect()),
+        Cmd::List { c, what, column: false, .. } => (c, what.iter_mut().collect()),
+        Cmd::Add { c, card, .. } | Cmd::Files { c, card } | Cmd::Text { c, card, .. } | Cmd::Set { c, card, .. } | Cmd::Item { c, card, .. } | Cmd::Note { c, card, .. } | Cmd::Check { c, card, .. }
+        | Cmd::Advance { c, card } | Cmd::Diverge { c, card, .. } | Cmd::Verify { c, card, .. } | Cmd::Claim { c, card, .. } | Cmd::Time { what: TimeCmd::Add { c, card, .. } } | Cmd::Release { c, card, .. }
+        | Cmd::Ask { c, card, .. } | Cmd::Reply { c, card, .. } | Cmd::Attach { c, card, .. } | Cmd::Detach { c, card, .. } | Cmd::Relate { c, card, .. } | Cmd::Unrelate { c, card, .. } => (c, vec![card]),
+        _ => return,
+    };
+    for card in cards {
+        let Some((board, id)) = crate::special::parse_ref(card).ok().and_then(|r| r.split_once(':').map(|(b, i)| (b.to_string(), i.to_string()))) else { continue };
+        if c.board.as_ref().is_none_or(|b| b.is_empty() || *b == board) {
+            c.board = Some(board);
+            *card = id;
+        }
+    }
+}
+
 /// Points a command on a card to board `board` (see `elsewhere`); any other command stays as it is.
 pub fn on_board(cmd: &mut Cmd, board: &str) {
     if let Some(c) = common(cmd) {

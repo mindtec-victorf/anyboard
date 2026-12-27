@@ -15,7 +15,7 @@ for Codex, Gemini, Cursor or Copilot,
   `bash "${CLAUDE_PLUGIN_ROOT}/scripts/devboard" <command>`. Without bash:
   `python3 "${CLAUDE_PLUGIN_ROOT}/skills/devboard/scripts/devboard.py" <command>`.
   Outside Claude Code, `devboard` (or `anyboard`) comes from the installer. Below, `devboard` means any of them.
-- **Which board.** The one of the current folder; `--board <id>` names another.
+- **Which board.** The one of the current folder; `--board <id>` names another, and so does `<board>:<card>` in place of a card.
 - **Who you are.** Claude Code names you. Elsewhere, first run `export DEVBOARD_AGENT=<tool>-<role>` (`codex-tests`);
   without a name, `claim` refuses.
 
