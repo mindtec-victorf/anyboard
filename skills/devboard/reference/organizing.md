@@ -49,10 +49,9 @@ remove a column that stays empty.
 
 ## Organizing the board
 
-- **Priority gives the order** (1 first), with at most 3 cards at 1 in todo. One session holds one card: finish,
-  release or block it before you take another.
+- **Priority gives the order** (1 first), with at most 3 cards at 1 in todo.
 - **Cards hold the final state only.** Feedback or a changed plan rewrites the title, next and checklist; the
-  reason goes in a `note`, never as a new card or a decisions file.
+  reason goes in a `note`, never as a new card.
 - **Done means delivered:** move a card to Done only with its evidence (commit, PR, attachment) in a note.
 - **Every card has a brief** (`add --brief`, about 800 characters): what delivery means and the points that matter.
   When something changes, edit only that part: `brief <card> --replace "<old>" --with "<new>"`. `claim` and `brief <card>`
