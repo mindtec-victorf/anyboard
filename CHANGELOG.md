@@ -25,6 +25,11 @@
   `--assignee`, `--waiting`, and `finish <card>` with nothing else, which only releases it.
 - **The skill has two modes.** Who was given a card reads only the operator's page; who talks with the person about the project reads the orchestrator's.
 - **New skill `organize`,** run only on request: it compares each next step with the records after it, corrects what has proof and proposes the rest in one batch.
+- **The desktop app frees the page's memory when its window is closed:** 30 seconds after closing, only the server, the sync, the notices and the tray
+  stay; opening it again brings the same page, place and size back. A page with typed text that was not sent stays loaded. Started with the system, the
+  app loads no page until it is opened.
+- **The app and `serve` use less processor while idle:** the search for card texts edited outside reads folder listings instead of opening every file, and
+  the tray counts the requests again only when the history changes, or once a minute.
 
 ## 1.20.0
 - **`finish` closes a card only with a proof.** When nothing proves the work, in the command (`--proof`) or on the card (an attachment, a proof written before or a

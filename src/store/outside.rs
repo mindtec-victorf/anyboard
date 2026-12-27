@@ -23,7 +23,7 @@ impl Edited {
 }
 
 /// Returns the stamp (see `stamp_of`) of every file of folder `dir` by name, empty when it cannot be read.
-fn listing(dir: &Path) -> HashMap<String, (i64, i64)> {
+pub(crate) fn listing(dir: &Path) -> HashMap<String, (i64, i64)> {
     let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
     entries.filter_map(|e| Some((e.file_name().into_string().ok()?, stamp_of(&e.metadata().ok()?)?))).collect()
 }
