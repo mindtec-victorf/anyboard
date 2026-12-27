@@ -56,6 +56,7 @@ fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&s
         (Some((c, Some((n, text)))), _) => format!("next free item: {} · {} · {n}. {text}\n  start: {} claim {} --item {n} --board {}\n", id(c), title(c), cli_invocation(), id(c), b.id),
         (None, Some(c)) => format!("started, and nobody is on it: {} · {}\n{}  go on with it: {} claim {} --board {}\n", id(&c), title(&c), ahead(&c), cli_invocation(), arg(&id(&c)), arg(&b.id)),
         (None, None) if under.is_some() => String::new(),
+        (None, None) if ready.candidates > 0 => format!("no card is ready: {} are candidates and wait for the person's yes; ask them which ones, then: approve <card> --quote \"<their words>\" --covers \"...\"\n", ready.candidates),
         (None, None) if ready.unplanned > 0 => format!("no card is ready: {} in To do need a checklist first (devboard set <card> --item \"...\")\n", ready.unplanned),
         (None, None) => "no card is ready\n".into(),
     })

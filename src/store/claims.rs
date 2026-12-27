@@ -24,6 +24,8 @@ pub struct Claim {
     pub session: Option<String>,
     pub host: Option<String>,
     pub wrote: Option<String>,
+    pub owner: Option<String>,
+    pub theirs: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,7 +59,7 @@ impl Claim {
         m
     }
 
-    /// Returns the claim as `to_map` does, with `n` added: the number of the first item of `items` whose text is the claim's item, absent when the item was rewritten or removed, and `wrote` when it is known (see `active`).
+    /// Returns the claim as `to_map` does, with `n` added: the number of the first item of `items` whose text is the claim's item, absent when the item was rewritten or removed, and `wrote`, `owner` and `theirs: true` when they are known (see `active`).
     pub fn view(&self, items: &[(usize, bool, String)]) -> Map<String, Value> {
         let mut m = self.to_map();
         if let Some(n) = self.item.as_ref().and_then(|t| number_of(items, t)) {
@@ -65,6 +67,12 @@ impl Claim {
         }
         if let Some(t) = &self.wrote {
             m.insert("wrote".into(), json!(t));
+        }
+        if let Some(o) = &self.owner {
+            m.insert("owner".into(), json!(o));
+        }
+        if self.theirs {
+            m.insert("theirs".into(), json!(true));
         }
         m
     }
@@ -92,6 +100,8 @@ pub fn apply(list: &mut Vec<Claim>, ev: &Map<String, Value>) {
                 session: s("session"),
                 host: s("host"),
                 wrote: None,
+                owner: None,
+                theirs: false,
             };
             let took = ev.contains_key("forced_from");
             let own = list.iter().position(|c| c.agent == new.agent);
@@ -176,19 +186,26 @@ fn from_row(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Claim> {
         session: r.get(at + 7)?,
         host: r.get(at + 8)?,
         wrote: None,
+        owner: None,
+        theirs: false,
     })
 }
 
-/// Returns the active claims of every card of a board, each card's in the order the agents came, with `wrote`: when the agent last recorded something itself on the card, else since when it is there.
+/// Returns the active claims of every card of a board, each card's in the order the agents came, with `wrote`: when the agent last recorded something itself on the card, else since when it is there, and `owner`, whose agent it is (see `owner`); the claim of someone else's agent is `theirs` and has no session nor host.
 pub fn active(conn: &Connection, board: &str) -> Result<std::collections::HashMap<String, Vec<Claim>>> {
     let mut st = conn
         .prepare_cached("SELECT card, agent, item, presence, since, until, until_ts, note, session, host, \
-             COALESCE((SELECT e.ts FROM events e WHERE e.board = h.board AND e.card = h.card AND e.by_ = h.agent AND instr(e.line, '\"auto\":') = 0 ORDER BY e.seq DESC LIMIT 1), since) \
+             COALESCE((SELECT e.ts FROM events e WHERE e.board = h.board AND e.card = h.card AND e.by_ = h.agent AND instr(e.line, '\"auto\":') = 0 ORDER BY e.seq DESC LIMIT 1), since), \
+             (SELECT json_extract(e.line, '$.owner') FROM events e WHERE e.board = h.board AND e.card = h.card AND e.by_ = h.agent AND json_extract(e.line, '$.owner') IS NOT NULL ORDER BY e.seq DESC LIMIT 1) \
              FROM holds h WHERE board = ?1 AND until_ts > ?2 ORDER BY card, pos")
         .map_err(sql_err)?;
-    let rows = st.query_map(params![board, now_ts()], |r| Ok((r.get::<_, String>(0)?, Claim { wrote: r.get(10)?, ..from_row(r, 1)? }))).map_err(sql_err)?;
+    let rows = st.query_map(params![board, now_ts()], |r| Ok((r.get::<_, String>(0)?, Claim { wrote: r.get(10)?, owner: r.get(11)?, ..from_row(r, 1)? }))).map_err(sql_err)?;
     let mut out: std::collections::HashMap<String, Vec<Claim>> = std::collections::HashMap::new();
-    for (card, c) in rows.flatten() {
+    let me = crate::store::owner::me(conn);
+    for (card, mut c) in rows.flatten() {
+        if crate::store::owner::foreign(c.owner.as_deref(), me.as_deref()) {
+            (c.theirs, c.session, c.host) = (true, None, None);
+        }
         out.entry(card).or_default().push(c);
     }
     Ok(out)

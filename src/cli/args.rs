@@ -323,9 +323,11 @@ pub enum Cmd {
     },
     #[command(about = "active claims: which agent works on which card")]
     Who { #[command(flatten)] c: Common },
-    #[command(about = "move cards to a column (leaving blocked clears the reason): move <card>... <column>, or move --under <card> <column> for every subcard of a card", override_usage = "devboard move [OPTIONS] <CARD>... <COLUMN>\n       devboard move [OPTIONS] --under <CARD> <COLUMN>")]
+    #[command(about = "move cards to a column (leaving blocked clears the reason): move <card>... <column>, or move --under <card> <column> for every subcard of a card; to another board: move <card>... --to <board>", override_usage = "devboard move [OPTIONS] <CARD>... <COLUMN>\n       devboard move [OPTIONS] --under <CARD> <COLUMN>\n       devboard move [OPTIONS] <CARD>... --to <BOARD> [--dry-run]")]
     Move {
         #[command(flatten)] c: Common,
+        #[arg(long, value_name = "BOARD", conflicts_with_all = ["under", "rank"], help = "move the cards to this board, with their subcards, text, history and attachments; the ones here are archived and what named them names the new ones")] to: Option<String>,
+        #[arg(long, requires = "to", help = "with --to: only say what would move and under which ids")] dry_run: bool,
         #[arg(value_name = "CARD... COLUMN", num_args = 1.., required = true, help = "one or more cards, then the column: todo, blocked, doing, final, done or a column of the board")] at: Vec<String>,
         #[arg(long, value_name = "CARD", help = "move the subcards of this card instead, those neither archived nor in the column yet")] under: Option<String>,
         #[arg(long, allow_negative_numbers = true, help = "place in the column (lower goes first); in the same column only the place changes")] rank: Option<f64>,
@@ -359,6 +361,8 @@ pub enum Cmd {
         #[arg(long, value_name = "#RRGGBB", help = "color line on top of the column (empty = the color of its status)")] color: Option<String>,
         #[arg(long, conflicts_with_all = ["no_later", "remove"], help = "ideas and future: the cards of the column stay out of today")] later: bool,
         #[arg(long, conflicts_with = "remove", help = "the cards of the column show in today again")] no_later: bool,
+        #[arg(long, conflicts_with_all = ["no_approval", "remove"], help = "the cards of the column are candidates: next offers one only after the person approves it (devboard approve)")] approval: bool,
+        #[arg(long, conflicts_with = "remove", help = "the cards of the column need no approval again")] no_approval: bool,
         #[arg(long, help = "remove the column (it must be empty; a base column only when another column is default for its status)")] remove: bool,
     },
     #[command(about = "the board's tags with their color (chosen, or auto: derived from the name) and how many cards carry each")]
@@ -403,8 +407,14 @@ pub enum Cmd {
         #[arg(long, help = "the name is a card (when a column has it too)")] card: bool,
         #[arg(long, default_value_t = 1, help = "page of the list (--json has every card)")] page: usize,
     },
-    #[command(about = "ask the user for something; the card is for the user until they answer")]
-    Ask { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, value_name = "N", help = "take back your open question N, which this one corrects")] instead: Option<i64>, #[arg(long = "option", value_name = "TEXT", allow_hyphen_values = true, help = "an answer the person can pick with one click (repeatable)")] options: Vec<String>, #[arg(long, value_name = "N", requires = "options", help = "the option you recommend (1 = the first)")] suggest: Option<i64>, #[arg(long, value_name = "TEXT", allow_hyphen_values = true, help = "what holds until they answer")] meanwhile: Option<String> },
+    #[command(about = "record that the person approved a card, in their words; a later change of its title, brief or checklist items ends the approval, and the yes to a card covers its subcards")]
+    Approve { #[command(flatten)] c: Common, card: String, #[arg(long, value_name = "WORDS", allow_hyphen_values = true, help = "what the person said, word for word")] quote: String, #[arg(long, value_name = "TEXT", required_unless_present = "withdraw", allow_hyphen_values = true, help = "what the yes covers")] covers: Option<String>, #[arg(long = "not", value_name = "TEXT", allow_hyphen_values = true, help = "what it does not cover")] not: Option<String>, #[arg(long, conflicts_with_all = ["covers", "not"], help = "the person took the approval back")] withdraw: bool },
+    #[command(about = "whose computer this is: every record made here carries the name, so other people see <name>'s agent; without a name, prints it")]
+    Me { #[command(flatten)] c: Common, name: Option<String> },
+    #[command(about = "what the person approved: each card with their words, what the yes covers and whether it still holds")]
+    Approvals { #[command(flatten)] c: Common },
+    #[command(about = "ask the user for something; the card is for the user until they answer; with --to, ask another agent, which is told at once")]
+    Ask { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, value_name = "AGENT", conflicts_with_all = ["instead", "options", "suggest", "meanwhile"], help = "you stopped and need this agent: it is told even when it is not on the card, and today shows the wait until someone answers")] to: Option<String>, #[arg(long, value_name = "N", help = "take back your open question N, which this one corrects")] instead: Option<i64>, #[arg(long = "option", value_name = "TEXT", allow_hyphen_values = true, help = "an answer the person can pick with one click (repeatable)")] options: Vec<String>, #[arg(long, value_name = "N", requires = "options", help = "the option you recommend (1 = the first)")] suggest: Option<i64>, #[arg(long, value_name = "TEXT", allow_hyphen_values = true, help = "what holds until they answer")] meanwhile: Option<String> },
     #[command(about = "what waits for the user: the requests the agents left and the cards assigned to them (--all: every board)")]
     Requests { #[command(flatten)] c: Common, #[arg(long, help = "across all boards (the automatic 'user' board)")] all: bool },
     #[command(about = "today across every board, or on one with --board: what waits for the user, is in progress, fell behind and was finished today (at most 2,000 characters; --json has every card)")]

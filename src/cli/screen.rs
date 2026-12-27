@@ -303,10 +303,11 @@ impl<'a> Sheet<'a> {
             .collect()
     }
 
-    /// Returns the lines nothing shortens, for a reader who has the text of the card already: what nobody proved yet, with the numbers `--proves` takes and, when a commit is recorded on the card, the command that gives the last one as proof, and the open questions.
+    /// Returns the lines nothing shortens, for a reader who has the text of the card already: the person's approval (see `approval_line`), what nobody proved yet, with the numbers `--proves` takes and, when a commit is recorded on the card, the command that gives the last one as proof, and the open questions.
     pub fn pending(&self) -> String {
         let doubts = self.detail.get("unproven").and_then(Value::as_array).cloned().unwrap_or_default();
-        let mut s = String::new();
+        let evs: Vec<Map<String, Value>> = self.detail.get("events").and_then(Value::as_array).into_iter().flatten().filter_map(|e| e.as_object().cloned()).collect();
+        let mut s = crate::store::approvals::last(&evs, self.detail, self.md).map(|a| approval_line(&a)).unwrap_or_default();
         if !doubts.is_empty() {
             s.push_str("not proven yet:\n");
             s.extend(doubts.iter().enumerate().map(|(i, t)| format!("  {}. {}\n", i + 1, plain(t))));
@@ -475,6 +476,24 @@ impl<'a> Sheet<'a> {
         };
         text + &self.above(ABOVE) + &decided + &self.pending() + &self.since("")
     }
+}
+
+/// Returns the person's last word on a card as one line: whether it is approved, approved before a change (and what changed) or taken back, when, their words, what the yes covers and what it does not.
+pub fn approval_line(a: &crate::store::approvals::Approval) -> String {
+    let state = if a.withdrawn {
+        "approval taken back".to_string()
+    } else if a.holds() {
+        "approved by the person".to_string()
+    } else {
+        format!("approved before it changed ({}): ask the person again", a.changed.join(", "))
+    };
+    let mut s = format!("{state} · {} · \"{}\"", crate::model::time::short_time(&a.ts), a.quote);
+    for (k, v) in [("covers", &a.covers), ("does not cover", &a.not)] {
+        if !v.is_empty() {
+            s.push_str(&format!(" · {k}: {v}"));
+        }
+    }
+    s + "\n"
 }
 
 #[cfg(test)]

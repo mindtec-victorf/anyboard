@@ -37,7 +37,21 @@ remove a column that stays empty.
 | final | the work is done and a named check is pending | the check passes (done) or fails (doing) |
 | done | every item is ticked and the evidence is on the card | only a reopen (`move <card> doing`) |
 
+A long project has a roadmap: one board per module, and on it these columns before todo.
+
+| Column | What is in it | How to make it |
+|---|---|---|
+| ideas | no date yet; out of `today` and `next` | `column ideas --status todo --first --later` |
+| next | candidates for the next package, not a promise | `column next --status todo --after ideas --approval` |
+
+With `--approval`, `next --claim` offers a card only after `approve`. The yes to a card covers its subcards and ends when
+its title, brief or checklist items change. `approvals` lists each one and whether it still holds.
+
 `move` pins a card to its column; `set <card> --status auto` lets the column follow the items again.
+
+To another board: `move <card>... --to <board> --dry-run`, then without `--dry-run`. Subcards, text, history and attachments go
+along, and what named the card names the new one. Many cards to many boards: one `apply` file with `move_board` ops.
+To show the same card on two boards, `link-card <board>/<card> --board <other>`.
 
 ## Writing cards people can trust
 

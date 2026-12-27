@@ -289,7 +289,7 @@ fn automatic_entries_travel_through_the_sync_and_stale_does_not() {
     for sha in ["1111111", "2222222", "3333333"] {
         commit(t.path(), sha);
     }
-    let sent = devboard::sync::changes(&db, "p", 0).unwrap();
+    let sent = devboard::sync::changes(&db, "p", 0, &mut { devboard::sync::ROOM }).unwrap();
     assert!(sent["cards"].as_array().unwrap().iter().all(|c| c["card"].get("stale").is_none()));
     let other = tempfile::tempdir().unwrap();
     let mut db2 = Db::open_rw(other.path()).unwrap();

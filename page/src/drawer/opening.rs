@@ -119,7 +119,7 @@ fn owner(d: &Value, i: usize, done: bool, label: &str) -> Option<El> {
     Some(match held {
         Some(a) => {
             let name = s(&a, "agent");
-            crate::card::tipped(el("span.own.mine").c(avatar(Some(&name), None).a("title", "")).c(&name), vec![crate::crew::tip(&a)])
+            crate::card::tipped(el("span.own.mine").c(avatar(Some(&name), None).a("title", "")).c(crate::crew::called(&a, "agent")), vec![crate::crew::tip(&a)])
         }
         None => el("span.own.open").c(t("crew.open")),
     })

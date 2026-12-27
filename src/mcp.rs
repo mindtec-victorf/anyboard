@@ -35,6 +35,7 @@ pub struct Session {
 
 pub struct Remote {
     pub by: String,
+    pub person: String,
     pub boards: Vec<String>,
     pub edit: bool,
     pub talk: bool,
@@ -126,7 +127,7 @@ fn writes() -> Vec<Value> {
         tool("release", "Drop your claim on a card, with a note on what is done and what is next.", json!({"board": board, "card": card, "note": {"type": "string"}, "by": by}), &["board", "card"]),
         tool("finish", "End your work on a card in one step, all or nothing: tick the checklist items done, save the next step and drop your claim. When did leaves every item ticked, the card is Done if it has a proof (here or already on it), else it waits in Final. Give did, next or both. Returns the column the card is in and why, what is still open and the next card ready under the same parent.", json!({"board": board, "card": card, "did": {"type": "array", "items": {"type": "integer"}, "description": "checklist items done (1-based)"}, "proof": {"type": "array", "items": {"type": "string"}, "description": "what proves the step: a command and its result, or a commit"}, "unproven": {"type": "array", "items": {"type": "string"}, "description": "what nobody proved; it shows on the card until a proof covers it"}, "proves": {"type": "array", "items": {"type": "integer"}, "description": "with proof: the numbers of the points not proven yet that it covers"}, "next": {"type": "string", "description": "the next step of the card"}, "note": {"type": "string", "description": "handoff note for whoever picks it up"}, "by": by}), &["board", "card"]),
         tool("next", "The next card ready to start: in to do with a checklist, free, not blocked and not for the person. With claim, takes it for 2 hours, and two agents never get the same card.", json!({"board": board, "claim": {"type": "boolean", "description": "take it"}, "by": by}), &["board"]),
-        tool("ask", "Ask the person something on a card; the card waits for them until they answer. The result ends with 'Repita no chat: <question>': end your chat answer with that question too, because a question only on the card does not reach the person.", json!({"board": board, "card": card, "text": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}, "description": "answers the person can pick with one click"}, "suggest": {"type": "integer", "description": "the option you recommend (1 = the first)"}, "meanwhile": {"type": "string", "description": "what holds until they answer"}, "by": by}), &["board", "card", "text"]),
+        tool("ask", "Ask the person something on a card; the card waits for them until they answer. The result ends with 'Repita no chat: <question>': end your chat answer with that question too, because a question only on the card does not reach the person.", json!({"board": board, "card": card, "text": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}, "description": "answers the person can pick with one click"}, "suggest": {"type": "integer", "description": "the option you recommend (1 = the first)"}, "meanwhile": {"type": "string", "description": "what holds until they answer"}, "to": {"type": "string", "description": "another agent, by its name, instead of the person: you stopped and need it; it is told at once"}, "by": by}), &["board", "card", "text"]),
         tool("reply", "Answer message number n of a card: the first answer closes it, later answers continue its thread.", json!({"board": board, "card": card, "n": {"type": "integer"}, "text": {"type": "string"}, "by": by}), &["board", "card", "n", "text"]),
         tool("diverge", "Declare one point where the delivery differs from the brief or a reference, as '<item>: <why>'. It asks the person to accept or refuse it, and the card cannot enter Final or Done until they answer. With item, the checklist item it leaves open: Final and Done then accept that item open.", json!({"board": board, "card": card, "text": {"type": "string"}, "item": {"type": "integer", "description": "checklist item (1-based) the delivery leaves open"}, "by": by}), &["board", "card", "text"]),
         tool("brief", "Read the briefs to work from (the board's, the parents' and the card's), or write one: set = a whole brief, replace + with = change only that part (it must occur once). No card = the board's brief.", json!({"board": board, "card": card, "set": {"type": "string"}, "replace": {"type": "string"}, "with": {"type": "string"}, "by": by}), &["board"]),
@@ -264,6 +265,7 @@ fn command(name: &str, a: &Map<String, Value>, by: &str, json: bool) -> Result<(
                 v.push(format!("--suggest={}", n.as_i64().ok_or("suggest must be the number of an option")?));
             }
             v.extend(text(a, "meanwhile").map(|t| format!("--meanwhile={t}")));
+            v.extend(text(a, "to").map(|t| format!("--to={t}")));
             v
         }
         "brief" => {
@@ -583,7 +585,7 @@ fn call_as(name: &str, a: &Map<String, Value>, session: &Session, json: bool) ->
         .or_else(|| std::env::var("DEVBOARD_AGENT").ok().filter(|v| !v.is_empty()))
         .or_else(|| session.by.clone())
         .unwrap_or_else(|| "agent".into());
-    let only = session.remote.as_ref().map(|r| r.boards.clone());
+    let only = session.remote.as_ref().map(|r| crate::store::owner::Caller { person: r.person.clone(), boards: r.boards.clone(), agent: true });
     let (r, mut out) = match command(name, a, &by, json) {
         Ok((cmd, file)) => {
             let ran = std::thread::Builder::new()
@@ -698,7 +700,7 @@ mod tests {
 
     #[test]
     fn who_only_reads_sees_the_next_card_and_does_not_take_or_finish_one() {
-        let r = Remote { by: "ana".into(), boards: vec!["p".into()], edit: false, talk: true };
+        let r = Remote { by: "ana".into(), person: "ana".into(), boards: vec!["p".into()], edit: false, talk: true };
         let may = |name: &str, a: Value| allowed(name, a.as_object().unwrap(), &r).is_ok();
         assert!(may("next", json!({"board": "p"})));
         assert!(!may("next", json!({"board": "p", "claim": true})) && !may("finish", json!({"board": "p", "card": "1"})));

@@ -398,7 +398,7 @@ pub fn profile_items(deadlines: Item) -> Vec<Item> {
         .collect()
 }
 
-/// Opens the Settings side panel on tab `tab` (`general`, `look`, `cloud` or `agents`), closing the indicator's dropdown, and reads the page configuration the General tab shows the first time.
+/// Opens the Settings side panel on tab `tab` (`general`, `look`, `cloud`, `platforms` or `agents`), closing the indicator's dropdown, and reads the page configuration the General tab shows the first time.
 pub(crate) fn open_settings(tab: &'static str) {
     close();
     TAB.with(|t| *t.borrow_mut() = tab);
@@ -414,12 +414,16 @@ pub(crate) fn open_settings(tab: &'static str) {
     }
 }
 
-/// Draws the open Settings side panel: the bar with its title, the tabs General, Appearance, Cloud and Agents, and the body of the tab chosen.
+/// Draws the open Settings side panel: the bar with its title, the tabs General, Appearance, Cloud, the connected platforms by name (absent without one; Cloud shows in its place) and Agents, and the body of the tab chosen.
 fn paint_settings() {
     let Some(p) = by_id("settings").filter(|p| p.class_list().contains("on")) else { return };
+    let c = status();
+    let linked = arr(&c["account"], "platforms");
     let tab = TAB.with(|t| *t.borrow());
+    let tab = if tab == "platforms" && linked.is_empty() { "cloud" } else { tab };
+    let names = linked.iter().map(|p| s(p, "name")).collect::<Vec<_>>().join(" · ");
     let head = panel::bar(Head { icon: None, title: t("cloud.settings"), back: None, actions: vec![], on_close: Rc::new(|| panel::close("settings")) });
-    let list = [("general", "ajustes.general"), ("look", "ajustes.look"), ("cloud", "ajustes.cloud"), ("agents", "ajustes.agents")].into_iter().map(|(key, label)| Tab { key, label: t(label), count: 0 }).collect();
+    let list = [("general", t("ajustes.general")), ("look", t("ajustes.look")), ("cloud", t("ajustes.cloud")), ("platforms", names), ("agents", t("ajustes.agents"))].into_iter().filter(|(_, label)| !label.is_empty()).map(|(key, label)| Tab { key, label, count: 0 }).collect();
     let tabs = panel::tabs(list, tab, Rc::new(|k| {
         TAB.with(|t| *t.borrow_mut() = k);
         paint_settings();
@@ -428,7 +432,8 @@ fn paint_settings() {
         "general" => general(),
         "look" => look(),
         "agents" => agents(),
-        _ => settings(&status()),
+        "platforms" => linked.iter().flat_map(|p| platform(p, &arr(&c, "boards"))).collect(),
+        _ => settings(&c),
     };
     panel::fill(&p, el("div").c(head).c(tabs), el("div.sets").c(body), None);
 }
@@ -576,6 +581,34 @@ fn pop(c: &Value) -> Vec<El> {
                 open_settings("cloud");
             }).c(t("cloud.title"))),
     ]
+}
+
+/// Returns the section of platform `p` in its settings tab: when it last exchanged, "Sync now", which opens the platform's own page, and a switch for each board of `boards` that syncs with the Cloud, on for those the platform receives.
+fn platform(p: &Value, boards: &[Value]) -> Vec<El> {
+    let (name, sync, at) = (s(p, "name"), s(p, "sync"), n(p, "at").unwrap_or(0.0));
+    let of = |k: &str| tf(k, &[("name", &name)]);
+    let mut out = vec![
+        el("div.stt.ok").c(head_icon("sync", "#16a34a")).c(el("div").c(el("b").c(of("cloud.platform"))).c(el("small").c(tf("cloud.platform_at", &[("time", &hhmm(at))]))))
+            .c(el("button.btn").on("click", move |_| {
+                let _ = window().open_with_url_and_target_and_features(&sync, "_blank", "noopener");
+            }).c(icon("sync")).c(t("cloud.platform_sync"))),
+        el("div.hd").c(of("cloud.platform_boards")),
+    ];
+    let gets: Vec<String> = arr(p, "boards").iter().filter_map(|b| b.as_str().map(str::to_string)).collect();
+    for (i, b) in boards.iter().enumerate().filter(|(_, b)| has(b, "on")) {
+        let on = gets.contains(&s(b, "id"));
+        let path = format!("platforms/{}/{}", n(p, "id").unwrap_or(0.0) as i64, crate::dom::enc(&s(b, "id")));
+        out.push(el("div.bd.sub").c(head_icon("board", crate::board::SWATCHES[i % crate::board::SWATCHES.len()])).c(el("span").c(s(b, "title")).c(el("small").c(if on { t("cloud.platform_on") } else { of("cloud.platform_off") })))
+            .c(el("button.tg").cls(if on { "on" } else { "" }).a("role", "switch").a("aria-checked", on.to_string()).a("aria-label", format!("{name}: {}", s(b, "title")))
+                .on("click", move |e| {
+                    if let Some(t) = e.current_target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()) {
+                        let _ = t.set_attribute("disabled", "");
+                    }
+                    act(path.clone(), json!({"on": !on}));
+                })));
+    }
+    out.push(el("p.hint").c(of("cloud.platform_keep")));
+    out
 }
 
 /// Returns the Cloud tab of the settings: behind AnyBoard Cloud, where nothing syncs, only that the page is connected to the Cloud it is served from and "Disconnect", which signs out; signed out, "Connect to the Cloud" (the button says it waits for the browser while a sign-in runs, with the last error under it) and Advanced, closed unless it was open in the panel being redrawn, with the Cloud address; signed in, the sync state with "Try now", the boards (Sync everything, a switch that is on when every board syncs and puts all of them in the automatic sync or takes all out, then a switch per board with its glyph in a box colored by its position from the column palette) and Advanced with the address, the key in use (masked, or that the browser login signs) and "Disconnect". The account is not here: the avatar menu shows it.

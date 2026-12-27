@@ -56,6 +56,26 @@ pub fn link_view(src: &Board, mut c: Map<String, Value>) -> Map<String, Value> {
     c
 }
 
+/// Returns the view of a card linked on board `b` (see `link_view`) in a column `b` shows: a column `b` does not have, or has archived, becomes the one where cards of the same status land on `b`, todo when the source column stands for no status, and `source_column` keeps the key it has on its own board.
+fn landed(b: &Board, src: &Board, c: Map<String, Value>) -> Map<String, Value> {
+    let mut c = link_view(src, c);
+    let Some(col) = c.get("column").and_then(Value::as_str).map(str::to_string) else { return c };
+    let lanes = b.lanes();
+    if lanes.iter().any(|l| l.key == col && !l.archived) {
+        return c;
+    }
+    let status = crate::store::read::state_of(&c).unwrap_or("todo").to_string();
+    let at = crate::model::lanes::landing(&lanes, &status).to_string();
+    c.insert("source_column".into(), json!(col));
+    c.insert("column".into(), json!(at));
+    if at != status {
+        c.insert("state".into(), json!(status));
+    } else {
+        c.remove("state");
+    }
+    c
+}
+
 /// Returns the placeholder shown for a link whose source card is gone: a blocked card telling to unlink it.
 fn missing(r: &str) -> Map<String, Value> {
     let (bid, card) = r.split_once(':').unwrap_or((r, ""));
@@ -140,6 +160,21 @@ pub fn unlink(db: &mut Db, bid: &str, r: &str) -> Result<usize> {
         }
         Ok(refs.into_iter().filter(|x| *x != r).collect())
     })
+}
+
+/// Makes every board that links `old` link `new` in its place; a board that holds `new` itself, or links it already, only loses the old link.
+pub fn relink(db: &mut Db, old: &str, new: &str) -> Result<()> {
+    let mut st = db.conn.prepare("SELECT b.id FROM boards b, json_each(b.meta_json, '$.links') j WHERE j.value = ?1").map_err(sql_err)?;
+    let found: Vec<String> = st.query_map([old], |r| r.get(0)).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
+    drop(st);
+    for bid in found {
+        let own = new.split_once(':').is_some_and(|(b, _)| b == bid);
+        edit_links(db, &bid, |refs| {
+            let known = own || refs.iter().any(|r| r == new);
+            Ok(refs.into_iter().filter(|r| r != old || !known).map(|r| if r == old { new.to_string() } else { r }).collect())
+        })?;
+    }
+    Ok(())
 }
 
 /// Returns the cards related to card `cid` of board `b`: first the ones its `related` list names (`dir` out), then the cards whose list names it (`dir` in), each as {ref, dir, board, board_title, id, title, column}. With `db.only` (a guest of AnyBoard Cloud) a card of a board outside it is only {ref, dir: out, hidden: true} and one that names this card is left out; a named card that is gone is {ref, dir: out, missing: true}.
@@ -252,9 +287,17 @@ impl AnyBoard {
         match self {
             AnyBoard::Board(b) => {
                 let mut out = b.cards(&db.conn)?;
+                let gates = crate::store::approvals::gates(&b.meta);
                 for r in visible(db, b) {
                     match route(db, b, &r)? {
-                        Some((src, card)) if live(db, &r) => out.push(link_view(&src, src.view(&db.conn, &card)?)),
+                        Some((src, card)) if live(db, &r) => {
+                            let mut v = landed(b, &src, src.view(&db.conn, &card)?);
+                            let gated = v.get("column").and_then(Value::as_str).is_some_and(|c| gates.iter().any(|g| g == c));
+                            if gated && !src.approved(&db.conn, &card)? {
+                                v.insert("candidate".into(), json!(true));
+                            }
+                            out.push(v);
+                        }
                         _ => out.push(missing(&r)),
                     }
                 }
@@ -282,7 +325,7 @@ impl AnyBoard {
     pub fn view(&self, db: &Db, cid: &str) -> Result<Map<String, Value>> {
         match self {
             AnyBoard::Board(b) => match route(db, b, cid)? {
-                Some((src, card)) => Ok(link_view(&src, src.view(&db.conn, &card)?)),
+                Some((src, card)) => Ok(landed(b, &src, src.view(&db.conn, &card)?)),
                 None => b.view(&db.conn, cid),
             },
             AnyBoard::User => {
@@ -298,7 +341,7 @@ impl AnyBoard {
         let (src, card, mut v) = match self {
             AnyBoard::Board(b) => match route(db, b, cid)? {
                 Some((src, card)) => {
-                    let v = link_view(&src, src.detail(&db.conn, &card, events)?);
+                    let v = landed(b, &src, src.detail(&db.conn, &card, events)?);
                     (src, card, v)
                 }
                 None => (b.clone(), cid.to_string(), b.detail(&db.conn, cid, events)?),

@@ -107,6 +107,7 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | `GET /api/today` | Today, across every board that is not archived: `{date, waiting, doing, behind, finished, blocked, due, late}` (`due`: open cards with a due date; `late`: those past it). Each group lists rows, newest update first: `{board, board_title, id, title, more, updated, progress?, next?, who?, agents?, ask?, stale?, finished?, under?: [{id, title, next?, ask?}], parent?: {id, title}}`; cards under the same top card are one row, standing for the `more` others that `under` lists, and `agents` names every agent on them, each once. In `doing`, each card being worked on is a row of its own, the last worked on first, and a card that only stands for those under it has none. `blocked` counts the blocked cards that wait for someone else. Dividers, links and the cards of a `later` column stay out |
 | `GET /api/b/<board>` | `{board, kind, readonly, rev, cards: [...]}` |
 | `GET /api/b/<board>/cards/<card>?events=N` | One card in full (0 = every event) |
+| `GET /api/b/<board>/changes?since=<seq>` | For another platform: the cards with news since then, each as it is now, and the `seq` for next time (see [integrations.md](integrations.md)) |
 | `GET /api/b/<board>/history?limit=N` | The board's timeline, newest first |
 | `GET /api/b/<board>/pending` | Blocked and waiting cards |
 | `GET /api/b/<board>/timeline` | Cards with a due date as Timeline rows: `{id, title, column, start, end, started, color}` (start: when the card started, or was created when `started` is false; end: its due date, `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`) |
@@ -129,7 +130,9 @@ six board colors picked by its name: the FNV-1a hash (32 bits) of its UTF-8 byte
 An event, message or answer an agent wrote from an agent session carries `session`, `host` (the app's id of it, when
 known) and `back`, the way back to that session: `claude://code/continue?session=<host>` (Claude desktop app),
 `https://claude.ai/code/<host>` (claude.ai/code) or the command that resumes it in a terminal
-(`claude --resume <session>`, `codex resume <session>`). Writes from the page carry none.
+(`claude --resume <session>`, `codex resume <session>`). Writes from the page carry none. `owner` is the person whose
+computer wrote it (`devboard me <name>`). What someone else's agent wrote has `theirs: true` and no `session`, `host` nor `back`;
+what another person wrote is signed `user:<name>`.
 
 ### Write
 
@@ -206,10 +209,11 @@ Two kinds of ops change a card beyond its fields:
   event carrying the new text as `md` and the replaced one as `was`. Writing an older `was` back is how the page sets a
   previous version as the description.
 
-`{"op": "move_board", "card": "30", "to": "site"}` moves card 30 to board `site`, under the next free number there. The
-new card takes the fields (the column only when `site` has it, no parent), the text, the whole history (comments,
+`{"op": "move_board", "card": "30", "to": "site"}` moves card 30 and its subcards to board `site`, each with its id when no card of
+`site` ever had it, else under the next free number. The new card takes the fields (the column only when `site` has it, the
+parent only when it moved too), the text, the whole history (comments,
 replies, reactions and attachments, with their bytes) and links to its attachments pointing at the new card; card 30
-is then archived on its board with the note `moved to site/<id>`. A guest behind a gateway gets 403.
+is then archived on its board with the note `moved to site/<id>`, and the `related` lists and links that named it name the new one. A guest behind a gateway gets 403.
 
 `GET /api/b/<board>/cards/<card>` then adds `related_cards`, when there are any: first the cards this one names
 (`dir: "out"`), then the cards that name it (`dir: "in"`), each as `{ref, dir, board, board_title, id, title, column}`;
@@ -370,11 +374,12 @@ field both changed to different values keeps the newer one and leaves a `conflic
 `{"fields": {"<field>": {"kept": …, "lost": …}}}`, logged once by the side that merges first. The last synced event
 numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with the time of the last sync (`sync.<board>.at`) and why the last one failed (`sync.<board>.error`, gone once it syncs), and that of the last failed round (`sync.failed`). A key that may only read the board brings the changes back without sending any.
 An attachment that links a path (`attach --link`), or whose name is not a plain file name, stays on the machine that
-wrote it.
+wrote it. The image of an uploaded background goes apart, once, after the board: `GET` and `POST /api/b/<board>/background`.
 
 The server side, which AnyBoard Cloud reaches through `serve --behind`, is:
 
 | Request | Answer |
 |---|---|
-| `GET /api/sync/<board>?since=<seq>` | `{seq, board, board_events, cards: [{id, card, md, events}]}` for the cards with events after `seq` |
-| `POST /api/sync/<board>` with that shape plus `since` | Merges it (creating the board when missing), then answers like the GET from `since` |
+| `GET /api/sync` | `{contract, boards: [{id, title, archived}]}`: the boards the caller may sync |
+| `GET /api/sync/<board>?since=<seq>` | `{contract, seq, board, board_events, cards: [{id, card, md, events}]}` for the cards with events after `seq`, about 4 MB of history at a time: with `more: true`, ask again from the `seq` received. Behind AnyBoard Cloud also `account` (who asks) and, beside the lines, the account each came in through or null: `from` in a card, `board_from` for the board |
+| `POST /api/sync/<board>` with that shape plus `since` | Merges it (creating the board when missing), then answers like the GET from `since`. A line equal to one already there is ignored; `contract` other than 1 answers 409 and writes nothing. When both sides changed the same field, the newest stays and the card gets a `conflict` event with `fields: {<field>: {kept, lost, by, ts}}`; for the text, `md: {lost, by, ts}` |

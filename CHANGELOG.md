@@ -1,6 +1,18 @@
 # Changelog
 
 ## Unreleased
+- **A board with a long history syncs.** The history goes and comes in parts of about 4 MB, so a board of more than 32 MB no longer fails with a dropped connection.
+- **A file born on a connected platform stays there** (`mode: remote`): AnyBoard shows its name and a link that opens it there, under that platform's own sign-in.
+- **Attachments sync with their bytes.** The Cloud keeps the file, sent about 20 MB at a time, and a machine downloads it when someone opens it or runs `files <card>`.
+- **Two messages that got the same number on two machines both stay.** The newer one gets the next free number (`renumber`), and answers, reactions and deletions name their message with `of` {ts, by}.
+- **A background image of your own syncs,** not only the choice of it. Each image goes once.
+- **A connected platform has its own tab in Settings,** with "Sync now" and the boards it receives. A board must sync with the Cloud first; turning the Cloud off for it disconnects the platform too, and deletes nothing.
+- **Nothing is lost when both sides change a card's text:** the version that did not stay is kept in the history, with who wrote it and when.
+- **The sync says whose account sent each event,** lists the boards of the account (`GET /api/sync`) and has a version (`contract: 1`).
+- **Other platforms connect with two requests:** `GET /api/b/<board>/changes?since=<seq>` gives the cards with news, and `POST /api/ops` writes. The guide is `docs/integrations.md`.
+- **Whose agent it is.** What is recorded on a computer carries its owner: the AnyBoard Cloud account, taken on the first sync, or the name given with `devboard me <name>`. On a board shared with other people, their agents show as `<name>'s agent`, in
+  the commands and on the page, and only the owner gets the way back to the chat. What another person writes is signed with their name, no longer taken for you, and their agents'
+  questions and cards stay out of your For you. Records made before have no name and show as before.
 - **The next step comes with what was recorded after it:** 3 records, the last one of each author first, one short line each with the date, and how many stay out and whose, in `claim`, `show` and the opening of a session. It
   takes the place of `written before the last <n> changes`; a card you are only pointed to says how many there are. `note` no longer asks whether the next step still holds.
 - **A claim only says who is on a card.** No command refuses because another agent is there: `claim`, with or without `--item`, `finish`, with or without `--test`, `release`
@@ -30,6 +42,16 @@
   app loads no page until it is opened.
 - **The app and `serve` use less processor while idle:** the search for card texts edited outside reads folder listings instead of opening every file, and
   the tray counts the requests again only when the history changes, or once a minute.
+- **An agent that stopped calls the one it needs:** `ask <card> "..." --to <agent>`. The call reaches the session that last wrote under that name, on the card or not,
+  the answer says whether it is listening now, and `today` opens with who waits for whom until someone answers.
+- **The person's yes has a place:** `approve <card> --quote "<their words>" --covers "..." --not "..."`. `claim` and `show` print it, `approvals` lists every one, and it
+  stops holding when the title, the brief or the checklist items of the card change. `--withdraw` takes it back.
+- **A candidate does not look approved:** in a column marked with `column <key> --approval`, cards read `candidate` and `next` offers none before the yes to it or to the card above it.
+- **`move <card>... --to <board>`** takes cards to another board with their subcards, text, history and attachments, `--dry-run` shows it first and `apply` takes `move_board`.
+  A card keeps its id when it is free there, and what named the card names the new one. Move to › Another board, on the page, takes the subcards too.
+- **A card linked from another board no longer disappears** when it is in a column this board does not have: it shows in the column of the same status.
+- **`columns` counts what `list` shows:** linked cards in, archived cards out.
+- **The skill keeps what the person puts off:** it becomes a card tagged `deferred` at once, and `organize` builds a roadmap or the next package from those cards.
 
 ## 1.20.0
 - **`finish` closes a card only with a proof.** When nothing proves the work, in the command (`--proof`) or on the card (an attachment, a proof written before or a

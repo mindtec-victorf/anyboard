@@ -31,6 +31,11 @@ for Codex, Gemini, Cursor or Copilot,
 | `set <card> [--progress N --start --block T/--unblock --wait T/--unwait --for WHO/--unassign --next T --situation T --estimate T --spent T --status S --color #RRGGBB] [--note T]` | change fields (color: stripe on the board card) |
 | `note <card> T [--instead[=WORDS]]` · `check <card> [<n>...] [--undo] [--note T] [--next T] [--proof T] [--unproven T] [--proves N]` | milestone, or a correction of your last note, or of the one with WORDS · tick item n, by number or by a text only it has; what proves the step, what nobody proved, and which of those points the proof covers |
 | `move <card>... <column> [--rank N]` · `move --under <card> <column>` | pin the column of one or more cards (and the place of one) · of every subcard of a card, except the archived ones |
+| `move <card>... --to <board> [--dry-run]` | move cards to another board with their subcards, text, history and attachments; an id already used there changes · `--dry-run` only shows it · in `apply`: `{"op": "move_board", "card": "3", "to": "site"}` |
+| `me <name>` · `me` | whose computer this is; the first sync with the Cloud sets it to the account: on a shared board, others see `<name>'s agent`, and only the owner can open its chat |
+| `approve <card> --quote "<words>" --covers "..." [--not "..."]` · `approve <card> --quote "<words>" --withdraw` · `approvals` | record the person's yes · that they took it back · every yes of the board and whether it still holds |
+| `column <key> --approval` · `--no-approval` | the cards of the column are candidates: `next` offers one only after `approve` · not any more |
+| `ask <card> "text" --to <agent>` | you stopped and need another agent: it is told, even off the card, and `today` shows the wait until someone answers |
 | `add`/`set <card> --parent <card>` · `--no-parent` · `search parent:<card>` | subtask (any depth): the parent shows its subtask tree and its progress is the mean of its checklist items and subtasks (a done subtask counts 100; a subtask's own progress climbs from its subtasks) |
 | `timeline` | cards with a due date as bars from when each started (or was created) to the due date; the page reads `GET /api/b/<board>/timeline` |
 | `where [--as NAME]` | your board and cards, those your session claimed with another name last (`--as`: the cards that name holds, in any session), what is around it and the commands to go on; without a card, what is free |
@@ -49,7 +54,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `watch [--once]` | one line per new comment on the cards you hold · wait for the next one and stop |
 | `open [<card>\|hoje]` | open the app on that card or on Today |
 | `today [--json]` | how things are going on every board: waiting for the person, in progress, behind, finished today; a column with `--later` (ideas and future) stays out |
-| `attach <card> <file>... [--link]` · `files <card>` · `detach <card> <name>` | attachments |
+| `attach <card> <file>... [--link]` · `files <card>` · `detach <card> <name>` | attachments; `remote` ones live on the platform of their address: `reference/cloud.md` says how to read them |
 | `summary [--all]` · `show [<board>] <card>... [--full]` · `history` · `pending` · `boards [--all]` | read: the cards in progress, or every one · a card in about 1,500 characters, or whole (`--json` for scripts; `show <card> --mine`: only the items of this session). A write answers with what changed; with `--json`, with the card line |
 | `apply <ops.json> [--dry-run]` · `validate` · `audit` | batch · health · history vs files |
 | `link-card <board/card>...` · `unlink-card <board/card>...` | show cards of other boards on this one (writes go to the source board) · stop showing |

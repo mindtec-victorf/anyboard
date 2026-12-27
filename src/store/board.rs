@@ -325,7 +325,7 @@ impl Board {
         Ok(())
     }
 
-    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, the agent session, src (when given), and updates the message, claim and file projections from it. The agent session is added when an agent writes (`WriteCtx::person` false), `by` is not `OUTSIDE`, the extra keys carry no `session` and `DEVBOARD_SESSION` is set: `session` from it, and `host` as `host_session` gives it.
+    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, the agent session, owner (whose computer writes, see `owner`; not for `OUTSIDE` nor `sync`), src (when given), and updates the message, claim and file projections from it. The agent session is added when an agent writes (`WriteCtx::person` false), `by` is not `OUTSIDE`, the extra keys carry no `session` and `DEVBOARD_SESSION` is set: `session` from it, and `host` as `host_session` gives it.
     #[allow(clippy::too_many_arguments)]
     pub fn append_event(
         &self,
@@ -358,6 +358,9 @@ impl Board {
                     ev.insert("host".into(), json!(h));
                 }
             }
+        }
+        if let Some(o) = crate::store::owner::me(&ctx.tx).filter(|_| by != OUTSIDE && by != "sync") {
+            ev.insert("owner".into(), json!(o));
         }
         if let Some(s) = src.filter(|s| !s.is_empty()) {
             ev.insert("src".into(), json!(s));
@@ -1075,7 +1078,24 @@ pub fn insert_event(conn: &Connection, board: &str, cid: &str, ev: &Map<String, 
         params![board, cid, s("ts"), s("by"), s("kind"), text],
     )
     .map_err(sql_err)?;
+    crate::store::owner::sent(conn, conn.last_insert_rowid())?;
     project(conn, board, cid, ev)
+}
+
+/// Writes the message rows of card `cid` again from its whole history (see `read::said_of`), for a history that came from another machine, where a number may name another message.
+pub fn retell(conn: &Connection, board: &str, cid: &str) -> Result<()> {
+    let mut st = conn.prepare("SELECT line FROM events WHERE board = ?1 AND card = ?2 ORDER BY seq").map_err(sql_err)?;
+    let lines: Vec<String> = st.query_map(params![board, cid], |r| r.get(0)).map_err(sql_err)?.collect::<rusqlite::Result<_>>().map_err(sql_err)?;
+    let evs: Vec<Map<String, Value>> = lines.iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    conn.execute("DELETE FROM messages WHERE board = ?1 AND card = ?2", params![board, cid]).map_err(sql_err)?;
+    for m in crate::store::read::messages_of(&evs) {
+        conn.execute(
+            "INSERT OR REPLACE INTO messages (board, card, n, to_, open) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![board, cid, m["n"].as_i64(), m["to"].as_str().unwrap_or("agent"), m["open"] == true],
+        )
+        .map_err(sql_err)?;
+    }
+    Ok(())
 }
 
 /// Updates the projections for one event: `message` adds an open message (to the agent unless `to` says otherwise), `reply` closes the message it answers (one marked `reopen` opens it for the agents instead), `unsay` removes the message, `claim` and `release` change the stored claims (see `claims::project`), `attach` stores the file record and `detach` removes it.
@@ -1118,12 +1138,18 @@ pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value
                 conn.execute(sql, params![board, cid, n]).map_err(sql_err)?;
             }
         }
+        "renumber" => retell(conn, board, cid)?,
         "claim" | "release" => crate::store::claims::project(conn, board, cid, ev)?,
         "attach" => {
             if let Some(name) = ev.get("name").and_then(Value::as_str) {
                 let mut rec = Map::new();
                 for k in ["name", "size", "sha1", "mode", "path", "ts", "by"] {
                     rec.insert(k.into(), ev.get(k).cloned().unwrap_or(Value::Null));
+                }
+                for k in ["url", "place"] {
+                    if let Some(v) = ev.get(k).filter(|v| k != "url" || v.as_str().is_some_and(crate::sync::opens)) {
+                        rec.insert(k.into(), v.clone());
+                    }
                 }
                 conn.execute(
                     "INSERT OR REPLACE INTO files (board, card, name, record) VALUES (?1, ?2, ?3, ?4)",

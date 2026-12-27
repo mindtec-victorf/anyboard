@@ -343,7 +343,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
     if set != OpSet::Page && o.contains_key("etag") && board.read_card(&db.conn, &cid).is_ok() {
         guard_page(db, board, &cid, o, false)?;
     }
-    if kind.as_str() == Some("move_board") && set == OpSet::Page {
+    if kind.as_str() == Some("move_board") && (set == OpSet::Page || db.only.is_none()) {
         if !known.contains_key(&cid) {
             return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
         }
@@ -589,7 +589,7 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
                 tb.move_(db, &tc, &status, by, None, src, if own { rank } else { None })?;
             }
             (Op::MoveBoard { to, .. }, Some((tb, tc))) => {
-                crate::cli::move_card::move_card(db, &tb, &tc, &to, by)?;
+                crate::cli::move_card::move_cards(db, &tb, &[tc], &to, by)?;
             }
             (Op::Message { text, .. }, Some((tb, tc))) => {
                 tb.message(db, &tc, &text, by, src)?;

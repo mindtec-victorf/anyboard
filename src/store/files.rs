@@ -53,7 +53,7 @@ impl Board {
 
     /// Returns whether a detached attachment record `f` of card `cid` can come back: a linked file always can, a copied one while its copy is kept in `archived_dir`.
     pub fn kept(&self, cid: &str, f: &Map<String, Value>) -> bool {
-        f.get("mode").and_then(Value::as_str) == Some("link") || self.archived_dir(cid).join(f.get("name").and_then(Value::as_str).unwrap_or("")).is_file()
+        matches!(f.get("mode").and_then(Value::as_str), Some("link" | "remote")) || self.archived_dir(cid).join(f.get("name").and_then(Value::as_str).unwrap_or("")).is_file()
     }
 
     /// Returns where an attachment's bytes live: the original path for a linked file, else the copy in the card's files folder; fails with `no attachment <repr> on card <repr>`.
@@ -69,14 +69,31 @@ impl Board {
         })
     }
 
-    /// Copies exactly `len` bytes from `reader` into the card as an attachment (see `stage` and `keep`) and returns its file record; a stream that ends early leaves nothing behind and fails with `upload ended early; nothing was attached`.
+    /// Copies exactly `len` bytes from `reader` into the card as an attachment (see `stage` and `keep`) and returns its file record; the bytes of an attachment the card already has by that name, whose copy is not on this machine, take their place without a new event; a stream that ends early leaves nothing behind and fails with `upload ended early; nothing was attached`.
     #[allow(clippy::too_many_arguments)]
     pub fn attach_stream(&self, db: &mut Db, cid: &str, filename: &str, reader: &mut dyn Read, len: u64, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         self.read_card(&db.conn, cid)?;
         let staged = self.stage(cid, filename, reader, len)?;
+        let known = self.files(&db.conn, cid)?.into_iter().find(|f| f["name"] == staged.name.as_str() && f["sha1"] == staged.sha.as_str() && f["mode"] == "copy");
+        if let Some(f) = known.filter(|_| !self.files_dir(cid).join(&staged.name).exists()) {
+            std::fs::rename(&staged.tmp, self.files_dir(cid).join(&staged.name))?;
+            return Ok(f);
+        }
         let names = self.keep(db, cid, &[staged], &by, src)?;
         Ok(self.records(db, cid, &names)?.remove(0))
+    }
+
+    /// Writes the bytes of attachment `rec` (a file record) of card `cid`, read from `reader`, where its copy lives on this machine; fails, leaving nothing behind, when they are not the ones the record names.
+    pub fn fill(&self, cid: &str, rec: &Map<String, Value>, reader: &mut dyn Read) -> Result<()> {
+        let name = rec["name"].as_str().unwrap_or_default();
+        let staged = self.stage(cid, name, reader, rec["size"].as_u64().unwrap_or(0))?;
+        if rec["sha1"] != staged.sha.as_str() || staged.name != name {
+            let _ = std::fs::remove_file(&staged.tmp);
+            return Err(BoardError::Io(format!("the bytes of attachment {} are not the ones it was saved with", quoted(name))));
+        }
+        std::fs::rename(&staged.tmp, self.files_dir(cid).join(name))?;
+        Ok(())
     }
 
     /// Writes exactly `len` bytes from `reader` to a temporary file in the card's files folder, to be named after `filename` (made safe with `safe_name`); a failure removes that file, and a stream that ends early fails with `upload ended early; nothing was attached`.
@@ -253,13 +270,13 @@ impl Board {
                 .find(|f| f.get("name").and_then(Value::as_str) == Some(name))
                 .ok_or_else(|| BoardError::NotFound(format!("no detached attachment {} on card {}", quoted(name), quoted(cid))))?;
             let mut extra = vec![("name", json!(name))];
-            for k in ["size", "sha1", "mode", "path"] {
+            for k in ["size", "sha1", "mode", "path", "url", "place"] {
                 if let Some(v) = f.get(k).filter(|v| !v.is_null()) {
                     extra.push((k, v.clone()));
                 }
             }
             self.append_event(ctx, cid, &by, "attach", None, None, extra, src)?;
-            if f.get("mode").and_then(Value::as_str) != Some("link") {
+            if f.get("mode").and_then(Value::as_str) == Some("copy") {
                 let kept = self.archived_dir(cid).join(name);
                 if !kept.is_file() {
                     return Err(BoardError::NotFound(format!("the kept copy of {} is gone", quoted(name))));

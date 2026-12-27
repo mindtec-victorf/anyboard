@@ -19,6 +19,11 @@ pub(super) fn who(by: &str) -> String {
     }
 }
 
+/// Returns the display name of who wrote `v`, an event, a message or an answer (see `who`): "Agent of Ana" for the agent of someone else (see `crew::called`).
+fn writer(v: &Value) -> String {
+    if has(v, "theirs") { crate::crew::called(v, "by") } else { who(&s(v, "by")) }
+}
+
 /// Returns the conversation items of the open card in time order, each with its time in milliseconds: one per message (with its answers) and one per history event other than the card's creation, the messages, answers and reactions themselves; the flag says whether it is a message.
 pub(super) fn timeline(d: &Value) -> Vec<(f64, bool, Value)> {
     let at = |v: &Value| {
@@ -151,7 +156,7 @@ pub(super) fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
     });
     let mut msg = el("div.msg").cls(classes).data("n", &mn).c(face(&by))
         .c(el("div.bub")
-            .c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(m, "ts")))).c(crate::session::back_button(m, &by)).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(decided).c(tools))
+            .c(el("div.m").c(el("b").c(writer(m))).c(format!(" · {}", ago(&s(m, "ts")))).c(crate::session::back_button(m, &by)).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(decided).c(tools))
             .c(render_md(&s(m, "text"), false))
             .c(reactions(m, &mn, false, ro, reply.clone())));
     let (mt, r2) = (s(m, "text"), reply.clone());
@@ -250,7 +255,7 @@ pub(super) fn thread(m: &Value, x: &St, open_box: Option<El>, reply: Rc<dyn Fn()
     let ro = x.o.readonly;
     Some(el("div.thr").c(list.iter().map(|r| {
         let by = s(r, "by");
-        el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(who(&by))).c(format!(" · {}", ago(&s(r, "ts")))).c(crate::session::back_button(r, &by))).c(render_md(&s(r, "text"), false)).c(reactions(r, &mn, true, ro, reply.clone())))
+        el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(writer(r))).c(format!(" · {}", ago(&s(r, "ts")))).c(crate::session::back_button(r, &by))).c(render_md(&s(r, "text"), false)).c(reactions(r, &mn, true, ro, reply.clone())))
     }).collect::<Vec<_>>()).c(open_box))
 }
 
@@ -295,7 +300,7 @@ pub(super) fn reactions(v: &Value, n: &str, answer: bool, ro: bool, reply: Rc<dy
 
 /// Returns the reply box of message `m`: a text area that offers mentions (see `compose::wire_mentions`), Cancel and Reply; Reply adds the text to the message's thread (an empty text only shows a notice).
 pub(super) fn reply_box(m: &Value) -> El {
-    let area: HtmlTextAreaElement = el("textarea#reply-box").a("aria-label", t("drawer.reply")).a("placeholder", tf("drawer.reply_hint", &[("who", &who(&s(m, "by")))])).e().unchecked_into();
+    let area: HtmlTextAreaElement = el("textarea#reply-box").a("aria-label", t("drawer.reply")).a("placeholder", tf("drawer.reply_hint", &[("who", &writer(m))])).e().unchecked_into();
     crate::compose::wire_mentions(&area, Rc::new(mentionable));
     let (a2, n) = (area.clone(), s(m, "n"));
     let send: Rc<dyn Fn()> = Rc::new(move || {
@@ -331,7 +336,7 @@ pub(super) fn reply_box(m: &Value) -> El {
 /// Returns a history event as one short line: the writer's avatar, what changed, the "back to the session" button when an agent session wrote it (see `session::back_button`), and the time.
 pub(super) fn line(e: &Value) -> El {
     let by = s(e, "by");
-    el("div.ev").c(face(&by)).c(el("span").c(el("b").c(who(&by))).c(" ").c(describe(e))).c(crate::session::back_button(e, &by)).c(el("time").a("datetime", s(e, "ts")).a("title", s(e, "ts")).c(ago(&s(e, "ts"))))
+    el("div.ev").c(face(&by)).c(el("span").c(el("b").c(writer(e))).c(" ").c(describe(e))).c(crate::session::back_button(e, &by)).c(el("time").a("datetime", s(e, "ts")).a("title", s(e, "ts")).c(ago(&s(e, "ts"))))
 }
 
 /// Sets the quote of the message box to the first 200 characters of message `m` (whitespace runs as one space) and focuses the box.
@@ -347,7 +352,7 @@ pub(super) fn quote(m: &Value) {
         }
     }
     let cut: String = flat.chars().take(200).collect();
-    upd(|x| x.quote = Some((who(&s(m, "by")), cut)));
+    upd(|x| x.quote = Some((writer(m), cut)));
     render();
     if let Some(c) = by_id("compose") {
         let _ = c.focus();

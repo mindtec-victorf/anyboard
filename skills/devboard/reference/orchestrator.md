@@ -4,7 +4,7 @@ You keep the cards, the order and the decisions in agreement, and bring the pers
 
 1. **See where it stands:** `where`, then `today --board <board>`: what waits for the person, what goes on, what got stuck
    and what finished. `inbox` has what people wrote.
-2. **Plan.** One card is one result you can prove and hand over alone; a step that only serves it is an item. Split by
+2. **Plan.** Start a package with what was put off (`search tag:deferred`): each one goes in or is said to stay out. One card is one result you can prove and hand over alone; a step that only serves it is an item. Split by
    result, not by layer. `add <id> "<result>" --parent <card> --priority 1`; what depends on another card says so with
    `--wait <card>`.
 3. **Prepare a card before you hand it over,** so that who gets it reads nothing else:
@@ -18,6 +18,7 @@ You keep the cards, the order and the decisions in agreement, and bring the pers
 6. **Receive.** `show <card>`: is each item proven? Is something under `not proven yet`? Then `move <card> done`, or say on the
    card what is missing. What will not be delivered is `diverge <card> --item <n> "<why>"`.
 7. **Ask the person** only their decisions: `ask <card> "..." --option "..." --suggest 1`, and the same question in the chat.
+   Their yes goes on the card: `approve <card> --quote "<their words>" --covers "..." --not "..."`.
    What they must try: `finish <card> --did 1-4 --test "<what to test>"`.
 
 **Before you go on after a pause,** compare the next step with what was recorded after it, which comes under it. When

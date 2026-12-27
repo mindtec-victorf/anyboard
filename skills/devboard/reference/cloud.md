@@ -37,3 +37,10 @@ one call with steps in order, each `{tool, arguments}`: `update` (the ops of `ap
 step n (from 0) returned: reads answer in JSON inside `run` (`summary` `{board, cards}`, `list` the same
 with its column or card, `show` the card, `search` `[{board, card}]`, with `found` when `deep`), so `{"$ref": 0, "path": "/cards/0/id"}` is the first card of a `summary` in
 step 0. `run` stops at the first step that fails and says which; the steps before it stay done.
+
+## Reading a file that lives on CERNE
+
+`show` and `files` give such an attachment as `remote`, with its address on CERNE. Read it through the CERNE MCP, signed in
+as the person: with `execute`, run `return (await cerne.quadros.attachment.get({ id: '<file of the address>' })).file.url`,
+then download that URL, following redirects. It opens without a sign-in for 10 minutes: never write it on a card, in a
+comment or in a log. Without that MCP, ask the person for the file.

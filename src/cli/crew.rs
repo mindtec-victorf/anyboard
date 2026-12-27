@@ -2,6 +2,7 @@ use crate::cli::hook::cli_invocation;
 use crate::model::derive::checklist;
 use crate::model::text::plain;
 use crate::model::time::short_time;
+use crate::store::owner::signed;
 use serde_json::{Map, Value};
 
 /// Returns field `k` of a claim as text, empty when it has none.
@@ -32,7 +33,7 @@ pub fn wrote(c: &Map<String, Value>) -> Option<String> {
 fn names<'a>(list: impl Iterator<Item = &'a Map<String, Value>>) -> String {
     list.map(|c| {
         let told: Vec<String> = c.get("n").filter(|n| !n.is_null()).map(plain).into_iter().chain(wrote(c)).collect();
-        if told.is_empty() { text(c, "agent").to_string() } else { format!("{} ({})", text(c, "agent"), told.join(", ")) }
+        if told.is_empty() { signed(c, "agent") } else { format!("{} ({})", signed(c, "agent"), told.join(", ")) }
     }).collect::<Vec<_>>().join(", ")
 }
 
@@ -48,7 +49,7 @@ pub fn claimed(view: &Map<String, Value>) -> Option<String> {
         [] => None,
         [c] => {
             let told: Vec<String> = place(c).into_iter().chain(wrote(c)).collect();
-            Some(if told.is_empty() { text(c, "agent").to_string() } else { format!("{} ({})", text(c, "agent"), told.join(", ")) })
+            Some(if told.is_empty() { signed(c, "agent") } else { format!("{} ({})", signed(c, "agent"), told.join(", ")) })
         }
         many => Some(names(many.iter().copied())),
     }
@@ -70,7 +71,7 @@ pub fn owner(view: &Map<String, Value>, n: i64) -> String {
         return String::new();
     }
     match all(view).into_iter().find(|c| c.get("n").and_then(Value::as_i64) == Some(n)) {
-        Some(c) => format!("  @{}", text(c, "agent")),
+        Some(c) => format!("  @{}", signed(c, "agent")),
         None => "  (free)".into(),
     }
 }

@@ -1,6 +1,6 @@
 ---
 name: organize
-description: Tidies an AnyBoard board on request - compares each next step with what was recorded after it, sets apart what waits for the person, corrects what has proof and proposes the rest in one batch. Use only when the person asks for it ("organize the board", "arrume o quadro", "limpe o quadro"), never as part of another task.
+description: Tidies an AnyBoard board on request - compares each next step with what was recorded after it, sets apart what waits for the person, corrects what has proof and proposes the rest in one batch. Also builds a roadmap or the next package from what was put off. Use only when the person asks for it ("organize the board", "arrume o quadro", "monte o roadmap", "próximo pacote"), never as part of another task.
 ---
 
 # Organize a board
@@ -34,5 +34,17 @@ Correct what the records prove. Propose everything else, and wait. Never delete 
    End with one question that a yes answers.
 6. **After the yes,** do only what was approved, in one `devboard apply` file or command by command, and
    say how many cards changed. `archive --card <card>` keeps the history; `restore --card <card>` brings it back.
+
+## Roadmap and packages
+
+When the person asks to plan a module, a roadmap or the next package:
+
+1. **One board per module,** with the columns of [writing cards](../devboard/reference/organizing.md). Cards on the wrong board:
+   show the person `move <card>... --to <board> --dry-run`, and move after the yes.
+2. **Start from what was put off:** `devboard search tag:deferred` covers every board. Say of each one if it goes in or stays out.
+3. **Propose a short list,** in the person's words. It is a list of candidates: keep it in the column that needs approval.
+4. **The person closes the list.** Record it on the package card: `approve <card> --quote "<their words>" --covers "<what>" --not "<what>"`.
+   What stayed out keeps the tag. What went in loses it: `set <card> --untag deferred`.
+5. **The plan changed after the yes?** `approvals` shows what no longer holds. Ask again before going on.
 
 Tell the person: how many cards you read, corrected with proof, wait for them, and are in the proposal.

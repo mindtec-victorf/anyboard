@@ -79,6 +79,38 @@ pub fn held(db: &Db, who: &Who) -> Result<Vec<Held>> {
     Ok(rows.flatten().collect())
 }
 
+/// Returns the cards with an open message that calls `who` (see `Board::call`), by its session or, for an agent name, by that name, as held since never, so only that message is news on them; those in `mine` are left out.
+pub fn called(db: &Db, who: &Who, mine: &[Held]) -> Result<Vec<Held>> {
+    let (key, value, session) = match who {
+        Who::Session(s) => ("$.for_session", s, Some(s.clone())),
+        Who::Agent(a) => ("$.for", a, None),
+    };
+    let mut st = db
+        .conn
+        .prepare_cached(
+            "SELECT DISTINCT m.board, m.card, json_extract(e.line, '$.for') FROM messages m JOIN events e ON e.board = m.board AND e.card = m.card \
+             WHERE m.open = 1 AND m.to_ = 'agent' AND e.kind = 'message' AND json_extract(e.line, '$.n') = m.n AND json_extract(e.line, ?1) = ?2 ORDER BY m.board, m.card",
+        )
+        .map_err(sql_err)?;
+    let rows = st
+        .query_map(params![key, value], |r| Ok(Held { board: r.get(0)?, card: r.get(1)?, agent: r.get(2)?, session: session.clone(), active: true, since: f64::INFINITY }))
+        .map_err(sql_err)?;
+    Ok(rows.flatten().filter(|c| !mine.iter().any(|h| h.board == c.board && h.card == c.card)).collect())
+}
+
+/// Returns the cards whose comments reach `who`: those it holds (see `held`), then those it is called to (see `called`).
+fn heard(db: &Db, who: &Who) -> Result<Vec<Held>> {
+    let mut out = held(db, who)?;
+    out.extend(called(db, who, &out)?);
+    Ok(out)
+}
+
+/// Returns whether the session of `for_session`, or the agent `who`, has a watch or a wait running now, so a call reaches it without anyone else's help.
+pub fn listens(home: &Path, who: &str, session: Option<&str>) -> bool {
+    let names = [session.map(|s| Who::Session(s.into())), Some(Who::Agent(who.into()))];
+    names.into_iter().flatten().filter_map(|w| watch_file(home, &w)).any(|f| f.exists() || f.with_extension("wake").exists())
+}
+
 /// Returns the seen-file that keeps what was told about a held card: the one of the session that claimed it, which the hook also uses, else `<home>/.seen/agent-<agent>.json`.
 fn mark_of(home: &Path, h: &Held) -> Option<PathBuf> {
     h.session.as_deref().and_then(|s| seen_file(home, s)).or_else(|| seen_file(home, &format!("agent-{}", h.agent)))
@@ -162,7 +194,7 @@ pub fn is_talk(k: &str) -> bool {
     ["/m:", "/r:", "/c:"].iter().any(|t| k.contains(t))
 }
 
-/// Returns the comments on held card `h` that `seen` does not have, oldest message first. A comment is a message or an answer that neither the session nor, for one that names no session, the agent of the claim wrote, and that came after the claim began or is what an open message to the agents waits on (its last answer, else the message). Keys: `<board>/m:<card>:<n>` for a message, which also counts as told when one of its answers was; `<board>/m:<card>:<n>:<k>` for its k-th answer, and also `<board>/r:<card>:<n>` for the answer that closed a request to the person; these are the keys of the prompt's news.
+/// Returns the comments on held card `h` that `seen` does not have, oldest message first. A comment is a message or an answer that neither the session nor, for one that names no session, the agent of the claim wrote, and that came after the claim began or is what an open message to the agents waits on (its last answer, else the message). A message that calls an agent (see `Board::call`) is news only for that agent, and its line says who stopped. Keys: `<board>/m:<card>:<n>` for a message, which also counts as told when one of its answers was; `<board>/m:<card>:<n>:<k>` for its k-th answer, and also `<board>/r:<card>:<n>` for the answer that closed a request to the person; these are the keys of the prompt's news.
 fn comments(db: &Db, h: &Held, seen: &[String]) -> Result<Vec<Comment>> {
     let b = Board::open(&db.conn, &db.home, &h.board)?;
     let (card, _, _) = b.read_card(&db.conn, &h.card)?;
@@ -179,9 +211,18 @@ fn comments(db: &Db, h: &Held, seen: &[String]) -> Result<Vec<Comment>> {
         let answers: Vec<&Map<String, Value>> = m.get("replies").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object).collect();
         let waits = m.get("open") == Some(&json!(true)) && get(&m, "to") == "agent";
         let key = format!("{}/m:{}:{n}", h.board, h.card);
+        let call = m.contains_key("for");
+        let mine = match (h.session.as_deref(), m.get("for_session").and_then(Value::as_str)) {
+            (Some(a), Some(b)) => a == b,
+            _ => get(&m, "for") == h.agent,
+        };
+        if call && !mine && !own(&m) {
+            continue;
+        }
         let mut add = |c: &Map<String, Value>, keys: Vec<String>, more: String| {
+            let head = if call && mine { "An agent stopped and waits for you on card" } else { "New comment on your card" };
             let line = format!(
-                "New comment on your card {}:{} {} by {}: {}{more} | answer: {} reply {} {n} \"...\" --board {}",
+                "{head} {}:{} {} by {}: {}{more} | answer: {} reply {} {n} \"...\" --board {}",
                 h.board,
                 h.card,
                 quoted(&clip(&title, TITLE)),
@@ -214,7 +255,7 @@ fn comments(db: &Db, h: &Held, seen: &[String]) -> Result<Vec<Comment>> {
 /// Returns the seen-file keys of the comments on the cards session `session` holds that `seen` does not have yet: what a starting session must still hear.
 pub fn waiting_keys(db: &Db, session: &str, seen: &[String]) -> Result<Vec<String>> {
     let mut out = Vec::new();
-    for h in held(db, &Who::Session(session.to_string()))? {
+    for h in heard(db, &Who::Session(session.to_string()))? {
         out.extend(comments(db, &h, seen).unwrap_or_default().into_iter().flat_map(|c| c.keys));
     }
     Ok(out)
@@ -224,7 +265,7 @@ pub fn waiting_keys(db: &Db, session: &str, seen: &[String]) -> Result<Vec<Strin
 pub fn tell(home: &Path, who: &Who, sink: &mut dyn FnMut(&[String]) -> std::io::Result<()>) -> Result<usize> {
     let Some(db) = Db::open_quick(home)? else { return Ok(0) };
     let mut told = 0;
-    for h in held(&db, who)? {
+    for h in heard(&db, who)? {
         told += tell_one(&db, &h, sink)?;
     }
     Ok(told)
@@ -290,10 +331,10 @@ pub fn end_watch(home: &Path, session: &str) {
     }
 }
 
-/// Returns whether `who` holds a card (see `held`); false without a database.
+/// Returns whether some card's comments reach `who` (see `heard`); false without a database.
 fn holds(home: &Path, who: &Who) -> Result<bool> {
     let Some(db) = Db::open_ro(home)? else { return Ok(false) };
-    Ok(!held(&db, who)?.is_empty())
+    Ok(!heard(&db, who)?.is_empty())
 }
 
 /// Returns the time of the last change and the size of the database file of `home` and of its `-wal`, None for one that is not there: every write changes one of them, and reading them opens no database.
@@ -535,6 +576,31 @@ mod tests {
         b.message(&mut db, "1", "and here", "human", None).unwrap();
         b.claim(&mut db, "1", "a2", "2h", None, None).unwrap();
         assert_eq!(count("s1"), 0);
+    }
+
+    #[test]
+    fn a_call_reaches_the_agent_it_names_and_nobody_else() {
+        let (t, mut db) = root(&[json!({"ts": EARLY, "by": "chief", "kind": "note", "note": "hi", "session": "s9"})]);
+        let b = Board::open(&db.conn, &db.home, "p").unwrap();
+        b.hold(&mut db, "1", "a1", "s1").unwrap();
+        assert!(b.call(&mut db, "1", "ok?", "nobody", "a2", None).unwrap_err().to_string().contains("on this card: a1"));
+        b.call(&mut db, "1", "may I deploy?", "agent:chief", "a2", None).unwrap();
+        let hear = |w: Who| {
+            let mut got = Vec::new();
+            tell(t.path(), &w, &mut |l| {
+                got.extend_from_slice(l);
+                Ok(())
+            })
+            .unwrap();
+            got
+        };
+        assert!(hear(Who::Session("s1".into())).is_empty(), "on the card, but not called");
+        let got = hear(Who::Session("s9".into()));
+        assert!(got.len() == 1 && got[0].starts_with("An agent stopped and waits for you on card p:1") && got[0].contains("may I deploy?"), "{got:?}");
+        assert!(hear(Who::Session("s9".into())).is_empty(), "told once");
+        assert_eq!(crate::special::today::gather(&db, None).unwrap()["calls"][0]["for"], "chief");
+        b.reply(&mut db, "1", 1, "yes", "chief", None).unwrap();
+        assert_eq!(crate::special::today::gather(&db, None).unwrap()["calls"], json!([]));
     }
 
     #[test]

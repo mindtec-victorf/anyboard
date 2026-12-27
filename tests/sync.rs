@@ -1244,3 +1244,123 @@ fn a_newer_note_or_title_keeps_the_ticks_of_the_other_machine() {
         }
     }
 }
+
+#[test]
+fn a_long_history_goes_in_parts_and_arrives_whole() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, real) = serve(&cloud);
+    let (url, seen) = fake(&real, None, None);
+    bare(&a, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    {
+        let db = devboard::store::db::Db::open_rw(&a).unwrap();
+        for n in 0..30 {
+            let ev = serde_json::json!({"ts": format!("2026-01-01T10:00:{n:02}+00:00"), "by": "claude-1", "kind": "note", "note": format!("part {n} {}", "x".repeat(400_000))});
+            devboard::store::board::insert_event(&db.conn, "s", "1", ev.as_object().unwrap(), None).unwrap();
+        }
+    }
+    bare(&a, &["add", "2", "--title", "Rodape", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    let sizes: Vec<usize> = requests(&seen, "POST /api/sync/s").iter().map(|r| r.to_string().len()).collect();
+    assert!(sizes.len() > 2 && sizes.iter().all(|n| *n < 5 << 20), "{sizes:?}");
+    ok(&b, &url, &["sync", "--board", "s"]);
+    for h in [&a, &b] {
+        assert!(bare(h, &["sync", "--board", "s", "--status"]).contains("s: 0 events pending"));
+    }
+    let lines = |h: &Path| -> Vec<String> {
+        let db = devboard::store::db::Db::open_ro(h).unwrap().unwrap();
+        let mut st = db.conn.prepare("SELECT line FROM events WHERE board = 's' ORDER BY line").unwrap();
+        let rows = st.query_map([], |r| r.get(0)).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+    let all = lines(&a);
+    assert!(all.len() >= 33);
+    assert!(all == lines(&cloud) && all == lines(&b), "every copy has the same history");
+    assert!(bare(&b, &["summary", "--all", "--board", "s"]).contains("Rodape"));
+}
+
+#[test]
+fn a_text_both_sides_changed_keeps_the_one_that_lost() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--board", "s"]);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", "1", "--item", "from a", "--by", "ana", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", "1", "--item", "from b", "--by", "bia", "--board", "s"]);
+    for h in [&a, &b, &a] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for (name, h) in [("a", &a), ("b", &b), ("cloud", &cloud)] {
+        let v: serde_json::Value = serde_json::from_str(&ok(h, &url, &["show", "1", "--board", "s", "--events", "0", "--json"])).unwrap();
+        assert!(v["md"].as_str().unwrap().contains("from b"), "{name}: {v}");
+        let lost: Vec<&serde_json::Value> = v["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "conflict").map(|e| &e["fields"]["md"]).collect();
+        assert_eq!(lost.len(), 1, "{name}: {v}");
+        assert!(lost[0]["lost"].as_str().unwrap().contains("from a") && lost[0]["by"] == "ana", "{name}: {lost:?}");
+    }
+}
+
+#[test]
+fn an_uploaded_background_reaches_the_other_machine_with_its_image() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    let ops = t.path().join("ops.json");
+    std::fs::write(&ops, r#"{"board": "s", "ops": [{"op": "background", "value": {"kind": "upload", "id": "f854270e"}}]}"#).unwrap();
+    ok(&a, &url, &["apply", ops.to_str().unwrap()]);
+    std::fs::write(a.join("s/_bg.png"), "imagem").unwrap();
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert_eq!(std::fs::read(cloud.join("s/_bg.png")).unwrap(), b"imagem");
+    ok(&b, &url, &["sync", "--board", "s"]);
+    assert_eq!(std::fs::read(b.join("s/_bg.png")).unwrap(), b"imagem");
+    assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("got 0 events"), "sending the image writes no event");
+}
+
+#[test]
+fn an_attachment_stays_in_the_cloud_and_comes_when_someone_opens_it() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["add", "1", "--title", "Hero", "--board", "s"]);
+    let f = t.path().join("tela ação.txt");
+    std::fs::write(&f, "conteudo").unwrap();
+    ok(&a, &url, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    let kept = |home: &Path| std::fs::read_dir(home.join("s/files/1")).map(|d| d.flatten().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!(kept(&cloud), ["conteudo"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    assert!(kept(&b).is_empty(), "the sync alone downloads nothing");
+    ok(&b, &url, &["files", "1", "--board", "s"]);
+    assert_eq!(kept(&b), ["conteudo"]);
+    assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("got 0 events"), "sending the bytes writes no event");
+}
+
+#[test]
+fn two_messages_with_the_same_number_both_stay_and_each_answer_finds_its_own() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    ok(&a, &url, &["add", "1", "--title", "Hero", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    at(&a, &url, "2026-01-01T10:00:00-03:00", &["ask", "1", "pergunta da maquina a", "--board", "s"]);
+    at(&b, &url, "2026-01-01T10:00:05-03:00", &["ask", "1", "pergunta da maquina b", "--board", "s"]);
+    at(&b, &url, "2026-01-01T10:00:09-03:00", &["reply", "1", "1", "resposta para b", "--board", "s"]);
+    for home in [&a, &b, &a, &b] {
+        ok(home, &url, &["sync", "--board", "s"]);
+    }
+    for home in [&a, &b, &cloud] {
+        let v: serde_json::Value = serde_json::from_str(&ok(home, &url, &["show", "1", "--board", "s", "--json"])).unwrap();
+        let got: Vec<(i64, String, usize)> = v["messages"].as_array().unwrap().iter().map(|m| (m["n"].as_i64().unwrap(), m["text"].as_str().unwrap().to_string(), m["replies"].as_array().unwrap().len())).collect();
+        let mut sorted = got.clone();
+        sorted.sort();
+        assert_eq!(sorted, [(1, "pergunta da maquina a".to_string(), 0), (2, "pergunta da maquina b".to_string(), 1)], "{got:?}");
+    }
+}

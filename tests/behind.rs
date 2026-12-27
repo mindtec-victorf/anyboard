@@ -94,6 +94,7 @@ fn who(user: &str, role: &str, boards: &str) -> Vec<(&'static str, String)> {
     vec![
         ("Authorization", format!("Bearer {TOKEN}")),
         ("X-AnyBoard-User", user.into()),
+        ("X-AnyBoard-Person", user.split('.').next().unwrap_or(user).into()),
         ("X-AnyBoard-Role", role.into()),
         ("X-AnyBoard-Boards", boards.into()),
         ("X-Board", "1".into()),
@@ -850,4 +851,69 @@ fn a_guest_still_cannot_move_a_card_out_of_its_board() {
     let s = start();
     let out = json!({"board": "p", "ops": [{"op": "move_board", "card": "1", "to": "q"}]});
     assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p,q", Some(out)).0, 403);
+}
+
+#[test]
+fn a_sync_says_whose_account_sent_each_event() {
+    let s = start();
+    let note = |n: i64, by: &str| json!({"ts": format!("2026-01-01T00:00:0{n}-03:00"), "by": by, "kind": "note", "note": format!("n{n}"), "eid": format!("cerne:{n}")}).to_string();
+    let push = |line: String| json!({"contract": 1, "since": 0, "cards": [{"id": "1", "events": [line]}]});
+    for (n, user) in [(1, "ana"), (2, "bia")] {
+        let (code, v) = call(&s, "POST", "/api/sync/p", user, "editor", "p", Some(push(note(n, "human"))));
+        assert_eq!((code, &v["account"], &v["contract"]), (200, &json!(user), &json!(1)), "{v}");
+    }
+    call(&s, "POST", "/api/sync/p", "bia", "editor", "p", Some(push(note(1, "human"))));
+    let (_, v) = call(&s, "GET", "/api/sync/p?since=0", "caio", "viewer", "p", None);
+    let card = v["cards"].as_array().unwrap().iter().find(|c| c["id"] == "1").unwrap().clone();
+    let (events, from) = (card["events"].as_array().unwrap(), card["from"].as_array().unwrap());
+    assert_eq!(events.len(), from.len());
+    let of = |n: i64| events.iter().position(|e| *e == json!(note(n, "human"))).map(|i| from[i].clone());
+    assert_eq!((of(1), of(2)), (Some(json!("ana")), Some(json!("bia"))), "a line sent again keeps its first sender: {card}");
+    let (code, v) = call(&s, "POST", "/api/sync/p", "ana", "editor", "p", Some(json!({"contract": 2, "since": 0, "cards": [{"id": "1", "events": [note(3, "human")]}]})));
+    assert_eq!(code, 409, "{v}");
+    assert!(!call(&s, "GET", "/api/sync/p?since=0", "ana", "editor", "p", None).1.to_string().contains("cerne:3"));
+}
+
+#[test]
+fn the_sync_lists_only_the_boards_the_person_opens() {
+    let s = start();
+    let (code, v) = call(&s, "GET", "/api/sync", "ana", "viewer", "p", None);
+    assert_eq!(code, 200, "{v}");
+    let boards: Vec<&Value> = v["boards"].as_array().unwrap().iter().map(|b| &b["id"]).collect();
+    assert_eq!(boards, [&json!("p")]);
+    assert!(v["boards"][0]["title"].is_string() && v["boards"][0]["archived"] == false, "{v}");
+}
+
+#[test]
+fn an_agent_belongs_to_its_person_and_only_they_get_its_session() {
+    let s = start();
+    let line = |by: &str, n: i64, session: bool| {
+        let mut e = json!({"ts": format!("2026-01-01T00:00:0{n}-03:00"), "by": by, "kind": "note", "note": format!("n{n}"), "owner": "ana"});
+        if session {
+            e["session"] = json!("sess-ana");
+            e["host"] = json!("local_ana");
+        }
+        e.to_string()
+    };
+    let push = json!({"since": 0, "cards": [{"id": "1", "events": [line("claude-1", 1, true), line("human", 2, false)]}]});
+    assert_eq!(call(&s, "POST", "/api/sync/p", "ana", "editor", "p", Some(push)).0, 200);
+    let events = |user: &str| call(&s, "GET", "/api/b/p/cards/1?events=0", user, "editor", "p", None).1["events"].as_array().unwrap().clone();
+    let find = |user: &str, note: &str| events(user).into_iter().find(|e| e["note"] == note).unwrap();
+    assert_eq!(find("ana", "n1")["session"], "sess-ana");
+    assert!(find("ana", "n1").get("theirs").is_none() && find("ana", "n2")["by"] == "human");
+    let other = find("bia", "n1");
+    assert!(other["theirs"] == true && other["owner"] == "ana" && !other.to_string().contains("sess-ana") && !other.to_string().contains("local_ana"), "{other}");
+    assert_eq!(find("bia", "n2")["by"], "user:ana", "what a person wrote is not taken for the reader");
+}
+
+#[test]
+fn an_event_of_an_unknown_kind_is_kept_and_given_back_as_it_came() {
+    let s = start();
+    let line = r#"{"ts":"2026-01-01T00:00:01-03:00","by":"human","kind":"message_edit","de":"cerne","n":1,"texto":"ação  nova"}"#;
+    let push = json!({"since": 0, "cards": [{"id": "1", "events": [line]}]});
+    assert_eq!(call(&s, "POST", "/api/sync/p", "ana", "editor", "p", Some(push)).0, 200);
+    let (_, v) = call(&s, "GET", "/api/sync/p?since=0", "bia", "editor", "p", None);
+    let card = v["cards"].as_array().unwrap().iter().find(|c| c["id"] == "1").unwrap();
+    assert!(card["events"].as_array().unwrap().contains(&json!(line)), "{card}");
+    assert_eq!(call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None).0, 200);
 }

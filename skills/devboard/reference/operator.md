@@ -14,6 +14,7 @@ all of it.
 | one changed | `text <card> --replace "<old>" --with "<new>"` |
 | something could not be proved | `check <card> 3 --unproven "<what>"` |
 | it is stuck | `set <card> --wait "<who or what>"` |
+| you stopped until another agent acts | `ask <card> "<what you need>" --to <agent>`: it is told; a note tells nobody |
 | a decision is missing, or the card is wrong | `note <card> "Question: ..."`, and the same question in your answer to who gave you the card |
 | an idea or a problem outside the card | `add <short-id> "<idea>" --situation "found on <card>: <where to pick it up>"`, then back to work |
 
