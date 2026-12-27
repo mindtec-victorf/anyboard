@@ -341,7 +341,7 @@ fn a_session_hears_about_the_card_it_holds_not_about_the_folder() {
     let text = context(&home, &repo, "UserPromptSubmit");
     assert_eq!(text, "", "its card was just taken, and p stays quiet");
     let text = context(&home, &repo, "SessionStart");
-    for part in ["You hold q:7 — Ship the export", "brief: CSV with accents", "next step: run it in staging\nrecorded after the next step was written:\n", "open items: 1 of 2 (1 done)\n  2. keeps accents", "/q/cards/7.md", "text 7 --board q"] {
+    for part in ["You hold q:7 — Ship the export", "brief: CSV with accents", "next step: run it in staging\nrecorded after the next step was written:\n", "open items: 1 of 2 (1 done)\n  2. keeps accents", "/q/cards/7.md", "check q:7 <n> --proof"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(!text.contains("Board ") && !text.contains("open item 1"), "only what is of the card: {text}");
@@ -587,7 +587,7 @@ fn a_session_starts_with_the_handoff_text_of_its_card() {
     assert!(text.contains("next step: open the file") && !text.contains("its text has") && !text.contains(" — run: "), "{text}");
     write(&format!("First line.\n{}", "long line ".repeat(200)));
     let text = context(&home, &repo, "SessionStart");
-    assert!(!text.contains("First line.") && text.contains("sections, in characters: Context (2011)") && text.lines().any(|l| l.starts_with("whole text: ") && l.contains(" text 7 --board") && l.chars().count() <= 130), "a long text comes by name, never cut: {text}");
+    assert!(!text.contains("First line.") && text.contains("sections, in characters: Context (2011)") && text.contains("/cards/7.md"), "a long text comes by name, never cut: {text}");
     assert!(text.chars().count() <= 2000, "{text}");
     let (out, _, code, _) = run(&home, &other, &["text", "7", "--summary", &"x".repeat(601)], &SESSION, "");
     assert!(code == 2 && out.is_empty(), "{code} {out}");

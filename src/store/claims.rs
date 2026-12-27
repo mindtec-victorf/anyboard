@@ -23,6 +23,7 @@ pub struct Claim {
     pub note: Option<String>,
     pub session: Option<String>,
     pub host: Option<String>,
+    pub wrote: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,11 +57,14 @@ impl Claim {
         m
     }
 
-    /// Returns the claim as `to_map` does, with `n` added: the number of the first item of `items` whose text is the claim's item, absent when the item was rewritten or removed.
+    /// Returns the claim as `to_map` does, with `n` added: the number of the first item of `items` whose text is the claim's item, absent when the item was rewritten or removed, and `wrote` when it is known (see `active`).
     pub fn view(&self, items: &[(usize, bool, String)]) -> Map<String, Value> {
         let mut m = self.to_map();
         if let Some(n) = self.item.as_ref().and_then(|t| number_of(items, t)) {
             m.insert("n".into(), json!(n));
+        }
+        if let Some(t) = &self.wrote {
+            m.insert("wrote".into(), json!(t));
         }
         m
     }
@@ -87,6 +91,7 @@ pub fn apply(list: &mut Vec<Claim>, ev: &Map<String, Value>) {
                 note: s("note"),
                 session: s("session"),
                 host: s("host"),
+                wrote: None,
             };
             let took = ev.contains_key("forced_from");
             let own = list.iter().position(|c| c.agent == new.agent);
@@ -170,15 +175,18 @@ fn from_row(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Claim> {
         note: r.get(at + 6)?,
         session: r.get(at + 7)?,
         host: r.get(at + 8)?,
+        wrote: None,
     })
 }
 
-/// Returns the active claims of every card of a board, each card's in the order the agents came.
+/// Returns the active claims of every card of a board, each card's in the order the agents came, with `wrote`: when the agent last recorded something itself on the card, else since when it is there.
 pub fn active(conn: &Connection, board: &str) -> Result<std::collections::HashMap<String, Vec<Claim>>> {
     let mut st = conn
-        .prepare_cached("SELECT card, agent, item, presence, since, until, until_ts, note, session, host FROM holds WHERE board = ?1 AND until_ts > ?2 ORDER BY card, pos")
+        .prepare_cached("SELECT card, agent, item, presence, since, until, until_ts, note, session, host, \
+             COALESCE((SELECT e.ts FROM events e WHERE e.board = h.board AND e.card = h.card AND e.by_ = h.agent AND instr(e.line, '\"auto\":') = 0 ORDER BY e.seq DESC LIMIT 1), since) \
+             FROM holds h WHERE board = ?1 AND until_ts > ?2 ORDER BY card, pos")
         .map_err(sql_err)?;
-    let rows = st.query_map(params![board, now_ts()], |r| Ok((r.get::<_, String>(0)?, from_row(r, 1)?))).map_err(sql_err)?;
+    let rows = st.query_map(params![board, now_ts()], |r| Ok((r.get::<_, String>(0)?, Claim { wrote: r.get(10)?, ..from_row(r, 1)? }))).map_err(sql_err)?;
     let mut out: std::collections::HashMap<String, Vec<Claim>> = std::collections::HashMap::new();
     for (card, c) in rows.flatten() {
         out.entry(card).or_default().push(c);

@@ -1,5 +1,5 @@
 {
-  "stdout": "   1 codex-1 until <HM> — tuning  (Login)\n   2 claude-x until <HM>  (Deploy)\n",
+  "stdout": "   1 codex-1 last wrote <HM> — tuning  (Login)\n   2 claude-x last wrote <HM>  (Deploy)\n",
   "stderr": "",
   "code": 0
 }

@@ -1,12 +1,18 @@
 # Changelog
 
 ## Unreleased
-- **The next step comes with what was recorded after it:** the last 3 records, one short line each with the date, in `claim`, `show` and the opening of a session. It
+- **The next step comes with what was recorded after it:** 3 records, the last one of each author first, one short line each with the date, and how many stay out and whose, in `claim`, `show` and the opening of a session. It
   takes the place of `written before the last <n> changes`; a card you are only pointed to says how many there are. `note` no longer asks whether the next step still holds.
 - **A claim only says who is on a card.** No command refuses because another agent is there: `claim`, with or without `--item`, `finish`, with or without `--test`, `release`
   and `apply`. The claims stay side by side, and `finish` needs none. `--force` is accepted and does nothing. `next` still prefers a card with nobody on it. The page
   still asks the person before a card with an agent on it goes to Done.
-- **A request that names a card with an agent on it** puts the session there too and says who is beside it.
+- **A request that names a card with an agent on it** puts the session there too and says who is beside it, also when a session goes on after it ended. A session busy with
+  another card gets the command that takes the named one, once. A session that starts again gets the card it worked on, even with others on it, before any free card.
+- **A write on a card tells, once for each session, the open comment** the session has not seen yet.
+- **`reply --ask "<question>"`** answers and leaves the question waiting for the person, in `requests` and `today`. `reply` to a person says how to do it.
+- **Who is on a card comes with when they last wrote** (`Ana (last wrote 2026-12-26 23:30)`), not with when the claim ends.
+- **`show` of a mirrored card with subcards** no longer fails, and `show --events 0` has each note whole.
+- **`claim` and the opening of a session say how to record** a done item, an idea from outside the card and the doubt one stops with. The opening is not longer: it has the last note, not the last three.
 - **Commands start sooner on Windows.** In a Claude Code session `devboard` runs the program with no script in between; everywhere else in Git Bash the launcher starts no
   other program to find it.
 - **`show` is shorter:** a card is printed whole up to 1,500 characters, not 3,000; above that comes the short screen, which leaves the last events out when it already

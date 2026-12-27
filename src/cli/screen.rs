@@ -26,8 +26,6 @@ const ITEMS: usize = 3;
 
 const INDEXED: usize = 15;
 
-const NOTES: usize = 3;
-
 const RECENT: usize = 6;
 
 const SINCE: usize = 3;
@@ -215,8 +213,8 @@ impl<'a> Sheet<'a> {
         format!("{} --board {}", arg(&self.card), arg(&self.board))
     }
 
-    /// Returns what was recorded on the card after its next step was written, by anyone, the oldest first, each as `fmt::ev_short` gives it without its way back: the edits of the text, the ticks and changes of items, the notes, questions, replies, attachments and comparisons, and the moves, blocks and waits. What repeats a later one in who, kind and words counts once. Claims, releases without a note, records of subagents and what the author wrote in the same second as the step are left out; empty for a card without a next step and for a step whose writing is not in the events of the detail.
-    fn later(&self) -> Vec<String> {
+    /// Returns what was recorded on the card after its next step was written, by anyone, the oldest first, each as its author and `fmt::ev_short` gives it without its way back: the edits of the text, the ticks and changes of items, the notes, questions, replies, attachments and comparisons, and the moves, blocks and waits. What repeats a later one in who, kind and words counts once. Claims, releases without a note, records of subagents and what the author wrote in the same second as the step are left out; empty for a card without a next step and for a step whose writing is not in the events of the detail.
+    fn later(&self) -> Vec<(String, String)> {
         let events = self.detail.get("events").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
         let Some(at) = events.iter().rposition(|e| e["changes"].get("next").is_some()).filter(|_| truthy(self.detail.get("next"))) else { return Vec::new() };
         let step = &events[at];
@@ -226,24 +224,34 @@ impl<'a> Sheet<'a> {
             Some("set") => ["status", "blocked", "waiting"].iter().any(|k| e["changes"].get(k).is_some()),
             _ => false,
         };
-        let mut out: Vec<String> = Vec::new();
+        let mut out: Vec<(String, String)> = Vec::new();
         for e in events[at + 1..].iter().filter(counts).filter(|e| e["ts"] != step["ts"] || e["by"] != step["by"]) {
             let mut e = e.as_object().cloned().unwrap_or_default();
             e.remove("back");
             let told = ev_short(&e, SINCE_LINE).0;
             let words = |l: &str| l.chars().skip(16).collect::<String>();
-            out.retain(|l| words(l) != words(&told));
-            out.push(told);
+            out.retain(|l| words(&l.1) != words(&told));
+            out.push((e.get("by").map(plain).unwrap_or_default(), told));
         }
         out
     }
 
-    /// Returns the last `SINCE` lines of `later`, indented, under a line that says so and out of how many they are, without those whose time and author already are in `shown`; empty without any.
+    /// Returns `SINCE` lines of `later`, the last one of each author first and then the newest, in the order they were written, indented, under a line that says so and, when some stay out, out of how many they are and whose those are, without those whose time and author already are in `shown`; empty without any.
     pub fn since(&self, shown: &str) -> String {
         let all = self.later();
-        let last: Vec<&String> = all.iter().skip(all.len().saturating_sub(SINCE)).collect();
-        let new: String = last.iter().filter(|l| !shown.contains(&l.chars().take(16).collect::<String>())).map(|l| format!("  {l}\n")).collect();
-        let of = if all.len() > last.len() { format!(", the last {} of {}", last.len(), all.len()) } else { String::new() };
+        let mut told: Vec<usize> = (0..all.len()).rev().filter(|i| !all[i + 1..].iter().any(|l| l.0 == all[*i].0)).take(SINCE).collect();
+        let rest: Vec<usize> = (0..all.len()).rev().filter(|i| !told.contains(i)).take(SINCE - told.len()).collect();
+        told.extend(rest);
+        told.sort_unstable();
+        let mut out: Vec<(&str, usize)> = Vec::new();
+        for (_, (by, _)) in all.iter().enumerate().filter(|(i, _)| !told.contains(i)) {
+            match out.iter_mut().find(|o| o.0 == by) {
+                Some(o) => o.1 += 1,
+                None => out.push((by, 1)),
+            }
+        }
+        let new: String = told.iter().map(|i| &all[*i]).filter(|(by, l)| !shown.contains(&format!("{} {by}:", l.chars().take(16).collect::<String>()))).map(|(_, l)| format!("  {l}\n")).collect();
+        let of = if out.is_empty() { String::new() } else { format!(", {} of {}; left out: {}", told.len(), all.len(), out.iter().map(|(by, n)| format!("{n} of {by}")).collect::<Vec<_>>().join(", ")) };
         if new.is_empty() { new } else { format!("recorded after the next step was written{of}:\n{new}") }
     }
 
@@ -335,20 +343,13 @@ impl<'a> Sheet<'a> {
         s
     }
 
-    /// Returns the last notes of the card, whole, the oldest first, each as `  <day and time> <who>: <note>` under a line of its own: the last one always, and up to `NOTES` while they fit in `room` characters. What the board records on its own (`auto`) and what only repeats the proof of a ticked item are no notes.
-    fn notes(&self, room: usize) -> String {
+    /// Returns the last note of the card, whole, as `  <day and time> <who>: <note>` under a line of its own; what came after the next step is told by `since`. What the board records on its own (`auto`) and what only repeats the proof of a ticked item are no notes.
+    fn note(&self) -> String {
         let events = self.detail.get("events").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object).cloned().collect();
         let said = |e: &Map<String, Value>| e.get("kind").and_then(Value::as_str) == Some("note") && !truthy(e.get("auto")) && truthy(e.get("note")) && (!e.contains_key("proof") || e.contains_key("proves") || e.contains_key("unproven"));
-        let mut told: Vec<String> = Vec::new();
-        for e in crate::store::read::with_fixes(events).iter().rev().filter(|e| said(e)).take(NOTES) {
-            let get = |k: &str| e.get(k).map(plain).unwrap_or_default();
-            let l = format!("  {} {}: {}\n", get("ts").chars().take(16).collect::<String>().replace('T', " "), get("by"), get("note").trim());
-            if !told.is_empty() && told.iter().map(|t| t.chars().count()).sum::<usize>() + l.chars().count() > room {
-                break;
-            }
-            told.push(l);
-        }
-        if told.is_empty() { String::new() } else { format!("last notes:\n{}", told.into_iter().rev().collect::<String>()) }
+        let told = crate::store::read::with_fixes(events).into_iter().rev().find(said);
+        let get = |e: &Map<String, Value>, k: &str| e.get(k).map(plain).unwrap_or_default();
+        told.map_or(String::new(), |e| format!("last note:\n  {} {}: {}\n", get(&e, "ts").chars().take(16).collect::<String>().replace('T', " "), get(&e, "by"), get(&e, "note").trim()))
     }
 
     /// Returns the index of the sections `left`, (heading, content), as one line with their sizes, the last ones first and at most `INDEXED` of them, or `RECENT` when `told`, and, unless `told`, the command that reads one; a report with a later one after it is told as older than it, with its commit. Empty without any.
@@ -399,7 +400,7 @@ impl<'a> Sheet<'a> {
         let summary = left.iter().find(|s| handoff::is_summary(s.0)).map(|(_, body)| format!("summary{}: {}\n", self.newer.as_ref().map(|n| format!(" (section \"{}\" is newer)", clip(n, 60))).unwrap_or_default(), body.trim())).unwrap_or_default();
         let count = |s: &str| s.chars().count();
         let (before, pending) = (goal.concat() + &limits.concat(), self.pending());
-        let notes = if resumed { self.notes(room.saturating_sub(count(&before) + count(&pending) + count(&next)) / 2) } else { String::new() };
+        let notes = if resumed { self.note() } else { String::new() };
         let next = next + &self.since(&notes);
         let before = before + &notes;
         let used = count(&before) + count(&pending) + count(&next) + count(&self.index(&left, false));
@@ -562,12 +563,14 @@ mod tests {
         assert_eq!(since(json!([ev(0, "ana", "text", "Plan"), set, ev(0, "ana", "release", "careful"), ev(1, "bia", "claim", "")])), "");
         assert_eq!(since(json!([set, ev(1, "bia", "text", "Report")])), "recorded after the next step was written:\n  2026-12-01 10:01 bia text Report\n");
         let many = json!([set, ev(1, "bia", "text", "Report"), ev(2, "bia", "note", "shipped"), ev(3, "bia", "check", "[x] a"), ev(4, "bia", "text", "Report"), ev(5, "leo", "text", "Plan")]);
-        assert_eq!(since(many.clone()), "recorded after the next step was written, the last 3 of 4:\n  2026-12-01 10:03 bia check [x] a\n  2026-12-01 10:04 bia text Report\n  2026-12-01 10:05 leo text Plan\n");
+        assert_eq!(since(many.clone()), "recorded after the next step was written, 3 of 4; left out: 1 of bia:\n  2026-12-01 10:03 bia check [x] a\n  2026-12-01 10:04 bia text Report\n  2026-12-01 10:05 leo text Plan\n");
         assert_eq!(since(json!([ev(1, "bia", "text", "Report")])), "", "nobody knows when the step was written");
         let mut d = Map::new();
         let s = sheet(&mut d, "# T\n", json!({"next": "ship", "events": many}));
-        assert!(s.short(OPENING, true, false).0.contains("next step: ship\nrecorded after the next step was written, the last 3 of 4:"));
-        assert!(!s.since("  2026-12-01 10:03 bia: ").contains("[x] a"));
+        assert!(s.short(OPENING, true, false).0.contains("next step: ship\nrecorded after the next step was written, 3 of 4; left out: 1 of bia:"));
+        let two = json!([set, ev(1, "ana", "note", "batch 3 ran"), ev(2, "bia", "note", "a"), ev(3, "bia", "note", "b"), ev(4, "bia", "note", "c")]);
+        assert!(since(two).starts_with("recorded after the next step was written, 3 of 4; left out: 1 of bia:\n  2026-12-01 10:01 ana note batch 3 ran\n"), "nobody hides another");
+        assert!(!s.since("  2026-12-01 10:03 bia: ").contains("[x] a") && s.since("  2026-12-01 10:03 leo: ").contains("[x] a"));
     }
 
     #[test]
@@ -585,13 +588,13 @@ mod tests {
     }
 
     #[test]
-    fn a_card_taken_up_again_says_the_goal_the_last_notes_and_one_item() {
+    fn a_card_taken_up_again_says_the_goal_the_last_note_and_one_item() {
         let mut d = Map::new();
         let note = |ts: &str, text: &str| json!({"kind": "note", "ts": ts, "by": "ana", "note": text});
         let events = json!([note("2026-12-01T10:00:00-03:00", "first"), note("2026-12-01T11:00:00-03:00", "chose the tab, because of X"), {"kind": "note", "auto": "commit", "ts": "2026-12-01T12:00:00-03:00", "by": "ana", "note": "commit 1a2b3c4"}]);
         let md = "# T\n\n## Decisions\n\n- one tab\n\n## Goal\n\nONE screen\n\n## Context\n\nwhy\n\n- [x] a\n- [ ] b\n- [ ] c\n\n## Report\n\nold report\n";
         let s = sheet(&mut d, md, json!({"brief": "in my words", "events": events})).opening(OPENING, 0, true);
-        assert_eq!(s, "brief: in my words\nGoal: ONE screen\nDecisions:\n- one tab\nContext:\nwhy\nlast notes:\n  2026-12-01 10:00 ana: first\n  2026-12-01 11:00 ana: chose the tab, because of X\nopen items: 2 of 3 (1 done)\n  2. b\n  +1 more open: ".to_string() + &cli_invocation() + " show 7 --full --board p\nsections, in characters: Report (10)\n");
+        assert_eq!(s, "brief: in my words\nGoal: ONE screen\nDecisions:\n- one tab\nContext:\nwhy\nlast note:\n  2026-12-01 11:00 ana: chose the tab, because of X\nopen items: 2 of 3 (1 done)\n  2. b\n  +1 more open: ".to_string() + &cli_invocation() + " show 7 --full --board p\nsections, in characters: Report (10)\n");
     }
 
     #[test]
@@ -614,8 +617,8 @@ mod tests {
             e
         };
         let events = json!([note(json!({"note": "chose the tab"})), note(json!({"note": "proof: ok · not proven: offline", "proof": ["ok"], "unproven": ["offline"]})), note(json!({"note": "proof: 02.txt", "proof": ["02.txt"]}))]);
-        let s = sheet(&mut d, "# T\n", json!({"events": events})).notes(500);
-        assert_eq!(s, "last notes:\n  2026-12-01 10:00 ana: chose the tab\n  2026-12-01 10:00 ana: proof: ok · not proven: offline\n");
+        let s = sheet(&mut d, "# T\n", json!({"events": events})).note();
+        assert_eq!(s, "last note:\n  2026-12-01 10:00 ana: proof: ok · not proven: offline\n");
     }
 
     #[test]

@@ -117,7 +117,7 @@ pub fn once(home: &Path, key: &str) -> Option<bool> {
 }
 
 /// Does what `once` says for the session or agent `who`; None when it has no seen-file.
-fn once_by(home: &Path, who: &str, key: &str) -> Option<bool> {
+pub fn once_by(home: &Path, who: &str, key: &str) -> Option<bool> {
     let mark = crate::cli::hook::seen_file(home, who)?;
     let _lock = lock(&mark);
     let mut seen = crate::cli::hook::load_seen(&mark);
@@ -225,23 +225,34 @@ pub fn tell(home: &Path, who: &Who, sink: &mut dyn FnMut(&[String]) -> std::io::
     let Some(db) = Db::open_quick(home)? else { return Ok(0) };
     let mut told = 0;
     for h in held(&db, who)? {
-        let Some(mark) = mark_of(home, &h) else { continue };
-        if comments(&db, &h, &load_seen(&mark)).map_or(true, |c| c.is_empty()) {
-            continue;
-        }
-        let _lock = lock(&mark);
-        let mut seen = load_seen(&mark);
-        let news = comments(&db, &h, &seen)?;
-        if news.is_empty() {
-            continue;
-        }
-        let lines: Vec<String> = news.iter().map(|c| c.line.clone()).collect();
-        sink(&lines)?;
-        told += lines.len();
-        seen.extend(news.into_iter().flat_map(|c| c.keys));
-        save(&mark, seen)?;
+        told += tell_one(&db, &h, sink)?;
     }
     Ok(told)
+}
+
+/// Does what `tell` says for card `h` alone.
+fn tell_one(db: &Db, h: &Held, sink: &mut dyn FnMut(&[String]) -> std::io::Result<()>) -> Result<usize> {
+    let Some(mark) = mark_of(&db.home, h) else { return Ok(0) };
+    if comments(db, h, &load_seen(&mark)).map_or(true, |c| c.is_empty()) {
+        return Ok(0);
+    }
+    let _lock = lock(&mark);
+    let mut seen = load_seen(&mark);
+    let news = comments(db, h, &seen)?;
+    if news.is_empty() {
+        return Ok(0);
+    }
+    let lines: Vec<String> = news.iter().map(|c| c.line.clone()).collect();
+    sink(&lines)?;
+    seen.extend(news.into_iter().flat_map(|c| c.keys));
+    save(&mark, seen)?;
+    Ok(lines.len())
+}
+
+/// Gives `sink` the open comments on card `cid` of `b` that `who`, whose writes are signed `by`, has not heard about yet, whether it is on the card or not, and records them as told (see `tell`).
+pub fn open_on(db: &Db, b: &Board, cid: &str, who: &Who, by: &str, sink: &mut dyn FnMut(&[String]) -> std::io::Result<()>) -> Result<usize> {
+    let session = if let Who::Session(s) = who { Some(s.clone()) } else { None };
+    tell_one(db, &Held { active: true, board: b.id.clone(), card: cid.into(), agent: by.into(), session, since: f64::INFINITY }, sink)
 }
 
 /// Answers the Stop hook of session `session`: when comments on its cards were not told yet, the JSON `{"decision": "block", "reason": <text>}` that gives them to the agent before the turn ends, and records them as told, followed by `remind` (see `remember::ask`), also given alone; None when there is neither, or when `again` says the turn already goes on because of a Stop hook.

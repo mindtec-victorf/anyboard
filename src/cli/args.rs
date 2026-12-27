@@ -416,7 +416,7 @@ pub enum Cmd {
         #[arg(long, default_value_t = 8765, help = "port of the page when the app is not installed")] port: u16,
     },
     #[command(about = "answer message N of a card (the first answer closes it; later ones continue its thread)")]
-    Reply { #[command(flatten)] c: Common, card: String, #[arg(allow_negative_numbers = true)] n: i64, text: String },
+    Reply { #[command(flatten)] c: Common, card: String, #[arg(allow_negative_numbers = true)] n: i64, #[arg(required_unless_present = "ask")] text: Option<String>, #[arg(long, value_name = "QUESTION", num_args = 0..=1, default_missing_value = "", allow_hyphen_values = true, help = "your answer asks the person something: the card waits for them (alone, the answer is the question)")] ask: Option<String> },
     #[command(about = "attach files to a card, all of them or none (copied; --link keeps them in place)")]
     Attach {
         #[command(flatten)] c: Common,

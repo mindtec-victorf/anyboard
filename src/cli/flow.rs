@@ -336,7 +336,7 @@ fn briefs(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, agent: &str) -> Result<Stri
     Ok(s)
 }
 
-/// Returns what a claim of `agent` prints: the item it took, when it took one, the card line, the briefs to work from (see `briefs`), where a report goes (see `handoff::place`), the card itself, whole or as the short screen with the index of its sections, by its size (see `Sheet::opening` and `screen::OPENING`), and, for an agent session no watch serves, how to start one (see `how_to_watch`).
+/// Returns what a claim of `agent` prints: the item it took, when it took one, the card line, the briefs to work from (see `briefs`), where a report goes (see `handoff::place`), what else to record, once for each session (see `handoff::duties`), the card itself, whole or as the short screen with the index of its sections, by its size (see `Sheet::opening` and `screen::OPENING`), and, for an agent session no watch serves, how to start one (see `how_to_watch`).
 pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Value>, linked: bool, agent: &str) -> Result<String> {
     let detail = tb.detail(&db.conn, cid, 0)?;
     let sheet = Sheet::new(db, tb, cid, &detail);
@@ -346,7 +346,8 @@ pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Valu
         card.remove("next");
     }
     let first_words = handoff::undecided(detail.get("md").and_then(Value::as_str).unwrap_or(""), &tb.render_template(detail.get("title").and_then(Value::as_str).unwrap_or("")));
-    let head = format!("{first}{}\n{}{}\n", line(&card), briefs(ctx, tb, db, cid, agent)?, handoff::place(tb, cid, ctx.only.is_none(), first_words));
+    let duties = if once(&ctx.home, "add:duties") == Some(false) { String::new() } else { handoff::duties(&format!("{}:{cid}", tb.id)) + "\n" };
+    let head = format!("{first}{}\n{}{}\n{}", line(&card), briefs(ctx, tb, db, cid, agent)?, handoff::place(tb, cid, ctx.only.is_none(), first_words), duties);
     once(&ctx.home, &format!("add:here:{}:{cid}", tb.id));
     let watch = how_to_watch(&ctx.home);
     Ok(format!("{head}{}{watch}", sheet.opening(OPENING, head.chars().count() + watch.chars().count(), false)))

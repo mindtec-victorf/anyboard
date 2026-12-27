@@ -1,5 +1,5 @@
 {
-  "stdout": "   1 todo       — -   Login | claimed: codex-1, claude-x\nfirst write the rules the task gives you, whole: whoever goes on, you after a compaction included, sees only this card; then each decision, with its why: devboard text 1 --section \"Decisions\" --add \"<rule>, because <why>\" --board p. The card is this file, edit it like any .md: <TMP>/home/p/cards/1.md\n",
+  "stdout": "   1 todo       — -   Login | claimed: codex-1 (last wrote <HM>), claude-x (last wrote <HM>)\nfirst write the rules the task gives you, whole, then each decision with its why: devboard text 1 --section \"Decisions\" --add \"<rule>, because <why>\" --board p. The card is this file, to edit: <TMP>/home/p/cards/1.md\nitem done: devboard check p:1 <n> --proof \"...\"\nother idea: add <id> \"...\" · stopping in doubt: note <card> \"<why>\"\n",
   "stderr": "",
   "code": 0
 }

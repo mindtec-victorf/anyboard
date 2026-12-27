@@ -39,9 +39,9 @@ fn agents_share_a_card_by_item() {
     assert_eq!(code, 0, "nobody is refused: {err}");
     assert_eq!(run("bia", &["claim", "1", "--item", "2"]).2, 0);
     let (out, _, _) = run("bia", &["show", "1"]);
-    assert!(out.contains("claimed: ana (1), bia (2)") && out.contains("- [ ] #2 B  @bia") && out.contains("- [ ] #3 C  (free)"), "{out}");
+    assert!(out.contains("claimed: ana (1, last wrote ") && out.contains(", bia (2, last wrote ") && out.contains("- [ ] #2 B  @bia") && out.contains("- [ ] #3 C  (free)"), "{out}");
     let (out, _, _) = run("bia", &["who"]);
-    assert!(out.contains("ana item 1 until") && out.contains("bia item 2 until"), "{out}");
+    assert!(out.contains("ana item 1 last wrote") && out.contains("bia item 2 last wrote"), "{out}");
     let (out, err, code) = run("ana", &["finish", "1", "--did", "1"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("released item 1; still on the card: bia (2)") && out.contains("next here: 3. C") && out.contains("claim 1 --item 3 --board p"), "{out}");
@@ -139,4 +139,45 @@ fn a_line_lost_to_an_old_copy_is_told_once_with_the_way_back() {
     std::io::Write::write_all(&mut c.stdin.take().unwrap(), hook.as_bytes()).unwrap();
     c.wait().unwrap();
     assert!(!dev(t.path(), "rui", &["show", "p:1"]).1.contains("cris wrote"), "an edit of the text as it is loses nothing");
+}
+
+/// Runs the hook on data root `home` for event `event` of session `who`, with request `prompt`, and returns what it prints.
+fn hook(home: &Path, who: &str, event: &str, prompt: &str) -> String {
+    let payload = serde_json::json!({"hook_event_name": event, "session_id": who, "cwd": home, "prompt": prompt, "source": "resume"}).to_string();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_devboard")).arg("hook").env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").env("DEVBOARD_AGENT", who).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut c.stdin.take().unwrap(), payload.as_bytes()).unwrap();
+    String::from_utf8_lossy(&c.wait_with_output().unwrap().stdout).into()
+}
+
+#[test]
+fn a_session_that_starts_again_gets_its_card_with_others_on_it() {
+    let t = root();
+    assert_eq!(dev(t.path(), "beto", &["note", "p:1", "mine"]).2, 0);
+    assert_eq!(dev(t.path(), "beto", &["claim", "p:1"]).2, 0);
+    assert_eq!(dev(t.path(), "ana", &["claim", "p:1"]).2, 0);
+    let _ = hook(t.path(), "beto", "SessionEnd", "");
+    let again = hook(t.path(), "beto", "SessionStart", "");
+    assert!(again.contains("p:1 ") && again.contains("others: ana (last wrote ") && !again.contains("next here"), "{again}");
+    let asked = hook(t.path(), "beto", "UserPromptSubmit", "termine a p:1");
+    assert!(asked.contains("names card p:1: you now show as working on it, beside ana (last wrote ") && asked.contains("You hold p:1"), "{asked}");
+    assert_eq!(dev(t.path(), "beto", &["add", "p:2", "Other"]).2, 0);
+    let _ = dev(t.path(), "beto", &["release", "p:2"]);
+    let other = hook(t.path(), "beto", "UserPromptSubmit", "veja a p:2");
+    assert!(other.contains("names card p:2; to work on it: ") && !hook(t.path(), "beto", "UserPromptSubmit", "veja a p:2").contains("names card p:2"), "{other}");
+}
+
+#[test]
+fn a_write_tells_the_open_comment_once_and_an_answer_can_ask_back() {
+    let t = root();
+    assert_eq!(dev(t.path(), "ana", &["claim", "p:1"]).2, 0);
+    assert_eq!(dev(t.path(), "ana", &["ask", "p:1", "5%?"]).2, 0);
+    for said in ["yes", "7%, not 5%"] {
+        assert_eq!(dev(t.path(), "person", &["reply", "p:1", "1", said, "--by", "human"]).2, 0);
+    }
+    let (_, err, _) = dev(t.path(), "ana", &["note", "p:1", "batch 2 ran"]);
+    assert!(err.contains("New comment on your card p:1") && err.contains("7%, not 5%"), "{err}");
+    assert!(!dev(t.path(), "ana", &["note", "p:1", "batch 3 ran"]).1.contains("New comment"), "once");
+    let (out, _, code) = dev(t.path(), "ana", &["reply", "p:1", "1", "Got it.", "--ask", "So 7% for all?"]);
+    assert!(code == 0 && out.contains("#1 answered; #2 asks the user"), "{out}");
+    assert!(dev(t.path(), "ana", &["requests", "--all"]).0.contains("So 7% for all?"));
 }

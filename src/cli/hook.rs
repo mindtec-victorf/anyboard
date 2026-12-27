@@ -280,21 +280,31 @@ fn tend(home: &Path, session: &str, end: bool) -> crate::error::Result<()> {
     Ok(())
 }
 
-/// Puts agent session `session`, when it has written on no board yet, on the first card its request `prompt` names (see `remember::named`): marks it as present there for 2 h, signed as the session's agent (see `name_session`), beside whoever is there. Returns the line that tells it so, with the others on the card, which goes before what `start_text` gives of the card; None when the session already wrote or the request names no card.
-fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Option<String>> {
+/// Answers a request `prompt` that names a card (see `remember::named`) agent session `session` is not on. When the session has written on no board yet, or worked on that card before and is on no card now, it is marked as present there for 2 h, signed as the session's agent (see `name_session`), beside whoever is there. Returns the line that says so, with the others on the card and what a file took out of it (see `notice::lost`), and true: it goes before what `start_text` gives of the card. A session with other work gets, once for each card, a line with who is there and the command that takes it, and false.
+fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Option<(String, bool)>> {
     let Some(ro) = Db::open_quick(home)? else { return Ok(None) };
-    if !crate::store::home::touched_by(&ro, session)?.is_empty() {
+    let Some((bid, cid)) = remember::named(&ro, prompt)? else { return Ok(None) };
+    let on = crate::store::home::held_by(&ro, session)?;
+    if on.iter().any(|(b, c)| *b == bid && *c == cid) {
         return Ok(None);
     }
-    let Some((bid, cid)) = remember::named(&ro, prompt)? else { return Ok(None) };
-    drop(ro);
+    let touched = crate::store::home::touched_by(&ro, session)?;
     let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty()).unwrap_or_else(|| format!("claude-{}", session.chars().take(8).collect::<String>()));
+    let with = |b: &Board, db: &Db| Ok::<_, crate::error::BoardError>(crate::cli::crew::others(&b.view(&db.conn, &cid)?, &agent).map(|who| format!(", beside {who}")).unwrap_or_default());
+    if !touched.is_empty() && !(on.is_empty() && touched.iter().any(|t| t.0 == bid && t.1 == cid)) {
+        if notice::once_by(home, session, &format!("named:{bid}:{cid}")) == Some(false) {
+            return Ok(None);
+        }
+        let with = with(&Board::open(&ro.conn, &ro.home, &bid)?, &ro)?;
+        return Ok(Some((format!("Your request names card {bid}:{cid}; to work on it{with}: {} claim {cid} --board {bid}", cli_invocation()), false)));
+    }
+    drop(ro);
     let mut db = Db::open_rw(home)?;
     let b = Board::open(&db.conn, &db.home, &bid)?;
     b.hold(&mut db, &cid, &agent, session)?;
-    let with = crate::cli::crew::others(&b.view(&db.conn, &cid)?, &agent).map(|who| format!(", beside {who}")).unwrap_or_default();
-    let lost = Some(crate::cli::notice::lost(&db, &b, &cid, session, &agent)?).filter(|l| !l.is_empty()).map(|l| format!("\n{l}")).unwrap_or_default();
-    Ok(Some(format!("Your request names card {bid}:{cid}: you now show as working on it{with}. Record there as you go; if it is not your work: {} release {cid} --board {bid}{lost}", cli_invocation())))
+    let with = with(&b, &db)?;
+    let lost = Some(notice::lost(&db, &b, &cid, session, &agent)?).filter(|l| !l.is_empty()).map(|l| format!("\n{l}")).unwrap_or_default();
+    Ok(Some((format!("Your request names card {bid}:{cid}: you now show as working on it{with}. Not your work? {} release {cid} --board {bid}{lost}", cli_invocation()), true)))
 }
 
 /// Returns what the Stop hook of session `session` in folder `cwd` reminds it to record (see `remember::ask`), and `transcript` is the file with its conversation, keeping the count in its seen-file; in a session with no person (see `attended`), whose only output is the last answer, the reminder asks for that answer again. None without a seen-file, a turn it keeps or a board.
@@ -698,7 +708,8 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
             return Ok(None);
         }
         let text = match adopted {
-            Some(line) => start_text(&db, &f, &session, &cwd, &mut seen, taken)?.map(|t| format!("{line}\n{t}")).or(Some(line)),
+            Some((line, true)) => start_text(&db, &f, &session, &cwd, &mut seen, taken)?.map(|t| format!("{line}\n{t}")).or(Some(line)),
+            Some((line, false)) => prompt_text(&db, &f, &session, &cwd, folder.as_deref(), &mut seen, started)?.map(|t| format!("{line}\n{t}")).or(Some(line)),
             None => prompt_text(&db, &f, &session, &cwd, folder.as_deref(), &mut seen, started)?,
         };
         remember::began(&mut seen, crate::model::time::now_ts() as i64);
