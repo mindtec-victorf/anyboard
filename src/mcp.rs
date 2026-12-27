@@ -24,7 +24,7 @@ const GUIDE: &str = concat!(
     include_str!("../skills/devboard/reference/import.md"),
 );
 const PROTOCOL: &str = "2025-06-18";
-const READS: &[&str] = &["boards", "summary", "show", "where", "list", "search", "inbox", "requests", "today", "brief", "columns", "tags", "bookmarks", "column_templates"];
+const READS: &[&str] = &["boards", "summary", "show", "where", "list", "search", "inbox", "requests", "today", "activity", "brief", "columns", "tags", "bookmarks", "column_templates"];
 const INSTRUCTIONS: &str = "AnyBoard keeps one Kanban board per project for agents and people. The tools read, one call each: start a round with `where` (your card, or the cards free to take) and `inbox` (messages people left you); `today` answers how things stand and `requests` lists, card by card, everything that waits for the person. To find a card: `search`, `list` (the whole board, a column or the subcards of a card), `show`. Every write goes through `run`, in one call: steps in order, such as `next` (the next card ready; with claim, takes it), `claim` (say you are on a card), `update` (ops: add, set, note, check, ask, ...), `ask` (ask the person), `finish` (tick the items done, save the next step and let the card go); a step can use what an earlier step returned with {\"$ref\": n, \"path\": \"/json/pointer\"}. A typical round is two calls: `where`, then `run` [claim, update note, finish]. The full guide is the resource anyboard://guide.";
 
 #[derive(Default)]
@@ -173,6 +173,7 @@ fn tools() -> Value {
         tool("watch", "Wait for the next comment another person or agent leaves on the cards you hold, and return it with the command that answers it (or answer with the reply step of run); each comment is told once. Returns 'no new comment on your cards' when the time runs out: call it again to keep waiting. Other calls wait while it runs.", json!({"timeout": {"type": "integer", "description": "seconds to wait, 0 to 300 (default 50)"}, "by": by}), &[]),
         tool("requests", "Everything that waits for the person, card by card, on one board or on every board: the questions agents left and the cards assigned to them, with the last news of each.", json!({"board": board}), &[]),
         tool("today", "Today across every board, or on `board` alone, in at most 2,000 characters: what waits for the person, what is in progress, what fell behind and what was finished today. Read it to answer how things are going.", json!({"board": board}), &[]),
+        tool("activity", "What each person and their agents did on the boards you open, board by board and card by card, with who wrote and the last change. Read it to follow or audit someone's work, or to line up what two people are doing.", json!({"who": {"type": "string", "description": "only this person and their agents (default: everyone)"}, "since": {"type": "string", "description": "from when: 2h, 7d (default) or a date, 2026-12-20"}, "board": board}), &[]),
         tool("columns", "The board's columns in order: the status each stands for (or free), which one is the default of its status, where advance takes a card and the condition to advance.", json!({"board": board}), &["board"]),
         tool("brief", "Read the briefs to work from: the board's, the parents' and the card's. No card = the board's brief. Write one with the brief step of run.", json!({"board": board, "card": card}), &["board"]),
         tool("tags", "The board's tags in name order, each with its color (#rrggbb: the one chosen for the board, or auto, derived from the name) and how many cards carry it.", json!({"board": board}), &["board"]),
@@ -375,6 +376,16 @@ fn command(name: &str, a: &Map<String, Value>, by: &str, json: bool) -> Result<(
             Some(b) => s(&["today", "--board", b]),
             None => s(&["today"]),
         },
+        "activity" => {
+            let mut args = s(&["activity"]);
+            args.extend(a.get("who").and_then(Value::as_str).map(str::trim).filter(|w| !w.is_empty() && !w.starts_with('-')).map(str::to_string));
+            for (key, flag) in [("since", "--since"), ("board", "--board")] {
+                if let Some(v) = a.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()) {
+                    args.extend(s(&[flag, v]));
+                }
+            }
+            args
+        }
         "watch" => {
             let secs = a.get("timeout").and_then(Value::as_u64).unwrap_or(50).min(300).to_string();
             s(&["watch", "--once", "--timeout", &secs, "--as", by])

@@ -447,7 +447,9 @@ pub(super) fn mentionable() -> Vec<crate::compose::Who> {
             names.extend(crate::crew::agents(c).iter().map(|a| s(a, "agent")));
         }
     }
-    let members = members();
+    let mut members = members();
+    let replies = arr(&x.d, "messages").iter().flat_map(|m| arr(m, "replies"));
+    members.extend(arr(&x.d, "messages").iter().chain(arr(&x.d, "events")).chain(replies).filter(|v| crate::ui::is_self(v)).map(|v| s(v, "by")));
     let mut out: Vec<Who> = Vec::new();
     for n in names {
         let (kind, id) = match n.strip_prefix("user:") {

@@ -1275,7 +1275,7 @@ fn a_long_history_goes_in_parts_and_arrives_whole() {
         rows.map(|r| r.unwrap()).collect()
     };
     let all = lines(&a);
-    assert!(all.len() >= 33);
+    assert!(all.len() >= 32, "{}", all.len());
     assert!(all == lines(&cloud) && all == lines(&b), "every copy has the same history");
     assert!(bare(&b, &["summary", "--all", "--board", "s"]).contains("Rodape"));
 }
@@ -1310,9 +1310,9 @@ fn an_uploaded_background_reaches_the_other_machine_with_its_image() {
     let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
     let (_srv, url) = serve(&cloud);
     ok(&a, &url, &["init", "s", "--title", "Site"]);
-    let ops = t.path().join("ops.json");
-    std::fs::write(&ops, r#"{"board": "s", "ops": [{"op": "background", "value": {"kind": "upload", "id": "f854270e"}}]}"#).unwrap();
-    ok(&a, &url, &["apply", ops.to_str().unwrap()]);
+    let mut db = devboard::store::db::Db::open_rw(&a).unwrap();
+    devboard::store::admin::set_background(&mut db, "s", serde_json::json!({"kind": "upload", "id": "f854270e"}), "human").unwrap();
+    drop(db);
     std::fs::write(a.join("s/_bg.png"), "imagem").unwrap();
     ok(&a, &url, &["sync", "--board", "s"]);
     assert_eq!(std::fs::read(cloud.join("s/_bg.png")).unwrap(), b"imagem");

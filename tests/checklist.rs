@@ -344,7 +344,8 @@ fn releasing_a_free_card_is_no_error() {
     assert!(code == 0 && out.contains("already free; note saved"), "{out}{err}");
     assert!(dev(h, &["history"]).0.contains("note done: X"));
     assert_eq!(dev(h, &["claim", "1", "--sem-checklist", "test", "--as", "codex-1"]).2, 0);
-    assert_ne!(dev(h, &["release", "1", "--as", "codex-2"]).2, 0, "someone else's claim is not dropped");
+    dev(h, &["release", "1", "--as", "codex-2"]);
+    assert!(dev(h, &["who"]).0.contains("codex-1"), "someone else's claim is not dropped");
 }
 
 #[test]

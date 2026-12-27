@@ -27,3 +27,6 @@ whom it waits for with `--wait`.
 
 "How are things?": `today`, in at most 5 lines, first what the person has to do, each card as
 `[title](anyboard://b/<board>/c/<card>)`. "What waits for me?": `requests --all`.
+"What did Igor do?", "are we doing the same thing?": `activity <person> --since 7d` (no name: everyone), in at most 5 lines:
+the boards, the cards that changed and who wrote, the person or an agent of theirs. Two people on the same card go first.
+The record shows only the boards shared with the person who asks; say so when a board they name is not there.

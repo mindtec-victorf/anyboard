@@ -44,7 +44,7 @@ fn agents_share_a_card_by_item() {
     assert!(out.contains("ana item 1 last wrote") && out.contains("bia item 2 last wrote"), "{out}");
     let (out, err, code) = run("ana", &["finish", "1", "--did", "1"]);
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains("released item 1; still on the card: bia (2)") && out.contains("next here: 3. C") && out.contains("claim 1 --item 3 --board p"), "{out}");
+    assert!(out.contains("released item 1; still on the card: bia (2, last wrote ") && out.contains("next here: 3. C") && out.contains("claim 1 --item 3 --board p"), "{out}");
 }
 
 #[test]
@@ -126,6 +126,7 @@ fn a_line_lost_to_an_old_copy_is_told_once_with_the_way_back() {
     let old = std::fs::read_to_string(&file).unwrap();
     assert_eq!(dev(t.path(), "cris", &["text", "p:1", "--section", "Decisions", "--add", "use A, because B"]).2, 0);
     std::fs::write(&file, format!("{old}\n- from beto\n")).unwrap();
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
     let (_, err, _) = dev(t.path(), "dani", &["show", "p/1"]);
     assert!(err.contains("cris wrote: - use A, because B") && err.contains("text 1 --section Decisions --add \"use A, because B\" --board p"), "{err}");
     assert!(!dev(t.path(), "dani", &["show", "p:1"]).1.contains("cris wrote"), "once for each");

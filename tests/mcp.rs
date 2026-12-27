@@ -389,7 +389,7 @@ fn a_removed_tool_points_to_run() {
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
     names.sort();
-    assert_eq!(names, ["boards", "bookmarks", "brief", "column_templates", "columns", "create_board", "inbox", "list", "requests", "run", "search", "show", "summary", "tags", "today", "watch", "where"]);
+    assert_eq!(names, ["activity", "boards", "bookmarks", "brief", "column_templates", "columns", "create_board", "inbox", "list", "requests", "run", "search", "show", "summary", "tags", "today", "watch", "where"]);
     let removed = ["update", "claim", "release", "finish", "next", "ask", "reply", "diverge", "verify", "column", "advance", "tag", "archive", "restore", "import", "column_template", "batch"];
     let mut msgs: Vec<Value> = removed.iter().enumerate().map(|(i, n)| call(i as i64 + 1, n, json!({"board": "p", "card": "1"}))).collect();
     msgs.push(call(90, "brief", json!({"board": "p", "set": "new brief"})));

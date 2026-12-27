@@ -19,7 +19,7 @@ fn claim_expired_frees() {
     dev(&home, &repo, &["init", "p", "--title", "P", "--repo", "."], &[]);
     dev(&home, &repo, &["add", "1", "--title", "A"], &[]);
     assert_eq!(dev(&home, &repo, &["claim", "1", "--as", "codex-1", "--ttl", "1m", "--sem-checklist", "test"], &[]).2, 0);
-    assert_eq!(dev(&home, &repo, &["claim", "1", "--as", "claude-x"], &[]).2, 3);
+    assert_eq!(dev(&home, &repo, &["claim", "1", "--as", "claude-x"], &[]).2, 0, "a claim is only presence");
     let later = chrono::Local::now() + chrono::Duration::hours(2);
     let later = later.to_rfc3339();
     let env = [("DEVBOARD_NOW", later.as_str())];

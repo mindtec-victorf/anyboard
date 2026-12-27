@@ -233,6 +233,12 @@ pub fn ago(ts: &str) -> String {
     }
 }
 
+/// Returns whether the person who owns `v`, an event, a message or an answer, wrote it with their own hands: it is signed with the name of its `owner`, letter case aside.
+pub fn is_self(v: &serde_json::Value) -> bool {
+    let field = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_lowercase();
+    !field("by").is_empty() && field("by") == field("owner")
+}
+
 /// Returns whether `by` is a person rather than an agent: `human`, `user`, `user:<name>`, or exactly one of `people` (the handles of the space's members, which AnyBoard Cloud writes as the author); an agent key such as `<handle>.<key>` is not a person.
 pub fn is_person(by: &str, people: &[String]) -> bool {
     by == "human" || by == "user" || by.starts_with("user:") || people.iter().any(|p| p == by)
@@ -252,6 +258,8 @@ mod tests {
         let ids = ["vitu.nff".to_string()];
         assert!(super::is_person("vitu.nff", &ids));
         assert!(super::is_person("human", &[]));
+        assert!(super::is_self(&serde_json::json!({"by": "ana", "owner": "Ana"})));
+        assert!(!super::is_self(&serde_json::json!({"by": "ana.claude", "owner": "Ana"})) && !super::is_self(&serde_json::json!({})));
         assert!(super::is_person("user:ana", &[]));
         assert!(!super::is_person("claude-code", &[]));
         assert!(!super::is_person("vitu.nff.claude", &ids));

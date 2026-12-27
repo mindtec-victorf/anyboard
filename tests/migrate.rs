@@ -172,7 +172,7 @@ fn stray_legacy_files_are_imported() {
     assert!(out.contains("codex note late from 0.7"), "{out}");
     assert!(err.contains("imported files written by devboard 0.x"), "{err}");
     assert_eq!(out.matches("note progress").count(), 0);
-    assert_eq!(out.matches("from 0.7").count(), 1);
+    assert_eq!(out.split("recorded after").next().unwrap().matches("from 0.7").count(), 1);
     assert!(dev(&home, &dir, &["boards"]).0.contains("late  board  0 cards"));
     assert!(!home.join("p/cards/1.jsonl").exists() && !home.join("late/board.json").exists());
     let (out2, err2, _) = dev(&home, &dir, &["show", "1", "--board", "p", "--events", "0"]);

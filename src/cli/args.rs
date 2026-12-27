@@ -419,6 +419,12 @@ pub enum Cmd {
     Requests { #[command(flatten)] c: Common, #[arg(long, help = "across all boards (the automatic 'user' board)")] all: bool },
     #[command(about = "today across every board, or on one with --board: what waits for the user, is in progress, fell behind and was finished today (at most 2,000 characters; --json has every card)")]
     Today { #[command(flatten)] c: Common },
+    #[command(about = "what each person and their agents did, board by board, on the boards you open; with a name, only that person")]
+    Activity {
+        #[command(flatten)] c: Common,
+        #[arg(help = "only this person and their agents (default: everyone)")] who: Option<String>,
+        #[arg(long, default_value = "7d", help = "from when: a length back from now (2h, 7d) or a date (2026-12-20)")] since: String,
+    },
     #[command(about = "open a place for the person: today, a card or a board, in the AnyBoard app (without it, in the browser)")]
     Open {
         #[command(flatten)] c: Common,

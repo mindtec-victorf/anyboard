@@ -1316,6 +1316,10 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let day = crate::special::today::gather(ctx.ro()?.as_ref().expect("db"), c.board.as_deref().filter(|b| !b.is_empty()))?;
             out(&if c.json { json_out(&day) } else { crate::cli::today::text(&day, &crate::cli::hook::cli_invocation()) });
         }
+        Cmd::Activity { c, who, since } => {
+            let did = crate::cli::activity::gather(ctx.ro()?.as_ref().expect("db"), c.board.as_deref().filter(|b| !b.is_empty()), who.as_deref(), &since)?;
+            out(&if c.json { json_out(&did) } else { crate::cli::activity::text(&did, &crate::cli::hook::cli_invocation()) });
+        }
         Cmd::Open { c, what, port } => {
             let to = crate::cli::open::route(ctx.ro()?.as_ref().expect("db"), c.board.as_deref(), &ctx.cwd, what.as_deref())?;
             crate::cli::open::run(&ctx.home, port, &to)?;

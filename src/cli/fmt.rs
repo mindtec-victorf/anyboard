@@ -186,6 +186,12 @@ pub fn ev_line(e: &Map<String, Value>) -> String {
     head.join(" ")
 }
 
+/// Returns who wrote event `e` of person `owner`: that name when the person wrote it themself, else the agent followed by ` (agent)`.
+pub fn signed_name(e: &Map<String, Value>, owner: &str) -> String {
+    let by = e.get("by").map(plain).unwrap_or_default();
+    if matches!(by.as_str(), "human" | "user") || by.trim_start_matches("user:").eq_ignore_ascii_case(owner) { owner.to_string() } else { format!("{by} (agent)") }
+}
+
 /// Returns `ev_line` of an event on one line of at most `max` characters, and whether anything was cut: each side of a change is cut to 60 characters, so the old and the new value both show, then the line before `(back: …)`, which stays whole and counts in `max`.
 pub fn ev_short(e: &Map<String, Value>, max: usize) -> (String, bool) {
     let mut e = e.clone();

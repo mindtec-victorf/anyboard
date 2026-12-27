@@ -367,13 +367,13 @@ fn a_resumed_session_finds_its_last_open_card() {
 }
 
 #[test]
-fn a_card_another_session_took_is_not_offered() {
+fn a_card_another_session_took_is_offered_with_who_is_on_it() {
     let (t, home, repo) = board("x", &[]);
     let other = other_board(t.path(), &home, &["opens in Excel"]);
     context(&home, &repo, "SessionEnd");
     assert_eq!(run(&home, &other, &["claim", "7"], &[("DEVBOARD_SESSION", "s2"), ("DEVBOARD_AGENT", "claude-s2")], "").2, 0);
     let text = context(&home, &repo, "SessionStart");
-    assert!(!text.contains("q:7"), "{text}");
+    assert!(text.contains("q:7") && text.contains("others: claude-s2"), "{text}");
 }
 
 #[test]
@@ -693,7 +693,7 @@ fn another_name_of_the_same_session_is_not_another_agent() {
     assert!(!run(&home, &repo, &["note", "1", "mine"], &SESSION, "").1.contains("claimed by"));
     let other = |args: &[&str]| run(&home, &repo, args, &[("DEVBOARD_SESSION", "s2"), ("DEVBOARD_AGENT", "codex-1")], "").1;
     assert!(!other(&["note", "1", "theirs"]).contains("claimed by"), "a note from another agent is welcome");
-    assert!(other(&["set", "1", "--next", "theirs"]).contains("claimed by claude-main"));
+    assert!(!other(&["set", "1", "--next", "theirs"]).contains("claimed by"), "a claim is only presence");
 }
 
 #[test]
@@ -736,8 +736,6 @@ fn finish_then_takes_the_next_card_or_changes_nothing() {
     assert_eq!(d(&["note", "a", "--", "- after the mark"]).2, 0);
     let whole = d(&["show", "a", "--events", "0"]).0;
     assert!(whole.contains("note - text with a dash") && whole.contains("note - after the mark"), "{whole}");
-    d(&["claim", "c", "--as", "other"]);
-    assert_ne!(d(&["finish", "a", "--did", "1", "--then", "c"]).2, 0);
     assert_ne!(d(&["finish", "a", "--did", "9", "--then", "b"]).2, 0);
     let who = d(&["who"]).0;
     assert!(who.contains("nina") && !who.contains("(b)"), "{who}");

@@ -27,6 +27,7 @@ command line.
 | `watch` | Waits up to `timeout` seconds (0 to 300, default 50) for the next comment someone else leaves on the cards `by` holds; each comment is told once. Not over a remote connection |
 | `requests` | Everything that waits for the person, card by card: the questions agents left and the cards assigned to them (one board, or all) |
 | `today` | How things are going on every board, in at most 2,000 characters: waiting for the person, in progress, behind, finished today, and how many cards others block |
+| `activity` | What each person and their agents did since `since` (`7d` when absent) on the boards you open, by board and card, with who wrote and the last change; `who` keeps one person |
 | `brief` | The briefs to work from: the board's, the parents' and the card's |
 | `columns` · `tags` · `bookmarks` · `column_templates` | The board's columns, tags with their colors, links, and the column templates of every board |
 | `run` | Every write, in one call: `{board?, by?, steps: [{tool, arguments}]}`, in order, stopping at the first that fails |
@@ -43,7 +44,7 @@ Steps of `run`:
 | `brief` (`set` or `replace`) · `bookmarks` (`add`, with `name`, `icon`, `pin`) | Write a brief · add a link |
 | `column` · `advance` · `tag` | Create or change a column · move a card to the next column · set the color of a tag |
 | `archive` · `restore` · `import` · `column_template` · `verify` | Archive or bring back a card or column · import from another tool · add a column from a template · record a comparison of the card's pages with their approved screens |
-| any read above | `summary`, `show`, `where`, `list`, `search`, `inbox`, `requests`, `today`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`, whole lists and never a page (`search` gives `[{board, card}]`, with `found` when `deep`); `show` has every event unless `events` says how many; `requests` ends with the cards assigned to the person with no question, as `{card, title, next, updated, assigned: true}`; `brief` answers with its text |
+| any read above | `summary`, `show`, `where`, `list`, `search`, `inbox`, `requests`, `today`, `activity`, `columns`, `tags`, `bookmarks` and `boards` answer in JSON inside `run`, whole lists and never a page (`search` gives `[{board, card}]`, with `found` when `deep`); `show` has every event unless `events` says how many; `requests` ends with the cards assigned to the person with no question, as `{card, title, next, updated, assigned: true}`; `brief` answers with its text |
 
 A step argument `{"$ref": n, "path": "/json/pointer"}` takes the value step *n* (from 0) returned, so a
 read can feed a write in the same call:
