@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- **What each person did:** `activity [<person>] --since 7d` lists, by person and their agents, the boards and cards they changed, only on the boards you open. It also answers in the Cloud's connector.
+- **One CERNE at a time:** connecting another ends the connection of the one before and deletes nothing. A person's own name no longer shows as a robot.
 - **A board with a long history syncs.** The history goes and comes in parts of about 4 MB, so a board of more than 32 MB no longer fails with a dropped connection.
 - **A file born on a connected platform stays there** (`mode: remote`): AnyBoard shows its name and a link that opens it there, under that platform's own sign-in.
 - **Attachments sync with their bytes.** The Cloud keeps the file, sent about 20 MB at a time, and a machine downloads it when someone opens it or runs `files <card>`.

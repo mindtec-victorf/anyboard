@@ -54,7 +54,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `watch [--once]` | one line per new comment on the cards you hold · wait for the next one and stop |
 | `open [<card>\|hoje]` | open the app on that card or on Today |
 | `today [--json]` | how things are going on every board: waiting for the person, in progress, behind, finished today; a column with `--later` (ideas and future) stays out |
-| `activity [<person>] [--since 7d] [--board B] [--json]` | what each person and their agents did, board by board and card by card, on the boards you open: to audit, or to line up two people's work |
+| `activity [<person>] [--since 7d] [--board B] [--json]` | what each person and their agents did, board by board and card by card, on the boards you open: to audit, or to line up two people's work. The person is their Cloud account name; a name changed later with `devboard me` counts as another person |
 | `attach <card> <file>... [--link]` · `files <card>` · `detach <card> <name>` | attachments; `remote` ones live on the platform of their address: `reference/cloud.md` says how to read them |
 | `summary [--all]` · `show [<board>] <card>... [--full]` · `history` · `pending` · `boards [--all]` | read: the cards in progress, or every one · a card in about 1,500 characters, or whole (`--json` for scripts; `show <card> --mine`: only the items of this session). A write answers with what changed; with `--json`, with the card line |
 | `apply <ops.json> [--dry-run]` · `validate` · `audit` | batch · health · history vs files |
