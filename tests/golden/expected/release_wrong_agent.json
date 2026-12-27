@@ -1,5 +1,5 @@
 {
-  "stdout": "",
-  "stderr": "conflict: card \"1\" is claimed by codex-1, not claude-x\n",
-  "code": 3
+  "stdout": "you were not on card 1\n",
+  "stderr": "",
+  "code": 0
 }

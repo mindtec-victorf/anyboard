@@ -1,6 +1,7 @@
 use crate::cli::commands::checklist_text;
 use crate::cli::context::clip;
 use crate::cli::hook::cli_invocation;
+use crate::cli::fmt::ev_short;
 use crate::cli::navigate::arg;
 use crate::cli::{answers, crew, handoff};
 use crate::model::derive::{checklist, sections};
@@ -16,6 +17,9 @@ pub const OPENING: usize = 1500;
 
 pub const READING: usize = 3000;
 
+/// The most characters `show` gives of a card before it takes the short screen, and the room that screen has.
+pub const SHOWN: usize = 1500;
+
 const ITEM: usize = 200;
 
 const ITEMS: usize = 3;
@@ -25,6 +29,10 @@ const INDEXED: usize = 15;
 const NOTES: usize = 3;
 
 const RECENT: usize = 6;
+
+const SINCE: usize = 3;
+
+const SINCE_LINE: usize = 140;
 
 const STEP: usize = 200;
 
@@ -207,27 +215,52 @@ impl<'a> Sheet<'a> {
         format!("{} --board {}", arg(&self.card), arg(&self.board))
     }
 
-    /// Returns the mark of a next step that got old, `, written before the last <n> changes`: how many times the text was edited or items were ticked, by anyone, after the step was written; empty without any, and for a step whose writing is not in the events of the detail.
-    fn aged(&self) -> String {
+    /// Returns what was recorded on the card after its next step was written, by anyone, the oldest first, each as `fmt::ev_short` gives it without its way back: the edits of the text, the ticks and changes of items, the notes, questions, replies, attachments and comparisons, and the moves, blocks and waits. What repeats a later one in who, kind and words counts once. Claims, releases without a note, records of subagents and what the author wrote in the same second as the step are left out; empty for a card without a next step and for a step whose writing is not in the events of the detail.
+    fn later(&self) -> Vec<String> {
         let events = self.detail.get("events").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-        let after = events.iter().rposition(|e| e["changes"].get("next").is_some()).map_or(0, |i| events[i..].iter().filter(|e| matches!(e["kind"].as_str(), Some("text" | "check"))).count());
-        match after {
-            0 => String::new(),
-            1 => ", written before the last change".into(),
-            n => format!(", written before the last {n} changes"),
+        let Some(at) = events.iter().rposition(|e| e["changes"].get("next").is_some()).filter(|_| truthy(self.detail.get("next"))) else { return Vec::new() };
+        let step = &events[at];
+        let counts = |e: &&Value| match e["kind"].as_str() {
+            Some("text" | "check" | "items" | "note" | "message" | "reply" | "attach" | "verified") => e["auto"] != "subagent",
+            Some("release") => truthy(e.get("note")) && e["note"] != "session ended",
+            Some("set") => ["status", "blocked", "waiting"].iter().any(|k| e["changes"].get(k).is_some()),
+            _ => false,
+        };
+        let mut out: Vec<String> = Vec::new();
+        for e in events[at + 1..].iter().filter(counts).filter(|e| e["ts"] != step["ts"] || e["by"] != step["by"]) {
+            let mut e = e.as_object().cloned().unwrap_or_default();
+            e.remove("back");
+            let told = ev_short(&e, SINCE_LINE).0;
+            let words = |l: &str| l.chars().skip(16).collect::<String>();
+            out.retain(|l| words(l) != words(&told));
+            out.push(told);
         }
+        out
     }
 
-    /// Returns the line of the next step with its mark (see `aged`), cut to `most` characters when given, empty without one.
+    /// Returns the last `SINCE` lines of `later`, indented, under a line that says so and out of how many they are, without those whose time and author already are in `shown`; empty without any.
+    pub fn since(&self, shown: &str) -> String {
+        let all = self.later();
+        let last: Vec<&String> = all.iter().skip(all.len().saturating_sub(SINCE)).collect();
+        let new: String = last.iter().filter(|l| !shown.contains(&l.chars().take(16).collect::<String>())).map(|l| format!("  {l}\n")).collect();
+        let of = if all.len() > last.len() { format!(", the last {} of {}", last.len(), all.len()) } else { String::new() };
+        if new.is_empty() { new } else { format!("recorded after the next step was written{of}:\n{new}") }
+    }
+
+    /// Returns the line of the next step, cut to `most` characters when given, empty without one.
     fn next(&self, most: Option<usize>) -> String {
         let Some(next) = self.detail.get("next").filter(|n| truthy(Some(n))).map(plain) else { return String::new() };
-        format!("next step{}: {}\n", self.aged(), most.map_or(next.clone(), |m| clip(&next, m)))
+        format!("next step: {}\n", most.map_or(next.clone(), |m| clip(&next, m)))
     }
 
-    /// Returns the line that tells who has not taken the card what comes next on it: its next step with its mark (see `aged`), else its first open item with the number, each cut as `first_words` does; empty without both.
+    /// Returns the line that tells who has not taken the card what comes next on it: its next step, with how many records came after it (see `later`), else its first open item with the number, each cut as `first_words` does; empty without both.
     fn upcoming(&self) -> String {
         if let Some(next) = self.detail.get("next").filter(|n| truthy(Some(n))).map(plain) {
-            return format!("its next step{}: {}\n", self.aged(), first_words(&next));
+            let after = match self.later().len() {
+                0 => String::new(),
+                n => format!(" ({n} recorded after it)"),
+            };
+            return format!("its next step{after}: {}\n", first_words(&next));
         }
         let open = checklist(self.md).into_iter().enumerate().find(|(_, item)| !item.1);
         open.map(|(i, item)| format!("its next step, the first open item: {}. {}\n", i + 1, first_words(&item.2))).unwrap_or_default()
@@ -335,7 +368,7 @@ impl<'a> Sheet<'a> {
         format!("sections, in characters: {}{more}\n{how}", names.join(" · "))
     }
 
-    /// Returns the short screen of a card whose text is too long to come whole, and what it leaves out, as parts of a line. In this order: the goal and the request, in their own words; the decisions and limits, which are the sections `binds` names, the lines elsewhere that start as one, of which only the limits when the card has a section of decisions (see `bound` and `decides`), the decisions of the parent card (see `above`), and the answers to questions for the person; the open items; what nobody proved; the open questions; the next step; the summary, when there is room; and the index of the other sections. With `brief`, the brief of the card comes with the goal; with `resumed`, for who had the card already, the last notes come whole after the decisions (see `notes`), of the open items only the first with how many more there are, a text with up to `room` characters keeps its other sections but the reports, without their items, and how to open a section is left for whoever prints the screen to say. `room` bounds the items and the summary; nothing else is cut, so the screen may pass it.
+    /// Returns the short screen of a card whose text is too long to come whole, and what it leaves out, as parts of a line. In this order: the goal and the request, in their own words; the decisions and limits, which are the sections `binds` names, the lines elsewhere that start as one, of which only the limits when the card has a section of decisions (see `bound` and `decides`), the decisions of the parent card (see `above`), and the answers to questions for the person; the open items; what nobody proved; the open questions; the next step with what was recorded after it (see `since`), without the notes shown already; the summary, when there is room; and the index of the other sections. With `brief`, the brief of the card comes with the goal; with `resumed`, for who had the card already, the last notes come whole after the decisions (see `notes`), of the open items only the first with how many more there are, a text with up to `room` characters keeps its other sections but the reports, without their items, and how to open a section is left for whoever prints the screen to say. `room` bounds the items and the summary; nothing else is cut, so the screen may pass it.
     pub fn short(&self, room: usize, brief: bool, resumed: bool) -> (String, Vec<String>) {
         let kept = handoff::tidy(self.md, &self.template);
         let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(_, body)| handoff::size(body, &self.template) > 0).collect();
@@ -367,6 +400,7 @@ impl<'a> Sheet<'a> {
         let count = |s: &str| s.chars().count();
         let (before, pending) = (goal.concat() + &limits.concat(), self.pending());
         let notes = if resumed { self.notes(room.saturating_sub(count(&before) + count(&pending) + count(&next)) / 2) } else { String::new() };
+        let next = next + &self.since(&notes);
         let before = before + &notes;
         let used = count(&before) + count(&pending) + count(&next) + count(&self.index(&left, false));
         let items = self.items(room.saturating_sub(used), resumed);
@@ -379,14 +413,14 @@ impl<'a> Sheet<'a> {
         (before + &items + &pending + &next + if fits { &summary } else { "" } + &self.index(&left, resumed), out)
     }
 
-    /// Returns what who has not taken the card reads of it, in at most `room` characters, and whether some decision is in it: the brief and the goal, cut to what the rest leaves; the decisions, limits and answers of the person, each whole (see `rules`), when all of them fit, else none of them, only how many there are and that `claim` prints them; the next step, cut to 300; and how many items are open.
+    /// Returns what who has not taken the card reads of it, in at most `room` characters, and whether some decision is in it: the brief and the goal, cut to what the rest leaves; the decisions, limits and answers of the person, each whole (see `rules`), when all of them fit, else none of them, only how many there are and that `claim` prints them; the next step, cut to 300, with what was recorded after it; and how many items are open.
     pub fn left(&self, room: usize) -> (String, bool) {
         let count = |s: &str| s.chars().count();
         let kept = handoff::tidy(self.md, &self.template);
         let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(_, body)| handoff::size(body, &self.template) > 0).collect();
         let mut held = held(self.md, &self.template);
         held.extend(self.answered());
-        let next = self.next(Some(300));
+        let next = self.next(Some(300)) + &self.since("");
         let items = checklist(self.md);
         let open = items.iter().filter(|i| !i.1).count();
         let end = next + &if items.is_empty() { String::new() } else { format!("open items: {open} of {}\n", items.len()) };
@@ -416,7 +450,7 @@ impl<'a> Sheet<'a> {
         (start + &told + &end, some)
     }
 
-    /// Returns what one reads of a card one takes or takes up again, in about `room` characters, `over` of them used by what comes before: the whole text when it has up to `room` characters or the short screen would be no shorter, with the decisions of its parent card (see `above`), the answers to questions for the person and what is pending (see `pending`), or the short screen, with the command that gives the whole text. A card that is `resumed` always comes as the short screen, with its brief, and `handoff::tail` gives the commands. A card whose text says nothing beyond its items gives those, whole while they fit.
+    /// Returns what one reads of a card one takes or takes up again, in about `room` characters, `over` of them used by what comes before: the whole text when it has up to `room` characters or the short screen would be no shorter, with the decisions of its parent card (see `above`), the answers to questions for the person what is pending (see `pending`) and what was recorded after the next step (see `since`), or the short screen, with the command that gives the whole text. A card that is `resumed` always comes as the short screen, with its brief, and `handoff::tail` gives the commands. A card whose text says nothing beyond its items gives those, whole while they fit.
     pub fn opening(&self, room: usize, over: usize, resumed: bool) -> String {
         if resumed {
             return self.short(room.saturating_sub(over), true, true).0;
@@ -438,7 +472,7 @@ impl<'a> Sheet<'a> {
             (true, true) => list,
             (true, false) => self.items(room.saturating_sub(over), false),
         };
-        text + &self.above(ABOVE) + &decided + &self.pending()
+        text + &self.above(ABOVE) + &decided + &self.pending() + &self.since("")
     }
 }
 
@@ -521,13 +555,19 @@ mod tests {
     }
 
     #[test]
-    fn a_next_step_older_than_the_text_or_a_tick_says_so() {
-        let set = json!({"kind": "set", "changes": {"next": [null, "ship"]}});
-        let step = |events: Value| sheet(&mut Map::new(), "# T\n", json!({"next": "ship", "events": events})).next(None);
-        assert_eq!(step(json!([{"kind": "text"}, set, {"kind": "note"}, {"kind": "claim"}])), "next step: ship\n");
-        assert_eq!(step(json!([set, {"kind": "text"}])), "next step, written before the last change: ship\n");
-        assert_eq!(step(json!([set, {"kind": "text"}, {"kind": "check"}, {"kind": "set", "changes": {"priority": [1, 2]}}])), "next step, written before the last 2 changes: ship\n");
-        assert_eq!(step(json!([{"kind": "text"}])), "next step: ship\n");
+    fn a_next_step_comes_with_what_was_recorded_after_it() {
+        let ev = |min: u32, by: &str, kind: &str, note: &str| json!({"ts": format!("2026-12-01T10:{min:02}:00-03:00"), "by": by, "kind": kind, "note": note});
+        let set = json!({"ts": "2026-12-01T10:00:00-03:00", "by": "ana", "kind": "set", "changes": {"next": [null, "ship"]}});
+        let since = |events: Value| sheet(&mut Map::new(), "# T\n", json!({"next": "ship", "events": events})).since("");
+        assert_eq!(since(json!([ev(0, "ana", "text", "Plan"), set, ev(0, "ana", "release", "careful"), ev(1, "bia", "claim", "")])), "");
+        assert_eq!(since(json!([set, ev(1, "bia", "text", "Report")])), "recorded after the next step was written:\n  2026-12-01 10:01 bia text Report\n");
+        let many = json!([set, ev(1, "bia", "text", "Report"), ev(2, "bia", "note", "shipped"), ev(3, "bia", "check", "[x] a"), ev(4, "bia", "text", "Report"), ev(5, "leo", "text", "Plan")]);
+        assert_eq!(since(many.clone()), "recorded after the next step was written, the last 3 of 4:\n  2026-12-01 10:03 bia check [x] a\n  2026-12-01 10:04 bia text Report\n  2026-12-01 10:05 leo text Plan\n");
+        assert_eq!(since(json!([ev(1, "bia", "text", "Report")])), "", "nobody knows when the step was written");
+        let mut d = Map::new();
+        let s = sheet(&mut d, "# T\n", json!({"next": "ship", "events": many}));
+        assert!(s.short(OPENING, true, false).0.contains("next step: ship\nrecorded after the next step was written, the last 3 of 4:"));
+        assert!(!s.since("  2026-12-01 10:03 bia: ").contains("[x] a"));
     }
 
     #[test]
@@ -536,8 +576,8 @@ mod tests {
         let md = "# T\n\n- [x] a\n- [ ] b\n- [ ] c\n";
         let whole = "x".repeat(STEP);
         assert_eq!(of(md, json!({"next": whole})), format!("its next step: {whole}\n"));
-        let old = json!([{"kind": "set", "changes": {"next": [null, "ship"]}}, {"kind": "check"}]);
-        assert_eq!(of(md, json!({"next": "ship", "events": old})), "its next step, written before the last change: ship\n");
+        let old = json!([{"kind": "set", "changes": {"next": [null, "ship"]}}, {"ts": "2026-12-01", "kind": "check", "note": "[x] a"}]);
+        assert_eq!(of(md, json!({"next": "ship", "events": old})), "its next step (1 recorded after it): ship\n");
         assert_eq!(of(md, json!({"next": format!("{}. {whole}", "y".repeat(60))})), format!("its next step: {}. (claim gives the rest)\n", "y".repeat(60)));
         assert_eq!(of(md, json!({"next": format!("{whole}z")})), format!("its next step: {}… (claim gives the rest)\n", "x".repeat(STEP - 1)));
         assert_eq!(of(md, json!({})), "its next step, the first open item: 2. b\n");

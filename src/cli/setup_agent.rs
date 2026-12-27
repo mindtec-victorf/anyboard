@@ -17,7 +17,7 @@ In any folder that has a board, follow this round:
 1. Pick one name for the session and export it: `export DEVBOARD_AGENT=<tool>-<role>` (e.g. `codex-tests`).
 2. Run `devboard hint`. If it prints a board, run `devboard inbox` and answer every message with
    `devboard reply <card> <n> \"what you did\"` before anything else.
-3. Run `devboard summary` and `devboard who`. Work only on a card nobody holds:
+3. Run `devboard summary` and `devboard who`. Prefer a card with nobody on it, unless you were given one:
    `devboard claim <card> --note \"what you will do\"` (claim again to renew; claims expire after 2 h).
 4. Record as you go, one command per fact: `note`, `check`, `attach`, `set --next/--situation/--wait`.
    Never read or edit the board files; many changes go in one `apply` file. Need the person (a decision,

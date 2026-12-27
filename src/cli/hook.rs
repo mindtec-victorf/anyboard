@@ -214,7 +214,18 @@ fn downloaded(path: &str) -> bool {
     folder.starts_with("devboard") && name.strip_prefix("devboard-").is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// Appends `export DEVBOARD_SESSION=<session>` and, when DEVBOARD_AGENT is unset, `export DEVBOARD_AGENT=claude-<first 8 characters of the session>` to the file named by CLAUDE_ENV_FILE, and, when DEVBOARD_BINARY is unset or names another binary the plugin downloaded (see `downloaded`), which an earlier version of this hook wrote, `export DEVBOARD_BINARY='<this binary, with forward slashes>'` so the launcher runs it without looking it up, so the session's commands sign as its agent and hold the cards they write; does nothing without that variable.
+/// The shell function `devboard`, which runs the binary of `DEVBOARD_BINARY` with no script in between, or the command of the PATH when there is none. In the commands that take free text it keeps Git Bash from turning a word that starts with `/` into a Windows path, as `run` of scripts/devboard does.
+const DIRECT: &str = r#"devboard() {
+  [ -x "${DEVBOARD_BINARY:-}" ] || { command devboard "$@"; return; }
+  case "$*" in
+    set\ *agent@*|set\ *--ref*) "$DEVBOARD_BINARY" "$@" ;;
+    note\ *|reply\ *|ask\ *|finish\ *|release\ *|claim\ *|diverge\ *|brief\ *|text\ *|search\ *|set\ *) MSYS_NO_PATHCONV=1 "$DEVBOARD_BINARY" "$@" ;;
+    *) "$DEVBOARD_BINARY" "$@" ;;
+  esac
+}
+"#;
+
+/// Appends `export DEVBOARD_SESSION=<session>` and, when DEVBOARD_AGENT is unset, `export DEVBOARD_AGENT=claude-<first 8 characters of the session>` to the file named by CLAUDE_ENV_FILE, and, when DEVBOARD_BINARY is unset or names another binary the plugin downloaded (see `downloaded`), which an earlier version of this hook wrote, `export DEVBOARD_BINARY='<this binary, with forward slashes>'` so the launcher runs it without looking it up, so the session's commands sign as its agent and hold the cards they write. Adds `DIRECT` too, so that `devboard` starts the binary without the launcher. Does nothing without that variable.
 fn name_session(session: &str) {
     let Some(file) = std::env::var_os("CLAUDE_ENV_FILE").filter(|f| !f.is_empty()) else { return };
     let mut lines = format!("export DEVBOARD_SESSION={session}
@@ -232,6 +243,7 @@ fn name_session(session: &str) {
 "));
         }
     }
+    lines.push_str(DIRECT);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
         let _ = std::io::Write::write_all(&mut f, lines.as_bytes());
     }
@@ -268,7 +280,7 @@ fn tend(home: &Path, session: &str, end: bool) -> crate::error::Result<()> {
     Ok(())
 }
 
-/// Puts agent session `session`, when it has written on no board yet, on the first card its request `prompt` names (see `remember::named`): marks it as present there for 2 h, signed as the session's agent (see `name_session`), when nobody is on the card. Returns the line that tells it so, which goes before what `start_text` gives of the card, or that others are on that card; None when the session already wrote or the request names no card.
+/// Puts agent session `session`, when it has written on no board yet, on the first card its request `prompt` names (see `remember::named`): marks it as present there for 2 h, signed as the session's agent (see `name_session`), beside whoever is there. Returns the line that tells it so, with the others on the card, which goes before what `start_text` gives of the card; None when the session already wrote or the request names no card.
 fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Option<String>> {
     let Some(ro) = Db::open_quick(home)? else { return Ok(None) };
     if !crate::store::home::touched_by(&ro, session)?.is_empty() {
@@ -279,11 +291,9 @@ fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Optio
     let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty()).unwrap_or_else(|| format!("claude-{}", session.chars().take(8).collect::<String>()));
     let mut db = Db::open_rw(home)?;
     let b = Board::open(&db.conn, &db.home, &bid)?;
-    if b.hold(&mut db, &cid, &agent, session)? {
-        return Ok(Some(format!("Your request names card {bid}:{cid}: you now show as working on it. Record there as you go; if it is not your work: {} release {cid} --board {bid}", cli_invocation())));
-    }
-    let who = crate::cli::crew::claimed(&b.view(&db.conn, &cid)?).unwrap_or_default();
-    Ok(Some(format!("Your request names card {bid}:{cid}, where {who} already works. Take one item of it: {0} claim {cid} --item <n> --board {bid}, or record on it with: {0} note {cid} \"...\" --board {bid}", cli_invocation())))
+    b.hold(&mut db, &cid, &agent, session)?;
+    let with = crate::cli::crew::others(&b.view(&db.conn, &cid)?, &agent).map(|who| format!(", beside {who}")).unwrap_or_default();
+    Ok(Some(format!("Your request names card {bid}:{cid}: you now show as working on it{with}. Record there as you go; if it is not your work: {} release {cid} --board {bid}", cli_invocation())))
 }
 
 /// Returns what the Stop hook of session `session` in folder `cwd` reminds it to record (see `remember::ask`), and `transcript` is the file with its conversation, keeping the count in its seen-file; in a session with no person (see `attended`), whose only output is the last answer, the reminder asks for that answer again. None without a seen-file, a turn it keeps or a board.

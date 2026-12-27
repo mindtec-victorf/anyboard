@@ -2,7 +2,7 @@ use crate::cli::args::{default_by, Cli, Cmd, Common, Fields};
 use crate::cli::context::clip;
 use crate::cli::fmt::{ev_line, ev_short, fmt_value, json_out, line, out, plain, warn};
 use crate::cli::navigate;
-use crate::cli::screen::{Sheet, ABOVE, READING};
+use crate::cli::screen::{Sheet, ABOVE, READING, SHOWN};
 use crate::error::{BoardError, Result};
 use crate::model::derive::round_half_even;
 use crate::store::board::Board;
@@ -216,25 +216,18 @@ pub(super) fn agent_name(as_: Option<&str>) -> Result<String> {
         .ok_or_else(|| BoardError::Usage("say who you are: --as <agent-name> or DEVBOARD_AGENT=<agent-name> (e.g. codex-1)".into()))
 }
 
-/// Prints `warning: card <id> is claimed by <agent> until <short time>[ (<note>)]` to stderr when another agent holds the card and neither `by` nor another name of this agent session (`DEVBOARD_SESSION`) does, or `warning: card <id> is claimed by <agent> (<item>), ...` when several do; a missing card prints nothing. Claims coordinate and never block a write.
+/// Prints `also on card <id>: <agent>[ (<item>)], ...[ — <note>]` to stderr, with the note of the first claim, when other agents are on the card and neither `by` nor another name of this agent session (`DEVBOARD_SESSION`) is; a missing card prints nothing. Claims say who is there and never block a write.
 fn warn_claim(b: &AnyBoard, db: &Db, cid: &str, by: &str) {
     let Ok(view) = b.view(db, cid) else { return };
     let session = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty());
     let one = view.get("claimed_by").map(std::slice::from_ref).unwrap_or_default();
     let claims = view.get("claims").and_then(Value::as_array).map_or(one, Vec::as_slice);
-    if session.is_some() && claims.iter().any(|c| c.get("session").and_then(Value::as_str) == session.as_deref()) {
+    if session.is_some() && claims.iter().any(|c| c.get("session").and_then(Value::as_str) == session.as_deref()) || agents_on(&view).contains(&by) {
         return;
     }
-    let on = agents_on(&view);
-    if on.len() > 1 && !on.contains(&by) {
-        warn(&format!("warning: card {cid} is claimed by {}", crate::cli::crew::claimed(&view).unwrap_or_default()));
-    } else if let Some(Value::Object(c)) = view.get("claimed_by") {
-        let agent = c.get("agent").and_then(Value::as_str).unwrap_or("");
-        if !on.contains(&by) {
-            let until = crate::model::time::short_time(c.get("until").and_then(Value::as_str).unwrap_or(""));
-            let why = c.get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!(" ({n})")).unwrap_or_default();
-            warn(&format!("warning: card {cid} is claimed by {agent} until {until}{why}"));
-        }
+    if let Some(who) = crate::cli::crew::others(&view, by) {
+        let why = claims[0].get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
+        warn(&format!("also on card {cid}: {who}{why}"));
     }
 }
 
@@ -561,7 +554,8 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let b = Board::init(&mut db, &id, &title, &repo, template.as_deref(), &ctx.cwd)?;
             out(&format!("board {} created at {}\n", b.id, ctx.home.join(&b.id).display()));
         }
-        Cmd::Add { c, card, title, md_file, no_checklist, f } => {
+        Cmd::Add { c, card, said, title, md_file, no_checklist, f } => {
+            let title = title.or(said).unwrap_or_default();
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let md = match md_file {
@@ -863,9 +857,18 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 crate::store::read::with_fixes(own).into_iter().map(Value::Object).filter(|e| all as i64 <= events || !routine(e)).collect()
             };
             let shown = if b.kind() == "rollout" { news.clone() } else { crate::store::read::tail_of(&news, events) };
-            let left = all - shown.len();
-            d.insert("events".into(), Value::Array(shown));
+            let db = db.as_ref().expect("db");
+            let own = match &b {
+                AnyBoard::Board(_) => Some(b.target(db, &card)?).map(|t| (t.0, t.1)),
+                AnyBoard::User => card.split_once(':').and_then(|(bid, cid)| Some((Board::open(&db.conn, &db.home, bid).ok()?, cid.to_string()))),
+                AnyBoard::Rollout(_) => None,
+            };
             let sheet = d.clone();
+            let (since, above) = own.as_ref().map(|(b, id)| Sheet::new(db, b, id, &sheet)).map(|s| (s.since(""), s.above(ABOVE))).unwrap_or_default();
+            let shown = if chosen || since.is_empty() { shown } else { Vec::new() };
+            let above = format!("{since}{above}");
+            let left = all - shown.len().max(since.lines().count().saturating_sub(1));
+            d.insert("events".into(), Value::Array(shown));
             if let (AnyBoard::Board(own), Some(md)) = (&b, d.get("md").and_then(Value::as_str).filter(|md| !crate::model::derive::checklist(md).is_empty())) {
                 let title = d.get("title").and_then(Value::as_str).unwrap_or("");
                 d.insert("md".into(), json!(crate::cli::handoff::tidy(md, &own.render_template(title))));
@@ -875,7 +878,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             if let AnyBoard::Board(own) = &b {
                 for k in d.get_mut("subtasks").and_then(Value::as_array_mut).into_iter().flatten().filter(|k| !settled(k)).take(SUBTASKS_TOLD) {
-                    let next = own.view(&db.as_ref().expect("db").conn, k["id"].as_str().unwrap_or(""))?.get("next").and_then(Value::as_str).unwrap_or("").to_string();
+                    let next = own.view(&db.conn, k["id"].as_str().unwrap_or(""))?.get("next").and_then(Value::as_str).unwrap_or("").to_string();
                     k["next"] = json!(crate::cli::today::clip(&next, 120));
                 }
             }
@@ -883,15 +886,8 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let more = navigate::left_out(left, &format!("show {} --events 0{at}", navigate::arg(&card)));
             let told = show_text(&d, &at);
             let size = told.chars().count() - if chosen { events_text(&d, &at).chars().count() } else { 0 };
-            let db = db.as_ref().expect("db");
-            let own = match &b {
-                AnyBoard::Board(_) => Some(b.target(db, &card)?).map(|t| (t.0, t.1)),
-                AnyBoard::User => card.split_once(':').and_then(|(bid, cid)| Some((Board::open(&db.conn, &db.home, bid).ok()?, cid.to_string()))),
-                AnyBoard::Rollout(_) => None,
-            };
-            let long = !full && size > READING;
+            let long = !full && size > SHOWN;
             let hint = own.as_ref().map(|(b, id)| crate::cli::handoff::hint(db, b, id, long)).unwrap_or_default();
-            let above = own.as_ref().map(|(b, id)| Sheet::new(db, b, id, &sheet).above(ABOVE)).unwrap_or_default();
             let Some((own, tc)) = own.filter(|_| long) else {
                 out(&format!("{told}{above}{commit}{more}{hint}"));
                 return Ok(());
@@ -902,7 +898,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             let (head, events) = (show_text(&head, &at), events_text(&d, &at));
             let tail = format!("{commit}{events}{more}{hint}");
-            let (body, out_of) = Sheet::new(db, &own, &tc, &sheet).short(READING.saturating_sub(head.chars().count() + tail.chars().count() + 200), true, false);
+            let (body, out_of) = Sheet::new(db, &own, &tc, &sheet).short(SHOWN.saturating_sub(head.chars().count() + tail.chars().count() + 200), true, false);
             if body.chars().count() + head.chars().count() + events.chars().count() >= told.chars().count() + above.chars().count() {
                 out(&format!("{told}{above}{commit}{more}{hint}"));
                 return Ok(());
@@ -1040,7 +1036,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             out(&s);
         }
-        Cmd::Claim { c, card, as_, ttl, note, force, item, no_checklist } => {
+        Cmd::Claim { c, card, as_, ttl, note, item, no_checklist, .. } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, linked) = b.target(&db, &card)?;
@@ -1048,8 +1044,8 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             require_open(&tb, &db, &tc, &card)?;
             require_checklist(&tb, &mut db, &tc, &card, &agent, no_checklist.as_deref())?;
             let view = match item {
-                Some(n) => tb.claim_item(&mut db, &tc, &agent, &ttl, note.as_deref(), n, force, None)?,
-                None => tb.claim(&mut db, &tc, &agent, &ttl, note.as_deref(), force, None)?,
+                Some(n) => tb.claim_item(&mut db, &tc, &agent, &ttl, note.as_deref(), n, None)?,
+                None => tb.claim(&mut db, &tc, &agent, &ttl, note.as_deref(), None)?,
             };
             out(&crate::cli::flow::claimed(&ctx, &tb, &db, &tc, view, linked, &agent)?);
         }
@@ -1062,12 +1058,15 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, linked) = b.target(&db, &card)?;
             let me = agent_name(as_.as_deref())?;
-            if agents_on(&tb.view(&db.conn, &tc)?).is_empty() {
+            let view = tb.view(&db.conn, &tc)?;
+            let on = agents_on(&view);
+            if !on.contains(&me.as_str()) {
                 let note = note.as_deref().filter(|n| !n.trim().is_empty());
                 if let Some(n) = note {
                     tb.note(&mut db, &tc, n, &me, None)?;
                 }
-                out(&format!("card {card} was already free{}\n", if note.is_some() { "; note saved" } else { "" }));
+                let was = if on.is_empty() { format!("card {card} was already free") } else { format!("you were not on card {card}") };
+                out(&format!("{was}{}\n", if note.is_some() { "; note saved" } else { "" }));
                 return Ok(());
             }
             let old = shown(&tb, linked, tb.view(&db.conn, &tc)?);

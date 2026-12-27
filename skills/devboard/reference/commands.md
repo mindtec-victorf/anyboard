@@ -40,7 +40,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --color #RRGGBB --later/--no-later --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
 | `tags` · `tag <tag> --color #RRGGBB` | the board's tags with their colors · set a tag's color (empty: the automatic one, from its name); give cards tags with `set --tag/--untag` |
 | `templates` · `template <name> [--from B --title T]` · `template <name> --save <column> [--content]` | the column templates of every board · add a column with its cards from one at the end of the board (existing cards stay put) · save a column as one (`--content`: with each card's text and attachments) |
-| `claim <card> [--item N --as NAME --ttl 2h --note T --force --sem-checklist WHY]` · `release <card> [--note T]` · `who` | agent claims (refused on a card without checklist unless `--sem-checklist`) · leave it (exit 0 on a card already free, the note is saved) |
+| `claim <card> [--item N --as NAME --ttl 2h --note T --sem-checklist WHY]` · `release <card> [--note T]` · `who` | says you are on it, beside whoever is there (refused on a card without checklist unless `--sem-checklist`) · leave it (exit 0 when you were not on it, the note is saved) |
 | `diverge <card> "<item>: <why>" [--item N]` | declare a gap with the brief; with `--item`, Final and Done accept item N open once the person answers |
 | `time add <card> 1h30 [--day D --note T]` · `time import <file.jsonl>` | add typed time · import time other programs recorded, one `{board, card, day, seconds, how: measured\|typed, source, id, note?}` per line |
 | `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |
@@ -50,7 +50,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `open [<card>\|hoje]` | open the app on that card or on Today |
 | `today [--json]` | how things are going on every board: waiting for the person, in progress, behind, finished today; a column with `--later` (ideas and future) stays out |
 | `attach <card> <file>... [--link]` · `files <card>` · `detach <card> <name>` | attachments |
-| `summary [--all]` · `show [<board>] <card>... [--full]` · `history` · `pending` · `boards [--all]` | read: the cards in progress, or every one · a card in about 3,000 characters, or whole (`--json` for scripts; `show <card> --mine`: only the items of this session). A write answers with what changed; with `--json`, with the card line |
+| `summary [--all]` · `show [<board>] <card>... [--full]` · `history` · `pending` · `boards [--all]` | read: the cards in progress, or every one · a card in about 1,500 characters, or whole (`--json` for scripts; `show <card> --mine`: only the items of this session). A write answers with what changed; with `--json`, with the card line |
 | `apply <ops.json> [--dry-run]` · `validate` · `audit` | batch · health · history vs files |
 | `link-card <board/card>...` · `unlink-card <board/card>...` | show cards of other boards on this one (writes go to the source board) · stop showing |
 | `bookmarks` · `bookmarks --add <url> [--name T --icon drive/figma/globe/chat/doc/link --pin]` | the board's links (a folder, a design file, a chat group; favorites show on top of the board) · add one (http/https only) |
@@ -58,8 +58,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `serve [--port 8765]` · `hint` · `setup-agent <agent>` | the page · session-start line · instructions for other agents |
 | `sync [--cloud URL --key K] [--every N]` · `sync --status` | meet the board's copy on AnyBoard Cloud (offline work waits; the newer write wins a field both changed, logged as a `conflict` event) · events still waiting to go out; an archived board the Cloud does not have is skipped (`--include-archived` sends it) |
 
-Exit codes: 0 ok · 1 findings (`validate`/`audit`) · 2 usage error · 3 conflict (stale write or a card
-claimed by someone else).
+Exit codes: 0 ok · 1 findings (`validate`/`audit`) · 2 usage error · 3 conflict (stale write).
 
 Batch file for `apply`:
 

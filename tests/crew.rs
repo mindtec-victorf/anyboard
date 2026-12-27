@@ -36,7 +36,7 @@ fn agents_share_a_card_by_item() {
     assert_eq!(code, 0, "{err}");
     assert!(out.starts_with("claimed item 1 for ana until ") && out.contains("1 [ ] A  @ana") && out.contains("2 [ ] B  (free)"), "{out}");
     let (_, err, code) = run("bia", &["claim", "1", "--item", "1"]);
-    assert!(code == 3 && err.contains("free: 2 B; 3 C") && err.contains("claim 1 --item 2"), "{code} {err}");
+    assert_eq!(code, 0, "nobody is refused: {err}");
     assert_eq!(run("bia", &["claim", "1", "--item", "2"]).2, 0);
     let (out, _, _) = run("bia", &["show", "1"]);
     assert!(out.contains("claimed: ana (1), bia (2)") && out.contains("- [ ] #2 B  @bia") && out.contains("- [ ] #3 C  (free)"), "{out}");
@@ -82,4 +82,39 @@ fn talking_about_a_card_leaves_it_alone_and_working_on_it_marks_presence() {
     assert!(run("ana", &["who"]).0.contains("ana"));
     assert!(!run("ana", &["check", "1", "2"]).1.contains("release 1"));
     assert_eq!(run("bia", &["claim", "1"]).2, 0, "presence holds nothing");
+}
+
+#[test]
+fn three_sessions_record_on_one_card_at_once_and_nothing_is_lost() {
+    let t = root();
+    let file = t.path().join("p").join("cards").join("1.md");
+    std::thread::scope(|s| {
+        for who in ["ana", "bia", "leo"] {
+            let home = t.path();
+            s.spawn(move || {
+                for args in [vec!["claim", "1"], vec!["text", "1", "--section", "Decisions", "--add"], vec!["note", "1"], vec!["finish", "1", "--next"]] {
+                    let words = format!("{} by {who}", args[0]);
+                    let mut all = args.clone();
+                    if args[0] != "claim" {
+                        all.push(&words);
+                    }
+                    let (_, err, code) = dev(home, who, &[&all[..], &["--board", "p"]].concat());
+                    assert_eq!(code, 0, "{who} {args:?}: {err}");
+                }
+            });
+        }
+    });
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{text}\n- decided in the file\n")).unwrap();
+    assert_eq!(dev(t.path(), "ana", &["text", "1", "--section", "Decisions", "--add", "after the file", "--board", "p"]).2, 0);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let (events, _, _) = dev(t.path(), "ana", &["show", "1", "--json", "--board", "p"]);
+    let events: serde_json::Value = serde_json::from_str(&events).unwrap();
+    for who in ["ana", "bia", "leo"] {
+        assert!(text.contains(&format!("text by {who}")), "{text}");
+        for kind in ["text", "note", "set", "release"] {
+            assert!(events["events"].as_array().unwrap().iter().any(|e| e["by"] == who && e["kind"] == kind), "{who} {kind}");
+        }
+    }
+    assert!(text.contains("decided in the file") && text.contains("after the file"), "{text}");
 }

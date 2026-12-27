@@ -182,7 +182,7 @@ pub fn step(home: &Path, bid: &str, view: &Map<String, Value>) -> Option<String>
     next.filter(first).map(|n| format!("next step is still \"{}\"", clip(&n, 60)))
 }
 
-/// Returns what got old on card `cid`, as parts of a one-line answer (none for a card that is done or up to date). Counting its notes, ticks and attachments, automatic records left out: when those written after the next step last changed are a multiple of `NEXT_EVERY`, one part asks whether the step still holds, and a second one says when the text of the card, if it hands something over, was not written since then either; when the items are open and the entries since the last tick (or since the card began) are a multiple of `NEXT_EVERY`, one part says how many are ticked and how to tick more.
+/// Returns that nothing was ticked for a while on card `cid`, as parts of a one-line answer (none for a card that is done or has no open item): counting its notes, ticks and attachments, automatic records left out, it is told when those written after the last tick are a multiple of `NEXT_EVERY`.
 pub fn old_next(b: &Board, db: &Db, cid: &str) -> Result<Vec<String>> {
     let view = b.view(&db.conn, cid)?;
     if state_of(&view) == Some("done") {
@@ -196,17 +196,6 @@ pub fn old_next(b: &Board, db: &Db, cid: &str) -> Result<Vec<String>> {
     };
     let (id, at) = (arg(cid), arg(&b.id));
     let mut s = Vec::new();
-    if let Some(next) = view.get("next").filter(|n| !n.is_null()) {
-        let set = events.iter().rposition(|e| e.get("changes").and_then(|c| c.get("next")).is_some());
-        if let Some(after) = due(set) {
-            s.push(format!("the next step is older than the last {after} entries: \"{}\"; still right? set {id} --next \"...\" --board {at}", clip(&plain(next), 60)));
-            let (_, md, _) = b.read_card(&db.conn, cid)?;
-            let title = view.get("title").and_then(Value::as_str).unwrap_or("");
-            if events.iter().rposition(|e| kind(e) == "text") <= set && crate::cli::handoff::size(&md, &b.render_template(title)) > 0 {
-                s.push(format!("the text of the card is as old: text {id} --section \"<heading>\" --set \"...\""));
-            }
-        }
-    }
     if let Some([all, done]) = view.get("checklist").and_then(Value::as_array).map(Vec::as_slice).filter(|c| c.len() == 2 && c[0] != c[1]) {
         if let Some(after) = due(events.iter().rposition(|e| kind(e) == "check")) {
             s.push(format!("{} of {} items ticked, none in the last {after} entries: check {id} <n> <n> --board {at}", plain(done), plain(all)));

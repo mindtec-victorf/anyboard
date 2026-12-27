@@ -294,7 +294,7 @@ fn next_and_finish_are_steps_of_run() {
     let out = text(&a[0]);
     assert!(a[0]["result"]["isError"] == false && out.contains("claimed: claude-m") && out.contains("card 1 is in doing (1 of 2 item(s) open); released · ticked: 1 · next step: check the accents · still open: 2. keeps accents"), "{out}");
     assert!(text(&a[1]).contains("- [x] #1 opens in Excel"), "{}", text(&a[1]));
-    assert!(a[2]["result"]["isError"] == true && text(&a[2]).contains("is not claimed"), "{}", text(&a[2]));
+    assert!(a[2]["result"]["isError"] == false && text(&a[2]).contains("ticked: 2"), "{}", text(&a[2]));
 }
 
 #[test]

@@ -488,7 +488,7 @@ mod tests {
         assert!(!held(&db, &Who::Session("s1".into())).unwrap()[0].active);
         assert_eq!(count("s1"), 1);
         b.message(&mut db, "1", "and here", "human", None).unwrap();
-        b.claim(&mut db, "1", "a2", "2h", None, true, None).unwrap();
+        b.claim(&mut db, "1", "a2", "2h", None, None).unwrap();
         assert_eq!(count("s1"), 0);
     }
 

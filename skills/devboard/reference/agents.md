@@ -18,21 +18,14 @@ command the line gives); `devboard requests` lists what still waits for the pers
 
 ## Working with other agents
 
-- **Never work on a card another agent holds.** `who` shows the owner, the note and the deadline.
-  Pick another card, or leave a `note` on theirs if you found something they need.
-- **Expired claims are free.** A claim that was not renewed stops counting, so a crashed agent never
-  locks a card forever. Renew yours if you are still on it.
-- **`--force` only when a person tells you to** take a card over. The takeover is logged
-  (`forced_from`), and the previous owner sees it in the history.
-- **Writes on someone else's card go through with a warning.** Claims coordinate; they never block a
-  person or a fix. If you see the warning, you are probably on the wrong card.
-- **Split work so claims make sense:** one card per piece that one agent can finish. When several agents share one
-  card, each takes one checklist item: `devboard claim <card> --item <n>`. The others see it as yours, and the rest stays
-  free. A refusal lists the free items with the command that takes one. `finish` releases only your item and names who
-  is still there.
-- **A plain `claim <card>` takes the whole card,** so nobody can take an item of it. If your item is rewritten or removed
-  while you hold it, the hook tells you: read the card again and take an item.
+- **A claim says who is on a card. It stops nobody.** Several agents can claim, write on and finish the same card at once:
+  every edit goes in, signed. Another agent there shows as `also on card <id>: <agent>`; `who` lists everybody.
+- **`next` gives you a card with nobody on it,** when there is one. You can take any other by name.
+- **Sharing a card?** `devboard claim <card> --item <n>` tells the others which item is yours. `finish` ends only your
+  part and names who is still there; while others hold items, the last one to leave sets the next step. If your item is
+  rewritten or removed, the hook tells you: read the card again.
+- **A claim ends by itself** when it is not renewed or the session closes.
 - **Talking is not working.** `note`, `ask`, `reply` and `attach` never put you on a card. A tick, a start or progress
-  shows you as working on it, without holding it; the answer says so once, with the command to leave.
+  shows you as working on it; the answer says so once, with the command to leave.
 - **Time is measured for you** from the claims; agents working at once count once. Add what was not measured with
   `devboard time add <card> 1h30 [--day YYYY-MM-DD --note T]`.

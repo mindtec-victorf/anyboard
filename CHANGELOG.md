@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+- **The next step comes with what was recorded after it:** the last 3 records, one short line each with the date, in `claim`, `show` and the opening of a session. It
+  takes the place of `written before the last <n> changes`; a card you are only pointed to says how many there are. `note` no longer asks whether the next step still holds.
+- **A claim only says who is on a card.** No command refuses because another agent is there: `claim`, with or without `--item`, `finish`, with or without `--test`, `release`
+  and `apply`. The claims stay side by side, and `finish` needs none. `--force` is accepted and does nothing. `next` still prefers a card with nobody on it. The page
+  still asks the person before a card with an agent on it goes to Done.
+- **A request that names a card with an agent on it** puts the session there too and says who is beside it.
+- **Commands start sooner on Windows.** In a Claude Code session `devboard` runs the program with no script in between; everywhere else in Git Bash the launcher starts no
+  other program to find it.
+- **`show` is shorter:** a card is printed whole up to 1,500 characters, not 3,000; above that comes the short screen, which leaves the last events out when it already
+  tells what was recorded after the next step. `--full` still prints everything.
+- **The usual wrong forms work:** `--board` before the command, `--card <id>`, `done <card>`, `create`, `items`, `log`, `status`, `find`, `context`, `batch`, `add <id> "title"`,
+  `--assignee`, `--waiting`, and `finish <card>` with nothing else, which only releases it.
+- **The skill has two modes.** Who was given a card reads only the operator's page; who talks with the person about the project reads the orchestrator's.
+- **New skill `organize`,** run only on request: it compares each next step with the records after it, corrects what has proof and proposes the rest in one batch.
+
 ## 1.20.0
 - **`finish` closes a card only with a proof.** When nothing proves the work, in the command (`--proof`) or on the card (an attachment, a proof written before or a
   comparison that passed), the last item ticked leaves it in Final, as `check` does, and the answer has the command that closes it.
