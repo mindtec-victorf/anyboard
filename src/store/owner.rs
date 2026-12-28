@@ -1,5 +1,3 @@
-//! Whose computer wrote each event. Every event carries `owner`, the name this data root was given with `devboard me`, so an agent is told apart as the agent of one person, and a person from another who also signs `human`. The way back to an agent session is shown only to its owner.
-
 use crate::error::{BoardError, Result};
 use crate::store::db::{sql_err, Db};
 use rusqlite::{Connection, OptionalExtension};

@@ -1,9 +1,3 @@
-//! Text versions kept as differences: a `text` event holds only the lines it changed, over the version before it. The history of a card holds one whole text, its first version; with it every later one is put together again.
-//!
-//! A whole version is `{md, undo}`: the text after the edit, and the cut that gives back the text before it. A difference is `{base, gap?, cut, sum, deep}`: `base` names the text of an earlier `text` event of the card (see `sum`),
-//! `gap` turns it into the text before the edit when other kinds of event changed it in between, and `cut` turns that into the text after the edit, named `sum`.
-//! A cut is `[line, lines out, text in]`, over the lines the text has when split at `\n`; the text in is null when no line comes in.
-
 use crate::error::Result;
 use crate::store::db::sql_err;
 use rusqlite::{params, Connection};
@@ -48,6 +42,9 @@ pub fn pack(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value>) 
 }
 
 /// Returns `text` event `ev`, which has the texts after (`md`) and before (`was`) the edit, as a difference over the text named by `over`, whose cut leads from that text to `was` when they differ, or as a whole version when `over` is None.
+/// A whole version is `{md, undo}`: the text after the edit, and the cut that gives back the text before it. A difference is `{base, gap?, cut, sum}`: `base` names the text of an earlier `text` event of the card (see `sum`), `gap` turns it into
+/// the text before the edit when other kinds of event changed it in between, and `cut` turns that into the text after the edit, named `sum`. A cut is `[line, lines out, text in]`, over the lines the text has when split at `\n`; the text in is null
+/// when no line comes in.
 pub fn write(ev: &Map<String, Value>, over: Option<(String, Option<Value>)>) -> Map<String, Value> {
     let text = |k: &str| ev.get(k).and_then(Value::as_str).unwrap_or_default();
     let (md, was) = (text("md"), text("was"));

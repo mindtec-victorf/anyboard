@@ -1,5 +1,3 @@
-//! What each person and their agents did on the boards the reader opens.
-
 use crate::cli::fmt::{ev_short, plain, signed_name};
 use crate::cli::navigate::arg;
 use crate::cli::today::clip;
