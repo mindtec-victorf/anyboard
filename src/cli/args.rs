@@ -243,6 +243,7 @@ pub enum Cmd {
         #[arg(long, value_name = "WORDS", conflicts_with_all = ["set", "add", "replace", "summary", "next", "tree"], help = "print only the lines that have these words, with their number in the file and their section")] find: Option<String>,
         #[arg(long, num_args = 0..=1, default_missing_value = "", help = "the summary, up to 600 characters: what a session that takes up the card reads first, whole; without a text, prints it")] summary: Option<String>,
         #[arg(long, help = "read, search or write only what is under the heading ## NAME, created when missing by --set and --add")] section: Option<String>,
+        #[arg(long, value_name = "CARD", requires = "section", conflicts_with_all = ["set", "add", "replace", "summary", "next", "tree", "find"], help = "move --section to this card, created and archived when there is none, and leave a link in its place: for a card that got too large")] move_to: Option<String>,
         #[arg(long, allow_hyphen_values = true, requires = "with", help = "a part of the text, exactly as it is and found only once, to change for the text of --with")] replace: Option<String>,
         #[arg(long, allow_hyphen_values = true, requires = "replace", help = "what takes the place of the --replace part; empty removes it")] with: Option<String>,
         #[arg(long, allow_hyphen_values = true, help = "with a new text, set the card's next step in the same call")] next: Option<String>,
@@ -412,7 +413,7 @@ pub enum Cmd {
     #[command(about = "whose computer this is: every record made here carries the name, so other people see <name>'s agent; without a name, prints it")]
     Me { #[command(flatten)] c: Common, name: Option<String> },
     #[command(about = "what the person approved: each card with their words, what the yes covers and whether it still holds")]
-    Approvals { #[command(flatten)] c: Common },
+    Approvals { #[command(flatten)] c: Common, #[arg(long, help = "only what the person approved and is not delivered yet, the one waiting longest first")] open: bool },
     #[command(about = "ask the user for something; the card is for the user until they answer; with --to, ask another agent, which is told at once")]
     Ask { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, value_name = "AGENT", conflicts_with_all = ["instead", "options", "suggest", "meanwhile"], help = "you stopped and need this agent: it is told even when it is not on the card, and today shows the wait until someone answers")] to: Option<String>, #[arg(long, value_name = "N", help = "take back your open question N, which this one corrects")] instead: Option<i64>, #[arg(long = "option", value_name = "TEXT", allow_hyphen_values = true, help = "an answer the person can pick with one click (repeatable)")] options: Vec<String>, #[arg(long, value_name = "N", requires = "options", help = "the option you recommend (1 = the first)")] suggest: Option<i64>, #[arg(long, value_name = "TEXT", allow_hyphen_values = true, help = "what holds until they answer")] meanwhile: Option<String> },
     #[command(about = "what waits for the user: the requests the agents left and the cards assigned to them (--all: every board)")]

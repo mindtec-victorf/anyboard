@@ -1054,7 +1054,8 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 None => out(&brief_chain(&tb, &db, &tc)?),
             }
         }
-        Cmd::Text { c, card, set, add, after, before, find, section, replace, with, next, tree, summary } => crate::cli::handoff::text(&ctx, &c, &card, set, add, after.map(|t| (true, t)).or(before.map(|t| (false, t))), replace.zip(with), section.as_deref(), next.as_deref(), tree, summary.as_deref(), find.as_deref())?,
+        Cmd::Text { c, card, section: Some(name), move_to: Some(to), .. } => crate::cli::handoff::shed(&ctx, &c, &card, &name, &to)?,
+        Cmd::Text { c, card, set, add, after, before, find, section, replace, with, next, tree, summary, move_to: _ } => crate::cli::handoff::text(&ctx, &c, &card, set, add, after.map(|t| (true, t)).or(before.map(|t| (false, t))), replace.zip(with), section.as_deref(), next.as_deref(), tree, summary.as_deref(), find.as_deref())?,
         Cmd::Approve { c, card, quote, covers, not, withdraw } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
@@ -1073,15 +1074,25 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 None => out("no name yet: devboard me <your name>\n"),
             },
         },
-        Cmd::Approvals { c } => {
+        Cmd::Approvals { c, open } => {
             let db = ctx.ro()?.expect("ro always opens");
             let b = board_of(&ctx, Some(&db), &c)?;
-            let list = b.writable()?.approvals(&db.conn)?;
+            let b = b.writable()?;
+            let mut list = b.approvals(&db.conn)?;
+            if open {
+                let mut left = Vec::new();
+                for (id, title, a) in list.into_iter().rev().filter(|r| r.2.holds()) {
+                    if !matches!(crate::store::read::state_of(&b.view(&db.conn, &id)?), Some("final" | "done")) {
+                        left.push((id, title, a));
+                    }
+                }
+                list = left;
+            }
             if c.json {
                 let rows: Vec<Value> = list.iter().map(|(id, title, a)| json!({"card": id, "title": title, "ts": a.ts, "by": a.by, "quote": a.quote, "covers": a.covers, "not": a.not, "withdrawn": a.withdrawn, "changed": a.changed, "holds": a.holds()})).collect();
                 out(&json_out(&Value::Array(rows)));
             } else if list.is_empty() {
-                out("the person approved no card here\n");
+                out(if open { "everything the person approved here is delivered\n" } else { "the person approved no card here\n" });
             } else {
                 out(&list.iter().map(|(id, title, a)| format!("{id} · {title}\n  {}", crate::cli::screen::approval_line(a))).collect::<String>());
             }

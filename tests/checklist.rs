@@ -378,3 +378,50 @@ fn a_release_after_writing_with_no_tick_says_so() {
     assert!(!round(&["note", "1", "looked at it"]).contains("none since"));
     assert!(!round(&["check", "1", "1"]).contains("none since"));
 }
+
+#[test]
+fn a_large_card_is_told_and_its_old_section_moves_to_an_archived_card() {
+    let t = board();
+    let h = t.path();
+    let long = "an old line of the report\n".repeat(1300);
+    std::fs::write(h.join("p/cards/1.md"), format!("# Login\n\n## Goal\n\n- [ ] a\n\n## Report\n\n{long}")).unwrap();
+    let (out, err, code) = dev(h, &["text", "1", "--section", "Goal", "--add", "one more, because it is asked"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("--section Report --move-to 1-old"), "{out}");
+    let (_, err, code) = dev(h, &["text", "1", "--section", "Goal", "--move-to", "1-old"]);
+    assert!(code != 0 && err.contains("checklist items"), "{err}");
+    let (out, err, code) = dev(h, &["text", "1", "--section", "Report", "--move-to", "1-old"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("p:1-old"), "{out}");
+    assert!(dev(h, &["text", "1", "--section", "Report"]).0.contains("Moved to p:1-old"));
+    assert_eq!(dev(h, &["text", "1-old", "--section", "Report"]).0.trim(), long.trim());
+    assert!(!dev(h, &["list"]).0.contains("1-old"));
+}
+
+#[test]
+fn approvals_open_lists_only_what_was_approved_and_is_not_delivered() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["add", "2", "--title", "Export"]).2, 0);
+    for c in ["1", "2"] {
+        assert_eq!(dev(h, &["approve", c, "--quote", "go", "--covers", "all"]).2, 0);
+    }
+    assert_eq!(dev(h, &["move", "2", "done"]).2, 0);
+    let out = dev(h, &["approvals", "--open"]).0;
+    assert!(out.contains("1 · Login") && !out.contains("Export"), "{out}");
+}
+
+#[test]
+fn a_decision_that_replaces_another_is_told_to_take_the_earlier_one_out() {
+    let t = board();
+    let h = t.path();
+    let add = |s: &str| dev(h, &["text", "1", "--section", "Decisions", "--add", s]).0;
+    assert!(!add("sign in with Google, because clients ask").contains("--replace"));
+    assert!(!add("one account each, because of the audit").contains("--replace"));
+    let out = add("substitui a do Google: entrar por e-mail, porque o cliente pediu");
+    assert!(out.contains("text 1 --replace"), "{out}");
+    let (_, err, code) = dev(h, &["text", "1", "--replace", "sign in with Google, because clients ask", "--with", ""]);
+    assert_eq!(code, 0, "{err}");
+    let text = dev(h, &["text", "1", "--section", "Decisions"]).0;
+    assert!(!text.contains("Google, because") && text.contains("por e-mail"), "{text}");
+}

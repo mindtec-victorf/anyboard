@@ -583,7 +583,7 @@ pub fn asked(cmd: &Cmd) -> Option<Asked> {
         Cmd::Where { c, card: Some(card), .. } => make("where", c, card, true),
         Cmd::List { c, what: Some(what), column: false, .. } => make("list", c, what, true),
         Cmd::Brief { c, card: Some(card), set, replace, .. } => make("brief", c, card, set.is_none() && replace.is_none()),
-        Cmd::Text { c, card, set, add, replace, summary, .. } => make("text", c, card, set.is_none() && add.is_none() && replace.is_none() && summary.as_deref().is_none_or(str::is_empty)),
+        Cmd::Text { c, card, set, add, replace, summary, move_to, .. } => make("text", c, card, move_to.is_none() && set.is_none() && add.is_none() && replace.is_none() && summary.as_deref().is_none_or(str::is_empty)),
         Cmd::Set { c, card, .. } => make("set", c, card, false),
         Cmd::Item { c, card, .. } => make("item", c, card, false),
         Cmd::Note { c, card, .. } => make("note", c, card, false),
