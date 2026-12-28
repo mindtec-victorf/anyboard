@@ -348,7 +348,10 @@ Put it in `~/.devboard/rollouts/<name>/STATUS.json`, or run `devboard link-rollo
   does `DEVBOARD_BINARY`. A `DEVBOARD_HOME` on the Linux side also keeps the Linux devboard and its data, with a
   one-time notice until you move them; a `DEVBOARD_HOME` under `/mnt/<drive>/` is passed to the Windows devboard.
   The launcher hands `DEVBOARD_LAUNCHER` across `WSLENV` untranslated (no `/p`), so the command the hook prints
-  (`bash /home/.../scripts/devboard`) still runs inside WSL.
+  (`bash /home/.../scripts/devboard`) still runs inside WSL. In Claude Code it also hands over the session and the
+  agent name (`claude-` and the first 8 characters of the session) when you set none. When WSL fails to start the
+  Windows program (`accept4 failed`), the launcher tries up to 3 times, 2 seconds apart, except for hooks and for
+  commands that keep running or ask you something.
   **Moving your WSL boards to Windows:** stop `devboard serve` and the app, then copy `devboard.db` and the board
   folders from the old data folder to the Windows one and unset `DEVBOARD_HOME`, for example
   `cp -r ~/.devboard/. "$(wslpath -u "$(cmd.exe /c 'echo %USERPROFILE%' | tr -d '\r')")/.devboard/"`.
