@@ -189,9 +189,10 @@ pub fn saved(home: &Path) -> Result<Option<Value>> {
     }
 }
 
-/// Removes the saved login and returns the Cloud it was for, None when there was none. The Cloud still honours the refresh token until it expires or is revoked in the account page.
+/// Removes the saved login, after its account is marked on the boards it synced (see `sync::adopt`), and returns the Cloud it was for, None when there was none. The Cloud still honours the refresh token until it expires or is revoked in the account page.
 pub fn logout(home: &Path) -> Result<Option<String>> {
     let Some(v) = saved(home)? else { return Ok(None) };
+    crate::sync::adopt(home);
     std::fs::remove_file(file(home))?;
     Ok(Some(v["url"].as_str().unwrap_or_default().to_string()))
 }
@@ -228,6 +229,7 @@ pub fn login_until(home: &Path, url: &str, open: &dyn Fn(&str), stop: &dyn Fn() 
         check_url(e)?;
         Ok(e.to_string())
     };
+    crate::sync::adopt(home);
     let (authorize, token, register) = (end("authorization_endpoint")?, end("token_endpoint")?, end("registration_endpoint")?);
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();

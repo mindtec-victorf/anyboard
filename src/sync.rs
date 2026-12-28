@@ -31,7 +31,7 @@ const UPLOAD: u64 = 20 << 20;
 pub const ROOM: usize = 4 << 20;
 pub(crate) const FAILED: &str = "sync.failed";
 pub const REFUSED: &str = "cloud: the Cloud refused the key (401)";
-pub const HELD: &str = "last synced with another account or another Cloud, so nothing goes on its own; devboard sync --board <board> sends all of it to this one";
+pub const HELD: &str = "syncs with another account or another Cloud, so nothing goes on its own; devboard sync --board <board> sends all of it to this one";
 
 /// Returns what changed on board `bid` after event `since`: {contract: `CONTRACT`, seq: the newest event number of the data root, board: the board metadata (with `db.only`, its links to other boards left out), board_events: the lines of its board-level events, cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. Lines go in order until they pass `room` bytes, always at least one, and `room` is left with what remains of it; when some stay out, `more` is true and `seq` is the number of the last one in, so asking again from it gives the rest. A connection that acts as a person (see `owner::admit`) also gets `account`, that person, and `from` in each card and `board_from`: beside each line, the person it came in through (see `owner::sent`) or null.
 pub fn changes(db: &Db, bid: &str, since: i64, room: &mut usize) -> Result<Value> {
@@ -345,36 +345,63 @@ fn peer(home: &Path, url: &str, key: &str) -> Result<Peer> {
     Ok(Peer { mark, credential })
 }
 
-/// Returns whether the positions of board `bid` were kept with `who` at the Cloud `url`; None when it is not on record with anyone. A board synced by a version that did not keep the mark counts as synced with `who` when its last sync was with that address.
+/// Returns whether something on record at the Cloud `url` names another one than `who`: the mark of a board last synced there or, while "sync everything" is on there, the account that turned it on.
+fn stranger(db: &Db, url: &str, who: &Peer) -> Result<bool> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM meta w JOIN meta u ON u.key = substr(w.key, 1, length(w.key) - 5) || '.url' WHERE w.key LIKE 'sync.%.with' AND u.value = ?1 AND w.value NOT IN (?2, ?3)) OR EXISTS (SELECT 1 FROM meta w JOIN meta u ON u.key = 'sync.all' WHERE w.key = 'sync.all_with' AND u.value = ?1 AND w.value NOT IN (?2, ?3))";
+    db.conn.query_row(sql, params![url.trim_end_matches('/'), who.mark, who.credential], |r| r.get(0)).map_err(sql_err)
+}
+
+/// Returns whether the positions of board `bid` were kept with `who` at the Cloud `url`; None when it is not on record with anyone. A board synced by a version that did not keep the mark counts as synced with `who` when its last sync was with that address and nothing on record there names somebody else (see `stranger`).
 fn ours(db: &Db, bid: &str, url: &str, who: &Peer) -> Result<Option<bool>> {
     if let Some(with) = kept(&db.conn, &format!("sync.{bid}.with"))? {
         return Ok(Some(with == who.mark || with == who.credential));
     }
-    Ok(kept(&db.conn, &format!("sync.{bid}.url"))?.map(|u| u == url.trim_end_matches('/')))
+    match kept(&db.conn, &format!("sync.{bid}.url"))? {
+        Some(u) => Ok(Some(u == url.trim_end_matches('/') && !stranger(db, url, who)?)),
+        None => Ok(None),
+    }
 }
 
-/// Returns which of `boards` the automatic sync leaves alone for `who` at the Cloud `url`: those last synced with another account or another Cloud and, while "sync everything" is on (see `set_all`), those never synced when it was another account that turned it on. `sync.all_with` keeps that account: the first one to sync after `set_all`.
-fn held(home: &Path, boards: &[&String], url: &str, who: &Peer) -> Result<BTreeSet<String>> {
-    let mut db = Db::open_rw(home)?;
-    let all = match kept(&db.conn, "sync.all_with")? {
-        Some(with) if with != who.mark && with != who.credential => false,
-        with => {
-            if with.as_ref() != Some(&who.mark) && kept(&db.conn, "sync.all")?.is_some() {
-                db.write(|ctx| {
-                    ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('sync.all_with', ?1)", [&who.mark]).map_err(sql_err)?;
-                    Ok(())
-                })?;
-            }
-            true
-        }
-    };
-    let mut out = BTreeSet::new();
-    for b in boards {
-        if !ours(&db, b, url, who)?.unwrap_or(all) {
-            out.insert(b.to_string());
-        }
+/// Returns whether board `bid` stays out of a sync with `who` at the Cloud `url` that nobody asked for: it last synced with another account or another Cloud or, while "sync everything" is on (see `set_all`), it never synced and another account turned that on. `sync.all_with` keeps that account; "sync everything" turned on by a version that did not keep it goes, once, to the first account that syncs, unless something on record names another one (see `stranger`).
+fn held(db: &mut Db, bid: &str, url: &str, who: &Peer) -> Result<bool> {
+    let all = kept(&db.conn, "sync.all")?;
+    let mut with = kept(&db.conn, "sync.all_with")?;
+    if with.is_none() && all.as_deref() == Some(url.trim_end_matches('/')) && !stranger(db, url, who)? {
+        db.write(|ctx| {
+            ctx.tx.execute("INSERT OR IGNORE INTO meta (key, value) SELECT 'sync.all_with', ?1 WHERE EXISTS (SELECT 1 FROM meta WHERE key = 'sync.all')", [&who.mark]).map_err(sql_err)?;
+            Ok(())
+        })?;
+        with = Some(who.mark.clone());
     }
-    Ok(out)
+    Ok(match ours(db, bid, url, who)? {
+        Some(same) => !same,
+        None => all.is_some() && !with.is_some_and(|w| w == who.mark || w == who.credential),
+    })
+}
+
+/// Before the login of data root `home` is replaced or removed, marks with its account what an earlier version synced without a mark (see `ours` and `held`), so that another account does not take it over. Does nothing when there is nothing to mark, when `DEVBOARD_CLOUD_KEY` signs instead of the login, or when the Cloud cannot be reached or does not say the account.
+pub(crate) fn adopt(home: &Path) {
+    let Some(url) = crate::login::saved(home).ok().flatten().and_then(|v| v["url"].as_str().map(|u| u.trim_end_matches('/').to_string())) else { return };
+    let boards = "SELECT id FROM boards b WHERE EXISTS (SELECT 1 FROM meta WHERE key = 'sync.' || b.id || '.url' AND value = ?1) AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'sync.' || b.id || '.with')";
+    let all = "SELECT 1 FROM meta WHERE key = 'sync.all' AND value = ?1 AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'sync.all_with')";
+    let bare = |db: &Db| db.conn.query_row(&format!("SELECT EXISTS ({boards}) OR EXISTS ({all})"), [&url], |r| r.get::<_, bool>(0)).unwrap_or(false);
+    if std::env::var("DEVBOARD_CLOUD_KEY").is_ok_and(|k| !k.trim().is_empty()) || !Db::open_ro(home).ok().flatten().is_some_and(|db| bare(&db)) {
+        return;
+    }
+    let Ok(who) = signed(home, &url, None, |k| peer(home, &url, k)) else { return };
+    if who.mark == who.credential {
+        return;
+    }
+    let _ = Db::open_rw(home).and_then(|mut db| {
+        if stranger(&db, &url, &who)? {
+            return Ok(());
+        }
+        db.write(|ctx| {
+            ctx.tx.execute(&format!("INSERT OR IGNORE INTO meta (key, value) SELECT 'sync.' || id || '.with', ?2 FROM ({boards})"), params![url, who.mark]).map_err(sql_err)?;
+            ctx.tx.execute(&format!("INSERT OR IGNORE INTO meta (key, value) SELECT 'sync.all_with', ?2 WHERE EXISTS ({all})"), params![url, who.mark]).map_err(sql_err)?;
+            Ok(())
+        })
+    });
 }
 
 /// What one push of a board started from: whom it goes to (see `Peer`), whether that is not whom the board last synced with, the local and the Cloud positions synced up to, the number of the last event in it, how many cards it has, and whether it left events out.
@@ -396,13 +423,12 @@ fn http() -> ureq::Agent {
     crate::login::client().timeout_connect(Some(std::time::Duration::from_secs(5))).timeout_global(Some(std::time::Duration::from_secs(60))).build().into()
 }
 
-/// Returns the push of board `bid` for `who` at the Cloud `url` and its body: what changed here since the local position synced up to, in the shape `changes` returns and within `room`, with `since` set to the Cloud position synced up to. For a board last synced with another account or another Cloud it fails with `HELD`, unless the person `asked` for this board: the push then starts from the beginning.
-fn outgoing(db: &Db, bid: &str, url: &str, who: &Peer, asked: bool, room: &mut usize) -> Result<(Push, Value)> {
-    let same = ours(db, bid, url, who)?;
-    if same == Some(false) && !asked {
+/// Returns the push of board `bid` for `who` at the Cloud `url` and its body: what changed here since the local position synced up to, in the shape `changes` returns and within `room`, with `since` set to the Cloud position synced up to. A board that must stay out (see `held`) fails with `HELD`, unless the person `asked` for it; one last synced with another account or another Cloud then goes from the beginning.
+fn outgoing(db: &mut Db, bid: &str, url: &str, who: &Peer, asked: bool, room: &mut usize) -> Result<(Push, Value)> {
+    if !asked && held(db, bid, url, who)? {
         return Err(BoardError::Io(HELD.into()));
     }
-    let same = same == Some(true);
+    let same = ours(db, bid, url, who)? == Some(true);
     let at = |side: &str| if same { cursor(db, &format!("sync.{bid}.{side}")) } else { Ok(0) };
     let (since, remote) = (at("local")?, at("remote")?);
     let mut out = changes(db, bid, since, room)?;
@@ -441,7 +467,7 @@ fn settle(db: &mut Db, bid: &str, url: &str, push: &Push, back: &Value, expect: 
 /// Runs one exchange of board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request to `/api/sync/<board>`: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it and remembers where both sides are (see `settle`). A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received, whether there is more to sync). Fails with `HELD` for a board of another account that nobody `asked` to sync (see `outgoing`), and with `cloud: …` when the Cloud cannot be reached or refuses (a refused key, HTTP 401, gives exactly `REFUSED`), leaving everything to send for the next try.
 fn once(home: &Path, bid: &str, url: &str, key: &str, asked: bool) -> Result<(usize, usize, bool)> {
     let mut db = Db::open_rw(home)?;
-    let (push, out) = outgoing(&db, bid, url, &peer(home, url, key)?, asked, &mut { ROOM })?;
+    let (push, out) = outgoing(&mut db, bid, url, &peer(home, url, key)?, asked, &mut { ROOM })?;
     let fail = |e: String| BoardError::Io(format!("cloud: {e}"));
     let at = format!("{}/api/sync/{bid}", url.trim_end_matches('/'));
     let auth = format!("Bearer {key}");
@@ -465,7 +491,7 @@ fn post_batch(home: &Path, boards: &[&String], url: &str, key: &str) -> Result<O
     let (mut body, mut plan, mut seqs) = (Map::new(), Vec::new(), BTreeSet::new());
     let (who, mut room) = (peer(home, url, key)?, ROOM);
     for b in boards {
-        let (push, out) = outgoing(&db, b, url, &who, false, &mut room)?;
+        let (push, out) = outgoing(&mut db, b, url, &who, false, &mut room)?;
         seqs.insert(push.local);
         plan.push((b.to_string(), push));
         body.insert(b.to_string(), out);
@@ -496,11 +522,16 @@ pub fn batch(home: &Path, boards: &[String], url: &str, key: Option<&str>, pull:
     let waiting = |b: &str| matches!(Db::open_ro(home), Ok(Some(db)) if status(&db, b).is_ok_and(|s| s.0 > 0));
     let mut boards: Vec<&String> = boards.iter().filter(|b| pull || waiting(b)).collect();
     if !boards.is_empty() {
-        match signed(home, url, key, |k| peer(home, url, k)).and_then(|who| held(home, &boards, url, &who)) {
+        let split = signed(home, url, key, |k| peer(home, url, k)).and_then(|who| {
+            let mut db = Db::open_rw(home)?;
+            boards.iter().map(|b| held(&mut db, b, url, &who)).collect::<Result<Vec<bool>>>()
+        });
+        match split {
             Ok(out) => {
-                let ids: Vec<&str> = out.iter().map(String::as_str).collect();
+                let (stay, go): (Vec<_>, Vec<_>) = boards.into_iter().zip(out).partition(|(_, held)| *held);
+                let ids: Vec<&str> = stay.iter().map(|(b, _)| b.as_str()).collect();
                 record(home, &ids, url, &BoardError::Io(HELD.into()));
-                boards.retain(|b| !out.contains(*b));
+                boards = go.into_iter().map(|(b, _)| b).collect();
             }
             Err(e) => return unsent(home, &boards, url, &e),
         }
@@ -808,16 +839,17 @@ fn synced(home: &Path, url: &str) -> Result<Vec<String>> {
     Ok(boards.into_iter().collect())
 }
 
-/// Turns "sync everything" on or off for the Cloud at `url`. On: records `sync.all` with the address and clears every `sync.<board>.off`, so all boards (the ones created later too) are in the automatic sync (see `synced`). Off: forgets `sync.all` and the address every board last synced with, so none syncs on its own; positions stay, so syncing again sends only what changed since. Either way it forgets which account it was on for (see `held`).
-pub fn set_all(home: &Path, url: &str, on: bool) -> Result<()> {
+/// Turns "sync everything" on or off for the Cloud at `url`, signed as `signed` does. On: records `sync.all` with the address and `sync.all_with` with the account (see `held`) and clears every `sync.<board>.off`, so all boards (the ones created later too) are in the automatic sync (see `synced`). Off: forgets `sync.all` and the address every board last synced with, so none syncs on its own; positions stay, so syncing again sends only what changed since. Turning it on fails, with nothing changed, when the Cloud cannot be asked who this machine signs for (see `peer`).
+pub fn set_all(home: &Path, url: &str, key: Option<&str>, on: bool) -> Result<()> {
     let url = url.trim_end_matches('/').to_string();
+    let who = if on { Some(signed(home, &url, key, |k| peer(home, &url, k)).map_err(|e| BoardError::Io(format!("nothing changed, because the Cloud did not say which account this is: {}", e.message())))?) } else { None };
     Db::open_rw(home)?.write(|ctx| {
-        ctx.tx.execute("DELETE FROM meta WHERE key = 'sync.all_with'", []).map_err(sql_err)?;
-        if on {
+        if let Some(who) = &who {
+            ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('sync.all_with', ?1)", [&who.mark]).map_err(sql_err)?;
             ctx.tx.execute("DELETE FROM meta WHERE key LIKE 'sync.%.off'", []).map_err(sql_err)?;
             ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('sync.all', ?1)", [&url]).map_err(sql_err)?;
         } else {
-            ctx.tx.execute("DELETE FROM meta WHERE key = 'sync.all' OR (key LIKE 'sync.%.url' AND value = ?1)", [&url]).map_err(sql_err)?;
+            ctx.tx.execute("DELETE FROM meta WHERE key IN ('sync.all', 'sync.all_with') OR (key LIKE 'sync.%.url' AND value = ?1)", [&url]).map_err(sql_err)?;
             ctx.tx.execute("DELETE FROM meta WHERE key LIKE 'sync.%.off' OR key LIKE 'sync.%.error'", []).map_err(sql_err)?;
         }
         Ok(())

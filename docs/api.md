@@ -377,7 +377,8 @@ numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board
 When the Cloud answers with a `seq` before the one already received (it was restored from a backup), the whole history goes and comes again; what the other side already has is not repeated.
 A board last synced with another account or another Cloud neither goes nor comes on its own: it waits, with `held: true` in `GET /api/cloud`, until the person asks for it with
 `devboard sync --board <board>` or switches it on in the page, and then all of it goes. The account is the `space` and `account.id` of `GET /api/sync`, so a new sign-in to the same account goes on from where it was; with a Cloud that does not say them, a new sign-in or agent key counts as another account.
-A board synced before 1.23 has no mark and goes on with the account connected at the time of the update.
+A data folder synced before 1.23 has no such mark: its boards, and "sync everything", take the account connected at the first sync, once, and go on from where they were.
+Turning "sync everything" on records the account with it, and fails with nothing changed when the Cloud cannot be asked who it is.
 An attachment that links a path (`attach --link`), or whose name is not a plain file name, stays on the machine that
 wrote it. The image of an uploaded background goes apart, once, after the board: `GET` and `POST /api/b/<board>/background`.
 

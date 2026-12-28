@@ -231,7 +231,8 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
             if !on {
                 leave(&home, None)?;
             }
-            crate::sync::set_all(&home, &url, on)?;
+            let key = std::env::var("DEVBOARD_CLOUD_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+            crate::sync::set_all(&home, &url, key.as_deref(), on)?;
             if on {
                 crate::sync::round(&home, true);
             }

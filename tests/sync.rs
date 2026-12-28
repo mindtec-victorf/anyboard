@@ -1441,7 +1441,7 @@ fn another_account_gets_nothing_on_its_own_and_the_whole_board_when_asked() {
     round_as(&a, &url, "ab_live_bia", "s");
     assert!(!shows_on(&bia, "s", "Hero") && !shows_on(&a, "s", "Da outra conta"));
     let waiting = bare(&a, &["sync", "--board", "s", "--status"]);
-    assert!(waiting.contains("last synced with another account") && !waiting.contains("s: 0 events pending"), "{waiting}");
+    assert!(waiting.contains("syncs with another account") && !waiting.contains("s: 0 events pending"), "{waiting}");
 
     let sync = |key: &str| bare(&a, &["sync", "--board", "s", "--cloud", &url, "--key", key]);
     sync("ab_live_bia");
@@ -1496,6 +1496,92 @@ fn sync_all_of_one_account_does_not_send_new_boards_to_another() {
     assert!(shows_on(&ana, "u", "Criado depois"), "the account that turned it on still gets new boards");
 }
 
+/// Changes the meta table of data root `home` with `sql`.
+fn meta(home: &Path, sql: &str) {
+    rusqlite::Connection::open(home.join("devboard.db")).unwrap().execute(sql, []).unwrap();
+}
+
+/// Runs `devboard sync` without a board on data root `home`, signed with `key` at `url`, outside any board folder, and returns what it printed.
+fn sync_folder(home: &Path, url: &str, key: &str) -> String {
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(["sync"])
+        .current_dir(home)
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_CLOUD_URL", url)
+        .env("DEVBOARD_CLOUD_KEY", key)
+        .output()
+        .unwrap();
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+#[test]
+fn sync_without_a_board_keeps_a_new_board_from_another_account() {
+    let t = tempfile::tempdir().unwrap();
+    let (ana, bia, a) = (t.path().join("ana"), t.path().join("bia"), t.path().join("a"));
+    let ((_srv, first), (_other, second)) = (serve(&ana), serve(&bia));
+    let url = door(&[("ab_live_test", &first, 1), ("ab_live_bia", &second, 2)]);
+    two_boards(&a);
+    let (server, page) = serve_signed(&a, &url);
+    assert_eq!(post_cloud(&page, "/api/cloud/all", serde_json::json!({"on": true})).0, 200);
+    assert!(until(15.0, || shows_on(&ana, "s", "Hero") && shows_on(&ana, "t", "Banner")));
+    drop(server);
+    bare(&a, &["init", "u", "--title", "u"]);
+    bare(&a, &["add", "1", "--title", "Criado depois", "--board", "u"]);
+    let said = sync_folder(&a, &url, "ab_live_bia");
+    assert!(said.contains("u: syncs with another account"), "{said}");
+    for (b, title) in [("s", "Hero"), ("t", "Banner"), ("u", "Criado depois")] {
+        assert!(!shows_on(&bia, b, title), "{b}");
+    }
+    sync_folder(&a, &url, "ab_live_test");
+    assert!(shows_on(&ana, "u", "Criado depois"));
+}
+
+#[test]
+fn sync_all_without_a_known_account_changes_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let a = t.path().join("a");
+    two_boards(&a);
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (_page, page) = serve_signed(&a, &format!("http://{closed}"));
+    let (code, said) = post_cloud(&page, "/api/cloud/all", serde_json::json!({"on": true}));
+    assert!(code >= 400 && said.to_string().contains("nothing changed"), "{code} {said}");
+    let db = rusqlite::Connection::open(a.join("devboard.db")).unwrap();
+    let on: i64 = db.query_row("SELECT count(*) FROM meta WHERE key LIKE 'sync.all%'", [], |r| r.get(0)).unwrap();
+    assert_eq!(on, 0);
+}
+
+#[test]
+fn a_data_folder_of_an_earlier_version_goes_on_and_then_holds_another_account() {
+    let t = tempfile::tempdir().unwrap();
+    let (ana, bia, a) = (t.path().join("ana"), t.path().join("bia"), t.path().join("a"));
+    let ((_srv, first), (_other, second)) = (serve(&ana), serve(&bia));
+    let (url, seen) = fake(&door(&[("ab_live_ana", &first, 1), ("ab_live_bia", &second, 2)]), None, None);
+    two_boards(&a);
+    round_as(&a, &url, "ab_live_ana", "s,t");
+    meta(&a, "DELETE FROM meta WHERE key LIKE 'sync.%.with'");
+    meta(&a, &format!("INSERT INTO meta (key, value) VALUES ('sync.all', '{url}')"));
+    bare(&a, &["add", "2", "--title", "Depois", "--board", "s"]);
+    sync_folder(&a, &url, "ab_live_ana");
+    assert!(shows_on(&ana, "s", "Depois"));
+    let pushes = requests(&seen, "POST /api/sync/s");
+    let push = pushes.last().unwrap();
+    assert!(push["since"].as_i64().unwrap() > 0 && push["cards"].as_array().unwrap().len() == 1, "{push}");
+
+    bare(&a, &["init", "u", "--title", "u"]);
+    bare(&a, &["add", "1", "--title", "Criado depois", "--board", "u"]);
+    bare(&a, &["note", "1", "nota nova", "--board", "t"]);
+    let before = requests(&seen, "POST /api/sync").len();
+    round_as(&a, &url, "ab_live_bia", "s,t,u");
+    sync_folder(&a, &url, "ab_live_bia");
+    assert_eq!(requests(&seen, "POST /api/sync").len(), before, "nothing is sent");
+    for (b, title) in [("s", "Hero"), ("t", "Banner"), ("u", "Criado depois")] {
+        assert!(!shows_on(&bia, b, title), "{b}");
+    }
+}
+
 #[test]
 fn the_same_account_signed_in_again_goes_on_from_where_it_was() {
     for marked in [true, false] {
@@ -1506,7 +1592,7 @@ fn the_same_account_signed_in_again_goes_on_from_where_it_was() {
         two_boards(&a);
         round_as(&a, &url, "ab_live_before", "s");
         if !marked {
-            rusqlite::Connection::open(a.join("devboard.db")).unwrap().execute("DELETE FROM meta WHERE key = 'sync.s.with'", []).unwrap();
+            meta(&a, "DELETE FROM meta WHERE key = 'sync.s.with'");
         }
         bare(&a, &["add", "2", "--title", "Depois", "--board", "s"]);
         round_as(&a, &url, "ab_live_after", "s");
