@@ -4,9 +4,8 @@ use serde_json::{Map, Value};
 
 type Event = Map<String, Value>;
 
-/// Rewrites, in the data file named by the first argument, the `text` events of the boards named by the others that hold whole texts, as `diff::write` writes them: the first version of each card stays whole. Each card is read back and compared, and
-/// everything is saved in one transaction, only when all of them match; the order, the number and the other fields of the events do not change. The file must not be in use, and a board that already synced with a Cloud is refused, since its lines
-/// have to stay equal on both sides. Prints the size of the lines of each board before and after.
+/// Rewrites the `text` events of the boards named after the data file in the arguments as `diff::write` writes them: the first version of each card whole, the later ones as differences. Reads each card back and saves only when all of
+/// them match. The file must be closed. Refuses a board that syncs with a Cloud, whose lines stay equal on both sides. Prints the size of each board before and after.
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut conn = Connection::open(&args[0]).expect("open the data file");
