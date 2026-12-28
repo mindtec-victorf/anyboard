@@ -4,6 +4,7 @@
 - **A card that got too large says so.** Past 30,000 characters, who writes on it is told once, in each session, its size, its largest section and the command that takes it out: `text <card> --section "<name>" --move-to <card>`. The section goes to an
   archived card, created when missing, and a link stays in its place.
 - **`approvals --open`** lists what the person approved and is not delivered yet, the one waiting longest first.
+- **A decision that replaces another no longer piles up:** adding one that says so ("replaces", "vale sobre") answers with the command that takes the earlier one out of the text. The history keeps it.
 
 ## 1.21.0
 - **The history keeps only what changed in a text,** like Git: the first version of a card is whole, each later one is the lines that changed, and any version is put together again and checked before it is shown. On a board with 900 edits of large cards, the same edits take about 2% of the space. History written before stays as it is and still opens. The timeline (`history`) no longer carries the texts; the card does.

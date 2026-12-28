@@ -19,6 +19,8 @@ const NO_WHY: &str = "no why given";
 
 static WHY: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\b(?:because|since|reasons?|why|due to|owing to|so that|given that|porque|por que|pois|motivos?|razao|razoes|por causa|por isso|ja que|visto que|dado que|uma vez que|devido)\b").expect("reason pattern"));
 
+static OVER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\b(?:replaces|supersedes|overrides|no longer holds|substitui|vale sobre|nao vale mais|em lugar d[aeo]|revoga)\b").expect("replacing pattern"));
+
 /// Returns the bytes of card text `md` under the heading `## <name>`, up to the next `## ` heading or the end; None without that heading. Case and accents of the name do not matter, and headings inside fenced code blocks do not count.
 pub fn section(md: &str, name: &str) -> Option<Range<usize>> {
     let name = fold(name.trim_start_matches('#').trim());
@@ -569,7 +571,10 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
         let template = tb.render_template(fields.get("title").and_then(Value::as_str).unwrap_or(""));
         let bare = (add.is_some() || replace.is_some()) && unreasoned(&cur, &new, &template);
         let large = bloated(&new, &tc, &tb.id).filter(|_| crate::cli::notice::once(&ctx.home, &format!("large:{}:{tc}", tb.id)) != Some(false));
-        if add.is_some() {
+        if let Some(a) = add.as_deref() {
+            if part.is_some_and(binds) && !sections(&cur).iter().any(|(n, b)| part.is_some_and(|p| fold(n) == fold(p)) && b.trim().is_empty()) && OVER.is_match(&fold(a)) {
+                told.push(format!("does it replace an earlier one? Take that one out, the history keeps it: text {} --replace \"<old line>\" --with \"\" --board {}", arg(&tc), arg(&tb.id)));
+            }
             told.extend(bare.then(|| NO_WHY.to_string()).into_iter().chain(large));
             out(&format!("saved · {}\n", told.join(" · ")));
             return Ok(());

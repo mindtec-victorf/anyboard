@@ -410,3 +410,18 @@ fn approvals_open_lists_only_what_was_approved_and_is_not_delivered() {
     let out = dev(h, &["approvals", "--open"]).0;
     assert!(out.contains("1 · Login") && !out.contains("Export"), "{out}");
 }
+
+#[test]
+fn a_decision_that_replaces_another_is_told_to_take_the_earlier_one_out() {
+    let t = board();
+    let h = t.path();
+    let add = |s: &str| dev(h, &["text", "1", "--section", "Decisions", "--add", s]).0;
+    assert!(!add("sign in with Google, because clients ask").contains("--replace"));
+    assert!(!add("one account each, because of the audit").contains("--replace"));
+    let out = add("substitui a do Google: entrar por e-mail, porque o cliente pediu");
+    assert!(out.contains("text 1 --replace"), "{out}");
+    let (_, err, code) = dev(h, &["text", "1", "--replace", "sign in with Google, because clients ask", "--with", ""]);
+    assert_eq!(code, 0, "{err}");
+    let text = dev(h, &["text", "1", "--section", "Decisions"]).0;
+    assert!(!text.contains("Google, because") && text.contains("por e-mail"), "{text}");
+}
