@@ -443,7 +443,7 @@ fn a_sync_push_brings_no_path_and_no_link_to_a_hidden_board() {
     let (_, mine) = call(&s, "GET", "/api/sync/p?since=0", "ana", "editor", "p", None);
     let mut board = mine["board"].clone();
     board["links"] = json!(["q:1"]);
-    let renamed = json!({"ts": "2026-01-01T00:00:01-03:00", "by": "ana", "kind": "board"}).to_string();
+    let renamed = json!({"ts": "2026-01-01T00:00:01-03:00", "by": "ana", "kind": "links"}).to_string();
     let push = json!({"since": 0, "board": board, "board_events": [renamed], "cards": [{"id": "1", "events": [attach("linked.txt", "link"), attach("../../../escaped.txt", "copy")]}]});
     let (code, v) = call(&s, "POST", "/api/sync/p", "ana", "editor", "p", Some(push));
     assert_eq!(code, 200, "{v}");
@@ -459,7 +459,7 @@ fn a_sync_push_keeps_the_owner_links_to_a_hidden_board() {
     secret_on_q(&s);
     let (_, mine) = call(&s, "GET", "/api/sync/p?since=0", "ana", "editor", "p", None);
     assert!(!mine.to_string().contains("q:2"), "{mine}");
-    let renamed = json!({"ts": "2026-01-01T00:00:01-03:00", "by": "ana", "kind": "board"}).to_string();
+    let renamed = json!({"ts": "2026-01-01T00:00:01-03:00", "by": "ana", "kind": "links"}).to_string();
     let push = json!({"since": 0, "board": mine["board"].clone(), "board_events": [renamed], "cards": []});
     let (code, v) = call(&s, "POST", "/api/sync/p", "ana", "editor", "p", Some(push));
     assert_eq!(code, 200, "{v}");

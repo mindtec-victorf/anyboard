@@ -1364,3 +1364,67 @@ fn two_messages_with_the_same_number_both_stay_and_each_answer_finds_its_own() {
         assert_eq!(sorted, [(1, "pergunta da maquina a".to_string(), 0), (2, "pergunta da maquina b".to_string(), 1)], "{got:?}");
     }
 }
+
+/// Returns the metadata of board s on data root `home`.
+fn settings_of(home: &Path) -> serde_json::Value {
+    let db = devboard::store::db::Db::open_ro(home).unwrap().unwrap();
+    let text: String = db.conn.query_row("SELECT meta_json FROM boards WHERE id = 's'", [], |r| r.get(0)).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Returns the `fields` of every `conflict` event of board s itself on data root `home`.
+fn board_conflicts(home: &Path) -> Vec<serde_json::Value> {
+    let db = devboard::store::db::Db::open_ro(home).unwrap().unwrap();
+    let mut st = db.conn.prepare("SELECT line FROM events WHERE board = 's' AND card = '' AND kind = 'conflict'").unwrap();
+    let rows = st.query_map([], |r| r.get::<_, String>(0)).unwrap();
+    rows.map(|r| serde_json::from_str::<serde_json::Value>(&r.unwrap()).unwrap()["fields"].clone()).collect()
+}
+
+#[test]
+fn board_settings_changed_on_two_machines_all_stay() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    two_boards(&a);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    at(&a, &url, "2026-01-01T12:00:00+00:00", &["column", "review", "--status", "doing", "--board", "s"]);
+    at(&a, &url, "2026-01-01T12:00:00+00:00", &["link-card", "t/1", "--board", "s"]);
+    at(&b, &url, "2026-01-01T11:00:00+00:00", &["brief", "--set", "Leia antes", "--board", "s"]);
+    at(&b, &url, "2026-01-01T13:00:00+00:00", &["tag", "bug", "--color", "#7b61ff", "--board", "s"]);
+    for h in [&b, &a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for (name, h) in [("a", &a), ("b", &b), ("cloud", &cloud)] {
+        let m = settings_of(h);
+        assert!(m["lanes"].to_string().contains("\"review\""), "{name}: {m}");
+        assert_eq!((&m["brief"], &m["tag_colors"]["bug"], &m["links"]), (&serde_json::json!("Leia antes"), &serde_json::json!("#7b61ff"), &serde_json::json!(["t:1"])), "{name}");
+        assert!(board_conflicts(h).is_empty(), "{name}: {:?}", board_conflicts(h));
+    }
+}
+
+#[test]
+fn a_board_setting_both_sides_changed_keeps_the_one_that_lost() {
+    for (when_a, when_b, kept) in [("11", "12", "from b"), ("12", "11", "from a"), ("11", "11", "from a")] {
+        let t = tempfile::tempdir().unwrap();
+        let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+        let (_srv, url) = serve(&cloud);
+        ok(&a, &url, &["init", "s", "--title", "Site"]);
+        for h in [&a, &b] {
+            ok(h, &url, &["sync", "--board", "s"]);
+        }
+        at(&a, &url, &format!("2026-01-01T{when_a}:00:00+00:00"), &["brief", "--set", "from a", "--by", "ana", "--board", "s"]);
+        at(&b, &url, &format!("2026-01-01T{when_b}:00:00+00:00"), &["brief", "--set", "from b", "--by", "bia", "--board", "s"]);
+        for h in [&a, &b, &a] {
+            ok(h, &url, &["sync", "--board", "s"]);
+        }
+        let (lost, by) = if kept == "from a" { ("from b", "bia") } else { ("from a", "ana") };
+        for (name, h) in [("a", &a), ("b", &b), ("cloud", &cloud)] {
+            assert_eq!(settings_of(h)["brief"], kept, "{name} {when_a} {when_b}");
+            let logged = board_conflicts(h);
+            assert_eq!(logged.len(), 1, "{name} {when_a} {when_b}: {logged:?}");
+            assert_eq!((&logged[0]["brief"]["lost"], &logged[0]["brief"]["by"]), (&serde_json::json!(lost), &serde_json::json!(by)), "{name}");
+        }
+    }
+}

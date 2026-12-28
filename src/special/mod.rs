@@ -106,10 +106,12 @@ fn live(db: &Db, r: &str) -> bool {
     Board::open(&db.conn, &db.home, bid).and_then(|s| s.read_card(&db.conn, card)).is_ok()
 }
 
-/// Rewrites a board's links with `f` (the key is removed when the list ends empty).
-fn edit_links(db: &mut Db, bid: &str, f: impl FnOnce(Vec<String>) -> Result<Vec<String>>) -> Result<usize> {
+/// Rewrites a board's links with `f` (the key is removed when the list ends empty) and, when they changed, logs a `links` board event by `by`, in one transaction; the event names no card, as the linked board may be hidden from who reads this one.
+fn edit_links(db: &mut Db, bid: &str, by: &str, f: impl FnOnce(Vec<String>) -> Result<Vec<String>>) -> Result<usize> {
+    let by = crate::model::ids::check_by(by)?;
     let b = Board::open(&db.conn, &db.home, bid)?;
-    let new = f(links(&b))?;
+    let old = links(&b);
+    let new = f(old.clone())?;
     let mut meta = b.meta.clone();
     if new.is_empty() {
         meta.remove("links");
@@ -119,6 +121,9 @@ fn edit_links(db: &mut Db, bid: &str, f: impl FnOnce(Vec<String>) -> Result<Vec<
     let text = pretty(&Value::Object(meta)) + "\n";
     db.write(|ctx| {
         ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", rusqlite::params![text, bid]).map_err(sql_err)?;
+        if new != old {
+            crate::store::board::append_board_event(ctx, bid, "links", Map::new(), &by)?;
+        }
         Ok(())
     })?;
     Ok(new.len())
@@ -136,14 +141,14 @@ pub fn parse_ref(r: &str) -> Result<String> {
 }
 
 /// Links a card of another regular board onto `bid` (linking twice is a no-op) and returns the number of links; refuses the board itself, `user` and rollouts (`cannot link <repr>: link a card of another regular board`) and missing cards.
-pub fn link(db: &mut Db, bid: &str, r: &str) -> Result<usize> {
+pub fn link(db: &mut Db, bid: &str, r: &str, by: &str) -> Result<usize> {
     let r = parse_ref(r)?;
     let (src, card) = r.split_once(':').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
     if src == bid || src == USER_BOARD || src.starts_with(ROLLOUT_PREFIX) {
         return Err(BoardError::Usage(format!("cannot link {}: link a card of another regular board", quoted(&r))));
     }
     Board::open(&db.conn, &db.home, &src)?.read_card(&db.conn, &card)?;
-    edit_links(db, bid, |mut refs| {
+    edit_links(db, bid, by, |mut refs| {
         if !refs.contains(&r) {
             refs.push(r.clone());
         }
@@ -152,9 +157,9 @@ pub fn link(db: &mut Db, bid: &str, r: &str) -> Result<usize> {
 }
 
 /// Removes a link and returns the number left; fails with `<repr> is not linked on board <repr>`.
-pub fn unlink(db: &mut Db, bid: &str, r: &str) -> Result<usize> {
+pub fn unlink(db: &mut Db, bid: &str, r: &str, by: &str) -> Result<usize> {
     let r = parse_ref(r)?;
-    edit_links(db, bid, |refs| {
+    edit_links(db, bid, by, |refs| {
         if !refs.contains(&r) {
             return Err(BoardError::NotFound(format!("{} is not linked on board {}", quoted(&r), quoted(bid))));
         }
@@ -163,13 +168,13 @@ pub fn unlink(db: &mut Db, bid: &str, r: &str) -> Result<usize> {
 }
 
 /// Makes every board that links `old` link `new` in its place; a board that holds `new` itself, or links it already, only loses the old link.
-pub fn relink(db: &mut Db, old: &str, new: &str) -> Result<()> {
+pub fn relink(db: &mut Db, old: &str, new: &str, by: &str) -> Result<()> {
     let mut st = db.conn.prepare("SELECT b.id FROM boards b, json_each(b.meta_json, '$.links') j WHERE j.value = ?1").map_err(sql_err)?;
     let found: Vec<String> = st.query_map([old], |r| r.get(0)).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
     drop(st);
     for bid in found {
         let own = new.split_once(':').is_some_and(|(b, _)| b == bid);
-        edit_links(db, &bid, |refs| {
+        edit_links(db, &bid, by, |refs| {
             let known = own || refs.iter().any(|r| r == new);
             Ok(refs.into_iter().filter(|r| r != old || !known).map(|r| if r == old { new.to_string() } else { r }).collect())
         })?;
