@@ -514,6 +514,34 @@ fn clean(what: &str, text: &str) {
     }
 }
 
+#[test]
+fn a_conflict_over_links_names_no_hidden_board_to_a_guest() {
+    for when in ["2026-01-01T00:00:01-03:00", "2099-01-01T00:00:01-03:00"] {
+        let s = start();
+        dev(&s._home, &["init", "r", "--title", "R"]);
+        dev(&s._home, &["add", "1", "--title", "A", "--board", "r"]);
+        secret_on_q(&s);
+        dev(&s._home, &["brief", "--set", "da dona", "--board", "p"]);
+        let event = |kind: &str| json!({"ts": when, "by": "bia", "kind": kind}).to_string();
+        let mut board = call(&s, "GET", "/api/sync/p?since=0", "bia", "editor", "p,r", None).1["board"].clone();
+        board["links"] = json!(["r:1"]);
+        board["brief"] = json!("da bia");
+        let push = json!({"since": 0, "board": board, "board_events": [event("links"), event("brief")], "cards": []});
+        let (code, answer) = call(&s, "POST", "/api/sync/p", "bia", "editor", "p,r", Some(push));
+        assert_eq!(code, 200, "{answer}");
+        let read = |user: &str, role: &str, boards: &str| call(&s, "GET", "/api/sync/p?since=0", user, role, boards, None).1;
+        for (who, v) in [("answer", answer), ("same access", read("bia", "editor", "p,r")), ("less access", read("ana", "viewer", "p"))] {
+            assert!(!v.to_string().contains("q:2"), "{when} {who}: {v}");
+            assert!(v["board_events"].to_string().contains("da bia"), "{when} {who}: the other conflicts still show: {v}");
+        }
+        assert!(!read("ana", "viewer", "p").to_string().contains("r:1"), "{when}");
+        let owner = read("dona", "editor", "p,q,r");
+        assert!(owner["board"]["links"].to_string().contains("q:2"), "{when}: {owner}");
+        let logged = owner["board_events"].as_array().unwrap().iter().map(|l| serde_json::from_str::<Value>(l.as_str().unwrap()).unwrap()).find(|e| e["fields"]["links"].is_object()).unwrap();
+        assert!(logged["fields"]["links"]["kept"].to_string().contains("q:2") && logged["fields"]["links"]["lost"].to_string().contains("q:2"), "{when}: {logged}");
+    }
+}
+
 /// Returns the number of events of card 2 of q, read by the owner.
 fn q2_events(s: &Srv) -> usize {
     call(s, "GET", "/api/b/q/cards/2?events=0", "dona", "editor", "p,q", None).1["events"].as_array().unwrap().len()
