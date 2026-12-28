@@ -89,10 +89,11 @@ fn migrate_moves_legacy_and_keeps_the_rest() {
     assert!(!err2.contains("migrated"), "migration message is shown once");
 }
 
-/// Returns what a read prints for migrated data as 0.7 printed it: without the ` | stale` mark of cards with no recent news, the last news under a waiting card, and the closing advice of `requests`, whose count names cards.
+/// Returns what a read prints for migrated data as 0.7 printed it: without what `show` tells after the events, the ` | stale` mark of cards with no recent news, the last news under a waiting card, and the closing advice of `requests`, whose count names cards.
 #[cfg(unix)]
 fn as_v07(out: &str) -> String {
     out.lines()
+        .take_while(|l| !l.starts_with("recorded after the next step was written"))
         .filter(|l| !l.starts_with("    last news ") && !l.starts_with("this is enough to tell the user"))
         .map(|l| l.trim_end_matches(" | stale").replace(" card(s) waiting for the user", " request(s) waiting for the user") + "\n")
         .collect()

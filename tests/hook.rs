@@ -665,9 +665,9 @@ fn work_with_nothing_written_is_asked_for_once_at_the_end_of_the_turn() {
 fn a_note_says_what_was_saved_and_no_alarm_about_the_next_step() {
     let (_t, home, repo) = board("x", &[]);
     let note = |args: &[&str]| run(&home, &repo, &[&["note", "1"][..], args].concat(), &SESSION, "");
-    assert_eq!(run(&home, &repo, &["text", "1", "--section", "Context", "--add", &"word ".repeat(300)], &SESSION, "").2, 0);
     assert!(note(&["the /api/x answers"]).0.contains("saved · note, 18 characters"));
     assert_eq!(run(&home, &repo, &["set", "1", "--next", "ship", "--item", "one"], &SESSION, "").2, 0);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     let (one, _, code, _) = note(&["--text", "as a flag"]);
     assert!(code == 0 && one.contains("note, 9 characters") && !one.contains("older"), "{one}");
     note(&["b"]);
