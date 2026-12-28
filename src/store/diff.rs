@@ -4,7 +4,8 @@
 //! `gap` turns it into the text before the edit when other kinds of event changed it in between, and `cut` turns that into the text after the edit, named `sum`.
 //! A cut is `[line, lines out, text in]`, over the lines the text has when split at `\n`; the text in is null when no line comes in.
 
-use crate::error::{sql_err, Result};
+use crate::error::Result;
+use crate::store::db::sql_err;
 use rusqlite::{params, Connection};
 use serde_json::{json, Map, Value};
 
