@@ -309,17 +309,15 @@ pub(crate) fn cursor(db: &Db, key: &str) -> Result<i64> {
     Ok(kept(&db.conn, key)?.and_then(|v| v.parse().ok()).unwrap_or(0))
 }
 
-/// Whom a board syncs with: `mark`, kept as `sync.<board>.with`, names the account and the space on the Cloud; `credential` names the key or the login, the mark used by a Cloud that does not say the account. Both are SHA-256, with nothing of the key to read back.
 #[derive(Clone)]
 struct Peer {
     mark: String,
     credential: String,
 }
 
-/// The mark of each credential this process has asked the Cloud about (see `peer`).
 static KNOWN: std::sync::Mutex<BTreeMap<String, String>> = std::sync::Mutex::new(BTreeMap::new());
 
-/// Returns whom `key` signs for at the Cloud `url`, asked once per process with `GET /api/sync`, whose `space` and `account.id` stay the same in a new sign-in, a renewed token or another agent key. With a Cloud that has no such route (403, 404 or 405) or does not say them, the credential itself is the mark: the agent key or, when `key` is the access token of this machine's login, the client id of that login. Fails like `once` when the Cloud cannot be reached or refuses.
+/// Returns whom `key` signs for at the Cloud `url`: `mark`, kept as `sync.<board>.with`, names the account and the space, and `credential` names the key or the login; both are SHA-256, with nothing of the key to read back. It is asked once per process (`KNOWN` keeps the mark of each credential) with `GET /api/sync`, whose `space` and `account.id` stay the same in a new sign-in, a renewed token or another agent key. With a Cloud that has no such route (403, 404 or 405) or does not say them, the credential itself is the mark: the agent key or, when `key` is the access token of this machine's login, the client id of that login. Fails like `once` when the Cloud cannot be reached or refuses.
 fn peer(home: &Path, url: &str, key: &str) -> Result<Peer> {
     let url = url.trim_end_matches('/');
     let login = crate::login::saved(home).ok().flatten().filter(|v| v["access_token"] == key);
@@ -404,7 +402,6 @@ pub(crate) fn adopt(home: &Path) {
     });
 }
 
-/// What one push of a board started from: whom it goes to (see `Peer`), whether that is not whom the board last synced with, whether a Cloud behind the position received makes all of it go again (not when a version that kept no mark left the positions and nobody asked for the board, since they may be of another account), the local and the Cloud positions synced up to, the number of the last event in it, how many cards it has, and whether it left events out.
 struct Push {
     with: String,
     fresh: bool,
@@ -424,7 +421,7 @@ fn http() -> ureq::Agent {
     crate::login::client().timeout_connect(Some(std::time::Duration::from_secs(5))).timeout_global(Some(std::time::Duration::from_secs(60))).build().into()
 }
 
-/// Returns the push of board `bid` for `who` at the Cloud `url` and its body: what changed here since the local position synced up to, in the shape `changes` returns and within `room`, with `since` set to the Cloud position synced up to. A board that must stay out (see `held`) fails with `HELD`, unless the person `asked` for it; one last synced with another account or another Cloud then goes from the beginning.
+/// Returns the push of board `bid` for `who` at the Cloud `url` and its body: what changed here since the local position synced up to, in the shape `changes` returns and within `room`, with `since` set to the Cloud position synced up to. A board that must stay out (see `held`) fails with `HELD`, unless the person `asked` for it; one last synced with another account or another Cloud then goes from the beginning. In the push, `fresh` says it goes to another one than the last; `again`, whether a Cloud behind the position received makes all of it go again: not when a version that kept no mark left the positions and nobody asked for the board, since they may be of another account.
 fn outgoing(db: &mut Db, bid: &str, url: &str, who: &Peer, asked: bool, room: &mut usize) -> Result<(Push, Value)> {
     if !asked && held(db, bid, url, who)? {
         return Err(BoardError::Io(HELD.into()));
