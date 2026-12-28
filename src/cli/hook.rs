@@ -279,7 +279,12 @@ fn tend(home: &Path, session: &str, end: bool) -> crate::error::Result<()> {
     Ok(())
 }
 
-/// Answers a request `prompt` that names a card (see `remember::named`) agent session `session` is not on. When the session has written on no board yet, or worked on that card before and is on no card now, it is marked as present there for 2 h, signed as the session's agent (see `name_session`), beside whoever is there. Returns the line that says so, with the others on the card and what a file took out of it (see `notice::lost`), and true: it goes before what `start_text` gives of the card. A session with other work gets, once for each card, a line with who is there and the command that takes it, and false.
+/// Returns whether `prompt` is a message Claude Code brings from another session, a subagent or a background task, and not a request of the person: one of their tags opens its first line, or the second one, after the line that says who wrote.
+fn relayed(prompt: &str) -> bool {
+    prompt.trim_start().lines().take(2).any(|l| ["<cross-session-message", "<agent-message", "<task-notification"].iter().any(|t| l.starts_with(t)))
+}
+
+/// Answers a request `prompt` that names a card (see `remember::named`) agent session `session` is not on. When the session has written on no board yet, or worked on that card before and is on no card now, it is marked as present there for 2 h, signed as the session's agent (see `name_session`), beside whoever is there. Returns the line that says so, with the others on the card and what a file took out of it (see `notice::lost`), and true: it goes before what `start_text` gives of the card. A session with other work, and any session when the prompt is a message from elsewhere (see `relayed`), which never puts it on the card, gets, once for each card, a line with who is there and the command that takes it, and false.
 fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Option<(String, bool)>> {
     let Some(ro) = Db::open_quick(home)? else { return Ok(None) };
     let Some((bid, cid)) = remember::named(&ro, prompt)? else { return Ok(None) };
@@ -290,12 +295,14 @@ fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Optio
     let touched = crate::store::home::touched_by(&ro, session)?;
     let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty()).unwrap_or_else(|| format!("claude-{}", session.chars().take(8).collect::<String>()));
     let with = |b: &Board, db: &Db| Ok::<_, crate::error::BoardError>(crate::cli::crew::others(&b.view(&db.conn, &cid)?, &agent).map(|who| format!(", beside {who}")).unwrap_or_default());
-    if !touched.is_empty() && !(on.is_empty() && touched.iter().any(|t| t.0 == bid && t.1 == cid)) {
-        if notice::once_by(home, session, &format!("named:{bid}:{cid}")) == Some(false) {
+    let relayed = relayed(prompt);
+    if relayed || !touched.is_empty() && !(on.is_empty() && touched.iter().any(|t| t.0 == bid && t.1 == cid)) {
+        let (key, who) = if relayed { ("relayed", "A message from another session or agent") } else { ("named", "Your request") };
+        if notice::once_by(home, session, &format!("{key}:{bid}:{cid}")) == Some(false) {
             return Ok(None);
         }
         let with = with(&Board::open(&ro.conn, &ro.home, &bid)?, &ro)?;
-        return Ok(Some((format!("Your request names card {bid}:{cid}; to work on it{with}: {} claim {cid} --board {bid}", cli_invocation()), false)));
+        return Ok(Some((format!("{who} names card {bid}:{cid}; to work on it{with}: {} claim {cid} --board {bid}", cli_invocation()), false)));
     }
     drop(ro);
     let mut db = Db::open_rw(home)?;
@@ -651,7 +658,7 @@ fn compaction(home: &Path, session: &str) -> crate::error::Result<Option<String>
     Ok(Some(format!("You hold on AnyBoard: {cards}. {COMPACTION_SAFE} ({read}). {COMPACTION_KEEP}")))
 }
 
-/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. PreCompact prints plain text, not JSON, and only for a session that holds a card (see `compaction`). With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the claims the session still works on and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet and, after a long stretch of work with nothing written on a board, the reminder to record it (see `notice::on_stop` and `unrecorded`). The first request of a session that names a card puts it on that card and answers like SessionStart (see `adopt`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered. What the person answered or did to the cards of the session comes first, from whatever folder (see `answers::untold`).
+/// Handles one Claude Code hook call from its JSON payload and returns the line to print, or None to print nothing. PostToolUse and SubagentStop go to `track::on_event` when they name a session, its failure ignored, and print nothing. PreCompact prints plain text, not JSON, and only for a session that holds a card (see `compaction`). With a session id, SessionStart names the session for its commands (see `name_session`), UserPromptSubmit renews the claims the session still works on and SessionEnd drops them, ends the session's watch and wait and prints nothing (see `tend` and `notice::end_watch`). Stop answers only with the comments not told yet and, after a long stretch of work with nothing written on a board, the reminder to record it (see `notice::on_stop` and `unrecorded`). The first request of a session that names a card puts it on that card and answers like SessionStart; a message from another session or agent only gets the command that takes the card (see `adopt`). The call speaks about the boards and cards the session works on, else about the board of the folder (see `place`). SessionStart (and any other event) answers with `start_text`; UserPromptSubmit answers with `prompt_text`; both record in the session's seen-file, under its lock (see `notice::lock`), what was told. No board, no session id on a prompt, or nothing new prints nothing. The output is `{"hookSpecificOutput": {"hookEventName": <event>, "additionalContext": "<devboard>\n<text>\n</devboard>"}}` with non-ASCII escaped. Linked cards are not considered. What the person answered or did to the cards of the session comes first, from whatever folder (see `answers::untold`).
 pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Result<Option<String>> {
     let payload: Value = if stdin.trim().is_empty() { json!({}) } else { serde_json::from_str(stdin).map_err(|e| crate::error::BoardError::Io(e.to_string()))? };
     let event = payload.get("hook_event_name").and_then(Value::as_str).filter(|e| !e.is_empty()).unwrap_or("SessionStart").to_string();
@@ -697,7 +704,7 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
     let mut seen = seen_path.as_deref().map(load_seen).unwrap_or_default();
     let started = seen_path.as_ref().is_some_and(|p| p.exists()) && (seen.is_empty() || seen.iter().any(|k| !notice::is_told(k)));
     let (own, left) = crate::cli::answers::untold(&db, &session, &mut seen).unwrap_or_default();
-    if f.boards.is_empty() && own.is_empty() {
+    if f.boards.is_empty() && own.is_empty() && adopted.is_none() {
         return Ok(None);
     }
     let own = own.iter().map(|l| format!("- {l}\n")).collect::<String>();

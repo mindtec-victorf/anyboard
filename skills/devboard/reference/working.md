@@ -81,7 +81,8 @@ nothing. If you edited files without writing on a card, and one started card the
    the reason in it, and add no second one. The history keeps the old one.
    Your own notes stay yours; what others need goes here, a long finding too: `text <card> --section "Report" --set - < file`.
 10. **Handing work to another session or subagent?** Give each its own card and write `<board>:<card>` in the request. In
-    Claude Code a new session starts on the first card its request names, with the brief and the handoff text.
+    Claude Code a new session starts on the first card its request names, with the brief and the handoff text. A message to a
+    session that is already open never puts it on the card: it gets the `claim` to run.
 11. **Leave it ready for the next one.** Stop with `finish`, or `release <card> --note "done: X; next: Y"`.
 
 A cut answer says how much was left out and the command that shows it; `--json` is whole.

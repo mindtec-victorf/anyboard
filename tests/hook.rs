@@ -628,6 +628,24 @@ fn a_request_that_names_a_card_starts_the_session_on_it() {
 }
 
 #[test]
+fn a_message_from_another_session_that_names_a_card_never_takes_it() {
+    let (t, home, repo) = board("x", &[]);
+    let other = other_board(t.path(), &home, &["accents kept"]);
+    assert_eq!(run(&home, &other, &["release", "7", "--as", "claude-s1"], &[], "").2, 0);
+    let ask = |session: &str, prompt: &str| told(&home, &repo, "UserPromptSubmit", session, serde_json::json!({"prompt": prompt}));
+    for (session, open, tag) in [("peer-001", "Another Claude session sent a message:\n", "cross-session-message"), ("peer-002", "Another Claude session sent a message:\n", "agent-message"), ("peer-003", "", "task-notification")] {
+        let prompt = format!("{open}<{tag} from=\"x\">\nq:7 is ready for review\n</{tag}>");
+        let out = ask(session, &prompt);
+        assert!(out.contains("A message from another session or agent names card q:7; to work on it") && out.contains("claim 7 --board q") && !out.contains("Your request"), "{tag}: {out}");
+        assert!(claim(&home, &other, "7").is_null(), "{tag}");
+        assert!(!ask(session, &prompt).contains("names card"), "{tag}: told once");
+    }
+    let own = ask("peer-001", "Take q:7. The other one wrote <agent-message> about it.");
+    assert!(own.contains("Your request names card q:7: you now show as working on it"), "{own}");
+    assert_eq!(claim(&home, &other, "7")["agent"], "claude-peer-001");
+}
+
+#[test]
 fn work_with_nothing_written_is_asked_for_once_at_the_end_of_the_turn() {
     let (t, home, repo) = board("x", &[]);
     let seen = home.join(".seen/s1.json");
