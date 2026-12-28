@@ -132,6 +132,21 @@ fn the_last_tick_of_a_person_closes_the_card() {
 }
 
 #[test]
+fn a_person_who_ends_the_wait_of_a_complete_card_closes_it_and_an_agent_leaves_it_in_final() {
+    let (_t, mut db, b) = root();
+    for (id, person, column) in [("1", true, "done"), ("2", false, "final")] {
+        db.person = false;
+        card(&mut db, &b, id, json!({}), 1);
+        b.check(&mut db, id, 1, true, "a1", None, None).unwrap();
+        b.set(&mut db, id, Map::from_iter([("waiting".to_string(), json!("ana"))]), None, "a1", None, None).unwrap();
+        db.person = person;
+        let (v, _) = b.set(&mut db, id, Map::from_iter([("waiting".to_string(), Value::Null)]), None, "a1", None, None).unwrap();
+        assert_eq!(v["column"], column);
+    }
+    assert!(b.audit(&db.conn).unwrap().is_empty());
+}
+
+#[test]
 fn a_reopened_card_gets_its_last_next_back() {
     let (_t, mut db, b) = root();
     card(&mut db, &b, "1", json!({"next": "publish"}), 1);
