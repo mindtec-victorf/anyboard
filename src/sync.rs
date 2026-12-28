@@ -287,7 +287,6 @@ pub(crate) fn max_seq(conn: &rusqlite::Connection) -> Result<i64> {
     conn.query_row("SELECT coalesce(max(seq), 0) FROM events", [], |r| r.get(0)).map_err(sql_err)
 }
 
-/// Condition of an event of board `?1` kept in `sync.<board>.unsent` (see `unsent`).
 const UNSENT: &str = "seq IN (SELECT value FROM json_each((SELECT value FROM meta WHERE key = 'sync.' || ?1 || '.unsent')))";
 
 /// Returns the numbers of the events of board `bid` that wait to go to the Cloud, in order: the ones after `since` and the ones before it written while the account could only read the board, which `settle` keeps as a JSON list in `sync.<board>.unsent` until the Cloud takes them.
