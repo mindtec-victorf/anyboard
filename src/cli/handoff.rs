@@ -74,12 +74,15 @@ fn changed(old: &[String], new: &[String]) -> usize {
 
 /// Returns the heading of the section of `md`, the text of card `cid` of board `bid`, that leaves its summary behind: a section that hands something over (see `prose`) and did not when the summary was last written or, when more than `SUMMARY` characters changed in the sections since then, the one that changed most. None while the summary holds, or when no `text` event tells. Only the last 50 of those events are read.
 pub fn newer(db: &Db, bid: &str, cid: &str, md: &str, template: &str) -> Option<String> {
-    let mut st = db.conn.prepare("SELECT json_extract(line, '$.was'), json_extract(line, '$.md') FROM events WHERE board = ?1 AND card = ?2 AND kind = 'text' ORDER BY ts DESC, rowid DESC LIMIT 50").ok()?;
-    let mut rows = st.query([bid, cid]).ok()?;
+    let mut st = db.conn.prepare("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND kind = 'text' ORDER BY seq").ok()?;
+    let mut evs: Vec<Map<String, Value>> = st.query_map([bid, cid], |r| r.get::<_, String>(0)).ok()?.flatten().filter_map(|l| serde_json::from_str(&l).ok()).collect();
+    crate::store::diff::unpack(&mut evs);
+    let get = |e: &Map<String, Value>, k: &str| e.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    evs.reverse();
+    evs.sort_by_key(|e| std::cmp::Reverse(get(e, "ts")));
     let mut then = None;
-    while let Ok(Some(r)) = rows.next() {
-        let (was, md): (Option<String>, Option<String>) = (r.get(0).ok()?, r.get(1).ok()?);
-        let (was, md) = (was.unwrap_or_default(), md?);
+    for e in evs.iter().take(50) {
+        let (was, md) = (get(e, "was"), e.get("md")?.as_str()?.to_string());
         if changed_sections(&was, &md).iter().any(|n| is_summary(n)) {
             then = Some(md);
             break;

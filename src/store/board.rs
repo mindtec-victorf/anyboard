@@ -365,7 +365,7 @@ impl Board {
         if let Some(s) = src.filter(|s| !s.is_empty()) {
             ev.insert("src".into(), json!(s));
         }
-        insert_event(&ctx.tx, &self.id, cid, &ev, None)?;
+        insert_event(&ctx.tx, &self.id, cid, &crate::store::diff::pack(&ctx.tx, &self.id, cid, &ev)?, None)?;
         Ok(ev)
     }
 

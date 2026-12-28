@@ -1,6 +1,7 @@
 # Changelog
 
 ## 1.21.0
+- **The history keeps only what changed in a text,** like Git: the first version of a card is whole, each later one is the lines that changed, and any version is put together again and checked before it is shown. On a board with 900 edits of large cards, the same edits take about 2% of the space. History written before stays as it is and still opens. The timeline (`history`) no longer carries the texts; the card does.
 - **What each person did:** `activity [<person>] --since 7d` lists, by person and their agents, the boards and cards they changed, only on the boards you open. It also answers in the Cloud's connector.
 - **One CERNE at a time:** connecting another ends the connection of the one before and deletes nothing. A person's own name no longer shows as a robot.
 - **A board with a long history syncs.** The history goes and comes in parts of about 4 MB, so a board of more than 32 MB no longer fails with a dropped connection.

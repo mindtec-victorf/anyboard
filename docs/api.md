@@ -109,7 +109,7 @@ Served by `devboard serve` (port 8765 by default) and by the desktop app. Answer
 | `GET /api/b/<board>` | `{board, kind, readonly, rev, cards: [...]}` |
 | `GET /api/b/<board>/cards/<card>?events=N` | One card in full (0 = every event) |
 | `GET /api/b/<board>/changes?since=<seq>` | For another platform: the cards with news since then, each as it is now, and the `seq` for next time (see [integrations.md](integrations.md)) |
-| `GET /api/b/<board>/history?limit=N` | The board's timeline, newest first |
+| `GET /api/b/<board>/history?limit=N` | The board's timeline, newest first, without the texts of its `text` events (`GET /api/b/<board>/cards/<card>` has them) |
 | `GET /api/b/<board>/pending` | Blocked and waiting cards |
 | `GET /api/b/<board>/timeline` | Cards with a due date as Timeline rows: `{id, title, column, start, end, started, color}` (start: when the card started, or was created when `started` is false; end: its due date, `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`) |
 | `GET /api/b/<board>/archived` | What the board archived: `{columns: [...], cards: [...]}`, the archived columns as stored and the archived cards, those of archived columns included |
@@ -384,3 +384,7 @@ The server side, which AnyBoard Cloud reaches through `serve --behind`, is:
 | `GET /api/sync` | `{contract, boards: [{id, title, archived}]}`: the boards the caller may sync |
 | `GET /api/sync/<board>?since=<seq>` | `{contract, seq, board, board_events, cards: [{id, card, md, events}]}` for the cards with events after `seq`, about 4 MB of history at a time: with `more: true`, ask again from the `seq` received. Behind AnyBoard Cloud also `account` (who asks) and, beside the lines, the account each came in through or null: `from` in a card, `board_from` for the board |
 | `POST /api/sync/<board>` with that shape plus `since` | Merges it (creating the board when missing), then answers like the GET from `since`. A line equal to one already there is ignored; `contract` other than 1 answers 409 and writes nothing. When both sides changed the same field, the newest stays and the card gets a `conflict` event with `fields: {<field>: {kept, lost, by, ts}}`; for the text, `md: {lost, by, ts}` |
+
+An event line of kind `text` holds the lines that changed, not the text: the first one of a card has the whole text (`md`) and `undo`, the cut that gives the text before it; the others have `base` and `sum`, the first 16 hex
+digits of the SHA-1 of the text they start from and of the one they leave, `cut`, and `gap`, a cut to apply before `cut` when the text changed in between without a `text` event. A cut is `[line, lines out, text in]` over the text split at `\n`,
+with `null` when no line comes in. Lines written by versions before 1.21 have `md` and `was` whole. The current text of a card is always whole in `md` of the card; keep the lines as they came, and send them back equal.

@@ -357,12 +357,14 @@ impl Board {
         Ok(ids)
     }
 
-    /// Returns a card's events in history order, without those `SAID` leaves out, each as the JSON object devboard 0.7 wrote (ts, by, kind, then the other keys) and as this connection may see it (see `owner::seen`).
+    /// Returns a card's events in history order, without those `SAID` leaves out, each as the JSON object devboard 0.7 wrote (ts, by, kind, then the other keys) as this connection may see it (see `owner::seen`), and with the whole texts of its `text` events (see `diff::unpack`).
     pub fn events(&self, conn: &Connection, cid: &str) -> Result<Vec<Map<String, Value>>> {
         let mut st = conn.prepare_cached(&format!("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND {SAID} ORDER BY seq")).map_err(sql_err)?;
         let lines: Vec<String> = st.query_map(params![self.id, cid], |r| r.get(0)).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
         let me = crate::store::owner::me(conn);
-        Ok(lines.iter().filter_map(|l| serde_json::from_str(l).ok()).map(|e| crate::store::owner::seen(e, me.as_deref())).collect())
+        let mut evs: Vec<Map<String, Value>> = lines.iter().filter_map(|l| serde_json::from_str(l).ok()).map(|e| crate::store::owner::seen(e, me.as_deref())).collect();
+        crate::store::diff::unpack(&mut evs);
+        Ok(evs)
     }
 
     /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims in the order the agents came, the board's columns, and per parent card its subtasks (divider and link cards left out, and those that do not count, see `counts`) in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
@@ -631,7 +633,7 @@ impl Board {
         Ok(v)
     }
 
-    /// Returns the board timeline: every event (without those `SAID` leaves out) with `card`, `seq` (its index in the card's history) and, for an event an agent session wrote, `back` (see `with_back`) added, sorted newest first by (time, card id as text, seq), limited to the first `limit` (0 means all). SQLite sorts and cuts, so only the returned events are parsed.
+    /// Returns the board timeline: every event (without those `SAID` leaves out, nor the texts of a `text` event, see `diff::strip`) with `card`, `seq` (its index in the card's history) and, for an event an agent session wrote, `back` (see `with_back`) added, sorted newest first by (time, card id as text, seq), limited to the first `limit` (0 means all). SQLite sorts and cuts, so only the returned events are parsed.
     pub fn history(&self, conn: &Connection, limit: i64) -> Result<Vec<Map<String, Value>>> {
         let mut st = conn
             .prepare_cached(&format!(
@@ -648,6 +650,7 @@ impl Board {
             .into_iter()
             .filter_map(|(card, line, n)| {
                 let mut ev = crate::store::owner::seen(serde_json::from_str(&line).ok()?, me.as_deref());
+                crate::store::diff::strip(&mut ev);
                 ev.insert("card".into(), json!(card));
                 ev.insert("seq".into(), json!(n));
                 Some(with_back(ev))
