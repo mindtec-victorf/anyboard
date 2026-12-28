@@ -669,7 +669,7 @@ fn a_note_says_what_was_saved_and_no_alarm_about_the_next_step() {
     assert_eq!(run(&home, &repo, &["set", "1", "--next", "ship", "--item", "one"], &SESSION, "").2, 0);
     let (one, _, code, _) = note(&["--text", "as a flag"]);
     assert!(code == 0 && one.contains("note, 9 characters") && !one.contains("older"), "{one}");
-    note(&["b"]);
+    note(&[&"b".repeat(600)]);
     let three = note(&["c"]).0;
     assert!(!three.contains("older") && !three.contains("every item"), "{three}");
     let show = run(&home, &repo, &["show", "1"], &SESSION, "").0;
