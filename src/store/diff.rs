@@ -40,19 +40,30 @@ pub fn apply(a: &str, c: &Value) -> Option<String> {
 /// Returns `text` event `ev`, which has the texts after (`md`) and before (`was`) the edit, as it goes into the history of card `cid` of board `board`: as a difference over the last `text` event there, or as a whole version when there is none or
 /// its text cannot be put together. Any other event comes back as it is.
 pub fn pack(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value>) -> Result<Map<String, Value>> {
-    let text = |k: &str| ev.get(k).and_then(Value::as_str);
-    let (Some("text"), Some(md), Some(was)) = (text("kind"), text("md"), text("was")) else { return Ok(ev.clone()) };
+    match (ev.get("kind").and_then(Value::as_str), ev.get("md"), ev.get("was").and_then(Value::as_str)) {
+        (Some("text"), Some(_), Some(was)) => Ok(write(ev, last(conn, board, cid, was)?)),
+        _ => Ok(ev.clone()),
+    }
+}
+
+/// Returns `text` event `ev`, which has the texts after (`md`) and before (`was`) the edit, as a difference over the text named by `over`, whose cut leads from that text to `was` when they differ, or as a whole version when `over` is None.
+pub fn write(ev: &Map<String, Value>, over: Option<(String, Option<Value>)>) -> Map<String, Value> {
+    let text = |k: &str| ev.get(k).and_then(Value::as_str).unwrap_or_default();
+    let (md, was) = (text("md"), text("was"));
     let mut out: Map<String, Value> = ev.iter().filter(|(k, _)| *k != "md" && *k != "was").map(|(k, v)| (k.clone(), v.clone())).collect();
-    let Some((base, gap)) = last(conn, board, cid, was)? else {
-        out.insert("md".into(), json!(md));
-        out.insert("undo".into(), cut(md, was));
-        return Ok(out);
-    };
-    out.insert("base".into(), json!(base));
-    out.extend(gap.map(|g| ("gap".to_string(), g)));
-    out.insert("cut".into(), cut(was, md));
-    out.insert("sum".into(), json!(sum(md)));
-    Ok(out)
+    match over {
+        Some((base, gap)) => {
+            out.insert("base".into(), json!(base));
+            out.extend(gap.map(|g| ("gap".to_string(), g)));
+            out.insert("cut".into(), cut(was, md));
+            out.insert("sum".into(), json!(sum(md)));
+        }
+        None => {
+            out.insert("md".into(), json!(md));
+            out.insert("undo".into(), cut(md, was));
+        }
+    }
+    out
 }
 
 /// Returns the name of the text the last `text` event of card `cid` of board `board` left and the cut that turns it into `was`, None as the cut when it is `was` itself; None when there is no such event or its text cannot be put together.
