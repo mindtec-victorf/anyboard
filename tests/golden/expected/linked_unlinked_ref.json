@@ -1,5 +1,5 @@
 {
-  "stdout": "",
-  "stderr": "error: card \"src:a2\" is not linked on board \"p\"\n",
-  "code": 2
+  "stdout": "  a2 todo       — -   Beta\n  updated: <TS>\n  etag: <ETAG>\n---\n# Beta\n\n## Goal\n\n## Context\n\n## Checklist\n\nAdd `- [ ]` items here. Once there is one, the card's progress comes from this list.\n\n## Decisions\n--- events\n  <TSM> agent create title: — → Beta\n",
+  "stderr": "",
+  "code": 0
 }

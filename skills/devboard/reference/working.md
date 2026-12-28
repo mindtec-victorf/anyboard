@@ -16,8 +16,8 @@ In Claude Code the plugin's hook does this for you: each session gets `DEVBOARD_
 you exported a name) and `DEVBOARD_SESSION`. It speaks about the board you work on: the cards you hold, else the board
 you last wrote to, else the board of the folder. When a session opens, resumes or is compacted with a card, it gets
 the card back: brief, next, situation, what blocks it and the open checklist items. Then work on a card (`check`,
-or `set` with `--start`, `--progress`, `--block` or `--wait`) claims it for you when nobody holds it, and says so. A
-note, an attachment, a new checklist item and planning (`set --next`, `--title`, `--priority`, `move`) leave it free. Each prompt renews your claims on the cards you
+or `set` with `--start`, `--progress`, `--block` or `--wait`) shows you on it, beside whoever is there, and says so. A
+note, an attachment, a new checklist item and planning (`set --next`, `--title`, `--priority`, `move`) do not. Each prompt renews your claims on the cards you
 wrote on or claimed in the last 2 h; the others run out, moving a card to Done releases it, and closing
 the session releases the rest. Claim explicitly anyway when you start a card without writing to it yet. Every event
 you write from the session records it, so people can go back to it from the card: the page opens the session from
@@ -61,7 +61,7 @@ nothing. If you edited files without writing on a card, and one started card the
 
 1. **Checklist first.** `claim` refuses a card without one. Each item says how to check it: `login refuses a wrong password
    (cargo test --test login)`, never `tests`. Only a card that needs none passes, with `--sem-checklist "<why>"`.
-2. **One holder.** Never work on a card another agent holds; `--force` only when a person tells you to. A done card is
+2. **A claim stops nobody.** It tells the others you are there; two agents can work on one card. A done card is
    reopened first: `move <card> doing`.
 3. **Record as you go,** one command per fact. Commits record themselves: on the card you hold, and as the
    situation of a card the subject names (`fix M03`, `fix shop:7`). Do not copy hashes into the next step.
@@ -79,7 +79,7 @@ nothing. If you edited files without writing on a card, and one started card the
    with the reason, paths, traps. Notes are the history, not the handoff. Write each as you work, not at the end:
    `text <card> --section "Decisions" --add "..."`. The text is what holds today: when a decision changes, edit its line, with
    the reason in it, and add no second one. The history keeps the old one.
-   Create no handoff or report file: a long finding goes in it too, `text <card> --section "Report" --set - < file`.
+   Your own notes stay yours; what others need goes here, a long finding too: `text <card> --section "Report" --set - < file`.
 10. **Handing work to another session or subagent?** Give each its own card and write `<board>:<card>` in the request. In
     Claude Code a new session starts on the first card its request names, with the brief and the handoff text.
 11. **Leave it ready for the next one.** Stop with `finish`, or `release <card> --note "done: X; next: Y"`.
@@ -111,8 +111,8 @@ moves the card on the page gets a warning instead of a refusal.
 
 ## The handoff: one text, on the card
 
-A session that starts cold reads one text and goes on. That text is the card's, not a `.md` in the repo and not the
-notes, which are the history. `claim`, `where` and the start of the session say when a card has one.
+A session that starts cold reads one text and goes on. That text is the card's; the
+notes on it are the history. `claim`, `where` and the start of the session say when a card has one.
 
 - Read it whole: `devboard text <card>`. For a whole package, `text <card> --tree` adds every open card under it. Ticking
   the last item gives it whole too, to compare with what you did.
@@ -129,7 +129,7 @@ notes, which are the history. `claim`, `where` and the start of the session say 
 - Write one part whole, by its heading, created when missing: `devboard text <card> --section "Decisions" --set "..."`. For
   several lines, `--set -` reads them from stdin (`<<'EOF'`), and `--next "..."` saves the next step in the same call.
 - A long report goes there too, since the text is Markdown of any length. From a file: `devboard text <card> --section
-  "Report" --set - < report.md`. `show` prints the card whole up to 3,000 characters, else the short screen; `show <card> --full` and `text <card>` always print it whole.
+  "Report" --set - < report.md`. `show` prints the card whole up to 1,500 characters, else the short screen; `show <card> --full` and `text <card>` always print it whole.
 - Change a sentence: `devboard text <card> --replace "old" --with "new"`; with `--section`, only inside that part.
 - What goes in it: the rules the person gave, each decision with its reason, the paths and commands that matter, what was
   tried and failed. The next step goes in `--next`, what delivery means in the brief and the checklist.
@@ -146,7 +146,7 @@ notes, which are the history. `claim`, `where` and the start of the session say 
    later replies continue its thread; an unanswered message is the one thing a person checks first.
 3. **See where you are.** `devboard where`, then `devboard show <card>` only for the card you will work on. `summary`
    prints the cards in progress and counts the others; `summary --all` prints every one. Never open the board files.
-4. **Claim before you work.** Choose a card nobody holds, highest priority first, write its checklist (see Before you
+4. **Claim before you work.** Take the card you were given, else one with nobody on it, highest priority first, write its checklist (see Before you
    work), then: `devboard claim <card> --note "what you are about to do"`. Default length 2 h (`--ttl 30m|4h|1d`).
    Claim again to renew while you keep working.
 5. **Work and record as you go** — one command per fact, never a summary at the end:

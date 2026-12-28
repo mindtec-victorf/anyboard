@@ -86,8 +86,8 @@ fn locate(db: &Db, board: &AnyBoard, cid: &str) -> Result<(Board, String)> {
     Ok((tb, tc))
 }
 
-/// Checks the rules of an op on an existing card that need the stored card: a given `etag` must equal the card's current etag, and a `move` to done of a card an agent holds needs `force`; both fail with a conflict carrying the card view.
-fn guard_page(db: &Db, tb: &Board, tc: &str, o: &Map<String, Value>) -> Result<()> {
+/// Checks the rules of an op on an existing card that need the stored card: a given `etag` must equal the card's current etag, and, on the page (`page`), a `move` to done of a card an agent holds needs `force`, which the page sends once the person confirms; both fail with a conflict carrying the card view.
+fn guard_page(db: &Db, tb: &Board, tc: &str, o: &Map<String, Value>, page: bool) -> Result<()> {
     if let Some(e) = o.get("etag").and_then(Value::as_str) {
         let (_, _, current) = tb.read_card(&db.conn, tc)?;
         if e != current {
@@ -95,7 +95,7 @@ fn guard_page(db: &Db, tb: &Board, tc: &str, o: &Map<String, Value>) -> Result<(
         }
     }
     let force = o.get("force").and_then(Value::as_bool).unwrap_or(false);
-    let to_done = o.get("op").and_then(Value::as_str) == Some("move") && o.get("status").and_then(Value::as_str) == Some("done");
+    let to_done = page && o.get("op").and_then(Value::as_str) == Some("move") && o.get("status").and_then(Value::as_str) == Some("done");
     if to_done && !force {
         let held = crate::store::claims::claims_of(&tb.events(&db.conn, tc)?);
         if !held.is_empty() {
@@ -280,7 +280,7 @@ fn plan_user(db: &Db, op: &Value) -> Result<Op> {
         Some("move") => {
             let cid = o.get("card").and_then(Value::as_str).unwrap_or("").to_string();
             let (tb, tc) = locate(db, &AnyBoard::User, &cid)?;
-            guard_page(db, &tb, &tc, o)?;
+            guard_page(db, &tb, &tc, o, true)?;
             plan_page_card("move", cid, o)
         }
         _ => Err(BoardError::ReadOnly(crate::special::userboard::READ_ONLY.into())),
@@ -330,7 +330,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
     if set == OpSet::Page && kind.as_str() != Some("add") {
         match locate(db, any, &cid) {
             Ok((tb, tc)) => {
-                guard_page(db, &tb, &tc, o)?;
+                guard_page(db, &tb, &tc, o, true)?;
                 if !known.contains_key(&cid) {
                     let (_, md, _) = tb.read_card(&db.conn, &tc)?;
                     known.insert(cid.clone(), md);
@@ -341,9 +341,9 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
         }
     }
     if set != OpSet::Page && o.contains_key("etag") && board.read_card(&db.conn, &cid).is_ok() {
-        guard_page(db, board, &cid, o)?;
+        guard_page(db, board, &cid, o, false)?;
     }
-    if kind.as_str() == Some("move_board") && set == OpSet::Page {
+    if kind.as_str() == Some("move_board") && (set == OpSet::Page || db.only.is_none()) {
         if !known.contains_key(&cid) {
             return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
         }
@@ -589,7 +589,7 @@ pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &
                 tb.move_(db, &tc, &status, by, None, src, if own { rank } else { None })?;
             }
             (Op::MoveBoard { to, .. }, Some((tb, tc))) => {
-                crate::cli::move_card::move_card(db, &tb, &tc, &to, by)?;
+                crate::cli::move_card::move_cards(db, &tb, &[tc], &to, by)?;
             }
             (Op::Message { text, .. }, Some((tb, tc))) => {
                 tb.message(db, &tc, &text, by, src)?;

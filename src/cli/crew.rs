@@ -2,6 +2,7 @@ use crate::cli::hook::cli_invocation;
 use crate::model::derive::checklist;
 use crate::model::text::plain;
 use crate::model::time::short_time;
+use crate::store::owner::signed;
 use serde_json::{Map, Value};
 
 /// Returns field `k` of a claim as text, empty when it has none.
@@ -23,9 +24,17 @@ fn place(c: &Map<String, Value>) -> Option<String> {
     Some(c.get("n").filter(|n| !n.is_null()).map_or("an item no longer in the checklist".into(), |n| format!("item {}", plain(n))))
 }
 
-/// Returns the agents of claims as `<agent> (<item number>)` joined by commas, the number left out for an agent that holds no item of the checklist.
+/// Returns when the agent of a claim last wrote on the card (see `claims::active`), as `last wrote <time>`; None when it is not known.
+pub fn wrote(c: &Map<String, Value>) -> Option<String> {
+    Some(text(c, "wrote")).filter(|t| !t.is_empty()).map(|t| format!("last wrote {}", short_time(t)))
+}
+
+/// Returns the agents of claims as `<agent> (<item number>, last wrote <time>)` joined by commas, the number left out for an agent that holds no item of the checklist, and the time when it is not known.
 fn names<'a>(list: impl Iterator<Item = &'a Map<String, Value>>) -> String {
-    list.map(|c| c.get("n").filter(|n| !n.is_null()).map_or(text(c, "agent").to_string(), |n| format!("{} ({})", text(c, "agent"), plain(n)))).collect::<Vec<_>>().join(", ")
+    list.map(|c| {
+        let told: Vec<String> = c.get("n").filter(|n| !n.is_null()).map(plain).into_iter().chain(wrote(c)).collect();
+        if told.is_empty() { signed(c, "agent") } else { format!("{} ({})", signed(c, "agent"), told.join(", ")) }
+    }).collect::<Vec<_>>().join(", ")
 }
 
 /// Returns whether agents divided the card, that is, some claim is on a checklist item.
@@ -33,15 +42,14 @@ fn divided(view: &Map<String, Value>) -> bool {
     all(view).iter().any(|c| place(c).is_some())
 }
 
-/// Returns who is on a card, as the card line says it: `<agent> (until <time>)` for one agent, `<agent> (item <n>, until <time>)` when it holds an item, and `<agent> (<n>), <agent> (<n>)` for several; None when nobody is.
+/// Returns who is on a card, as the card line says it: `<agent> (last wrote <time>)` for one agent, `<agent> (item <n>, last wrote <time>)` when it holds an item, and `<agent> (<n>, last wrote <time>)` joined by commas for several; None when nobody is.
 pub fn claimed(view: &Map<String, Value>) -> Option<String> {
     let list = all(view);
     match list.as_slice() {
         [] => None,
         [c] => {
-            let until = c.get("until").map(plain).unwrap_or_default();
-            let at = place(c).map(|p| format!("{p}, ")).unwrap_or_default();
-            Some(format!("{} ({at}until {})", text(c, "agent"), short_time(&until)))
+            let told: Vec<String> = place(c).into_iter().chain(wrote(c)).collect();
+            Some(if told.is_empty() { signed(c, "agent") } else { format!("{} ({})", signed(c, "agent"), told.join(", ")) })
         }
         many => Some(names(many.iter().copied())),
     }
@@ -63,7 +71,7 @@ pub fn owner(view: &Map<String, Value>, n: i64) -> String {
         return String::new();
     }
     match all(view).into_iter().find(|c| c.get("n").and_then(Value::as_i64) == Some(n)) {
-        Some(c) => format!("  @{}", text(c, "agent")),
+        Some(c) => format!("  @{}", signed(c, "agent")),
         None => "  (free)".into(),
     }
 }
@@ -88,11 +96,8 @@ pub fn confirmed(view: &Map<String, Value>, agent: &str) -> String {
     item_of(view, agent).map(|n| format!("claimed item {n} for {agent} until {until}\n")).unwrap_or_default()
 }
 
-/// Returns how `who`, by the field `key` of the claims (`session` or `agent`), stands on a divided card: `your item: <n> <text>` when it holds one, then `others: ...` with the other agents; empty on a card nobody divided.
+/// Returns how `who`, by the field `key` of the claims (`session` or `agent`), stands on a divided card: `your item: <n> <text>` when it holds one, then `others: ...` with the other agents on the card.
 pub fn standing(view: &Map<String, Value>, key: &str, who: &str) -> Vec<String> {
-    if !divided(view) {
-        return Vec::new();
-    }
     let (mine, rest): (Vec<_>, Vec<_>) = all(view).into_iter().partition(|c| text(c, key) == who);
     let mut out: Vec<String> = mine.iter().filter_map(|c| c.get("n").filter(|n| !n.is_null()).map(|n| format!("your item: {} {}", plain(n), text(c, "item")))).collect();
     if !rest.is_empty() {
@@ -147,8 +152,8 @@ mod tests {
 
     #[test]
     fn a_card_held_whole_reads_as_before() {
-        let v = json!({"claimed_by": {"agent": "a1", "session": "s1", "until": "2026-01-02T10:00:00-03:00"}}).as_object().cloned().unwrap();
-        assert_eq!(claimed(&v).unwrap(), "a1 (until 2026-01-02 10:00)");
+        let v = json!({"claimed_by": {"agent": "a1", "session": "s1", "wrote": "2026-01-02T09:10:00-03:00"}}).as_object().cloned().unwrap();
+        assert_eq!(claimed(&v).unwrap(), "a1 (last wrote 2026-01-02 09:10)");
         assert_eq!(marked("- [ ] A\n", &v), "- [ ] A\n");
         assert!(standing(&v, "session", "s1").is_empty() && confirmed(&v, "a1").is_empty() && others(&v, "a1").is_none());
         assert!(claimed(&Map::new()).is_none());

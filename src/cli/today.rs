@@ -60,9 +60,20 @@ fn is_old(day: &Value, r: &Value) -> bool {
     matches!((at(&day["date"]), at(&r["updated"])), (Some(d), Some(u)) if u < d - RECENT_DAYS * 86400.0)
 }
 
-/// Returns Today with at most `per` rows in each group: per group that has rows, its heading with how many cards there are (and in how many fronts, when a row stands for more than one card), the rows, and `  +N more` for those left out; of those that are behind, at most `BEHIND_SHOWN` rows and none for the old ones (see `is_old`), then one line with how many cards are left, how many of them are old and the command that has them all; when the cards that wait for the person are not all on a row of their own, how many they are and the command that lists each one (`requests`, run as `cli`); then `every card: today --json` when some card of any group is not on a row, `<n> blocked by others` when there are any.
+/// Returns Today with at most `per` rows in each group: first the agents that stopped and wait for another agent, when there are any; then, per group that has rows, its heading with how many cards there are (and in how many fronts, when a row stands for more than one card), the rows, and `  +N more` for those left out; of those that are behind, at most `BEHIND_SHOWN` rows and none for the old ones (see `is_old`), then one line with how many cards are left, how many of them are old and the command that has them all; when the cards that wait for the person are not all on a row of their own, how many they are and the command that lists each one (`requests`, run as `cli`); then `every card: today --json` when some card of any group is not on a row, `<n> blocked by others` when there are any.
 fn build(day: &Value, per: usize, cli: &str) -> String {
     let (mut s, mut hidden) = (String::new(), false);
+    let calls = day["calls"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if !calls.is_empty() {
+        s.push_str(&format!("Stopped, waiting for another agent ({})\n", calls.len()));
+        for c in calls.iter().take(per) {
+            s.push_str(&format!("- {} waits for {} since {} [{}:{}] · {}\n", clip(&plain(&c["by"]), 30), clip(&plain(&c["for"]), 30), short_time(c["since"].as_str().unwrap_or("")), plain(&c["board"]), plain(&c["id"]), clip(&plain(&c["text"]), 90)));
+        }
+        if calls.len() > per {
+            s.push_str(&format!("  +{} more\n", calls.len() - per));
+            hidden = true;
+        }
+    }
     for (g, heading) in crate::special::today::GROUPS.into_iter().zip(HEADINGS) {
         let every = day[g].as_array().map(Vec::as_slice).unwrap_or_default();
         if every.is_empty() {
@@ -164,6 +175,13 @@ mod tests {
         let day = |more: u64| json!({"only": "a", "waiting": [{"board": "a", "id": "1", "title": "Pick", "more": more}]});
         assert!(text(&day(1), "devboard").ends_with("  all 2, one by one with the last news: devboard requests --board a\nevery card: today --json\n"));
         assert!(text(&day(0), "devboard").ends_with("- Pick [a:1]\n"));
+    }
+
+    #[test]
+    fn a_stopped_agent_comes_first() {
+        let day = json!({"calls": [{"board": "a", "id": "1", "by": "deploy", "for": "chief", "text": "may I go?", "since": "2026-12-27T16:22:00-03:00"}]});
+        let s = text(&day, "devboard");
+        assert!(s.contains("Stopped, waiting for another agent (1)\n- deploy waits for chief since ") && s.contains(" [a:1] · may I go?\n"), "{s}");
     }
 
     #[test]

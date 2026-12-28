@@ -74,12 +74,15 @@ fn changed(old: &[String], new: &[String]) -> usize {
 
 /// Returns the heading of the section of `md`, the text of card `cid` of board `bid`, that leaves its summary behind: a section that hands something over (see `prose`) and did not when the summary was last written or, when more than `SUMMARY` characters changed in the sections since then, the one that changed most. None while the summary holds, or when no `text` event tells. Only the last 50 of those events are read.
 pub fn newer(db: &Db, bid: &str, cid: &str, md: &str, template: &str) -> Option<String> {
-    let mut st = db.conn.prepare("SELECT json_extract(line, '$.was'), json_extract(line, '$.md') FROM events WHERE board = ?1 AND card = ?2 AND kind = 'text' ORDER BY ts DESC, rowid DESC LIMIT 50").ok()?;
-    let mut rows = st.query([bid, cid]).ok()?;
+    let mut st = db.conn.prepare("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND kind = 'text' ORDER BY seq").ok()?;
+    let mut evs: Vec<Map<String, Value>> = st.query_map([bid, cid], |r| r.get::<_, String>(0)).ok()?.flatten().filter_map(|l| serde_json::from_str(&l).ok()).collect();
+    crate::store::diff::unpack(&mut evs);
+    let get = |e: &Map<String, Value>, k: &str| e.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    evs.reverse();
+    evs.sort_by_key(|e| std::cmp::Reverse(get(e, "ts")));
     let mut then = None;
-    while let Ok(Some(r)) = rows.next() {
-        let (was, md): (Option<String>, Option<String>) = (r.get(0).ok()?, r.get(1).ok()?);
-        let (was, md) = (was.unwrap_or_default(), md?);
+    for e in evs.iter().take(50) {
+        let (was, md) = (get(e, "was"), e.get("md")?.as_str()?.to_string());
         if changed_sections(&was, &md).iter().any(|n| is_summary(n)) {
             then = Some(md);
             break;
@@ -363,7 +366,7 @@ pub fn path(b: &Board, cid: &str) -> String {
 
 /// Returns the line that says where the text of card `cid` of `b` is, as the shell of the caller takes the path.
 pub fn file_line(b: &Board, cid: &str) -> String {
-    format!("the card is this file, edit it like any .md: {}", path(b, cid))
+    format!("the card is this file, to edit: {}", path(b, cid))
 }
 
 /// Returns what tells someone who has not taken card `cid` of `b` yet where to write, for `where` and `show`: the line of `place` the first time in the session, and after it only `file_line` with `file`; empty for a card that is done, for a reader limited to some boards and, but for the file, outside a session (see `notice::once`).
@@ -378,14 +381,19 @@ pub fn hint(db: &Db, b: &Board, cid: &str, file: bool) -> String {
     }
 }
 
-/// Returns the line that says what one decides while working on card `cid` of `b` goes in the card text, with the command that adds a line to a section, what to do when a decision changes and, for a `local` caller, the file of the card (see `file_line`). With `first`, for a card taken with no decision yet (see `undecided`), it asks for the rules of the task before the decisions, instead of telling what to do when one changes.
+/// Returns the line that says what one decides while working on card `cid` of `b` goes in the card text, with the command that adds a line to a section and, for a `local` caller, the file of the card (see `file_line`). With `first`, for a card taken with no decision yet (see `undecided`), it asks for the rules of the task before the decisions.
 pub fn place(b: &Board, cid: &str, local: bool, first: bool) -> String {
     let file = if local { format!(". {}", file_line(b, cid).replacen('t', "T", 1)) } else { String::new() };
     let write = format!("{} text {} --section \"Decisions\" --add \"<rule>, because <why>\" --board {}", cli_invocation(), arg(cid), arg(&b.id));
     if first {
-        return format!("first write the rules the task gives you, whole: whoever goes on, you after a compaction included, sees only this card; then each decision, with its why: {write}{file}");
+        return format!("first write the rules the task gives you, whole, then each decision with its why: {write}{file}");
     }
-    format!("write decisions, rules and values here as you work, each with its why: {write}; one changed: edit its line, the history keeps the old one{file}")
+    format!("write decisions, rules and values here, each with its why: {write}{file}")
+}
+
+/// Returns the two lines that say what else who works on card `at` (`<board>:<card>`) records, for one that reads no page of the skill: an item done with its proof, an idea from outside the card and the doubt it stops with.
+pub fn duties(at: &str) -> String {
+    format!("item done: {} check {at} <n> --proof \"...\"\nother idea: add <id> \"...\" · stopping in doubt: note <card> \"<why>\"", cli_invocation())
 }
 
 /// Returns whether card text `md`, of a card whose text started as `template`, has no decision, limit or rule yet (see `screen::held`).

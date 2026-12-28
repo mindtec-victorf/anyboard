@@ -1,5 +1,5 @@
 {
   "stdout": "saved · next: x\n",
-  "stderr": "warning: card 1 is claimed by codex-1 until <HM> (busy)\n",
+  "stderr": "also on card 1: codex-1 (last wrote <HM>) — busy\n",
   "code": 0
 }

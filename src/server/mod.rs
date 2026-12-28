@@ -2,11 +2,13 @@ mod cloud;
 pub mod live;
 mod mine;
 mod ops;
+mod feed;
 
 use crate::error::{BoardError, Result};
 use crate::model::text::json_text;
 use crate::special::link_view;
 use crate::store::db::Db;
+use crate::store::owner::{admit, Caller};
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method};
@@ -19,8 +21,26 @@ use std::sync::Arc;
 
 const MAX_BODY: usize = 256_000;
 const MAX_SYNC: usize = 64 << 20;
-const MAX_BACKGROUND: usize = 10 * 1024 * 1024;
-const BACKGROUND_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "avif"];
+pub(crate) const MAX_BACKGROUND: usize = 10 * 1024 * 1024;
+pub(crate) const BACKGROUND_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "avif"];
+
+/// Returns the id of an uploaded background: the first 8 hex digits of the sha1 of its `bytes`.
+pub(crate) fn background_id(bytes: &[u8]) -> String {
+    use sha1::{Digest, Sha1};
+    Sha1::digest(bytes).iter().take(4).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Writes `bytes` as the background file `_bg.<ext>` of the board folder `dir`, replacing one of any extension.
+pub(crate) fn write_background(dir: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!("_bg.{ext}.tmp"));
+    std::fs::write(&tmp, bytes)?;
+    for old in BACKGROUND_EXTS {
+        let _ = std::fs::remove_file(dir.join(format!("_bg.{old}")));
+    }
+    std::fs::rename(&tmp, dir.join(format!("_bg.{ext}")))?;
+    Ok(())
+}
 
 /// Stores an uploaded background of a regular board as `<board folder>/_bg.<ext>` (replacing any earlier one) and sets the board's background to {kind: upload, id: the first 8 hex digits of the image's sha1} (a new image gets a new id, so pages fetch it again); fails with a usage error for a file name whose extension is not png, jpg, jpeg, webp, gif or avif, and with the read-only error for the user and rollout boards. Answers 200 {background}.
 fn save_background(home: &std::path::Path, bid: &str, name: &str, bytes: &[u8], by: &str) -> Result<(u16, Value)> {
@@ -31,18 +51,12 @@ fn save_background(home: &std::path::Path, bid: &str, name: &str, bytes: &[u8], 
     if !BACKGROUND_EXTS.contains(&ext.as_str()) {
         return Err(BoardError::Usage(format!("background must be an image ({})", BACKGROUND_EXTS.join(", "))));
     }
-    for old in BACKGROUND_EXTS {
-        let _ = std::fs::remove_file(dir.join(format!("_bg.{old}")));
+    let value = json!({"kind": "upload", "id": background_id(bytes)});
+    let chosen = b.writable()?.meta.get("background") == Some(&value);
+    write_background(&dir, &ext, bytes)?;
+    if !chosen {
+        crate::store::admin::set_background(&mut db, bid, value.clone(), by)?;
     }
-    let tmp = dir.join(format!("_bg.{ext}.tmp"));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, dir.join(format!("_bg.{ext}")))?;
-    let id: String = {
-        use sha1::{Digest, Sha1};
-        Sha1::digest(bytes).iter().take(4).map(|b| format!("{b:02x}")).collect()
-    };
-    let value = json!({"kind": "upload", "id": id});
-    crate::store::admin::set_background(&mut db, bid, value.clone(), by)?;
     Ok((200, json!({"background": value})))
 }
 
@@ -76,7 +90,7 @@ fn builtin_background(home: &std::path::Path, name: &str) -> Option<Vec<u8>> {
 }
 
 /// Returns the bytes and content type of a board's uploaded background (`<board folder>/_bg.<ext>`), or None when the board has none.
-fn background_file(home: &std::path::Path, bid: &str) -> Option<(Vec<u8>, String)> {
+pub(crate) fn background_file(home: &std::path::Path, bid: &str) -> Option<(Vec<u8>, String)> {
     let db = ro(home).ok()?;
     let dir = crate::store::board::Board::open(&db.conn, &db.home, bid).ok()?.dir;
     BACKGROUND_EXTS.iter().find_map(|e| {
@@ -106,19 +120,26 @@ enum Role {
 
 struct Guest {
     user: String,
+    person: String,
+    agent: bool,
     role: Role,
     boards: Vec<String>,
     people: Vec<String>,
 }
 
 impl Guest {
+    /// Returns the guest as the store sees who asks (see `owner::admit`).
+    fn caller(&self) -> Caller {
+        Caller { person: self.person.clone(), boards: self.boards.clone(), agent: self.agent }
+    }
+
     /// Returns whether the guest may open board `bid`: one of the ids of its `X-AnyBoard-Boards` header, or `user`, which for a guest is built from those boards alone (see `ro_as`).
     fn sees(&self, bid: &str) -> bool {
         bid == crate::store::board::USER_BOARD || self.boards.iter().any(|b| b == bid)
     }
 }
 
-/// Reads who a request comes from when the server runs behind AnyBoard Cloud with `token`: the `Authorization: Bearer <token>` header must match (compared in constant time) or the answer is 401; `X-AnyBoard-User` (the author of the writes, at most 40 characters), `X-AnyBoard-Role` (`viewer`, `commenter` or `editor`, the role on the board of the request) and `X-AnyBoard-Boards` (the board ids the user may open, separated by commas, possibly none) must be present or the answer is 400; `X-AnyBoard-People` (the handles of the space's members, separated by commas) is optional and, absent, leaves the list empty.
+/// Reads who a request comes from when the server runs behind AnyBoard Cloud with `token`: the `Authorization: Bearer <token>` header must match (compared in constant time) or the answer is 401; `X-AnyBoard-User` (the author of the writes, at most 40 characters), `X-AnyBoard-Role` (`viewer`, `commenter` or `editor`, the role on the board of the request) and `X-AnyBoard-Boards` (the board ids the user may open, separated by commas, possibly none) must be present or the answer is 400; `X-AnyBoard-People` (the handles of the space's members, separated by commas) is optional and, absent, leaves the list empty; `X-AnyBoard-Person` (the handle of the person, when the user is one of their keys) is optional too and, absent, is the user; `X-AnyBoard-Agent: 1` says a program of the person asks, and not the page.
 fn guest(token: &str, h: &HeaderMap) -> std::result::Result<Guest, Response> {
     let header = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::trim);
     let sent = header("authorization").and_then(|a| a.strip_prefix("Bearer ")).unwrap_or("").as_bytes();
@@ -137,7 +158,9 @@ fn guest(token: &str, h: &HeaderMap) -> std::result::Result<Guest, Response> {
     let Some(list) = header("x-anyboard-boards") else { return Err(err(400, "X-AnyBoard-Boards required")) };
     let boards = list.split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).collect();
     let people = header("x-anyboard-people").unwrap_or("").split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect();
-    Ok(Guest { user, role, boards, people })
+    let person = header("x-anyboard-person").filter(|p| !p.is_empty()).map_or_else(|| Ok(user.clone()), crate::model::ids::check_by);
+    let Ok(person) = person else { return Err(err(400, "bad X-AnyBoard-Person")) };
+    Ok(Guest { user, person, agent: header("x-anyboard-agent") == Some("1"), role, boards, people })
 }
 
 /// Returns the embedded page file name and content type for a static path: `/` and `/index.html` give `index.html`; `/favicon.svg` and any file under `/pkg/` (the page compiled to WebAssembly), `/css/`, `/fonts/` or `/backgrounds/` give that file, typed by its extension (text types in UTF-8); anything else is None.
@@ -270,7 +293,7 @@ async fn mcp(req: Request, who: Option<Arc<Guest>>) -> Response {
     let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_BODY).await else { return err(413, "body too large") };
     let Ok(msg) = serde_json::from_slice::<Value>(&bytes) else { return err(400, "body is not JSON") };
     let mut session = crate::mcp::Session::default();
-    session.remote = who.map(|g| crate::mcp::Remote { by: g.user.clone(), boards: g.boards.clone(), edit: g.role == Role::Editor, talk: g.role != Role::Viewer });
+    session.remote = who.map(|g| crate::mcp::Remote { by: g.user.clone(), person: g.person.clone(), boards: g.boards.clone(), edit: g.role == Role::Editor, talk: g.role != Role::Viewer });
     match tokio::task::spawn_blocking(move || crate::mcp::handle(&msg, &mut session)).await {
         Ok(Some(v)) => json_resp(200, &v),
         Ok(None) => Response::builder().status(202).body(axum::body::Body::empty()).unwrap_or_default(),
@@ -311,10 +334,10 @@ fn ro(home: &std::path::Path) -> Result<Db> {
     }
 }
 
-/// Opens the data root like `ro`; with a guest, For you is limited to the boards it may open (see `Db::only`).
+/// Opens the data root like `ro`; with a guest, For you is limited to the boards it may open and the answer is the one that person may see (see `owner::admit`).
 fn ro_as(home: &std::path::Path, who: &Option<Arc<Guest>>) -> Result<Db> {
     let mut db = ro(home)?;
-    db.only = who.as_ref().map(|g| g.boards.clone());
+    admit(&mut db, who.as_ref().map(|g| g.caller()).as_ref())?;
     Ok(db)
 }
 
@@ -477,9 +500,10 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
     match p.as_slice() {
         ["api", "config"] => json_resp(200, &config(&home, who.as_deref())),
         ["api", "cloud"] if who.is_none() => blocking(move || cloud::status(&home), false).await,
+        ["api", "sync"] => blocking(move || Ok((200, crate::sync::list(&ro_as(&home, &who)?)?)), false).await,
         ["api", "sync", bid] => {
             let (bid, since) = (bid.to_string(), query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0));
-            blocking(move || Ok((200, crate::sync::changes(&ro_as(&home, &who)?, &bid, since)?)), false).await
+            blocking(move || Ok((200, crate::sync::changes(&ro_as(&home, &who)?, &bid, since, &mut { crate::sync::ROOM })?)), false).await
         }
         ["api", "events"] => events(home, query(q, "since").and_then(|s| s.trim().parse::<i64>().ok()), who),
         ["api", "search"] => {
@@ -542,7 +566,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
             if rest.len() == 4 && rest[0] == "cards" && rest[2] == "files" {
                 return download(home, bid, rest[1].clone(), rest[3].clone(), headers, who).await;
             }
-            let limit = int_query(q, "limit", 200);
+            let (limit, since) = (int_query(q, "limit", 200), int_query(q, "since", 0));
             let events = int_query(q, "events", 0);
             let reader = bid != crate::store::board::USER_BOARD && who.as_ref().is_some_and(|g| g.role == Role::Viewer);
             blocking(move || {
@@ -553,6 +577,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
                 Ok((200, match r.as_slice() {
                     [] => json!({"board": b.meta(&db), "kind": b.kind(), "readonly": b.readonly() || reader, "rev": b.rev(&db)?, "cards": arr(b.cards(&db)?)}),
                     ["history"] => arr(b.history(&db, limit)?),
+                    ["changes"] => feed::since(&db, &bid, since)?,
                     ["pending"] => arr(b.pending(&db)?),
                     ["timeline"] => arr(b.timeline(&db)?),
                     ["archived"] => b.archived(&db)?,
@@ -628,20 +653,28 @@ fn stored(home: &std::path::Path, path: &std::path::Path) -> bool {
     path.strip_prefix(home).is_ok_and(|rest| rest.iter().count() == 4 && rest.iter().nth(1).is_some_and(|d| d == "files"))
 }
 
-/// Serves an attachment's bytes inline with a single byte range when asked (`bytes=a-b`, `a-`, `-z`; an empty or inverted range is 416 with `Content-Range: bytes */<size>`), text formats as UTF-8 plain text, other types by extension, every type but PDF sandboxed by CSP. With a guest of AnyBoard Cloud (`who`), only a file stored in the data root is served (see `stored`): a linked file answers 404, and so does a For you card of a board the guest may not open.
+/// Redirects to the address of an attachment that lives on a platform and is not on this machine; serves any other attachment's bytes inline with a single byte range when asked (`bytes=a-b`, `a-`, `-z`; an empty or inverted range is 416 with `Content-Range: bytes */<size>`), text formats as UTF-8 plain text, other types by extension, every type but PDF sandboxed by CSP. With a guest of AnyBoard Cloud (`who`), only a file stored in the data root is served (see `stored`): a linked file answers 404, and so does a For you card of a board the guest may not open.
 async fn download(home: PathBuf, bid: String, cid: String, name: String, headers: HeaderMap, who: Option<Arc<Guest>>) -> Response {
     let root = home.clone();
     let behind = who.is_some();
-    let found = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+    let found = tokio::task::spawn_blocking(move || -> Result<(PathBuf, Option<String>)> {
         let db = ro_as(&home, &who)?;
-        crate::special::open(&db, &bid)?.file_path(&db, &cid, &name)
+        let path = crate::special::open(&db, &bid)?.file_path(&db, &cid, &name)?;
+        if who.is_none() && !path.exists() {
+            let _ = crate::sync::fetch(&home, &bid, &cid, &name);
+        }
+        let lives = if path.exists() { None } else { crate::special::open(&db, &bid)?.files(&db, &cid)?.iter().find(|f| f["name"] == name.as_str() && f["mode"] == "remote").and_then(|f| f["url"].as_str().filter(|u| crate::sync::opens(u)).map(str::to_string)) };
+        Ok((path, lives))
     })
     .await;
-    let path = match found {
+    let (path, away) = match found {
         Ok(Ok(p)) => p,
         Ok(Err(e)) => return error_resp(e, false),
         Err(e) => return err(500, &e.to_string()),
     };
+    if let Some(at) = away {
+        return Response::builder().status(302).header("Location", at).header("Cache-Control", "no-store").body(Body::empty()).expect("response");
+    }
     if behind && !stored(&root, &path) {
         return err(404, "not found");
     }
@@ -757,13 +790,12 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
             links.retain(|l| l.as_str().and_then(|l| l.split_once(':')).is_some_and(|(b, _)| g.sees(b)));
         }
         let bid = p[2].clone();
-        let only = who.as_ref().map(|g| g.boards.clone());
         return blocking(move || {
             let mut db = Db::open_rw(&home)?;
-            db.only = only;
+            admit(&mut db, who.as_ref().map(|g| g.caller()).as_ref())?;
             let since = body.get("since").and_then(Value::as_i64).unwrap_or(0);
             crate::sync::merge(&mut db, &bid, &body, since)?;
-            Ok((200, crate::sync::changes(&db, &bid, since)?))
+            Ok((200, crate::sync::changes(&db, &bid, since, &mut { crate::sync::ROOM })?))
         }, true)
         .await;
     }
@@ -804,8 +836,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
                     }
                     body.insert("by".into(), Value::String(by));
                 }
-                let only = who.as_ref().map(|g| g.boards.clone());
-                blocking(move || ops::batch(&home, body, only), true).await
+                blocking(move || ops::batch(&home, body, who.as_ref().map(|g| g.caller()).as_ref()), true).await
             }
             Ok(_) => err(400, "body must be an object"),
             Err(_) => err(400, "body is not JSON"),
@@ -821,6 +852,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         }
         return blocking(move || {
             let mut db = Db::open_rw(&home)?;
+            admit(&mut db, who.as_ref().map(|g| g.caller()).as_ref())?;
             if let Some(g) = &who {
                 let from = crate::cli::board_templates::list(&db)?.into_iter().find(|t| t.get("name").and_then(Value::as_str) == Some(template.as_str())).and_then(|t| t.get("board").and_then(Value::as_str).map(str::to_string));
                 if !template.is_empty() && !from.is_some_and(|b| g.sees(&b)) {
@@ -845,6 +877,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         };
         return blocking(move || {
             let mut db = Db::open_rw(&home)?;
+            admit(&mut db, who.as_ref().map(|g| g.caller()).as_ref())?;
             Ok((200, Value::Object(crate::store::admin::set_home_group(&mut db, &bid, group.as_deref(), &by)?)))
         }, true)
         .await;
@@ -860,6 +893,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         let Some(on) = on else { return err(400, "archived must be true/false") };
         return blocking(move || {
             let mut db = Db::open_rw(&home)?;
+            admit(&mut db, who.as_ref().map(|g| g.caller()).as_ref())?;
             Ok((200, Value::Object(crate::store::admin::set_archived(&mut db, &bid, on, &by)?)))
         }, true)
         .await;
@@ -896,14 +930,14 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         Ok(_) => return err(400, "body must be an object"),
         Err(_) => return err(400, "body is not JSON"),
     };
-    let only = who.as_ref().map(|g| g.boards.clone());
-    blocking(move || write(&home, &bid, &rest, body, &by, only), true).await
+    blocking(move || write(&home, &bid, &rest, body, &by, who.as_ref().map(|g| g.caller()).as_ref()), true).await
 }
 
 /// Answers `POST /api/sync` with `boards` = {<board>: a push of `/api/sync/<board>`}: each board is merged in its own transaction and answered like that route, under `boards` of the answer {seq: the newest event number after all of them, boards}. With a guest (`who`), each board goes through the checks of that route: a board it may not open is {error, status: 404} and For you (`user`) is {error, status: 403}; a viewer or commenter gets the board's changes without its push merged, as a read of the route would give; the push's links to boards it may not open are dropped. A board that fails is {error, status} with the status its own route would answer, and the others go on.
 fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&Guest>) -> Result<(u16, Value)> {
     let mut db = Db::open_rw(home)?;
-    db.only = who.map(|g| g.boards.clone());
+    admit(&mut db, who.map(Guest::caller).as_ref())?;
+    let mut room = crate::sync::ROOM;
     let mut out = Map::new();
     for (bid, mut push) in boards {
         let refused = match who {
@@ -921,10 +955,11 @@ fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&G
         let since = push.get("since").and_then(Value::as_i64).unwrap_or(0);
         let writes = who.is_none_or(|g| g.role == Role::Editor);
         let done = if writes { crate::sync::merge(&mut db, &bid, &push, since).map(|_| ()) } else { Ok(()) };
-        let answer = done.and_then(|_| crate::sync::changes(&db, &bid, since)).unwrap_or_else(|e| {
+        let answer = done.and_then(|_| crate::sync::changes(&db, &bid, since, &mut room)).unwrap_or_else(|e| {
             let status = match e {
                 BoardError::NotFound(_) => 404,
                 BoardError::ReadOnly(_) => 405,
+                BoardError::Conflict(..) => 409,
                 BoardError::Io(_) => 500,
                 _ => 400,
             };
@@ -935,11 +970,11 @@ fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&G
     Ok((200, json!({"seq": crate::sync::max_seq(&db.conn)?, "boards": out})))
 }
 
-/// Runs one card write from the page on the open board, written as a person (see `Db::person`; linked cards are written on their source board and answered with their linked id; with `only`, a guest's boards, a linked card of another board is not found, see `Db::only`).
-fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, Value>, by: &str, only: Option<Vec<String>>) -> Result<(u16, Value)> {
+/// Runs one card write from the page on the open board, written as a person (see `Db::person`; linked cards are written on their source board and answered with their linked id; with `who`, a guest, as that person, and a linked card of a board they may not open is not found, see `owner::admit`).
+fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, Value>, by: &str, who: Option<&Caller>) -> Result<(u16, Value)> {
     let mut db = Db::open_rw(home)?;
     db.person = true;
-    db.only = only;
+    admit(&mut db, who)?;
     let b = crate::special::open(&db, bid)?;
     let text = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let r: Vec<&str> = rest.iter().map(String::as_str).collect();
@@ -1032,7 +1067,7 @@ async fn upload(home: PathBuf, bid: String, cid: String, n: u64, req: Request, b
     let mut sync = tokio_util::io::SyncIoBridge::new(reader);
     blocking(move || {
         let mut db = Db::open_rw(&home)?;
-        db.only = who.as_ref().map(|g| g.boards.clone());
+        admit(&mut db, who.as_ref().map(|g| g.caller()).as_ref())?;
         let b = crate::special::open(&db, &bid)?;
         let (tb, tc, _) = b.target(&db, &cid)?;
         Ok((201, Value::Object(tb.attach_stream(&mut db, &tc, &name, &mut sync, n, &by, None)?)))

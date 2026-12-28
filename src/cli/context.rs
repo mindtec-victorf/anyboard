@@ -50,16 +50,15 @@ impl Focus {
     }
 }
 
-/// Returns a card one can go on with and its board, or None when the board or card cannot be read, the card is done or archived, or others hold it and no claim on it is of `who`, by the field `key` of the claims (`session` or `agent`).
+/// Returns a card one can go on with and its board, or None when the board or card cannot be read, or the card is done or archived; the names are those of the claims of `who`, by the field `key` (`session` or `agent`). Others on the card do not take it from who worked on it.
 fn open_card(db: &Db, key: &str, who: &str, bid: &str, cid: &str) -> Option<(Board, OwnCard)> {
     let b = Board::open(&db.conn, &db.home, bid).ok()?;
     let view = b.view(&db.conn, cid).ok()?;
     let one = view.get("claimed_by").filter(|c| !c.is_null()).map(std::slice::from_ref);
     let holders = view.get("claims").and_then(Value::as_array).map(Vec::as_slice).or(one).unwrap_or_default();
     let own: Vec<&Value> = holders.iter().filter(|c| c.get(key).and_then(Value::as_str) == Some(who)).collect();
-    let taken = !holders.is_empty() && own.is_empty();
     let names = own.iter().filter_map(|c| c.get("agent").and_then(Value::as_str)).map(str::to_string).collect();
-    if taken || truthy(view.get("archived")) || state_of(&view) == Some("done") {
+    if truthy(view.get("archived")) || state_of(&view) == Some("done") {
         return None;
     }
     let items = b.open_items(&db.conn, cid).unwrap_or_default().into_iter().map(|(n, t)| (n, t + &crew::owner(&view, n))).collect();
@@ -138,7 +137,7 @@ pub fn stale_line(bid: &str, view: &Map<String, Value>) -> Option<(String, Strin
         _ => format!("no update since {}", short_time(since)),
     };
     let line = format!(
-        "card {bid}:{id} is out of date ({why}); update it: {} set {id} --situation \"<where it stands>\" --next \"<next step>\" --board {bid}",
+        "card {bid}:{id} is out of date ({why}); update it: {} set {id} --next \"<next step>\" --board {bid}",
         cli_invocation()
     );
     Some((format!("s:{bid}:{id}:{since}"), line))
@@ -162,12 +161,12 @@ pub fn without_items(text: &str) -> String {
     text.split('\n').enumerate().filter(|(i, _)| !items.contains(i)).map(|(_, l)| l).collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
-/// Returns the text that puts a session back on its cards: for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, how many messages wait for an answer, its place on a card agents divided (see `crew::standing`), what is blocked or waiting, its situation, where its file is (see `handoff::path`), and the short screen `Sheet::opening` gives of it, in the room the cards share: `screen::OPENING` characters, or `limit` when it is less; at the end, how to get the rest (see `handoff::tail`). A title is cut to 120 characters and a one-line field to 300, shared among the cards; decisions, limits, what nobody proved and open questions are never cut, so they may pass `limit`.
+/// Returns the text that puts a session back on its cards: for each card a line with board, id, title, column and progress (`You hold …`, or `Your last card, not held now …` when `held` is false), what is stale, how many messages wait for an answer, its place on a card agents divided (see `crew::standing`), what is blocked or waiting, its situation, where its file is (see `handoff::path`), and the short screen `Sheet::opening` gives of it, in the room the cards share: `screen::OPENING` characters, or `limit` when it is less; at the end, what to record (see `handoff::duties`); the file has the rest. A title is cut to 120 characters and a one-line field to 300, shared among the cards; decisions, limits, what nobody proved and open questions are never cut, so they may pass `limit`.
 pub fn capsule(db: &Db, cards: &[OwnCard], held: bool, limit: usize) -> crate::error::Result<String> {
     let share = cards.len().max(1);
     let last = match cards {
-        [c] => handoff::tail(&format!("{} --board {}", arg(c.id()), arg(&c.board))),
-        _ => handoff::tail("<card> --board <board>"),
+        [c] => handoff::duties(&format!("{}:{}", c.board, c.id())),
+        _ => handoff::duties("<board>:<card>"),
     };
     let size = |lines: &[String]| lines.iter().map(|l| l.chars().count() + 1).sum::<usize>();
     let mut out: Vec<String> = Vec::new();
@@ -190,7 +189,7 @@ pub fn capsule(db: &Db, cards: &[OwnCard], held: bool, limit: usize) -> crate::e
                 lines.push(format!("  {key}: {}", clip(&get(key), 300 / share)));
             }
         }
-        lines.push(format!("  file (edit it like any .md): {}", handoff::path(&b, c.id())));
+        lines.push(format!("  file, to edit: {}", handoff::path(&b, c.id())));
         let over = size(&lines) + last.chars().count() / share;
         lines.push(sheet.opening(room, over, true).trim_end().to_string());
         out.extend(lines.into_iter().filter(|l| !l.is_empty()));

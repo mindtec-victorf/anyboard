@@ -3,6 +3,7 @@ use crate::error::{BoardError, Result};
 use crate::model::ids::check_by;
 use crate::store::board::Board;
 use crate::store::db::{sql_err, Db};
+use crate::store::owner::{admit, Caller};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -19,14 +20,14 @@ fn later_marks(ops: &[Value]) -> Result<Vec<(String, bool)>> {
     Ok(marks)
 }
 
-/// Runs a `POST /api/ops` body {board, ops, by?} as one validated batch with the page op set, written as a person (see `Db::person`) and, with `only` (a guest's boards), not finding linked cards of other boards (see `Db::only`): nothing is written unless every op is valid. A `column` op may carry `later` (see `later_marks`), written after the batch. `by` defaults to `human`. Answers 200 with {applied, seq: the highest event number after the batch, cards: {card id as sent: its view}, and `warnings`, the notices of the writes, when there are any}; errors are a usage error (400, `op <n>: ...`), a conflict (409, with the card view) or a read-only board (405).
-pub fn batch(home: &Path, body: Map<String, Value>, only: Option<Vec<String>>) -> Result<(u16, Value)> {
+/// Runs a `POST /api/ops` body {board, ops, by?} as one validated batch with the page op set, written as a person (see `Db::person`; not when a program of a guest asks) and, with `who` (a guest), as that person and not finding linked cards of boards they may not open (see `owner::admit`): nothing is written unless every op is valid. A `column` op may carry `later` (see `later_marks`), written after the batch. `by` defaults to `human`. Answers 200 with {applied, seq: the highest event number after the batch, cards: {card id as sent: its view}, and `warnings`, the notices of the writes, when there are any}; errors are a usage error (400, `op <n>: ...`), a conflict (409, with the card view) or a read-only board (405).
+pub fn batch(home: &Path, body: Map<String, Value>, who: Option<&Caller>) -> Result<(u16, Value)> {
     let bid = body.get("board").and_then(Value::as_str).filter(|b| !b.is_empty()).ok_or_else(|| BoardError::Usage("board required".into()))?;
     let ops = body.get("ops").and_then(Value::as_array).ok_or_else(|| BoardError::Usage("ops must be a list".into()))?;
     let by = check_by(body.get("by").and_then(Value::as_str).unwrap_or("human"))?;
     let mut db = Db::open_rw(home)?;
-    db.person = true;
-    db.only = only;
+    db.person = !who.is_some_and(|w| w.agent);
+    admit(&mut db, who)?;
     let b = crate::special::open(&db, bid)?;
     let later = later_marks(ops)?;
     let planned = apply::plan(&db, &b, ops, OpSet::Page)?;

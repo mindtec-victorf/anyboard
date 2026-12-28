@@ -30,6 +30,7 @@ pub struct Ready {
     pub cards: Vec<Map<String, Value>>,
     pub items: Vec<(Map<String, Value>, i64, String)>,
     pub unplanned: usize,
+    pub candidates: usize,
 }
 
 impl Ready {
@@ -41,13 +42,13 @@ impl Ready {
 }
 
 impl Board {
-    /// Ends `agent`'s work on card `cid` in one transaction: ticks the checklist items `did` (1-based), stores `next` as the card's next step and drops the agent's claim with the handoff `note`. Each item that was open gives a `check` event like the one of `check`, a changed `next` gives a `set` event, and the claim gives a `release` event. When `did` is given and the card is complete after it (see `complete`), the card goes to Final, like the last `check`, while nothing proves it (see `proven`), and else to Done, also from the Final where the last `check` left it or from a column it was moved to, and keeps no `next`; with only `next`, a complete card stays where it is and keeps the new step. While other agents are on the card its next step stays as it is, and `next` goes to the end of the handoff note as `next: <text>`: the last one to leave sets it. All of it is written or nothing is: fails like `release` when the agent has no claim on the card (one whose time ran out still counts while nobody took its place), with `checklist has <k> item(s); got <n>` for an item out of range, and as `check` does when the ticks take the card into Final or Done without what those need, the references being checked against the state before the first tick. Returns the card's view.
+    /// Ends `agent`'s work on card `cid` in one transaction: ticks the checklist items `did` (1-based), stores `next` as the card's next step and drops the agent's claim with the handoff `note`. Each item that was open gives a `check` event like the one of `check`, a changed `next` gives a `set` event, and the claim gives a `release` event. When `did` is given and the card is complete after it (see `complete`), the card goes to Final, like the last `check`, while nothing proves it (see `proven`), and else to Done, also from the Final where the last `check` left it or from a column it was moved to, and keeps no `next`; with only `next`, a complete card stays where it is and keeps the new step. While other agents hold items of the card its next step stays as it is, and `next` goes to the end of the handoff note as `next: <text>`: the last one to leave sets it. Neither a claim of the agent nor the absence of others is needed. All of it is written or nothing is: fails with `checklist has <k> item(s); got <n>` for an item out of range, and as `check` does when the ticks take the card into Final or Done without what those need, the references being checked against the state before the first tick. Returns the card's view.
     #[allow(clippy::too_many_arguments)]
     pub fn finish(&self, db: &mut Db, cid: &str, agent: &str, did: &[i64], next: Option<&str>, note: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         self.end(db, cid, agent, did, next, false, note, &Step::default(), src)
     }
 
-    /// Ends `agent`'s work on card `cid` like `finish` and hands it to the person to test, all of it or nothing: the ticks, one `set` event with `status` the column where Final cards land, `assignee` `user` and `next` the text `test`, then the release. The items still open stay open, waiting for the person's ok (see `read::to_test`). Fails with `say what to test` for a blank text, for a card that is done, while other agents are on the card, while a divergence waits for the person, when a reference has no proof for a card that enters Final, and for a card that is blocked or waits for something.
+    /// Ends `agent`'s work on card `cid` like `finish` and hands it to the person to test, all of it or nothing: the ticks, one `set` event with `status` the column where Final cards land, `assignee` `user` and `next` the text `test`, then the release. The items still open stay open, waiting for the person's ok (see `read::to_test`). Fails with `say what to test` for a blank text, for a card that is done, while a divergence waits for the person, when a reference has no proof for a card that enters Final, and for a card that is blocked or waits for something.
     #[allow(clippy::too_many_arguments)]
     pub fn hand_over(&self, db: &mut Db, cid: &str, agent: &str, did: &[i64], test: &str, note: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         if test.trim().is_empty() {
@@ -104,13 +105,10 @@ impl Board {
         };
         db.write(|ctx| {
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
-            let last = self.held_with(&ctx.tx, cid, &agent)?.len() == 1;
+            let last = !claims_of(&self.events(&ctx.tx, cid)?).iter().any(|c| c.agent != agent && c.item.is_some());
             let before = self.state(&ctx.tx, cid)?;
             if test && before.as_deref() == Some("done") {
                 return Err(BoardError::Usage(format!("card {cid} is done: there is nothing left to test")));
-            }
-            if test && !last {
-                return Err(BoardError::Usage(format!("other agents still work on card {cid}: finish your part without --test, and the last one hands it over")));
             }
             let had_open = !self.open_items(&ctx.tx, cid)?.is_empty();
             let (text, ticks) = tick(&card, &md, did, true)?;
@@ -194,7 +192,7 @@ impl Board {
         Ok(())
     }
 
-    /// Returns the cards of the board that `agent`, working in `cwd`, can start: in a column that stands for todo and is not `later`, not archived, no divider or link, with no subtasks (the subtasks are the work), not blocked or waiting, with no open request to the person, held by nobody, and assigned to nobody or to this agent (see `assignee_for`). A card with neither a checklist nor a logged reason to have none only counts in `unplanned`, since a claim on it is refused. `items` lists apart, as (card, item number, item text), the first free item of each card other agents divided among themselves (see `open_place`), in a column that stands for todo or doing. Order: priority (1 first, none last), place in the column, then display order.
+    /// Returns the cards of the board that `agent`, working in `cwd`, can start: in a column that stands for todo and is not `later`, not archived, no divider or link, with no subtasks (the subtasks are the work), not blocked or waiting, with no open request to the person, held by nobody, and assigned to nobody or to this agent (see `assignee_for`). A card with neither a checklist nor a logged reason to have none only counts in `unplanned`, since a claim on it is refused; one that waits for the person's approval (see `Board::mark_candidates`) only counts in `candidates`. `items` lists apart, as (card, item number, item text), the first free item of each card other agents divided among themselves (see `open_place`), in a column that stands for todo or doing. Order: priority (1 first, none last), place in the column, then display order.
     pub fn ready(&self, conn: &Connection, agent: Option<&str>, cwd: &Path) -> Result<Ready> {
         self.ready_among(conn, self.cards_with(conn, false)?, agent, cwd)
     }
@@ -203,7 +201,7 @@ impl Board {
     pub fn ready_among(&self, conn: &Connection, cards: Vec<Map<String, Value>>, agent: Option<&str>, cwd: &Path) -> Result<Ready> {
         let later: Vec<String> = self.lanes().into_iter().filter(|l| l.later).map(|l| l.key).collect();
         let get = |c: &Map<String, Value>, k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        let mut out = Ready { cards: Vec::new(), items: Vec::new(), unplanned: 0 };
+        let mut out = Ready { cards: Vec::new(), items: Vec::new(), unplanned: 0, candidates: 0 };
         for c in cards {
             let taken = ["kind", "children", "blocked", "waiting", "requests_open"].iter().any(|k| truthy(c.get(*k)));
             let assignee = get(&c, "assignee");
@@ -214,6 +212,10 @@ impl Board {
                 continue;
             }
             if taken || truthy(c.get("claimed_by")) || state_of(&c) != Some("todo") || later.contains(&get(&c, "column")) || !(assignee.is_empty() || assignee_for(Some(assignee.as_str()), cwd, agent)) {
+                continue;
+            }
+            if truthy(c.get("candidate")) {
+                out.candidates += 1;
                 continue;
             }
             let planned = truthy(c.get("checklist")) || self.events(conn, &get(&c, "id"))?.iter().any(|e| get(e, "kind") == "no_checklist");
@@ -248,7 +250,7 @@ impl Board {
             let Some((c, item)) = ready.first(|_| true) else { return Ok(None) };
             let cid = c.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
             let want = item.map_or(Want::Any, |(n, _)| Want::Item(n));
-            self.claim_on(ctx, &cid, agent, ttl, None, want, false, false, src, session.as_deref())?;
+            self.claim_on(ctx, &cid, agent, ttl, None, want, false, src, session.as_deref())?;
             Ok(Some(cid))
         })?;
         picked.map(|cid| self.view(&db.conn, &cid)).transpose()

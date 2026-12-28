@@ -223,7 +223,7 @@ fn people(c: &Value, asker: Option<&str>) -> El {
     for claim in &crew {
         let held = s(claim, "agent");
         let tip = crate::crew::tip(claim);
-        let label = format!("{held} · {}", t("st.working"));
+        let label = format!("{} · {}", crate::crew::called(claim, "agent"), t("st.working"));
         let mut span = el("span.held");
         if crate::session::ways(claim).is_some() {
             span = span.cls("back").data("claim", &claim.to_string());

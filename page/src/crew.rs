@@ -10,9 +10,14 @@ pub fn agents(c: &Value) -> Vec<Value> {
     }
 }
 
+/// Returns how field `key` of `v` (a claim, an event, a message or an answer) names an agent: its name, or "Agent of Ana" when it is someone else's (`theirs`, with the person in `owner`).
+pub fn called(v: &Value, key: &str) -> String {
+    if has(v, "theirs") { tf("crew.of", &[("who", &s(v, "owner"))]) } else { s(v, key).trim_start_matches("agent:").to_string() }
+}
+
 /// Returns the names of the agents on card view `c` (see `agents`), joined by commas; empty when nobody is on it.
 pub fn names(c: &Value) -> String {
-    agents(c).iter().map(|a| s(a, "agent")).collect::<Vec<_>>().join(", ")
+    agents(c).iter().map(|a| called(a, "agent")).collect::<Vec<_>>().join(", ")
 }
 
 /// Returns whether agents divided card view `c` among themselves: at least one holds a checklist item.
@@ -43,7 +48,7 @@ pub fn until(a: &Value) -> String {
 pub fn tip(a: &Value) -> Value {
     let back = crate::session::ways(a).map(|_| t("back.title"));
     let small: Vec<String> = [until(a)].into_iter().chain(back).filter(|x| !x.is_empty()).collect();
-    json!({"b": s(a, "agent"), "t": what(a), "s": small.join(" · ")})
+    json!({"b": called(a, "agent"), "t": what(a), "s": small.join(" · ")})
 }
 
 #[cfg(test)]

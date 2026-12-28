@@ -115,6 +115,9 @@ pub fn line(c: &Map<String, Value>) -> String {
     if truthy(c.get("archived")) {
         s.push_str(" | archived");
     }
+    if truthy(c.get("candidate")) {
+        s.push_str(" | candidate, not approved");
+    }
     if truthy(c.get("stale")) {
         s.push_str(" | stale");
     }
@@ -166,7 +169,7 @@ pub fn ev_line(e: &Map<String, Value>) -> String {
     if let Some(card) = e.get("card").filter(|c| !c.is_null()) {
         head.push(format!("#{}", plain(card)));
     }
-    head.push(e.get("by").map(plain).unwrap_or_default());
+    head.push(crate::store::owner::signed(e, "by"));
     head.push(e.get("kind").map(plain).unwrap_or_default());
     if !changes.is_empty() {
         head.push(changes);
@@ -181,6 +184,12 @@ pub fn ev_line(e: &Map<String, Value>) -> String {
         head.push(format!("(back: {b})"));
     }
     head.join(" ")
+}
+
+/// Returns who wrote event `e` of person `owner`: that name when the person wrote it themself, else the agent followed by ` (agent)`.
+pub fn signed_name(e: &Map<String, Value>, owner: &str) -> String {
+    let by = e.get("by").map(plain).unwrap_or_default();
+    if matches!(by.as_str(), "human" | "user") || by.trim_start_matches("user:").eq_ignore_ascii_case(owner) { owner.to_string() } else { format!("{by} (agent)") }
 }
 
 /// Returns `ev_line` of an event on one line of at most `max` characters, and whether anything was cut: each side of a change is cut to 60 characters, so the old and the new value both show, then the line before `(back: …)`, which stays whole and counts in `max`.

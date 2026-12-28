@@ -93,12 +93,54 @@ fn account_of(v: &Value) -> Value {
     let mut a = json!({"name": name, "email": email, "photo": photo});
     let space = v["space"]["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(Value::from);
     let role = v["role"].as_str().filter(|r| ["owner", "admin", "member", "guest"].contains(r)).map(Value::from);
+    let platforms: Vec<Value> = v["platforms"].as_array().into_iter().flatten().filter_map(platform).collect();
+    if !platforms.is_empty() {
+        a["platforms"] = json!(platforms);
+    }
     for (k, x) in [("space", space), ("role", role), ("agents", v["agents"].as_u64().map(Value::from))] {
         if let Some(x) = x {
             a[k] = x;
         }
     }
     a
+}
+
+/// Returns a platform of a Cloud `/api/me` answer as the page may show it: {id, name, sync: the http or https page where it syncs now, at: its last exchange in seconds, boards: the ids it receives}; None when one is missing or `sync` is another kind of address.
+fn platform(p: &Value) -> Option<Value> {
+    let sync = p["sync"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://"))?;
+    let boards: Vec<&str> = p["boards"].as_array()?.iter().filter_map(Value::as_str).collect();
+    Some(json!({"id": p["id"].as_i64()?, "name": p["name"].as_str()?, "sync": sync, "at": p["at"].as_i64()? / 1000, "boards": boards}))
+}
+
+/// Connects board `bid` to platform `id` of the account at the Cloud of `status`, or disconnects it with `on` false, which deletes nothing on either side; the next `status` reads the account again.
+fn choose(home: &Path, id: &str, bid: &str, on: bool) -> Result<()> {
+    crate::model::ids::check_id("board", bid)?;
+    let id: i64 = id.parse().map_err(|_| BoardError::NotFound("not found".into()))?;
+    let url = status(home)?.1["cloud"].as_str().unwrap_or_default().to_string();
+    let key = std::env::var("DEVBOARD_CLOUD_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    let at = format!("{}/api/platforms/{id}/boards/{bid}", url.trim_end_matches('/'));
+    let http: ureq::Agent = crate::login::client().timeout_global(Some(Duration::from_secs(20))).build().into();
+    crate::sync::signed(home, &url, key.as_deref(), |tok| {
+        http.post(&at).header("Authorization", &format!("Bearer {tok}")).send_json(json!({"on": on})).map(|_| ()).map_err(|e| match e {
+            ureq::Error::StatusCode(401) => BoardError::Io(crate::sync::REFUSED.into()),
+            e => BoardError::Io(format!("cloud: {e}")),
+        })
+    })?;
+    if let Ok(mut a) = ACCOUNT.lock() {
+        *a = None;
+    }
+    Ok(())
+}
+
+/// Disconnects from every platform of the account the boards that leave the Cloud: `bid`, or all of them without one, since a platform receives a board through the Cloud. Fails at the first one the Cloud does not confirm.
+fn leave(home: &Path, bid: Option<&str>) -> Result<()> {
+    let at = status(home)?.1;
+    for p in at["account"]["platforms"].as_array().into_iter().flatten() {
+        for b in p["boards"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|b| bid.is_none_or(|x| x == *b)) {
+            choose(home, &p["id"].to_string(), b, false)?;
+        }
+    }
+    Ok(())
 }
 
 /// Returns the Cloud addresses the avatar menu opens for `account` (see `account_of`) on the Cloud at `url`: {account: `/cloud/#/conta`, agents: `/cloud/#/agentes`, teams: `/cloud/#/times` for an owner or admin, else `/cloud/#/acesso`, panel: `/cloud/#/pessoas` for an owner or admin, else null}.
@@ -180,6 +222,9 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
             if on && c["signed"] != true && c["key"].as_str().unwrap_or_default().is_empty() {
                 return Err(BoardError::Usage("sign in to the Cloud first".into()));
             }
+            if !on {
+                leave(&home, None)?;
+            }
             crate::sync::set_all(&home, &url, on)?;
             if on {
                 crate::sync::round(&home, true);
@@ -192,9 +237,20 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
                 let key = std::env::var("DEVBOARD_CLOUD_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
                 crate::sync::run(&home, bid, &url, key.as_deref())?;
             }
-            Some(false) => crate::sync::forget(&home, bid)?,
+            Some(false) => {
+                leave(&home, Some(bid))?;
+                crate::sync::forget(&home, bid)?
+            }
             None => return Err(BoardError::Usage("on must be true/false".into())),
         },
+        ["platforms", id, bid] => {
+            let on = body.get("on").and_then(Value::as_bool).ok_or_else(|| BoardError::Usage("on must be true/false".into()))?;
+            let synced = |b: &Value| b["id"] == json!(bid) && b["on"] == true;
+            if on && !status(&home)?.1["boards"].as_array().is_some_and(|l| l.iter().any(synced)) {
+                return Err(BoardError::Usage("turn the Cloud on for this board first".into()));
+            }
+            choose(&home, id, bid, on)?;
+        }
         _ => return Err(BoardError::NotFound("not found".into())),
     }
     status(&home)
@@ -221,6 +277,13 @@ mod tests {
         assert_eq!(a["space"], "Casa");
         assert_eq!(a["role"], "owner");
         assert_eq!(a["agents"], 2);
+    }
+
+    #[test]
+    fn a_platform_shows_its_boards_and_never_a_script_address() {
+        let p = |sync: &str| json!({"id": 3, "name": "CERNE", "sync": sync, "at": 1_798_000_000_500_i64, "boards": ["site"], "token": "x"});
+        let a = account_of(&json!({"name": "Ana", "platforms": [p("https://cerne.test/sincronizar"), p("javascript:alert(1)")]}));
+        assert_eq!(a["platforms"], json!([{"id": 3, "name": "CERNE", "sync": "https://cerne.test/sincronizar", "at": 1_798_000_000, "boards": ["site"]}]));
     }
 
     #[test]

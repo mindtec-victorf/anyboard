@@ -1,5 +1,61 @@
 # Changelog
 
+## 1.21.0
+- **The history keeps only what changed in a text,** like Git: the first version of a card is whole, each later one is the lines that changed, and any version is put together again and checked before it is shown. On a board with 900 edits of large cards, the same edits take about 2% of the space. History written before stays as it is and still opens. The timeline (`history`) no longer carries the texts; the card does.
+- **What each person did:** `activity [<person>] --since 7d` lists, by person and their agents, the boards and cards they changed, only on the boards you open. It also answers in the Cloud's connector.
+- **One CERNE at a time:** connecting another ends the connection of the one before and deletes nothing. A person's own name no longer shows as a robot.
+- **A board with a long history syncs.** The history goes and comes in parts of about 4 MB, so a board of more than 32 MB no longer fails with a dropped connection.
+- **A file born on a connected platform stays there** (`mode: remote`): AnyBoard shows its name and a link that opens it there, under that platform's own sign-in.
+- **Attachments sync with their bytes.** The Cloud keeps the file, sent about 20 MB at a time, and a machine downloads it when someone opens it or runs `files <card>`.
+- **Two messages that got the same number on two machines both stay.** The newer one gets the next free number (`renumber`), and answers, reactions and deletions name their message with `of` {ts, by}.
+- **A background image of your own syncs,** not only the choice of it. Each image goes once.
+- **A connected platform has its own tab in Settings,** with "Sync now" and the boards it receives. A board must sync with the Cloud first; turning the Cloud off for it disconnects the platform too, and deletes nothing.
+- **Nothing is lost when both sides change a card's text:** the version that did not stay is kept in the history, with who wrote it and when.
+- **The sync says whose account sent each event,** lists the boards of the account (`GET /api/sync`) and has a version (`contract: 1`).
+- **Other platforms connect with two requests:** `GET /api/b/<board>/changes?since=<seq>` gives the cards with news, and `POST /api/ops` writes. The guide is `docs/integrations.md`.
+- **Whose agent it is.** What is recorded on a computer carries its owner: the AnyBoard Cloud account, taken on the first sync, or the name given with `devboard me <name>`. On a board shared with other people, their agents show as `<name>'s agent`, in
+  the commands and on the page, and only the owner gets the way back to the chat. What another person writes is signed with their name, no longer taken for you, and their agents'
+  questions and cards stay out of your For you. Records made before have no name and show as before.
+- **The next step comes with what was recorded after it:** 3 records, the last one of each author first, one short line each with the date, and how many stay out and whose, in `claim`, `show` and the opening of a session. It
+  takes the place of `written before the last <n> changes`; a card you are only pointed to says how many there are. `note` no longer asks whether the next step still holds.
+- **A claim only says who is on a card.** No command refuses because another agent is there: `claim`, with or without `--item`, `finish`, with or without `--test`, `release`
+  and `apply`. The claims stay side by side, and `finish` needs none. `--force` is accepted and does nothing. `next` still prefers a card with nobody on it. The page
+  still asks the person before a card with an agent on it goes to Done.
+- **A request that names a card with an agent on it** puts the session there too and says who is beside it, also when a session goes on after it ended. A session busy with
+  another card gets the command that takes the named one, once. A session that starts again gets the card it worked on, even with others on it, before any free card.
+- **A write on a card tells, once for each session, the open comment** the session has not seen yet.
+- **`reply --ask "<question>"`** answers and leaves the question waiting for the person, in `requests` and `today`. `reply` to a person says how to do it.
+- **Who is on a card comes with when they last wrote** (`Ana (last wrote 2026-12-26 23:30)`), not with when the claim ends.
+- **`show` of a mirrored card with subcards** no longer fails, and `show --events 0` has each note whole.
+- **`claim` and the opening of a session say how to record** a done item, an idea from outside the card and the doubt one stops with. The opening is not longer: it has the last note, not the last three.
+- **Commands start sooner on Windows.** In a Claude Code session `devboard` runs the program with no script in between; everywhere else in Git Bash the launcher starts no
+  other program to find it.
+- **`show` is shorter:** a card is printed whole up to 1,500 characters, not 3,000; above that comes the short screen, which leaves the last events out when it already
+  tells what was recorded after the next step. `--full` still prints everything.
+- **A line lost to an old copy of the card file is told.** When a file saved over a newer text takes out what another agent wrote, who opens or writes on the card next
+  sees, once, the line, whose it was and the command that brings it back. It is told for a day, while the line is still out.
+- **`<board>:<card>` and `<board>/<card>` name a card in every command,** without `--board`.
+- **`add --item`** gives the new card its checklist, and `history <card>` has only the events of that card.
+- **The usual wrong forms work:** `check <card> --item 1`, `note -m`, `comment`, `get` and `view` for `show`, `text --append`, `--board` before the command, `--card <id>`, `done <card>`, `create`, `items`, `log`, `status`, `find`, `context`, `batch`, `add <id> "title"`,
+  `--assignee`, `--waiting`, and `finish <card>` with nothing else, which only releases it.
+- **The skill has two modes.** Who was given a card reads only the operator's page; who talks with the person about the project reads the orchestrator's.
+- **New skill `organize`,** run only on request: it compares each next step with the records after it, corrects what has proof and proposes the rest in one batch.
+- **The desktop app frees the page's memory when its window is closed:** 30 seconds after closing, only the server, the sync, the notices and the tray
+  stay; opening it again brings the same page, place and size back. A page with typed text that was not sent stays loaded. Started with the system, the
+  app loads no page until it is opened.
+- **The app and `serve` use less processor while idle:** the search for card texts edited outside reads folder listings instead of opening every file, and
+  the tray counts the requests again only when the history changes, or once a minute.
+- **An agent that stopped calls the one it needs:** `ask <card> "..." --to <agent>`. The call reaches the session that last wrote under that name, on the card or not,
+  the answer says whether it is listening now, and `today` opens with who waits for whom until someone answers.
+- **The person's yes has a place:** `approve <card> --quote "<their words>" --covers "..." --not "..."`. `claim` and `show` print it, `approvals` lists every one, and it
+  stops holding when the title, the brief or the checklist items of the card change. `--withdraw` takes it back.
+- **A candidate does not look approved:** in a column marked with `column <key> --approval`, cards read `candidate` and `next` offers none before the yes to it or to the card above it.
+- **`move <card>... --to <board>`** takes cards to another board with their subcards, text, history and attachments, `--dry-run` shows it first and `apply` takes `move_board`.
+  A card keeps its id when it is free there, and what named the card names the new one. Move to › Another board, on the page, takes the subcards too.
+- **A card linked from another board no longer disappears** when it is in a column this board does not have: it shows in the column of the same status.
+- **`columns` counts what `list` shows:** linked cards in, archived cards out.
+- **The skill keeps what the person puts off:** it becomes a card tagged `deferred` at once, and `organize` builds a roadmap or the next package from those cards.
+
 ## 1.20.0
 - **`finish` closes a card only with a proof.** When nothing proves the work, in the command (`--proof`) or on the card (an attachment, a proof written before or a
   comparison that passed), the last item ticked leaves it in Final, as `check` does, and the answer has the command that closes it.

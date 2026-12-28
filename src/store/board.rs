@@ -165,7 +165,7 @@ impl Board {
 
     /// Writes a card's text file atomically inside the transaction (restored if it fails) and records it in the text cache. An edit the file got without devboard and that no event tells yet is logged first (see `log_edit`), so replacing the text never loses it from the history.
     pub fn write_card_md(&self, ctx: &mut WriteCtx, cid: &str, text: &str) -> Result<()> {
-        self.log_edit(ctx, cid, OUTSIDE, None)?;
+        self.log_edit(ctx, cid, OUTSIDE, None, true)?;
         let path = self.md_path(cid);
         ctx.write_md(&path, text)?;
         match raw_stamp(&path) {
@@ -190,8 +190,8 @@ impl Board {
         conn.query_row("SELECT text FROM md_cache WHERE board = ?1 AND card = ?2", params![self.id, cid], |r| r.get(0)).optional().map_err(sql_err)
     }
 
-    /// Logs the edit the text file of card `cid` got without devboard, in the open transaction, and returns whether there was one: a `text` event by `by`, from agent session `session` when given, like the one of `rewrite` (`md`, `was`), whose note names the sections that changed and has the old and the new lines (see `derive::edit_note`). The text before is the last one devboard knows (see `cache_md`); the file's becomes that one, so an edit is logged once. Logs nothing when both are the same, when no text is known yet, and for a card or a file that does not exist.
-    fn log_edit(&self, ctx: &WriteCtx, cid: &str, by: &str, session: Option<&str>) -> Result<bool> {
+    /// Logs the edit the text file of card `cid` got without devboard, in the open transaction, and returns whether there was one: a `text` event by `by`, from agent session `session` when given, like the one of `rewrite` (`md`, `was`), whose note names the sections that changed and has the old and the new lines (see `derive::edit_note`). The text before is the last one devboard knows (see `cache_md`); the file's becomes that one, so an edit is logged once. Logs nothing when both are the same, when no text is known yet, and for a card or a file that does not exist. With `whole`, the file may have been saved from an older copy: the event says in `lost` what it took out of others (see `lost`).
+    fn log_edit(&self, ctx: &WriteCtx, cid: &str, by: &str, session: Option<&str>, whole: bool) -> Result<bool> {
         let path = self.md_path(cid);
         let Some(stamp) = raw_stamp(&path) else { return Ok(false) };
         let stored: Option<i64> = ctx.tx.query_row("SELECT 1 FROM cards WHERE board = ?1 AND id = ?2", params![self.id, cid], |r| r.get(0)).optional().map_err(sql_err)?;
@@ -209,16 +209,58 @@ impl Board {
             extra.push(("session", json!(s)));
             extra.extend(host_session().map(|h| ("host", json!(h))));
         }
+        let lost = if whole { self.lost(&ctx.tx, cid, &was, extra[0].1.as_str().unwrap_or(""), by)? } else { Vec::new() };
+        if !lost.is_empty() {
+            extra.push(("lost", json!(lost)));
+        }
         self.append_event(ctx, cid, by, "text", None, Some(&parts), extra, None)?;
         Ok(true)
     }
 
-    /// Records the edit the text file of card `cid` got without devboard, as `by` (`OUTSIDE` when nobody knows who), from agent session `session` when given: the event of `log_edit`, then what `rewrite` does after a new text (`updated`, Final instead of Done, `next`). Returns whether there was one; the file is never written.
-    pub fn record_edit(&self, db: &mut Db, cid: &str, by: &str, session: Option<&str>) -> Result<bool> {
+    /// Returns the lines of text `was` of card `cid` that text `md` no longer has and that someone other than `by` wrote, each as {line, by, section}: the writer is the one of the last `text` event that brought the line, of the last tick of that item or of the event that added it. An item ticked or unticked by `md` counts only when its tick is gone; a line nobody signed is left out.
+    fn lost(&self, conn: &Connection, cid: &str, was: &str, md: &str, by: &str) -> Result<Vec<Value>> {
+        let now: std::collections::HashSet<&str> = md.lines().map(str::trim).collect();
+        let mut gone = Vec::new();
+        let mut section = "";
+        for l in was.lines().map(str::trim) {
+            section = l.strip_prefix("## ").unwrap_or(section);
+            if !l.is_empty() && !l.starts_with('#') && !now.contains(l) && !now.contains(l.replacen("[ ]", "[x]", 1).as_str()) {
+                gone.push((l, section));
+            }
+        }
+        if gone.is_empty() {
+            return Ok(Vec::new());
+        }
+        let events = self.events(conn, cid)?;
+        let who = |l: &str| events.iter().rev().find(|e| brought(e, l)).and_then(|e| e.get("by")?.as_str()).filter(|w| *w != by && *w != OUTSIDE);
+        Ok(gone.into_iter().filter_map(|(l, s)| who(l).map(|w| json!({"line": l, "by": w, "section": s}))).collect())
+    }
+
+    /// Returns what files saved over card `cid` took out of its text in the last day and nobody brought back, as `lost` gives it: the `lost` of its `text` events and, when the file changed and nobody signed that yet, what it lacks now, `by` being who asks.
+    pub fn missing(&self, conn: &Connection, cid: &str, by: &str) -> Result<Vec<Value>> {
+        let md = String::from_utf8_lossy(&self.read_md(conn, cid)).into_owned();
+        let mut st = conn.prepare_cached("SELECT 1 FROM events WHERE board = ?1 AND card = ?2 AND kind = 'text' AND line LIKE '%\"lost\":%'").map_err(sql_err)?;
+        let events = if st.exists(params![self.id, cid]).map_err(sql_err)? { self.events(conn, cid)? } else { Vec::new() };
+        let recent = |e: &Map<String, Value>| e.get("ts").and_then(Value::as_str).and_then(crate::model::time::parse_ts).is_some_and(|t| crate::model::time::now_ts() - t < 86400.0);
+        let mut out: Vec<Value> = Vec::new();
+        for (i, e) in events.iter().enumerate().filter(|(_, e)| recent(e)) {
+            let lost = e.get("lost").and_then(Value::as_array).into_iter().flatten();
+            out.extend(lost.filter(|l| !events[i + 1..].iter().any(|e| brought(e, l["line"].as_str().unwrap_or("")))).cloned());
+        }
+        if let Some(was) = self.known_md(conn, cid)?.filter(|k| *k != md.as_bytes()) {
+            out.extend(self.lost(conn, cid, &String::from_utf8_lossy(&was), &md, by)?);
+        }
+        let mut met = std::collections::HashSet::new();
+        out.retain(|l| !md.lines().any(|m| m.trim() == l["line"]) && met.insert(l["line"].to_string()));
+        Ok(out)
+    }
+
+    /// Records the edit the text file of card `cid` got without devboard, as `by` (`OUTSIDE` when nobody knows who), from agent session `session` when given: the event of `log_edit`, then what `rewrite` does after a new text (`updated`, Final instead of Done, `next`). Returns whether there was one; the file is never written. `whole` is as in `log_edit`.
+    pub fn record_edit(&self, db: &mut Db, cid: &str, by: &str, session: Option<&str>, whole: bool) -> Result<bool> {
         let by = check_by(by)?;
         db.write(|ctx| {
             let before = self.state(&ctx.tx, cid).unwrap_or_default();
-            if !self.log_edit(ctx, cid, &by, session)? {
+            if !self.log_edit(ctx, cid, &by, session, whole)? {
                 return Ok(false);
             }
             let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
@@ -283,7 +325,7 @@ impl Board {
         Ok(())
     }
 
-    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, the agent session, src (when given), and updates the message, claim and file projections from it. The agent session is added when an agent writes (`WriteCtx::person` false), `by` is not `OUTSIDE`, the extra keys carry no `session` and `DEVBOARD_SESSION` is set: `session` from it, and `host` as `host_session` gives it.
+    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, the agent session, owner (whose computer writes, see `owner`; not for `OUTSIDE` nor `sync`), src (when given), and updates the message, claim and file projections from it. The agent session is added when an agent writes (`WriteCtx::person` false), `by` is not `OUTSIDE`, the extra keys carry no `session` and `DEVBOARD_SESSION` is set: `session` from it, and `host` as `host_session` gives it.
     #[allow(clippy::too_many_arguments)]
     pub fn append_event(
         &self,
@@ -317,10 +359,13 @@ impl Board {
                 }
             }
         }
+        if let Some(o) = crate::store::owner::me(&ctx.tx).filter(|_| by != OUTSIDE && by != "sync") {
+            ev.insert("owner".into(), json!(o));
+        }
         if let Some(s) = src.filter(|s| !s.is_empty()) {
             ev.insert("src".into(), json!(s));
         }
-        insert_event(&ctx.tx, &self.id, cid, &ev, None)?;
+        insert_event(&ctx.tx, &self.id, cid, &crate::store::diff::pack(&ctx.tx, &self.id, cid, &ev)?, None)?;
         Ok(ev)
     }
 
@@ -1033,7 +1078,24 @@ pub fn insert_event(conn: &Connection, board: &str, cid: &str, ev: &Map<String, 
         params![board, cid, s("ts"), s("by"), s("kind"), text],
     )
     .map_err(sql_err)?;
+    crate::store::owner::sent(conn, conn.last_insert_rowid())?;
     project(conn, board, cid, ev)
+}
+
+/// Writes the message rows of card `cid` again from its whole history (see `read::said_of`), for a history that came from another machine, where a number may name another message.
+pub fn retell(conn: &Connection, board: &str, cid: &str) -> Result<()> {
+    let mut st = conn.prepare("SELECT line FROM events WHERE board = ?1 AND card = ?2 ORDER BY seq").map_err(sql_err)?;
+    let lines: Vec<String> = st.query_map(params![board, cid], |r| r.get(0)).map_err(sql_err)?.collect::<rusqlite::Result<_>>().map_err(sql_err)?;
+    let evs: Vec<Map<String, Value>> = lines.iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    conn.execute("DELETE FROM messages WHERE board = ?1 AND card = ?2", params![board, cid]).map_err(sql_err)?;
+    for m in crate::store::read::messages_of(&evs) {
+        conn.execute(
+            "INSERT OR REPLACE INTO messages (board, card, n, to_, open) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![board, cid, m["n"].as_i64(), m["to"].as_str().unwrap_or("agent"), m["open"] == true],
+        )
+        .map_err(sql_err)?;
+    }
+    Ok(())
 }
 
 /// Updates the projections for one event: `message` adds an open message (to the agent unless `to` says otherwise), `reply` closes the message it answers (one marked `reopen` opens it for the agents instead), `unsay` removes the message, `claim` and `release` change the stored claims (see `claims::project`), `attach` stores the file record and `detach` removes it.
@@ -1076,12 +1138,18 @@ pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value
                 conn.execute(sql, params![board, cid, n]).map_err(sql_err)?;
             }
         }
+        "renumber" => retell(conn, board, cid)?,
         "claim" | "release" => crate::store::claims::project(conn, board, cid, ev)?,
         "attach" => {
             if let Some(name) = ev.get("name").and_then(Value::as_str) {
                 let mut rec = Map::new();
                 for k in ["name", "size", "sha1", "mode", "path", "ts", "by"] {
                     rec.insert(k.into(), ev.get(k).cloned().unwrap_or(Value::Null));
+                }
+                for k in ["url", "place"] {
+                    if let Some(v) = ev.get(k).filter(|v| k != "url" || v.as_str().is_some_and(crate::sync::opens)) {
+                        rec.insert(k.into(), v.clone());
+                    }
                 }
                 conn.execute(
                     "INSERT OR REPLACE INTO files (board, card, name, record) VALUES (?1, ?2, ?3, ?4)",
@@ -1099,6 +1167,17 @@ pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value
         _ => {}
     }
     Ok(())
+}
+
+/// Returns whether event `e` of a card put line `l`, without the spaces around it, in its text: a `text` event that has it and did not before, the tick of that item or the event that added it.
+fn brought(e: &Map<String, Value>, l: &str) -> bool {
+    let has = |k: &str| e.get(k).and_then(Value::as_str).is_some_and(|t| t.lines().any(|x| x.trim() == l));
+    match e.get("kind").and_then(Value::as_str) {
+        Some("text") => has("md") && !has("was"),
+        Some("check") => l.strip_prefix("- ").is_some_and(|i| e.get("note").and_then(Value::as_str) == Some(i)),
+        Some("items") => l.strip_prefix("- [ ] ").is_some_and(|i| e.get("items").and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| x == i))),
+        _ => false,
+    }
 }
 
 /// Returns (modification time in nanoseconds, size) of a file usable as a cache key, or None when the file is missing or its filesystem keeps whole-second times only (a change within the same second could not be told apart).

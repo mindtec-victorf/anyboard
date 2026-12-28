@@ -88,7 +88,7 @@ pub(super) fn files() -> Vec<El> {
     let (mut attached, mut sent) = (Vec::new(), Vec::new());
     for f in arr(&d, "files") {
         let name = s(f, "name");
-        if let Some((by, ts)) = sent_by(&name) {
+        if let Some((by, ts)) = sent_by(&name).filter(|_| s(f, "mode") != "remote") {
             let lead = if kind_of(&name) == "img" { el("span.gi.th").style(format!("background-image:url(\"{}\")", url(&name))) } else { glyph(&name) };
             sent.push(row(lead, name.clone(), tf("arquivos.in_msg", &[("who", &who(&by)), ("ago", &ago(&ts))]), None, Some(url(&name))));
             continue;
@@ -104,8 +104,9 @@ pub(super) fn files() -> Vec<El> {
                 });
             }).c(crate::dom::icon("x"))
         });
-        let src = if s(f, "mode") == "link" { t("file.link") } else { who(&s(f, "by")) };
-        attached.push(row(glyph(&name), name.clone(), format!("{src} · {} · {}", size(n(f, "size").unwrap_or(0.0)), ago(&s(f, "ts"))), rm, Some(url(&name))));
+        let away = s(f, "mode") == "remote";
+        let src = if away { tf("file.remote", &[("place", &s(f, "place"))]) } else if s(f, "mode") == "link" { t("file.link") } else { who(&s(f, "by")) };
+        attached.push(row(glyph(&name), name.clone(), format!("{src} · {} · {}", size(n(f, "size").unwrap_or(0.0)), ago(&s(f, "ts"))), rm, (!away || !s(f, "url").is_empty()).then(|| url(&name))));
     }
     let restore = |op: Value, what: String| {
         (!ro).then(|| {

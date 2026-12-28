@@ -5,6 +5,10 @@ use std::io::{BufRead, Write};
 const GUIDE: &str = concat!(
     include_str!("../skills/devboard/SKILL.md"),
     "\n",
+    include_str!("../skills/devboard/reference/operator.md"),
+    "\n",
+    include_str!("../skills/devboard/reference/orchestrator.md"),
+    "\n",
     include_str!("../skills/devboard/reference/working.md"),
     "\n",
     include_str!("../skills/devboard/reference/agents.md"),
@@ -20,7 +24,7 @@ const GUIDE: &str = concat!(
     include_str!("../skills/devboard/reference/import.md"),
 );
 const PROTOCOL: &str = "2025-06-18";
-const READS: &[&str] = &["boards", "summary", "show", "where", "list", "search", "inbox", "requests", "today", "brief", "columns", "tags", "bookmarks", "column_templates"];
+const READS: &[&str] = &["boards", "summary", "show", "where", "list", "search", "inbox", "requests", "today", "activity", "brief", "columns", "tags", "bookmarks", "column_templates"];
 const INSTRUCTIONS: &str = "AnyBoard keeps one Kanban board per project for agents and people. The tools read, one call each: start a round with `where` (your card, or the cards free to take) and `inbox` (messages people left you); `today` answers how things stand and `requests` lists, card by card, everything that waits for the person. To find a card: `search`, `list` (the whole board, a column or the subcards of a card), `show`. Every write goes through `run`, in one call: steps in order, such as `next` (the next card ready; with claim, takes it), `claim` (say you are on a card), `update` (ops: add, set, note, check, ask, ...), `ask` (ask the person), `finish` (tick the items done, save the next step and let the card go); a step can use what an earlier step returned with {\"$ref\": n, \"path\": \"/json/pointer\"}. A typical round is two calls: `where`, then `run` [claim, update note, finish]. The full guide is the resource anyboard://guide.";
 
 #[derive(Default)]
@@ -31,6 +35,7 @@ pub struct Session {
 
 pub struct Remote {
     pub by: String,
+    pub person: String,
     pub boards: Vec<String>,
     pub edit: bool,
     pub talk: bool,
@@ -122,7 +127,7 @@ fn writes() -> Vec<Value> {
         tool("release", "Drop your claim on a card, with a note on what is done and what is next.", json!({"board": board, "card": card, "note": {"type": "string"}, "by": by}), &["board", "card"]),
         tool("finish", "End your work on a card in one step, all or nothing: tick the checklist items done, save the next step and drop your claim. When did leaves every item ticked, the card is Done if it has a proof (here or already on it), else it waits in Final. Give did, next or both. Returns the column the card is in and why, what is still open and the next card ready under the same parent.", json!({"board": board, "card": card, "did": {"type": "array", "items": {"type": "integer"}, "description": "checklist items done (1-based)"}, "proof": {"type": "array", "items": {"type": "string"}, "description": "what proves the step: a command and its result, or a commit"}, "unproven": {"type": "array", "items": {"type": "string"}, "description": "what nobody proved; it shows on the card until a proof covers it"}, "proves": {"type": "array", "items": {"type": "integer"}, "description": "with proof: the numbers of the points not proven yet that it covers"}, "next": {"type": "string", "description": "the next step of the card"}, "note": {"type": "string", "description": "handoff note for whoever picks it up"}, "by": by}), &["board", "card"]),
         tool("next", "The next card ready to start: in to do with a checklist, free, not blocked and not for the person. With claim, takes it for 2 hours, and two agents never get the same card.", json!({"board": board, "claim": {"type": "boolean", "description": "take it"}, "by": by}), &["board"]),
-        tool("ask", "Ask the person something on a card; the card waits for them until they answer. The result ends with 'Repita no chat: <question>': end your chat answer with that question too, because a question only on the card does not reach the person.", json!({"board": board, "card": card, "text": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}, "description": "answers the person can pick with one click"}, "suggest": {"type": "integer", "description": "the option you recommend (1 = the first)"}, "meanwhile": {"type": "string", "description": "what holds until they answer"}, "by": by}), &["board", "card", "text"]),
+        tool("ask", "Ask the person something on a card; the card waits for them until they answer. The result ends with 'Repita no chat: <question>': end your chat answer with that question too, because a question only on the card does not reach the person.", json!({"board": board, "card": card, "text": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}, "description": "answers the person can pick with one click"}, "suggest": {"type": "integer", "description": "the option you recommend (1 = the first)"}, "meanwhile": {"type": "string", "description": "what holds until they answer"}, "to": {"type": "string", "description": "another agent, by its name, instead of the person: you stopped and need it; it is told at once"}, "by": by}), &["board", "card", "text"]),
         tool("reply", "Answer message number n of a card: the first answer closes it, later answers continue its thread.", json!({"board": board, "card": card, "n": {"type": "integer"}, "text": {"type": "string"}, "by": by}), &["board", "card", "n", "text"]),
         tool("diverge", "Declare one point where the delivery differs from the brief or a reference, as '<item>: <why>'. It asks the person to accept or refuse it, and the card cannot enter Final or Done until they answer. With item, the checklist item it leaves open: Final and Done then accept that item open.", json!({"board": board, "card": card, "text": {"type": "string"}, "item": {"type": "integer", "description": "checklist item (1-based) the delivery leaves open"}, "by": by}), &["board", "card", "text"]),
         tool("brief", "Read the briefs to work from (the board's, the parents' and the card's), or write one: set = a whole brief, replace + with = change only that part (it must occur once). No card = the board's brief.", json!({"board": board, "card": card, "set": {"type": "string"}, "replace": {"type": "string"}, "with": {"type": "string"}, "by": by}), &["board"]),
@@ -160,7 +165,7 @@ fn tools() -> Value {
     json!([
         tool("boards", "List the boards: id, title, card counts and who is working where.", json!({"all": {"type": "boolean", "description": "include archived boards"}}), &[]),
         tool("summary", "The cards in progress on a board, one line each (id, column, priority, title and next action), and how many are in the other columns; all gives every card.", json!({"board": board, "all": {"type": "boolean", "description": "every card of the board"}, "column": {"type": "string", "description": "only this column: one of the board's columns, or a status (todo, blocked, doing, final, done) for every column that stands for it"}}), &["board"]),
-        tool("show", "A card in about 3,000 characters: whole when it fits, else its goal, decisions and limits, open items, what is not proven, open questions, next step and its sections by size, the last line saying what is out; full gives all of it; what an agent session wrote ends with (back: <link or command>), the way back to that session.", json!({"board": board, "card": card, "events": {"type": "integer", "description": "how many events, 0 = all (default 5; all as a step of run). Each comes cut to one line; as a step of run they come whole"}, "full": {"type": "boolean", "description": "the whole card, however long"}}), &["board", "card"]),
+        tool("show", "A card in about 1,500 characters: whole when it fits, else its goal, decisions and limits, open items, what is not proven, open questions, next step and its sections by size, the last line saying what is out; full gives all of it; what an agent session wrote ends with (back: <link or command>), the way back to that session.", json!({"board": board, "card": card, "events": {"type": "integer", "description": "how many events, 0 = all (default 5; all as a step of run). Each comes cut to one line; as a step of run they come whole"}, "full": {"type": "boolean", "description": "the whole card, however long"}}), &["board", "card"]),
         tool("where", "Where you are: your board and card, its parent and siblings, the next step and the commands to go on. Without a card of yours, the board and the cards free to take.", json!({"board": {"type": "string", "description": "board id (default: the board of your card, else the one of the folder; required over a remote connection)"}}), &[]),
         tool("list", "The whole board at a glance, column by column, as a person sees it; with `what`, the cards of a column or the subcards of a card, 20 a page with the total. Archived cards are left out.", json!({"board": board, "what": {"type": ["string", "integer"], "description": "column key, column title or card id"}, "as": {"type": "string", "enum": ["column", "card"], "description": "which one, when a column and a card have the same name"}, "page": {"type": "integer", "description": "from 1"}}), &["board"]),
         tool("search", "Find cards across boards, the most likely first (id, title, then the rest), 10 a page, each saying where it was found; when nothing matches, similar cards. Query words: for:user is:blocked is:archived is:late due:<YYYY-MM-DD[THH:MM] tag:x p:1 col:doing claimed:<agent> board:<id> has:files has:due re:<regex> (case-insensitive, at most 200 characters), plus free text. With deep, free text is also looked up in messages and replies, events and attachment names, and each card says where it was found (title, content, message, event or file).", json!({"query": {"type": "string"}, "board": board, "deep": {"type": "boolean", "description": "also search messages, events and attachment names"}, "page": {"type": "integer", "description": "from 1"}}), &["query"]),
@@ -168,6 +173,7 @@ fn tools() -> Value {
         tool("watch", "Wait for the next comment another person or agent leaves on the cards you hold, and return it with the command that answers it (or answer with the reply step of run); each comment is told once. Returns 'no new comment on your cards' when the time runs out: call it again to keep waiting. Other calls wait while it runs.", json!({"timeout": {"type": "integer", "description": "seconds to wait, 0 to 300 (default 50)"}, "by": by}), &[]),
         tool("requests", "Everything that waits for the person, card by card, on one board or on every board: the questions agents left and the cards assigned to them, with the last news of each.", json!({"board": board}), &[]),
         tool("today", "Today across every board, or on `board` alone, in at most 2,000 characters: what waits for the person, what is in progress, what fell behind and what was finished today. Read it to answer how things are going.", json!({"board": board}), &[]),
+        tool("activity", "What each person and their agents did on the boards you open, board by board and card by card, with who wrote and the last change. Read it to follow or audit someone's work, or to line up what two people are doing.", json!({"who": {"type": "string", "description": "only this person and their agents (default: everyone)"}, "since": {"type": "string", "description": "from when: 2h, 7d (default) or a date, 2026-12-20"}, "board": board}), &[]),
         tool("columns", "The board's columns in order: the status each stands for (or free), which one is the default of its status, where advance takes a card and the condition to advance.", json!({"board": board}), &["board"]),
         tool("brief", "Read the briefs to work from: the board's, the parents' and the card's. No card = the board's brief. Write one with the brief step of run.", json!({"board": board, "card": card}), &["board"]),
         tool("tags", "The board's tags in name order, each with its color (#rrggbb: the one chosen for the board, or auto, derived from the name) and how many cards carry it.", json!({"board": board}), &["board"]),
@@ -260,6 +266,7 @@ fn command(name: &str, a: &Map<String, Value>, by: &str, json: bool) -> Result<(
                 v.push(format!("--suggest={}", n.as_i64().ok_or("suggest must be the number of an option")?));
             }
             v.extend(text(a, "meanwhile").map(|t| format!("--meanwhile={t}")));
+            v.extend(text(a, "to").map(|t| format!("--to={t}")));
             v
         }
         "brief" => {
@@ -369,6 +376,16 @@ fn command(name: &str, a: &Map<String, Value>, by: &str, json: bool) -> Result<(
             Some(b) => s(&["today", "--board", b]),
             None => s(&["today"]),
         },
+        "activity" => {
+            let mut args = s(&["activity"]);
+            args.extend(a.get("who").and_then(Value::as_str).map(str::trim).filter(|w| !w.is_empty() && !w.starts_with('-')).map(str::to_string));
+            for (key, flag) in [("since", "--since"), ("board", "--board")] {
+                if let Some(v) = a.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()) {
+                    args.extend(s(&[flag, v]));
+                }
+            }
+            args
+        }
         "watch" => {
             let secs = a.get("timeout").and_then(Value::as_u64).unwrap_or(50).min(300).to_string();
             s(&["watch", "--once", "--timeout", &secs, "--as", by])
@@ -579,7 +596,7 @@ fn call_as(name: &str, a: &Map<String, Value>, session: &Session, json: bool) ->
         .or_else(|| std::env::var("DEVBOARD_AGENT").ok().filter(|v| !v.is_empty()))
         .or_else(|| session.by.clone())
         .unwrap_or_else(|| "agent".into());
-    let only = session.remote.as_ref().map(|r| r.boards.clone());
+    let only = session.remote.as_ref().map(|r| crate::store::owner::Caller { person: r.person.clone(), boards: r.boards.clone(), agent: true });
     let (r, mut out) = match command(name, a, &by, json) {
         Ok((cmd, file)) => {
             let ran = std::thread::Builder::new()
@@ -694,7 +711,7 @@ mod tests {
 
     #[test]
     fn who_only_reads_sees_the_next_card_and_does_not_take_or_finish_one() {
-        let r = Remote { by: "ana".into(), boards: vec!["p".into()], edit: false, talk: true };
+        let r = Remote { by: "ana".into(), person: "ana".into(), boards: vec!["p".into()], edit: false, talk: true };
         let may = |name: &str, a: Value| allowed(name, a.as_object().unwrap(), &r).is_ok();
         assert!(may("next", json!({"board": "p"})));
         assert!(!may("next", json!({"board": "p", "claim": true})) && !may("finish", json!({"board": "p", "card": "1"})));

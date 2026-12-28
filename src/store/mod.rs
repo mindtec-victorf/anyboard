@@ -1,5 +1,7 @@
 pub mod admin;
+pub mod approvals;
 pub mod outside;
+pub mod owner;
 pub mod board;
 pub mod bookmarks;
 pub mod claims;
@@ -11,6 +13,7 @@ pub mod schema;
 pub mod templates;
 pub mod tags;
 pub mod talk;
+pub mod diff;
 pub mod files;
 pub mod flow;
 pub mod worktime;

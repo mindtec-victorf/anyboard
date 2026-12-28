@@ -5,6 +5,7 @@ use crate::model::time::{now, parse_ts};
 use crate::store::board::Board;
 use crate::store::db::{sql_err, Db};
 use crate::store::read::{hand_back, messages_of};
+use rusqlite::OptionalExtension;
 use serde_json::{json, Map, Value};
 
 impl Board {
@@ -68,7 +69,7 @@ impl Board {
                 return Err(BoardError::NotFound(format!("answer by {rb} at {rt} not found on message {n}")));
             };
             let had = target["reactions"].as_array().is_some_and(|l| l.iter().any(|x| x["emoji"] == emoji && x["by"].as_array().is_some_and(|w| w.iter().any(|b| *b == by.as_str()))));
-            let mut fields = vec![("n", json!(n)), ("emoji", json!(emoji)), ("on", json!(!had))];
+            let mut fields = vec![("n", json!(n)), ("emoji", json!(emoji)), ("on", json!(!had)), ("of", named(m))];
             if let Some((rb, rt)) = reply {
                 fields.push(("reply_by", json!(rb)));
                 fields.push(("reply_ts", json!(rt)));
@@ -106,6 +107,38 @@ impl Board {
         self.message_n(db, cid, n)
     }
 
+    /// An agent that stopped calls agent `who` (an optional `agent:` prefix is dropped): logs a message to `agent` with `for`, that name, and `for_session`, the session that last wrote under it, so that session is told even when it is not on the card (see `notice::called`), and leaves the assignee as it is. The message stays open until someone answers it. Fails with `request is empty` for blank text, with `call another agent: ...` for the caller itself, and with `no agent <repr> has written on a board; on this card: ...` for a name nobody used.
+    pub fn call(&self, db: &mut Db, cid: &str, text: &str, who: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        let by = check_by(by)?;
+        let (text, who) = (text.trim(), who.trim().trim_start_matches("agent:"));
+        if text.is_empty() {
+            return Err(BoardError::Usage("request is empty".into()));
+        }
+        if who == by {
+            return Err(BoardError::Usage(format!("call another agent: {} is you", quoted(who))));
+        }
+        let n = db.write(|ctx| {
+            self.read_card(&ctx.tx, cid)?;
+            let evs = self.events(&ctx.tx, cid)?;
+            let last: Option<Option<String>> = ctx
+                .tx
+                .query_row("SELECT json_extract(line, '$.session') FROM events WHERE by_ = ?1 ORDER BY seq DESC LIMIT 1", [who], |r| r.get(0))
+                .optional()
+                .map_err(sql_err)?;
+            let Some(session) = last else {
+                let here: Vec<String> = crate::store::claims::claims_of(&evs).into_iter().map(|c| c.agent).filter(|a| *a != by).collect();
+                let here = if here.is_empty() { "nobody else".into() } else { here.join(", ") };
+                return Err(BoardError::NotFound(format!("no agent {} has written on a board; on this card: {here}", quoted(who))));
+            };
+            let n = next_n(&evs);
+            let mut keys = vec![("n", json!(n)), ("to", json!("agent")), ("for", json!(who))];
+            keys.extend(session.map(|s| ("for_session", json!(s))));
+            self.append_event(ctx, cid, &by, "message", None, Some(text), keys, src)?;
+            Ok(n)
+        })?;
+        self.message_n(db, cid, n)
+    }
+
     /// Answers message `n` of a card, adding the answer to its thread. The person (`by` = `human`) answering an open request to the user closes it, and when it was the last open request and the card is still for the user, the card goes back to whoever should have it (see `hand_back`) in a `set` event. Any other answer by the person leaves the message open for the agents (the event is marked `reopen`), so they read it in their inbox. An agent's answer closes an open message and only adds to the thread of a closed one. An answer that mentions a person tells the person (see `tell_mentioned`). Fails with `reply is empty` or `message <n> not found on card <repr>`.
     pub fn reply(&self, db: &mut Db, cid: &str, n: i64, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
@@ -123,7 +156,7 @@ impl Board {
             let open = m.get("open").and_then(Value::as_bool).unwrap_or(false);
             let request = m.get("to").and_then(Value::as_str) == Some("user");
             let reopen = by == "human" && !(open && request);
-            let mut fields = vec![("reply_to", json!(n))];
+            let mut fields = vec![("reply_to", json!(n)), ("of", named(&m))];
             if reopen {
                 fields.push(("reopen", json!(true)));
             }
@@ -156,10 +189,11 @@ impl Board {
         let by = check_by(by)?;
         db.write(|ctx| {
             self.read_card(&ctx.tx, cid)?;
-            if !messages_of(&self.events(&ctx.tx, cid)?).iter().any(|m| m.get("n").and_then(Value::as_i64) == Some(n)) {
+            let msgs = messages_of(&self.events(&ctx.tx, cid)?);
+            let Some(m) = msgs.iter().find(|m| m.get("n").and_then(Value::as_i64) == Some(n)) else {
                 return Err(BoardError::NotFound(format!("message {n} not found on card {}", quoted(cid))));
-            }
-            self.append_event(ctx, cid, &by, "unsay", None, None, vec![("n", json!(n))], src)
+            };
+            self.append_event(ctx, cid, &by, "unsay", None, None, vec![("n", json!(n)), ("of", named(m))], src)
         })?;
         Ok(json!({"n": n, "deleted": true}).as_object().cloned().unwrap_or_default())
     }
@@ -174,13 +208,13 @@ impl Board {
                 .into_iter()
                 .find(|m| m.get("n").and_then(Value::as_i64) == Some(n))
                 .ok_or_else(|| BoardError::NotFound(format!("message {n} of card {} was not deleted", quoted(cid))))?;
-            let extra = vec![("n", json!(n)), ("to", m.get("to").cloned().unwrap_or(json!("agent"))), ("open", m.get("open").cloned().unwrap_or(json!(false)))];
+            let extra = vec![("n", json!(n)), ("of", named(&m)), ("to", m.get("to").cloned().unwrap_or(json!("agent"))), ("open", m.get("open").cloned().unwrap_or(json!(false)))];
             self.append_event(ctx, cid, &by, "resay", None, None, extra, src)
         })?;
         self.message_n(db, cid, n)
     }
 
-    /// Returns the open messages of the board addressed to `to` (`agent` for the inbox, `user` for requests), oldest first by (time, card, number), each with `card` and `title` added.
+    /// Returns the open messages of the board addressed to `to` (`agent` for the inbox, `user` for requests, without those of another person's agents), oldest first by (time, card, number), each with `card` and `title` added.
     pub fn inbox(&self, conn: &rusqlite::Connection, to: &str) -> Result<Vec<Map<String, Value>>> {
         let mut out: Vec<(f64, String, i64, Map<String, Value>)> = Vec::new();
         let mut st = conn
@@ -191,7 +225,7 @@ impl Board {
             let Ok((card, _, _)) = self.read_card(conn, &cid) else { continue };
             let title = card.get("title").cloned().unwrap_or(Value::Null);
             for mut m in messages_of(&self.events(conn, &cid)?) {
-                if m.get("open").and_then(Value::as_bool) != Some(true) || m.get("to").and_then(Value::as_str) != Some(to) {
+                if m.get("open").and_then(Value::as_bool) != Some(true) || m.get("to").and_then(Value::as_str) != Some(to) || (to == "user" && m.contains_key("theirs")) {
                     continue;
                 }
                 let t = m.get("ts").and_then(Value::as_str).and_then(parse_ts).unwrap_or(0.0);
@@ -224,8 +258,17 @@ pub fn choices(options: &[String], suggest: Option<i64>, meanwhile: Option<&str>
     Ok(out)
 }
 
-/// Returns the next message number of a card from its events: the highest number any `message` event used plus one (deleted messages count), or 1.
-fn next_n(evs: &[Map<String, Value>]) -> i64 {
-    1 + evs.iter().filter(|e| e.get("kind").and_then(Value::as_str) == Some("message")).filter_map(|e| e.get("n").and_then(Value::as_i64)).max().unwrap_or(0)
+/// Returns {ts, by} of message `m`, which names it on every machine whatever its number: the `of` of the events that point to it.
+fn named(m: &Map<String, Value>) -> Value {
+    json!({"ts": m.get("ts"), "by": m.get("by")})
+}
+
+/// Returns the next message number of a card from its events: the highest number any `message` or `renumber` event gave plus one (deleted messages count), or 1.
+pub(crate) fn next_n(evs: &[Map<String, Value>]) -> i64 {
+    1 + evs.iter().filter_map(|e| match e.get("kind").and_then(Value::as_str) {
+        Some("message") => e.get("n").and_then(Value::as_i64),
+        Some("renumber") => e.get("to_n").and_then(Value::as_i64),
+        _ => None,
+    }).max().unwrap_or(0)
 }
 

@@ -2,7 +2,6 @@ use crate::error::Result;
 use crate::store::db::{sql_err, Db};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::Path;
 
 type Stamps = HashMap<(String, String), (i64, i64)>;
 
@@ -63,30 +62,14 @@ pub fn max_seq(db: &Db) -> Result<i64> {
     db.conn.query_row("SELECT coalesce(max(seq), 0) FROM events", [], |r| r.get(0)).map_err(sql_err)
 }
 
-/// Returns (modification time in ns, size) of every `<board>/cards/*.md` of the boards in the database.
+/// Returns (modification time in ns, size) of every `<board>/cards/*.md` of the boards in the database, read from the folder listings without opening a file.
 fn md_stamps(db: &Db) -> Result<Stamps> {
     let mut out = HashMap::new();
     for (bid, _) in crate::store::home::list_boards(Some(db))? {
-        let dir = db.home.join(&bid).join("cards");
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("md") {
-                continue;
-            }
-            if let (Some(stem), Some(st)) = (p.file_stem().and_then(|s| s.to_str()), stamp(&p)) {
-                out.insert((bid.clone(), stem.to_string()), st);
-            }
-        }
+        let files = crate::store::outside::listing(&db.home.join(&bid).join("cards"));
+        out.extend(files.into_iter().filter_map(|(name, st)| Some(((bid.clone(), name.strip_suffix(".md")?.to_string()), st))));
     }
     Ok(out)
-}
-
-/// Returns (modification time in ns, size) of a file.
-fn stamp(p: &Path) -> Option<(i64, i64)> {
-    let m = std::fs::metadata(p).ok()?;
-    let ns = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i64;
-    Some((ns, m.len() as i64))
 }
 
 /// Formats changes as Server-Sent Events: `reset` first when set, then `ev` (id = seq) per event and `md_changed` per card text.

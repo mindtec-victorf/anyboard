@@ -1,5 +1,6 @@
 use crate::cli::context::clip;
 use crate::cli::fmt::say;
+use crate::cli::navigate::arg;
 use crate::cli::hook::{clean_session, cli_invocation, load_seen, seen_file};
 use crate::error::{BoardError, Result};
 use crate::model::text::{json_text, plain, quoted};
@@ -78,6 +79,38 @@ pub fn held(db: &Db, who: &Who) -> Result<Vec<Held>> {
     Ok(rows.flatten().collect())
 }
 
+/// Returns the cards with an open message that calls `who` (see `Board::call`), by its session or, for an agent name, by that name, as held since never, so only that message is news on them; those in `mine` are left out.
+pub fn called(db: &Db, who: &Who, mine: &[Held]) -> Result<Vec<Held>> {
+    let (key, value, session) = match who {
+        Who::Session(s) => ("$.for_session", s, Some(s.clone())),
+        Who::Agent(a) => ("$.for", a, None),
+    };
+    let mut st = db
+        .conn
+        .prepare_cached(
+            "SELECT DISTINCT m.board, m.card, json_extract(e.line, '$.for') FROM messages m JOIN events e ON e.board = m.board AND e.card = m.card \
+             WHERE m.open = 1 AND m.to_ = 'agent' AND e.kind = 'message' AND json_extract(e.line, '$.n') = m.n AND json_extract(e.line, ?1) = ?2 ORDER BY m.board, m.card",
+        )
+        .map_err(sql_err)?;
+    let rows = st
+        .query_map(params![key, value], |r| Ok(Held { board: r.get(0)?, card: r.get(1)?, agent: r.get(2)?, session: session.clone(), active: true, since: f64::INFINITY }))
+        .map_err(sql_err)?;
+    Ok(rows.flatten().filter(|c| !mine.iter().any(|h| h.board == c.board && h.card == c.card)).collect())
+}
+
+/// Returns the cards whose comments reach `who`: those it holds (see `held`), then those it is called to (see `called`).
+fn heard(db: &Db, who: &Who) -> Result<Vec<Held>> {
+    let mut out = held(db, who)?;
+    out.extend(called(db, who, &out)?);
+    Ok(out)
+}
+
+/// Returns whether the session of `for_session`, or the agent `who`, has a watch or a wait running now, so a call reaches it without anyone else's help.
+pub fn listens(home: &Path, who: &str, session: Option<&str>) -> bool {
+    let names = [session.map(|s| Who::Session(s.into())), Some(Who::Agent(who.into()))];
+    names.into_iter().flatten().filter_map(|w| watch_file(home, &w)).any(|f| f.exists() || f.with_extension("wake").exists())
+}
+
 /// Returns the seen-file that keeps what was told about a held card: the one of the session that claimed it, which the hook also uses, else `<home>/.seen/agent-<agent>.json`.
 fn mark_of(home: &Path, h: &Held) -> Option<PathBuf> {
     h.session.as_deref().and_then(|s| seen_file(home, s)).or_else(|| seen_file(home, &format!("agent-{}", h.agent)))
@@ -112,7 +145,12 @@ pub fn is_told(k: &str) -> bool {
 /// Returns whether this is the first time `key` comes up in the session of the caller (see `caller`), and records it in the seen-file; None outside a session, where nothing remembers. A `sum:` key lasts as long as the session; the others are forgotten when it starts again or is compacted.
 pub fn once(home: &Path, key: &str) -> Option<bool> {
     let Ok(Who::Session(s)) = caller(None) else { return None };
-    let mark = crate::cli::hook::seen_file(home, &s)?;
+    once_by(home, &s, key)
+}
+
+/// Does what `once` says for the session or agent `who`; None when it has no seen-file.
+pub fn once_by(home: &Path, who: &str, key: &str) -> Option<bool> {
+    let mark = crate::cli::hook::seen_file(home, who)?;
     let _lock = lock(&mark);
     let mut seen = crate::cli::hook::load_seen(&mark);
     if seen.iter().any(|k| k == key) {
@@ -123,12 +161,40 @@ pub fn once(home: &Path, key: &str) -> Option<bool> {
     Some(true)
 }
 
+/// Returns the lines that tell session or agent `who`, whose writes are signed `by`, once each, what a file saved over a newer text took out of card `cid` of `b` (see `Board::missing`): whose it was and the command that brings it back; at most 5, the rest counted. Empty without any.
+pub fn lost(db: &Db, b: &Board, cid: &str, who: &str, by: &str) -> Result<String> {
+    let new: Vec<Value> = b.missing(&db.conn, cid, by)?.into_iter().filter(|l| once_by(&db.home, who, &format!("{}/c:{cid}:lost:{}", b.id, plain(&l["line"]))) != Some(false)).collect();
+    if new.is_empty() {
+        return Ok(String::new());
+    }
+    let items = crate::model::derive::checklist(&String::from_utf8_lossy(&b.read_md(&db.conn, cid)));
+    let (cli, id, at) = (cli_invocation(), arg(cid), arg(&b.id));
+    let mut s = format!("card {}:{cid}: a file saved over a newer text took out {} line(s):", b.id, new.len());
+    for l in new.iter().take(5) {
+        let line = plain(&l["line"]);
+        let item = line.strip_prefix("- [x] ").or(line.strip_prefix("- [ ] "));
+        let back = match (item, item.and_then(|i| items.iter().position(|t| t.2 == i))) {
+            (Some(_), Some(n)) => format!("check {id} {}", n + 1),
+            (Some(i), None) => format!("item {id} {}", arg(i)),
+            _ => {
+                let section = Some(plain(&l["section"])).filter(|s| !s.is_empty()).map(|s| format!(" --section {}", arg(&s))).unwrap_or_default();
+                format!("text {id}{section} --add {}", arg(line.strip_prefix("- ").unwrap_or(&line)))
+            }
+        };
+        s.push_str(&format!("\n  {} wrote: {line}\n    bring it back: {cli} {back} --board {at}", plain(&l["by"])));
+    }
+    if new.len() > 5 {
+        s.push_str(&format!("\n  +{} more: {cli} show {id} --events 0 --board {at}", new.len() - 5));
+    }
+    Ok(s)
+}
+
 /// Returns whether seen-file key `k` is of a message, an answer, an answered request or what the person did to a card (`<board>/m:...`, `<board>/r:...` or `<board>/c:...`), which stay told when a session starts again.
 pub fn is_talk(k: &str) -> bool {
     ["/m:", "/r:", "/c:"].iter().any(|t| k.contains(t))
 }
 
-/// Returns the comments on held card `h` that `seen` does not have, oldest message first. A comment is a message or an answer that neither the session nor, for one that names no session, the agent of the claim wrote, and that came after the claim began or is what an open message to the agents waits on (its last answer, else the message). Keys: `<board>/m:<card>:<n>` for a message, which also counts as told when one of its answers was; `<board>/m:<card>:<n>:<k>` for its k-th answer, and also `<board>/r:<card>:<n>` for the answer that closed a request to the person; these are the keys of the prompt's news.
+/// Returns the comments on held card `h` that `seen` does not have, oldest message first. A comment is a message or an answer that neither the session nor, for one that names no session, the agent of the claim wrote, and that came after the claim began or is what an open message to the agents waits on (its last answer, else the message). A message that calls an agent (see `Board::call`) is news only for that agent, and its line says who stopped. Keys: `<board>/m:<card>:<n>` for a message, which also counts as told when one of its answers was; `<board>/m:<card>:<n>:<k>` for its k-th answer, and also `<board>/r:<card>:<n>` for the answer that closed a request to the person; these are the keys of the prompt's news.
 fn comments(db: &Db, h: &Held, seen: &[String]) -> Result<Vec<Comment>> {
     let b = Board::open(&db.conn, &db.home, &h.board)?;
     let (card, _, _) = b.read_card(&db.conn, &h.card)?;
@@ -145,9 +211,18 @@ fn comments(db: &Db, h: &Held, seen: &[String]) -> Result<Vec<Comment>> {
         let answers: Vec<&Map<String, Value>> = m.get("replies").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object).collect();
         let waits = m.get("open") == Some(&json!(true)) && get(&m, "to") == "agent";
         let key = format!("{}/m:{}:{n}", h.board, h.card);
+        let call = m.contains_key("for");
+        let mine = match (h.session.as_deref(), m.get("for_session").and_then(Value::as_str)) {
+            (Some(a), Some(b)) => a == b,
+            _ => get(&m, "for") == h.agent,
+        };
+        if call && !mine && !own(&m) {
+            continue;
+        }
         let mut add = |c: &Map<String, Value>, keys: Vec<String>, more: String| {
+            let head = if call && mine { "An agent stopped and waits for you on card" } else { "New comment on your card" };
             let line = format!(
-                "New comment on your card {}:{} {} by {}: {}{more} | answer: {} reply {} {n} \"...\" --board {}",
+                "{head} {}:{} {} by {}: {}{more} | answer: {} reply {} {n} \"...\" --board {}",
                 h.board,
                 h.card,
                 quoted(&clip(&title, TITLE)),
@@ -180,7 +255,7 @@ fn comments(db: &Db, h: &Held, seen: &[String]) -> Result<Vec<Comment>> {
 /// Returns the seen-file keys of the comments on the cards session `session` holds that `seen` does not have yet: what a starting session must still hear.
 pub fn waiting_keys(db: &Db, session: &str, seen: &[String]) -> Result<Vec<String>> {
     let mut out = Vec::new();
-    for h in held(db, &Who::Session(session.to_string()))? {
+    for h in heard(db, &Who::Session(session.to_string()))? {
         out.extend(comments(db, &h, seen).unwrap_or_default().into_iter().flat_map(|c| c.keys));
     }
     Ok(out)
@@ -190,24 +265,35 @@ pub fn waiting_keys(db: &Db, session: &str, seen: &[String]) -> Result<Vec<Strin
 pub fn tell(home: &Path, who: &Who, sink: &mut dyn FnMut(&[String]) -> std::io::Result<()>) -> Result<usize> {
     let Some(db) = Db::open_quick(home)? else { return Ok(0) };
     let mut told = 0;
-    for h in held(&db, who)? {
-        let Some(mark) = mark_of(home, &h) else { continue };
-        if comments(&db, &h, &load_seen(&mark)).map_or(true, |c| c.is_empty()) {
-            continue;
-        }
-        let _lock = lock(&mark);
-        let mut seen = load_seen(&mark);
-        let news = comments(&db, &h, &seen)?;
-        if news.is_empty() {
-            continue;
-        }
-        let lines: Vec<String> = news.iter().map(|c| c.line.clone()).collect();
-        sink(&lines)?;
-        told += lines.len();
-        seen.extend(news.into_iter().flat_map(|c| c.keys));
-        save(&mark, seen)?;
+    for h in heard(&db, who)? {
+        told += tell_one(&db, &h, sink)?;
     }
     Ok(told)
+}
+
+/// Does what `tell` says for card `h` alone.
+fn tell_one(db: &Db, h: &Held, sink: &mut dyn FnMut(&[String]) -> std::io::Result<()>) -> Result<usize> {
+    let Some(mark) = mark_of(&db.home, h) else { return Ok(0) };
+    if comments(db, h, &load_seen(&mark)).map_or(true, |c| c.is_empty()) {
+        return Ok(0);
+    }
+    let _lock = lock(&mark);
+    let mut seen = load_seen(&mark);
+    let news = comments(db, h, &seen)?;
+    if news.is_empty() {
+        return Ok(0);
+    }
+    let lines: Vec<String> = news.iter().map(|c| c.line.clone()).collect();
+    sink(&lines)?;
+    seen.extend(news.into_iter().flat_map(|c| c.keys));
+    save(&mark, seen)?;
+    Ok(lines.len())
+}
+
+/// Gives `sink` the open comments on card `cid` of `b` that `who`, whose writes are signed `by`, has not heard about yet, whether it is on the card or not, and records them as told (see `tell`).
+pub fn open_on(db: &Db, b: &Board, cid: &str, who: &Who, by: &str, sink: &mut dyn FnMut(&[String]) -> std::io::Result<()>) -> Result<usize> {
+    let session = if let Who::Session(s) = who { Some(s.clone()) } else { None };
+    tell_one(db, &Held { active: true, board: b.id.clone(), card: cid.into(), agent: by.into(), session, since: f64::INFINITY }, sink)
 }
 
 /// Answers the Stop hook of session `session`: when comments on its cards were not told yet, the JSON `{"decision": "block", "reason": <text>}` that gives them to the agent before the turn ends, and records them as told, followed by `remind` (see `remember::ask`), also given alone; None when there is neither, or when `again` says the turn already goes on because of a Stop hook.
@@ -245,10 +331,10 @@ pub fn end_watch(home: &Path, session: &str) {
     }
 }
 
-/// Returns whether `who` holds a card (see `held`); false without a database.
+/// Returns whether some card's comments reach `who` (see `heard`); false without a database.
 fn holds(home: &Path, who: &Who) -> Result<bool> {
     let Some(db) = Db::open_ro(home)? else { return Ok(false) };
-    Ok(!held(&db, who)?.is_empty())
+    Ok(!heard(&db, who)?.is_empty())
 }
 
 /// Returns the time of the last change and the size of the database file of `home` and of its `-wal`, None for one that is not there: every write changes one of them, and reading them opens no database.
@@ -488,8 +574,33 @@ mod tests {
         assert!(!held(&db, &Who::Session("s1".into())).unwrap()[0].active);
         assert_eq!(count("s1"), 1);
         b.message(&mut db, "1", "and here", "human", None).unwrap();
-        b.claim(&mut db, "1", "a2", "2h", None, true, None).unwrap();
+        b.claim(&mut db, "1", "a2", "2h", None, None).unwrap();
         assert_eq!(count("s1"), 0);
+    }
+
+    #[test]
+    fn a_call_reaches_the_agent_it_names_and_nobody_else() {
+        let (t, mut db) = root(&[json!({"ts": EARLY, "by": "chief", "kind": "note", "note": "hi", "session": "s9"})]);
+        let b = Board::open(&db.conn, &db.home, "p").unwrap();
+        b.hold(&mut db, "1", "a1", "s1").unwrap();
+        assert!(b.call(&mut db, "1", "ok?", "nobody", "a2", None).unwrap_err().to_string().contains("on this card: a1"));
+        b.call(&mut db, "1", "may I deploy?", "agent:chief", "a2", None).unwrap();
+        let hear = |w: Who| {
+            let mut got = Vec::new();
+            tell(t.path(), &w, &mut |l| {
+                got.extend_from_slice(l);
+                Ok(())
+            })
+            .unwrap();
+            got
+        };
+        assert!(hear(Who::Session("s1".into())).is_empty(), "on the card, but not called");
+        let got = hear(Who::Session("s9".into()));
+        assert!(got.len() == 1 && got[0].starts_with("An agent stopped and waits for you on card p:1") && got[0].contains("may I deploy?"), "{got:?}");
+        assert!(hear(Who::Session("s9".into())).is_empty(), "told once");
+        assert_eq!(crate::special::today::gather(&db, None).unwrap()["calls"][0]["for"], "chief");
+        b.reply(&mut db, "1", 1, "yes", "chief", None).unwrap();
+        assert_eq!(crate::special::today::gather(&db, None).unwrap()["calls"], json!([]));
     }
 
     #[test]

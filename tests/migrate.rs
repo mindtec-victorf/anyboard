@@ -89,10 +89,11 @@ fn migrate_moves_legacy_and_keeps_the_rest() {
     assert!(!err2.contains("migrated"), "migration message is shown once");
 }
 
-/// Returns what a read prints for migrated data as 0.7 printed it: without the ` | stale` mark of cards with no recent news, the last news under a waiting card, and the closing advice of `requests`, whose count names cards.
+/// Returns what a read prints for migrated data as 0.7 printed it: without what `show` tells after the events, the ` | stale` mark of cards with no recent news, the last news under a waiting card, and the closing advice of `requests`, whose count names cards.
 #[cfg(unix)]
 fn as_v07(out: &str) -> String {
     out.lines()
+        .take_while(|l| !l.starts_with("recorded after the next step was written"))
         .filter(|l| !l.starts_with("    last news ") && !l.starts_with("this is enough to tell the user"))
         .map(|l| l.trim_end_matches(" | stale").replace(" card(s) waiting for the user", " request(s) waiting for the user") + "\n")
         .collect()
@@ -172,7 +173,7 @@ fn stray_legacy_files_are_imported() {
     assert!(out.contains("codex note late from 0.7"), "{out}");
     assert!(err.contains("imported files written by devboard 0.x"), "{err}");
     assert_eq!(out.matches("note progress").count(), 0);
-    assert_eq!(out.matches("from 0.7").count(), 1);
+    assert_eq!(out.split("recorded after").next().unwrap().matches("from 0.7").count(), 1);
     assert!(dev(&home, &dir, &["boards"]).0.contains("late  board  0 cards"));
     assert!(!home.join("p/cards/1.jsonl").exists() && !home.join("late/board.json").exists());
     let (out2, err2, _) = dev(&home, &dir, &["show", "1", "--board", "p", "--events", "0"]);

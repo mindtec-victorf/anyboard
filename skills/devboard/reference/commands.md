@@ -15,7 +15,7 @@ for Codex, Gemini, Cursor or Copilot,
   `bash "${CLAUDE_PLUGIN_ROOT}/scripts/devboard" <command>`. Without bash:
   `python3 "${CLAUDE_PLUGIN_ROOT}/skills/devboard/scripts/devboard.py" <command>`.
   Outside Claude Code, `devboard` (or `anyboard`) comes from the installer. Below, `devboard` means any of them.
-- **Which board.** The one of the current folder; `--board <id>` names another.
+- **Which board.** The one of the current folder; `--board <id>` names another, and so does `<board>:<card>` in place of a card.
 - **Who you are.** Claude Code names you. Elsewhere, first run `export DEVBOARD_AGENT=<tool>-<role>` (`codex-tests`);
   without a name, `claim` refuses.
 
@@ -31,6 +31,11 @@ for Codex, Gemini, Cursor or Copilot,
 | `set <card> [--progress N --start --block T/--unblock --wait T/--unwait --for WHO/--unassign --next T --situation T --estimate T --spent T --status S --color #RRGGBB] [--note T]` | change fields (color: stripe on the board card) |
 | `note <card> T [--instead[=WORDS]]` · `check <card> [<n>...] [--undo] [--note T] [--next T] [--proof T] [--unproven T] [--proves N]` | milestone, or a correction of your last note, or of the one with WORDS · tick item n, by number or by a text only it has; what proves the step, what nobody proved, and which of those points the proof covers |
 | `move <card>... <column> [--rank N]` · `move --under <card> <column>` | pin the column of one or more cards (and the place of one) · of every subcard of a card, except the archived ones |
+| `move <card>... --to <board> [--dry-run]` | move cards to another board with their subcards, text, history and attachments; an id already used there changes · `--dry-run` only shows it · in `apply`: `{"op": "move_board", "card": "3", "to": "site"}` |
+| `me <name>` · `me` | whose computer this is; the first sync with the Cloud sets it to the account: on a shared board, others see `<name>'s agent`, and only the owner can open its chat |
+| `approve <card> --quote "<words>" --covers "..." [--not "..."]` · `approve <card> --quote "<words>" --withdraw` · `approvals` | record the person's yes · that they took it back · every yes of the board and whether it still holds |
+| `column <key> --approval` · `--no-approval` | the cards of the column are candidates: `next` offers one only after `approve` · not any more |
+| `ask <card> "text" --to <agent>` | you stopped and need another agent: it is told, even off the card, and `today` shows the wait until someone answers |
 | `add`/`set <card> --parent <card>` · `--no-parent` · `search parent:<card>` | subtask (any depth): the parent shows its subtask tree and its progress is the mean of its checklist items and subtasks (a done subtask counts 100; a subtask's own progress climbs from its subtasks) |
 | `timeline` | cards with a due date as bars from when each started (or was created) to the due date; the page reads `GET /api/b/<board>/timeline` |
 | `where [--as NAME]` | your board and cards, those your session claimed with another name last (`--as`: the cards that name holds, in any session), what is around it and the commands to go on; without a card, what is free |
@@ -40,17 +45,18 @@ for Codex, Gemini, Cursor or Copilot,
 | `columns` · `column <key> [--title T --status S/--free --default --after C/--first --next C --when T --color #RRGGBB --later/--no-later --remove]` · `advance <card>` | the board's columns · create or change one · move a card to the next column (`show` gives where and on what condition, under `advance`) |
 | `tags` · `tag <tag> --color #RRGGBB` | the board's tags with their colors · set a tag's color (empty: the automatic one, from its name); give cards tags with `set --tag/--untag` |
 | `templates` · `template <name> [--from B --title T]` · `template <name> --save <column> [--content]` | the column templates of every board · add a column with its cards from one at the end of the board (existing cards stay put) · save a column as one (`--content`: with each card's text and attachments) |
-| `claim <card> [--item N --as NAME --ttl 2h --note T --force --sem-checklist WHY]` · `release <card> [--note T]` · `who` | agent claims (refused on a card without checklist unless `--sem-checklist`) · leave it (exit 0 on a card already free, the note is saved) |
+| `claim <card> [--item N --as NAME --ttl 2h --note T --sem-checklist WHY]` · `release <card> [--note T]` · `who` | says you are on it, beside whoever is there (refused on a card without checklist unless `--sem-checklist`) · leave it (exit 0 when you were not on it, the note is saved) |
 | `diverge <card> "<item>: <why>" [--item N]` | declare a gap with the brief; with `--item`, Final and Done accept item N open once the person answers |
 | `time add <card> 1h30 [--day D --note T]` · `time import <file.jsonl>` | add typed time · import time other programs recorded, one `{board, card, day, seconds, how: measured\|typed, source, id, note?}` per line |
-| `inbox` · `reply <card> <n> "text"` | messages from people · answer and close one |
+| `inbox` · `reply <card> <n> "text" [--ask "question"]` | messages from people · answer and close one; `--ask` when your answer asks them something, so it waits for them |
 | `ask <card> "text" [--option T]... [--suggest N] [--meanwhile T] [--instead N]` · `requests [--all]` | ask the person (card becomes `--for user` until they answer; `--option` gives an answer to pick, `--suggest` the recommended one, `--meanwhile` what holds until then; `--instead` takes back your open question N) · what waits for them |
 | `finish [<card>] --did 1-4,6 --next T [--proof T] [--unproven T] [--proves N] [--note T] [--then <card>]` or `--test T [--next T]` · `next [--claim]` | tick, save the next step, release, see the column with its reason and the next card under the same parent; `--test` hands it to the person to test, its open items waiting for their ok, and `--next` goes in the note · the next card ready, and take it |
 | `watch [--once]` | one line per new comment on the cards you hold · wait for the next one and stop |
 | `open [<card>\|hoje]` | open the app on that card or on Today |
 | `today [--json]` | how things are going on every board: waiting for the person, in progress, behind, finished today; a column with `--later` (ideas and future) stays out |
-| `attach <card> <file>... [--link]` · `files <card>` · `detach <card> <name>` | attachments |
-| `summary [--all]` · `show [<board>] <card>... [--full]` · `history` · `pending` · `boards [--all]` | read: the cards in progress, or every one · a card in about 3,000 characters, or whole (`--json` for scripts; `show <card> --mine`: only the items of this session). A write answers with what changed; with `--json`, with the card line |
+| `activity [<person>] [--since 7d] [--board B] [--json]` | what each person and their agents did, board by board and card by card, on the boards you open: to audit, or to line up two people's work. The person is their Cloud account name; a name changed later with `devboard me` counts as another person |
+| `attach <card> <file>... [--link]` · `files <card>` · `detach <card> <name>` | attachments; `remote` ones live on the platform of their address: `reference/cloud.md` says how to read them |
+| `summary [--all]` · `show [<board>] <card>... [--full]` · `history` · `pending` · `boards [--all]` | read: the cards in progress, or every one · a card in about 1,500 characters, or whole (`--json` for scripts; `show <card> --mine`: only the items of this session). A write answers with what changed; with `--json`, with the card line |
 | `apply <ops.json> [--dry-run]` · `validate` · `audit` | batch · health · history vs files |
 | `link-card <board/card>...` · `unlink-card <board/card>...` | show cards of other boards on this one (writes go to the source board) · stop showing |
 | `bookmarks` · `bookmarks --add <url> [--name T --icon drive/figma/globe/chat/doc/link --pin]` | the board's links (a folder, a design file, a chat group; favorites show on top of the board) · add one (http/https only) |
@@ -58,8 +64,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `serve [--port 8765]` · `hint` · `setup-agent <agent>` | the page · session-start line · instructions for other agents |
 | `sync [--cloud URL --key K] [--every N]` · `sync --status` | meet the board's copy on AnyBoard Cloud (offline work waits; the newer write wins a field both changed, logged as a `conflict` event) · events still waiting to go out; an archived board the Cloud does not have is skipped (`--include-archived` sends it) |
 
-Exit codes: 0 ok · 1 findings (`validate`/`audit`) · 2 usage error · 3 conflict (stale write or a card
-claimed by someone else).
+Exit codes: 0 ok · 1 findings (`validate`/`audit`) · 2 usage error · 3 conflict (stale write).
 
 Batch file for `apply`:
 

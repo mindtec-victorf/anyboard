@@ -259,20 +259,21 @@ fn last_work(db: &Db, board: &str, ids: &[&str]) -> Result<HashMap<String, Strin
     Ok(rows.flatten().collect())
 }
 
-/// Returns Today as {date, waiting, doing, behind, finished, blocked, due, late} (see `group`; due is how many open cards have a due date and late how many of these are past it), read from every board that is not archived (see `sources`, which honours `db.only`), or from `board` alone when given, whose id then comes as `only`; an unknown board fails with `NotFound`. `date` is the local date, whose midnight starts "finished today". A card linked on other boards appears once, from its own board.
+/// Returns Today as {date, waiting, doing, behind, finished, blocked, calls, due, late} (see `group`; calls lists the agents that stopped and wait for another one, see `Board::call`, the oldest first, each {board, id, title, n, by, for, text, since}; due is how many open cards have a due date and late how many of these are past it), read from every board that is not archived (see `sources`, which honours `db.only`), or from `board` alone when given, whose id then comes as `only`; an unknown board fails with `NotFound`. `date` is the local date, whose midnight starts "finished today". A card linked on other boards appears once, from its own board.
 pub fn gather(db: &Db, board: Option<&str>) -> Result<Value> {
     if let Some(id) = board {
         crate::store::home::open_any(db, id)?;
     }
     let date: String = now().chars().take(10).collect();
     let start = parse_ts(&date).unwrap_or(0.0);
-    let mut boards = Vec::new();
+    let (mut boards, mut calls) = (Vec::new(), Vec::new());
     let (at, mut due, mut late) = (now(), 0, 0);
     for b in sources(db)?.into_iter().filter(|b| board.is_none_or(|id| id == b.id)) {
         let mut s = Source { id: b.id.clone(), title: b.meta.get("title").and_then(Value::as_str).unwrap_or(&b.id).to_string(), lanes: b.lanes(), cards: b.cards_with(&db.conn, false)?, ..Default::default() };
         for m in b.inbox(&db.conn, "user")? {
             s.asks.insert(text(&m, "card").to_string(), text(&m, "text").to_string());
         }
+        calls.extend(b.inbox(&db.conn, "agent")?.into_iter().filter(|m| m.contains_key("for")).map(|m| json!({"board": b.id, "id": m["card"], "title": m["title"], "n": m["n"], "by": m["by"], "for": m["for"], "text": m["text"], "since": m["ts"]})));
         for c in s.cards.iter().filter(|c| state_of(c) == Some("done") && parse_ts(text(c, "updated")).is_some_and(|t| t >= start)) {
             if let Some(at) = finished_since(&b.events(&db.conn, text(c, "id"))?, &s.lanes, start) {
                 s.finished.insert(text(c, "id").to_string(), at);
@@ -287,6 +288,8 @@ pub fn gather(db: &Db, board: Option<&str>) -> Result<Value> {
         boards.push(s);
     }
     let mut day = group(&boards);
+    calls.sort_by(|a, b| parse_ts(a["since"].as_str().unwrap_or("")).unwrap_or(0.0).total_cmp(&parse_ts(b["since"].as_str().unwrap_or("")).unwrap_or(0.0)));
+    day["calls"] = json!(calls);
     day["due"] = json!(due);
     day["late"] = json!(late);
     day["date"] = json!(date);

@@ -2,7 +2,7 @@ use crate::cli::args::{default_by, Cli, Cmd, Common, Fields};
 use crate::cli::context::clip;
 use crate::cli::fmt::{ev_line, ev_short, fmt_value, json_out, line, out, plain, warn};
 use crate::cli::navigate;
-use crate::cli::screen::{Sheet, ABOVE, READING};
+use crate::cli::screen::{Sheet, ABOVE, READING, SHOWN};
 use crate::error::{BoardError, Result};
 use crate::model::derive::round_half_even;
 use crate::store::board::Board;
@@ -11,6 +11,7 @@ use crate::store::flow::Step;
 use crate::special::{link_view, AnyBoard};
 use crate::store::home::pick;
 use crate::store::outside;
+use crate::store::owner::Caller;
 use crate::store::read::agents_on;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -18,7 +19,7 @@ use std::path::PathBuf;
 pub struct Ctx {
     pub home: PathBuf,
     pub cwd: PathBuf,
-    pub only: Option<Vec<String>>,
+    pub only: Option<Caller>,
 }
 
 impl Ctx {
@@ -33,14 +34,14 @@ impl Ctx {
             Some(d) => d,
             None => Db::empty(&self.home)?,
         };
-        db.only = self.only.clone();
+        crate::store::owner::admit(&mut db, self.only.as_ref())?;
         Ok(Some(db))
     }
 
     /// Opens the database for writing, creating it when missing, limited to the boards of `only` (see `Db::only`).
     pub fn rw(&self) -> Result<Db> {
         let mut db = Db::open_rw(&self.home)?;
-        db.only = self.only.clone();
+        crate::store::owner::admit(&mut db, self.only.as_ref())?;
         Ok(db)
     }
 }
@@ -216,25 +217,18 @@ pub(super) fn agent_name(as_: Option<&str>) -> Result<String> {
         .ok_or_else(|| BoardError::Usage("say who you are: --as <agent-name> or DEVBOARD_AGENT=<agent-name> (e.g. codex-1)".into()))
 }
 
-/// Prints `warning: card <id> is claimed by <agent> until <short time>[ (<note>)]` to stderr when another agent holds the card and neither `by` nor another name of this agent session (`DEVBOARD_SESSION`) does, or `warning: card <id> is claimed by <agent> (<item>), ...` when several do; a missing card prints nothing. Claims coordinate and never block a write.
+/// Prints `also on card <id>: <agent>[ (<item>)], ...[ — <note>]` to stderr, with the note of the first claim, when other agents are on the card and neither `by` nor another name of this agent session (`DEVBOARD_SESSION`) is; a missing card prints nothing. Claims say who is there and never block a write.
 fn warn_claim(b: &AnyBoard, db: &Db, cid: &str, by: &str) {
     let Ok(view) = b.view(db, cid) else { return };
     let session = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty());
     let one = view.get("claimed_by").map(std::slice::from_ref).unwrap_or_default();
     let claims = view.get("claims").and_then(Value::as_array).map_or(one, Vec::as_slice);
-    if session.is_some() && claims.iter().any(|c| c.get("session").and_then(Value::as_str) == session.as_deref()) {
+    if session.is_some() && claims.iter().any(|c| c.get("session").and_then(Value::as_str) == session.as_deref()) || agents_on(&view).contains(&by) {
         return;
     }
-    let on = agents_on(&view);
-    if on.len() > 1 && !on.contains(&by) {
-        warn(&format!("warning: card {cid} is claimed by {}", crate::cli::crew::claimed(&view).unwrap_or_default()));
-    } else if let Some(Value::Object(c)) = view.get("claimed_by") {
-        let agent = c.get("agent").and_then(Value::as_str).unwrap_or("");
-        if !on.contains(&by) {
-            let until = crate::model::time::short_time(c.get("until").and_then(Value::as_str).unwrap_or(""));
-            let why = c.get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!(" ({n})")).unwrap_or_default();
-            warn(&format!("warning: card {cid} is claimed by {agent} until {until}{why}"));
-        }
+    if let Some(who) = crate::cli::crew::others(&view, by) {
+        let why = claims[0].get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
+        warn(&format!("also on card {cid}: {who}{why}"));
     }
 }
 
@@ -357,7 +351,7 @@ fn message_line(m: &Map<String, Value>, at: &str) -> String {
         "{}#{} {ts} {}: {}  ({}){before}",
         plain(&m["card"]),
         plain(&m["n"]),
-        last.get("by").map(plain).unwrap_or_default(),
+        crate::store::owner::signed(last, "by"),
         last.get("text").map(plain).unwrap_or_default(),
         m.get("title").map(plain).unwrap_or_default()
     )
@@ -472,7 +466,8 @@ pub fn run(cli: Cli) -> Result<()> {
 }
 
 /// Runs one parsed command like `run`, seeing only the boards of `only` when set: a remote MCP caller behind AnyBoard Cloud (see `Db::only`). When the card it names is not on its board but is on others, the command may go to the board that has it, saying so on the first line, and anything else fails naming those boards (see `navigate::elsewhere`).
-pub fn run_as(mut cli: Cli, only: Option<Vec<String>>) -> Result<()> {
+pub fn run_as(mut cli: Cli, only: Option<Caller>) -> Result<()> {
+    navigate::addressed(&mut cli.cmd);
     if navigate::board_first(&mut cli.cmd, |b| Ok(Ctx { only: only.clone(), ..Ctx::from_env() }.ro()?.is_some_and(|db| Board::open(&db.conn, &db.home, b).is_ok())))? {
         let Cmd::Show { at, .. } = &cli.cmd else { return Ok(()) };
         for card in at {
@@ -484,7 +479,7 @@ pub fn run_as(mut cli: Cli, only: Option<Vec<String>>) -> Result<()> {
         }
         return Ok(());
     }
-    if let Cmd::Move { at, under, .. } = &cli.cmd {
+    if let Cmd::Move { at, under, to: None, .. } = &cli.cmd {
         if under.is_some() || at.len() != 2 {
             return move_many(cli, only);
         }
@@ -495,19 +490,53 @@ pub fn run_as(mut cli: Cli, only: Option<Vec<String>>) -> Result<()> {
     }
     let piped = matches!(&cli.cmd, Cmd::Text { set: Some(s), .. } | Cmd::Text { add: Some(s), .. } if s == "-");
     let again = (!piped).then(|| cli.clone());
-    let Err(e) = execute(cli, only.clone()) else { return Ok(()) };
+    let by = cli.cmd.clone();
+    let Err(e) = execute(cli, only.clone()) else {
+        if only.is_none() {
+            let _ = tell_lost(&asked, asked.board.as_deref(), navigate::signer(by));
+        }
+        return Ok(());
+    };
     let ctx = Ctx { only: only.clone(), ..Ctx::from_env() };
     let asked = navigate::Asked { fixed: again.is_none() || only.is_some(), ..asked };
     let board = navigate::elsewhere(ctx.ro()?.as_ref().expect("db"), &ctx.cwd, &asked, e)?;
     let Some(mut again) = again else { return Ok(()) };
     out(&format!("on another board: {board}\n"));
     navigate::on_board(&mut again.cmd, &board);
-    execute(again, only)
+    let (by, own) = (navigate::signer(again.cmd.clone()), only.is_none());
+    execute(again, only)?;
+    if own {
+        let _ = tell_lost(&asked, Some(&board), by);
+    }
+    Ok(())
+}
+
+/// Prints to stderr, after a write, the open comments on the card of `asked` the caller has not heard about (see `notice::open_on`; `claim` already prints them), and after any command what a file saved over a newer text took out of it, on `board` or the board of the folder, that the caller was not told yet (see `notice::lost`); `by` signs the caller's writes.
+fn tell_lost(asked: &navigate::Asked, board: Option<&str>, by: String) -> Result<()> {
+    let ctx = Ctx::from_env();
+    let Some(db) = ctx.ro()? else { return Ok(()) };
+    let (b, id, _) = pick(Some(&db), board, &ctx.cwd)?.target(&db, &asked.card)?;
+    let caller = crate::cli::notice::caller(None).ok();
+    if let Some(who) = caller.as_ref().filter(|_| !asked.read && asked.verb != "claim") {
+        crate::cli::notice::open_on(&db, &b, &id, who, &by, &mut |lines| {
+            lines.iter().for_each(|l| warn(l));
+            Ok(())
+        })?;
+    }
+    let who = match caller {
+        Some(crate::cli::notice::Who::Session(s) | crate::cli::notice::Who::Agent(s)) => s,
+        None => "person".into(),
+    };
+    let told = crate::cli::notice::lost(&db, &b, &id, &who, &by)?;
+    if !told.is_empty() {
+        warn(&told);
+    }
+    Ok(())
 }
 
 /// Runs a `move` of several cards, or with `--under` of the subcards of a card that are neither archived nor in the column yet, as one `move` per card, each with its own answer; a card that is refused does not stop the others. Fails with how many were refused, each told above, and with a usage error when no card or no column is named or a `--rank` comes with several cards.
-fn move_many(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
-    let Cmd::Move { mut c, mut at, under, rank } = cli.cmd else { return Ok(()) };
+fn move_many(cli: Cli, only: Option<Caller>) -> Result<()> {
+    let Cmd::Move { mut c, mut at, under, rank, .. } = cli.cmd else { return Ok(()) };
     let status = at.pop().unwrap_or_default();
     if at.is_empty() == under.is_none() {
         return Err(BoardError::Usage("name the cards, then the column: move <card>... <column>, or move --under <card> <column>".into()));
@@ -535,7 +564,7 @@ fn move_many(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
     }
     let (all, mut refused) = (at.len(), 0);
     for card in at {
-        let one = Cli { cmd: Cmd::Move { c: c.clone(), at: vec![card.clone(), status.clone()], under: None, rank: None } };
+        let one = Cli { cmd: Cmd::Move { c: c.clone(), at: vec![card.clone(), status.clone()], under: None, rank: None, to: None, dry_run: false } };
         if let Err(e) = run_as(one, only.clone()) {
             refused += 1;
             warn(&format!("card {card} not moved: {}", e.render()));
@@ -548,7 +577,7 @@ fn move_many(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
 }
 
 /// Runs one parsed command and prints its output, seeing only the boards of `only` when set. A command that reads or writes boards first records the card texts edited without devboard (see `outside::record`), in an agent session only those at least `outside::SETTLE` old; a failure to record them does not stop the command.
-fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
+fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
     let ctx = Ctx { only, ..Ctx::from_env() };
     if !matches!(cli.cmd, Cmd::Hook { .. } | Cmd::Hint { .. } | Cmd::Migrate { .. } | Cmd::Version { .. } | Cmd::Commands { .. }) {
         prepare(&ctx)?;
@@ -561,12 +590,18 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let b = Board::init(&mut db, &id, &title, &repo, template.as_deref(), &ctx.cwd)?;
             out(&format!("board {} created at {}\n", b.id, ctx.home.join(&b.id).display()));
         }
-        Cmd::Add { c, card, title, md_file, no_checklist, f } => {
+        Cmd::Add { c, card, said, title, md_file, items, no_checklist, f } => {
+            let title = title.or(said).unwrap_or_default();
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let md = match md_file {
                 Some(p) => Some(std::fs::read_to_string(&p).map_err(|e| os_error(&e, &p))?),
                 None => None,
+            };
+            let md = match md {
+                md if items.is_empty() => md,
+                Some(text) => Some(crate::model::derive::add_items(&text, &items)),
+                None => Some(crate::model::derive::add_items(&b.writable()?.render_template(&title), &items)),
             };
             let reason = no_checklist.as_deref().map(str::trim).filter(|r| !r.is_empty());
             if f.start && reason.is_none() {
@@ -713,6 +748,35 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             out(&format!("{}{close}", answer(&c, &old, &view, &more)));
         }
+        Cmd::Move { c, at, to: Some(to), dry_run, .. } => {
+            let mut db = ctx.rw()?;
+            if db.only.is_some() {
+                return Err(BoardError::Usage("cards move to another board only on the machine that keeps both".into()));
+            }
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let mut from: Vec<(Board, Vec<String>)> = Vec::new();
+            for card in &at {
+                let (tb, tc, _) = b.target(&db, card)?;
+                match from.iter_mut().find(|f| f.0.id == tb.id) {
+                    Some(f) => f.1.push(tc),
+                    None => from.push((tb, vec![tc])),
+                }
+            }
+            for (tb, cards) in from {
+                for card in &cards {
+                    warn_claim(&AnyBoard::Board(tb.clone()), &db, card, &by_of(&c));
+                }
+                let moved = if dry_run { crate::cli::move_card::plan(&db, &tb, &cards, &to)? } else { crate::cli::move_card::move_cards(&mut db, &tb, &cards, &to, &by_of(&c))? };
+                if c.json {
+                    let list: Vec<Value> = moved.iter().map(|(a, z)| json!({"from": format!("{}:{a}", tb.id), "to": format!("{to}:{z}")})).collect();
+                    out(&json_out(&json!({"moved": !dry_run, "cards": list})));
+                    continue;
+                }
+                let head = if dry_run { "would move" } else { "saved · moved" };
+                out(&format!("{head} {} card(s), subcards included, from {} to {to}\n", moved.len(), tb.id));
+                out(&moved.iter().map(|(a, z)| format!("- {}:{a} → {to}:{z}{}\n", tb.id, if a == z { "" } else { " (new id: the old one is taken there)" })).collect::<String>());
+            }
+        }
         Cmd::Move { c, mut at, rank, .. } => {
             let status = at.pop().unwrap_or_default();
             let card = at.pop().unwrap_or_default();
@@ -745,9 +809,9 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
         Cmd::Columns { c } => {
             let db = ctx.ro()?;
             let b = board_of(&ctx, db.as_ref(), &c)?;
+            let cs = b.cards_with(db.as_ref().expect("db"), false)?;
             let tb = b.writable()?;
-            let cs = tb.all_cards(&db.as_ref().expect("db").conn, false)?;
-            out(&columns_text(&tb.lanes(), &cs, c.json));
+            out(&columns_text(&tb.lanes(), &cs, &crate::store::approvals::gates(&tb.meta), c.json));
         }
         Cmd::Bookmarks { c, add, name, icon, pin } => {
             let mut db = ctx.rw()?;
@@ -766,7 +830,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 out(&links.iter().map(line).collect::<String>());
             }
         }
-        Cmd::Column { c, key, title, status, free, default, no_default, after, first, next, no_next, when, color, later, no_later, remove } => {
+        Cmd::Column { c, key, title, status, free, default, no_default, after, first, next, no_next, when, color, later, no_later, approval, no_approval, remove } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let mut tb = b.writable()?.clone();
@@ -786,8 +850,12 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             if later || no_later {
                 ls = crate::special::today::set_later(&mut db, &mut tb, &key, later, &by_of(&c))?;
             }
-            let cs = tb.all_cards(&db.conn, false)?;
-            out(&columns_text(&ls, &cs, c.json));
+            if approval || no_approval {
+                crate::store::approvals::set_gate(&mut db, &mut tb, &key, approval, &by_of(&c))?;
+            }
+            let gates = crate::store::approvals::gates(&tb.meta);
+            let cs = AnyBoard::Board(tb).cards_with(&db, false)?;
+            out(&columns_text(&ls, &cs, &gates, c.json));
         }
         Cmd::Tags { c } => {
             let db = ctx.ro()?;
@@ -863,9 +931,25 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
                 crate::store::read::with_fixes(own).into_iter().map(Value::Object).filter(|e| all as i64 <= events || !routine(e)).collect()
             };
             let shown = if b.kind() == "rollout" { news.clone() } else { crate::store::read::tail_of(&news, events) };
-            let left = all - shown.len();
-            d.insert("events".into(), Value::Array(shown));
+            let db = db.as_ref().expect("db");
+            let own = match &b {
+                AnyBoard::Board(_) => Some(b.target(db, &card)?).map(|t| (t.0, t.1)),
+                AnyBoard::User => card.split_once(':').and_then(|(bid, cid)| Some((Board::open(&db.conn, &db.home, bid).ok()?, cid.to_string()))),
+                AnyBoard::Rollout(_) => None,
+            };
             let sheet = d.clone();
+            let (since, above) = own.as_ref().map(|(b, id)| Sheet::new(db, b, id, &sheet)).map(|s| (s.since(""), s.above(ABOVE))).unwrap_or_default();
+            let shown = if chosen || since.is_empty() { shown } else { Vec::new() };
+            let above = format!("{since}{above}");
+            let left = all - shown.len().max(since.lines().count().saturating_sub(1));
+            let said = |e: &Value| matches!(e["kind"].as_str(), Some("note" | "message" | "reply"));
+            let shown = shown.into_iter().map(|mut e| {
+                if chosen && events <= 0 && said(&e) {
+                    e["whole"] = json!(true);
+                }
+                e
+            });
+            d.insert("events".into(), Value::Array(shown.collect()));
             if let (AnyBoard::Board(own), Some(md)) = (&b, d.get("md").and_then(Value::as_str).filter(|md| !crate::model::derive::checklist(md).is_empty())) {
                 let title = d.get("title").and_then(Value::as_str).unwrap_or("");
                 d.insert("md".into(), json!(crate::cli::handoff::tidy(md, &own.render_template(title))));
@@ -873,9 +957,9 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             if let Some(md) = d.get("md").and_then(Value::as_str).map(|md| crate::cli::handoff::numbered(&crate::cli::crew::marked(md, &d))) {
                 d.insert("md".into(), json!(md));
             }
-            if let AnyBoard::Board(own) = &b {
+            if let Some((own, _)) = &own {
                 for k in d.get_mut("subtasks").and_then(Value::as_array_mut).into_iter().flatten().filter(|k| !settled(k)).take(SUBTASKS_TOLD) {
-                    let next = own.view(&db.as_ref().expect("db").conn, k["id"].as_str().unwrap_or(""))?.get("next").and_then(Value::as_str).unwrap_or("").to_string();
+                    let next = own.view(&db.conn, k["id"].as_str().unwrap_or(""))?.get("next").and_then(Value::as_str).unwrap_or("").to_string();
                     k["next"] = json!(crate::cli::today::clip(&next, 120));
                 }
             }
@@ -883,15 +967,8 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let more = navigate::left_out(left, &format!("show {} --events 0{at}", navigate::arg(&card)));
             let told = show_text(&d, &at);
             let size = told.chars().count() - if chosen { events_text(&d, &at).chars().count() } else { 0 };
-            let db = db.as_ref().expect("db");
-            let own = match &b {
-                AnyBoard::Board(_) => Some(b.target(db, &card)?).map(|t| (t.0, t.1)),
-                AnyBoard::User => card.split_once(':').and_then(|(bid, cid)| Some((Board::open(&db.conn, &db.home, bid).ok()?, cid.to_string()))),
-                AnyBoard::Rollout(_) => None,
-            };
-            let long = !full && size > READING;
+            let long = !full && size > SHOWN;
             let hint = own.as_ref().map(|(b, id)| crate::cli::handoff::hint(db, b, id, long)).unwrap_or_default();
-            let above = own.as_ref().map(|(b, id)| Sheet::new(db, b, id, &sheet).above(ABOVE)).unwrap_or_default();
             let Some((own, tc)) = own.filter(|_| long) else {
                 out(&format!("{told}{above}{commit}{more}{hint}"));
                 return Ok(());
@@ -902,7 +979,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             let (head, events) = (show_text(&head, &at), events_text(&d, &at));
             let tail = format!("{commit}{events}{more}{hint}");
-            let (body, out_of) = Sheet::new(db, &own, &tc, &sheet).short(READING.saturating_sub(head.chars().count() + tail.chars().count() + 200), true, false);
+            let (body, out_of) = Sheet::new(db, &own, &tc, &sheet).short(SHOWN.saturating_sub(head.chars().count() + tail.chars().count() + 200), true, false);
             if body.chars().count() + head.chars().count() + events.chars().count() >= told.chars().count() + above.chars().count() {
                 out(&format!("{told}{above}{commit}{more}{hint}"));
                 return Ok(());
@@ -910,7 +987,22 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let out_of = if out_of.is_empty() { String::new() } else { format!("left out: {}; ", out_of.join(", ")) };
             out(&format!("{head}---\n{body}{tail}{out_of}the whole card: {whole}\n"));
         }
-        Cmd::History { c, limit } => {
+        Cmd::History { c, card: Some(card), limit } => {
+            let db = ctx.ro()?.expect("ro always opens");
+            let (tb, tc, _) = board_of(&ctx, Some(&db), &c)?.target(&db, &card)?;
+            tb.read_card(&db.conn, &tc)?;
+            let mut evs = tb.events(&db.conn, &tc)?;
+            evs.reverse();
+            let left = if limit > 0 { evs.len().saturating_sub(limit as usize) } else { 0 };
+            evs.truncate(evs.len() - left);
+            if c.json {
+                out(&json_out(&Value::Array(evs.into_iter().map(Value::Object).collect())));
+                return Ok(());
+            }
+            let more = navigate::left_out(left, &format!("history {} --limit 0 --board {}", navigate::arg(&tc), navigate::arg(&tb.id)));
+            out(&(evs.iter().map(|e| ev_line(e) + "\n").collect::<String>() + &more));
+        }
+        Cmd::History { c, limit, .. } => {
             let db = ctx.ro()?;
             let b = board_of(&ctx, db.as_ref(), &c)?;
             let evs = b.history(db.as_ref().expect("db"), limit)?;
@@ -963,6 +1055,37 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
         }
         Cmd::Text { c, card, set, add, after, before, find, section, replace, with, next, tree, summary } => crate::cli::handoff::text(&ctx, &c, &card, set, add, after.map(|t| (true, t)).or(before.map(|t| (false, t))), replace.zip(with), section.as_deref(), next.as_deref(), tree, summary.as_deref(), find.as_deref())?,
+        Cmd::Approve { c, card, quote, covers, not, withdraw } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let (tb, tc, _) = b.target(&db, &card)?;
+            tb.approve(&mut db, &tc, &quote, covers.as_deref().unwrap_or(""), not.as_deref().unwrap_or(""), withdraw, &by_of(&c))?;
+            let a = tb.approval(&db.conn, &tc)?.map(|a| crate::cli::screen::approval_line(&a)).unwrap_or_default();
+            out(&format!("saved · card {card} · {a}"));
+        }
+        Cmd::Me { c: _, name } => match name {
+            Some(n) => {
+                let n = crate::store::owner::set(&mut ctx.rw()?, &n)?;
+                out(&format!("this computer is {n}'s: what its agents write from now on is signed as {n}'s agent\n"));
+            }
+            None => match ctx.ro()?.and_then(|db| crate::store::owner::me(&db.conn)) {
+                Some(n) => out(&format!("{n}\n")),
+                None => out("no name yet: devboard me <your name>\n"),
+            },
+        },
+        Cmd::Approvals { c } => {
+            let db = ctx.ro()?.expect("ro always opens");
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let list = b.writable()?.approvals(&db.conn)?;
+            if c.json {
+                let rows: Vec<Value> = list.iter().map(|(id, title, a)| json!({"card": id, "title": title, "ts": a.ts, "by": a.by, "quote": a.quote, "covers": a.covers, "not": a.not, "withdrawn": a.withdrawn, "changed": a.changed, "holds": a.holds()})).collect();
+                out(&json_out(&Value::Array(rows)));
+            } else if list.is_empty() {
+                out("the person approved no card here\n");
+            } else {
+                out(&list.iter().map(|(id, title, a)| format!("{id} · {title}\n  {}", crate::cli::screen::approval_line(a))).collect::<String>());
+            }
+        }
         Cmd::Diverge { c, card, text, item } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
@@ -1040,7 +1163,7 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             out(&s);
         }
-        Cmd::Claim { c, card, as_, ttl, note, force, item, no_checklist } => {
+        Cmd::Claim { c, card, as_, ttl, note, item, no_checklist, .. } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, linked) = b.target(&db, &card)?;
@@ -1048,8 +1171,8 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             require_open(&tb, &db, &tc, &card)?;
             require_checklist(&tb, &mut db, &tc, &card, &agent, no_checklist.as_deref())?;
             let view = match item {
-                Some(n) => tb.claim_item(&mut db, &tc, &agent, &ttl, note.as_deref(), n, force, None)?,
-                None => tb.claim(&mut db, &tc, &agent, &ttl, note.as_deref(), force, None)?,
+                Some(n) => tb.claim_item(&mut db, &tc, &agent, &ttl, note.as_deref(), n, None)?,
+                None => tb.claim(&mut db, &tc, &agent, &ttl, note.as_deref(), None)?,
             };
             out(&crate::cli::flow::claimed(&ctx, &tb, &db, &tc, view, linked, &agent)?);
         }
@@ -1062,12 +1185,15 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, linked) = b.target(&db, &card)?;
             let me = agent_name(as_.as_deref())?;
-            if agents_on(&tb.view(&db.conn, &tc)?).is_empty() {
+            let view = tb.view(&db.conn, &tc)?;
+            let on = agents_on(&view);
+            if !on.contains(&me.as_str()) {
                 let note = note.as_deref().filter(|n| !n.trim().is_empty());
                 if let Some(n) = note {
                     tb.note(&mut db, &tc, n, &me, None)?;
                 }
-                out(&format!("card {card} was already free{}\n", if note.is_some() { "; note saved" } else { "" }));
+                let was = if on.is_empty() { format!("card {card} was already free") } else { format!("you were not on card {card}") };
+                out(&format!("{was}{}\n", if note.is_some() { "; note saved" } else { "" }));
                 return Ok(());
             }
             let old = shown(&tb, linked, tb.view(&db.conn, &tc)?);
@@ -1089,11 +1215,11 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             }
             let mut s = String::new();
             for cl in &cs {
-                let until = crate::model::time::short_time(cl.get("until").and_then(Value::as_str).unwrap_or(""));
+                let wrote = crate::cli::crew::wrote(cl).unwrap_or_default();
                 let why = cl.get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
                 let id = plain(&cl["card"]);
                 let at = cl.get("n").and_then(Value::as_i64).map(|n| format!(" item {n}")).unwrap_or_default();
-                s.push_str(&format!("{}{id} {}{at} until {until}{why}  ({})\n", " ".repeat(4usize.saturating_sub(id.chars().count())), plain(&cl["agent"]), plain(&cl["title"])));
+                s.push_str(&format!("{}{id} {}{at} {wrote}{why}  ({})\n", " ".repeat(4usize.saturating_sub(id.chars().count())), crate::store::owner::signed(cl, "agent"), plain(&cl["title"])));
             }
             if cs.is_empty() {
                 s.push_str("nobody has claimed a card\n");
@@ -1143,7 +1269,21 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             };
             print_watching(&ctx, watch, render)?;
         }
-        Cmd::Ask { c, card, text, instead, options, suggest, meanwhile } => {
+        Cmd::Ask { c, card, text, to: Some(who), .. } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let (tb, tc, _) = b.target(&db, &card)?;
+            let m = tb.call(&mut db, &tc, &text, &who, &by_of(&c), None)?;
+            auto_claim(&tb, &mut db, &tc, &by_of(&c), true);
+            let name = plain(&m["for"]);
+            let heard = if crate::cli::notice::listens(&ctx.home, &name, m.get("for_session").and_then(Value::as_str)) {
+                format!("{name} is told now")
+            } else {
+                format!("{name} is not listening now and reads it on its next turn: send it a message too, when you can")
+            };
+            out(&format!("{card}#{} waits for {name}; {heard}. The answer reaches you here; today shows the wait until then\n", plain(&m["n"])));
+        }
+        Cmd::Ask { c, card, text, to: None, instead, options, suggest, meanwhile } => {
             let extra = crate::store::talk::choices(&options, suggest, meanwhile.as_deref())?;
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
@@ -1176,17 +1316,31 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let day = crate::special::today::gather(ctx.ro()?.as_ref().expect("db"), c.board.as_deref().filter(|b| !b.is_empty()))?;
             out(&if c.json { json_out(&day) } else { crate::cli::today::text(&day, &crate::cli::hook::cli_invocation()) });
         }
+        Cmd::Activity { c, who, since } => {
+            let did = crate::cli::activity::gather(ctx.ro()?.as_ref().expect("db"), c.board.as_deref().filter(|b| !b.is_empty()), who.as_deref(), &since)?;
+            out(&if c.json { json_out(&did) } else { crate::cli::activity::text(&did, &crate::cli::hook::cli_invocation()) });
+        }
         Cmd::Open { c, what, port } => {
             let to = crate::cli::open::route(ctx.ro()?.as_ref().expect("db"), c.board.as_deref(), &ctx.cwd, what.as_deref())?;
             crate::cli::open::run(&ctx.home, port, &to)?;
         }
-        Cmd::Reply { c, card, n, text } => {
+        Cmd::Reply { c, card, n, text, ask } => {
+            let ask = ask.map(|q| if q.trim().is_empty() { text.clone().unwrap_or_default() } else { q });
+            let text = text.or_else(|| ask.clone()).unwrap_or_default();
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
             let m = tb.reply(&mut db, &tc, n, &text, &by_of(&c), None)?;
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
-            out(&format!("saved · {card}#{} answered\n", plain(&m["n"])));
+            let more = if let Some(q) = ask {
+                let q = tb.ask(&mut db, &tc, &q, Vec::new(), &by_of(&c), None)?;
+                format!("; #{} asks the user, and the card is theirs until they answer", plain(&q["n"]))
+            } else if by_of(&c) != "human" && (m["by"] == "human" || m["replies"].as_array().is_some_and(|l| l.iter().any(|r| r["by"] == "human"))) {
+                format!(" and closed. Does your answer ask the person something? Nothing waits for them yet: {} ask {} \"<question>\" --board {} (next time: reply ... --ask)", crate::cli::hook::cli_invocation(), navigate::arg(&tc), navigate::arg(&tb.id))
+            } else {
+                String::new()
+            };
+            out(&format!("saved · {card}#{} answered{more}\n", plain(&m["n"])));
         }
         Cmd::Attach { c, card, paths, link } => {
             let mut db = ctx.rw()?;
@@ -1213,13 +1367,18 @@ fn execute(cli: Cli, only: Option<Vec<String>>) -> Result<()> {
             let db = ctx.ro()?;
             let b = board_of(&ctx, db.as_ref(), &c)?;
             let fs = b.files(db.as_ref().expect("db"), &card)?;
+            for name in fs.iter().filter_map(|f| f["name"].as_str()) {
+                if let Err(e) = crate::sync::fetch(&ctx.home, &b.id(), &card, name) {
+                    warn(&format!("{name} is not on this machine: {}", e.message()));
+                }
+            }
             if c.json {
                 out(&json_out(&Value::Array(fs.into_iter().map(Value::Object).collect())));
                 return Ok(());
             }
             let mut s = String::new();
             for f in &fs {
-                let path = f.get("path").filter(|p| !p.is_null()).map(plain).unwrap_or_default();
+                let path = ["url", "path"].iter().find_map(|k| f.get(*k).filter(|p| !p.is_null())).map(plain).unwrap_or_default();
                 s.push_str(&format!("{}  {}  {} B  {path}\n", plain(&f["name"]), plain(&f["mode"]), plain(&f["size"])));
             }
             if fs.is_empty() {
@@ -1581,7 +1740,7 @@ fn archive_part(ctx: &Ctx, c: &Common, card: Option<String>, column: Option<Stri
     let change = crate::model::lanes::Change { title: None, status: None, default: None, next: None, when: None, after: None, color: None, archived: Some(on), remove: false };
     let ls = tb.set_lane(&mut db, &key, change, &by)?;
     let cs = tb.all_cards(&db.conn, false)?;
-    out(&columns_text(&ls, &cs, c.json));
+    out(&columns_text(&ls, &cs, &crate::store::approvals::gates(&tb.meta), c.json));
     Ok(())
 }
 
@@ -1633,8 +1792,8 @@ pub fn summary_text(b: &AnyBoard, db: &Db, cs: &[Map<String, Value>], whole: boo
     s
 }
 
-/// Returns the columns text, one line per column: key, name when set, the status it stands for (`free` for none, `default` when cards of that status land there), `→ <next>`, `when: <condition>`, `color: <#rrggbb>`, `archived` and `later` when set, and its card count (archived cards included); with `json`, the columns as JSON objects with `cards` added.
-pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>], json: bool) -> String {
+/// Returns the columns text, one line per column: key, name when set, the status it stands for (`free` for none, `default` when cards of that status land there), `→ <next>`, `when: <condition>`, `color: <#rrggbb>`, `archived` and `later` when set, `needs approval` for a column of `gates` (see `approvals::set_gate`), and how many of `cs` are in it; with `json`, the columns as JSON objects with `cards` added.
+pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>], gates: &[String], json: bool) -> String {
     let count = |k: &str| cs.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(k)).count();
     if json {
         let mut list = crate::model::lanes::to_meta(ls);
@@ -1642,6 +1801,9 @@ pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>],
             if let Some(o) = o.as_object_mut() {
                 o.insert("status".into(), json!(l.status));
                 o.insert("cards".into(), json!(count(&l.key)));
+                if gates.contains(&l.key) {
+                    o.insert("approval".into(), json!(true));
+                }
             }
         }
         return json_out(&list);
@@ -1673,6 +1835,9 @@ pub fn columns_text(ls: &[crate::model::lanes::Lane], cs: &[Map<String, Value>],
         }
         if l.later {
             row.push_str(" later");
+        }
+        if gates.contains(&l.key) {
+            row.push_str(" needs approval");
         }
         row.push_str(&format!(" · {} card(s)\n", count(&l.key)));
         s.push_str(&row);
@@ -1784,7 +1949,8 @@ pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
         s.push('\n');
     }
     for f in d.get("files").and_then(Value::as_array).cloned().unwrap_or_default() {
-        s.push_str(&format!("  file: {} ({}, {} B)\n", plain(&f["name"]), plain(&f["mode"]), plain(&f["size"])));
+        let at = f.get("url").and_then(Value::as_str).map(|u| format!(" {u}")).unwrap_or_default();
+        s.push_str(&format!("  file: {} ({}, {} B){at}\n", plain(&f["name"]), plain(&f["mode"]), plain(&f["size"])));
     }
     for m in d.get("messages").and_then(Value::as_array).cloned().unwrap_or_default() {
         let state = if m["open"].as_bool().unwrap_or(false) {
@@ -1793,7 +1959,7 @@ pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
             format!("answered: {}", plain(&crate::cli::answers::standing(&m)["text"]))
         };
         let back = m.get("back").and_then(Value::as_str).map(|b| format!(" (back: {b})")).unwrap_or_default();
-        s.push_str(&format!("  message #{} {}: {} [{state}]{back}\n", plain(&m["n"]), plain(&m["by"]), plain(&m["text"])));
+        s.push_str(&format!("  message #{} {}: {} [{state}]{back}\n", plain(&m["n"]), m.as_object().map(|m| crate::store::owner::signed(m, "by")).unwrap_or_default(), plain(&m["text"])));
     }
     if let Some(doubts) = d.get("unproven").and_then(Value::as_array) {
         s.push_str("  not proven yet:\n");
@@ -1802,7 +1968,7 @@ pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
     s + &events_text(d, at)
 }
 
-/// Returns the events of card detail `d` as `show` prints them, one line each under `--- events`, with the command that gives them whole when one was cut (`at` being its ` --board <id>` or nothing); empty without any.
+/// Returns the events of card detail `d` as `show` prints them, one line each under `--- events`, an event marked `whole` never cut, with the command that gives them whole when one was cut (`at` being its ` --board <id>` or nothing); empty without any.
 fn events_text(d: &Map<String, Value>, at: &str) -> String {
     let mut s = String::new();
     let evs = d.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -1818,7 +1984,7 @@ fn events_text(d: &Map<String, Value>, at: &str) -> String {
                     o.remove("back");
                 }
                 last = back;
-                let (text, short) = ev_short(o, if Some(i) == newest { 2500 } else { 158 });
+                let (text, short) = ev_short(o, if o.contains_key("whole") { usize::MAX } else if Some(i) == newest { 2500 } else { 158 });
                 cut |= short;
                 s.push_str(&format!("  {text}\n"));
             }

@@ -214,7 +214,17 @@ fn downloaded(path: &str) -> bool {
     folder.starts_with("devboard") && name.strip_prefix("devboard-").is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// Appends `export DEVBOARD_SESSION=<session>` and, when DEVBOARD_AGENT is unset, `export DEVBOARD_AGENT=claude-<first 8 characters of the session>` to the file named by CLAUDE_ENV_FILE, and, when DEVBOARD_BINARY is unset or names another binary the plugin downloaded (see `downloaded`), which an earlier version of this hook wrote, `export DEVBOARD_BINARY='<this binary, with forward slashes>'` so the launcher runs it without looking it up, so the session's commands sign as its agent and hold the cards they write; does nothing without that variable.
+const DIRECT: &str = r#"devboard() {
+  [ -x "${DEVBOARD_BINARY:-}" ] || { command devboard "$@"; return; }
+  case "$*" in
+    set\ *agent@*|set\ *--ref*) "$DEVBOARD_BINARY" "$@" ;;
+    note\ *|reply\ *|ask\ *|finish\ *|release\ *|claim\ *|diverge\ *|brief\ *|text\ *|search\ *|set\ *) MSYS_NO_PATHCONV=1 "$DEVBOARD_BINARY" "$@" ;;
+    *) "$DEVBOARD_BINARY" "$@" ;;
+  esac
+}
+"#;
+
+/// Appends `export DEVBOARD_SESSION=<session>` and, when DEVBOARD_AGENT is unset, `export DEVBOARD_AGENT=claude-<first 8 characters of the session>` to the file named by CLAUDE_ENV_FILE, and, when DEVBOARD_BINARY is unset or names another binary the plugin downloaded (see `downloaded`), which an earlier version of this hook wrote, `export DEVBOARD_BINARY='<this binary, with forward slashes>'` so the launcher runs it without looking it up, so the session's commands sign as its agent and hold the cards they write. Adds `DIRECT` too, so that `devboard` starts the binary without the launcher. Does nothing without that variable.
 fn name_session(session: &str) {
     let Some(file) = std::env::var_os("CLAUDE_ENV_FILE").filter(|f| !f.is_empty()) else { return };
     let mut lines = format!("export DEVBOARD_SESSION={session}
@@ -232,6 +242,7 @@ fn name_session(session: &str) {
 "));
         }
     }
+    lines.push_str(DIRECT);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
         let _ = std::io::Write::write_all(&mut f, lines.as_bytes());
     }
@@ -268,22 +279,31 @@ fn tend(home: &Path, session: &str, end: bool) -> crate::error::Result<()> {
     Ok(())
 }
 
-/// Puts agent session `session`, when it has written on no board yet, on the first card its request `prompt` names (see `remember::named`): marks it as present there for 2 h, signed as the session's agent (see `name_session`), when nobody is on the card. Returns the line that tells it so, which goes before what `start_text` gives of the card, or that others are on that card; None when the session already wrote or the request names no card.
-fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Option<String>> {
+/// Answers a request `prompt` that names a card (see `remember::named`) agent session `session` is not on. When the session has written on no board yet, or worked on that card before and is on no card now, it is marked as present there for 2 h, signed as the session's agent (see `name_session`), beside whoever is there. Returns the line that says so, with the others on the card and what a file took out of it (see `notice::lost`), and true: it goes before what `start_text` gives of the card. A session with other work gets, once for each card, a line with who is there and the command that takes it, and false.
+fn adopt(home: &Path, session: &str, prompt: &str) -> crate::error::Result<Option<(String, bool)>> {
     let Some(ro) = Db::open_quick(home)? else { return Ok(None) };
-    if !crate::store::home::touched_by(&ro, session)?.is_empty() {
+    let Some((bid, cid)) = remember::named(&ro, prompt)? else { return Ok(None) };
+    let on = crate::store::home::held_by(&ro, session)?;
+    if on.iter().any(|(b, c)| *b == bid && *c == cid) {
         return Ok(None);
     }
-    let Some((bid, cid)) = remember::named(&ro, prompt)? else { return Ok(None) };
-    drop(ro);
+    let touched = crate::store::home::touched_by(&ro, session)?;
     let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty()).unwrap_or_else(|| format!("claude-{}", session.chars().take(8).collect::<String>()));
+    let with = |b: &Board, db: &Db| Ok::<_, crate::error::BoardError>(crate::cli::crew::others(&b.view(&db.conn, &cid)?, &agent).map(|who| format!(", beside {who}")).unwrap_or_default());
+    if !touched.is_empty() && !(on.is_empty() && touched.iter().any(|t| t.0 == bid && t.1 == cid)) {
+        if notice::once_by(home, session, &format!("named:{bid}:{cid}")) == Some(false) {
+            return Ok(None);
+        }
+        let with = with(&Board::open(&ro.conn, &ro.home, &bid)?, &ro)?;
+        return Ok(Some((format!("Your request names card {bid}:{cid}; to work on it{with}: {} claim {cid} --board {bid}", cli_invocation()), false)));
+    }
+    drop(ro);
     let mut db = Db::open_rw(home)?;
     let b = Board::open(&db.conn, &db.home, &bid)?;
-    if b.hold(&mut db, &cid, &agent, session)? {
-        return Ok(Some(format!("Your request names card {bid}:{cid}: you now show as working on it. Record there as you go; if it is not your work: {} release {cid} --board {bid}", cli_invocation())));
-    }
-    let who = crate::cli::crew::claimed(&b.view(&db.conn, &cid)?).unwrap_or_default();
-    Ok(Some(format!("Your request names card {bid}:{cid}, where {who} already works. Take one item of it: {0} claim {cid} --item <n> --board {bid}, or record on it with: {0} note {cid} \"...\" --board {bid}", cli_invocation())))
+    b.hold(&mut db, &cid, &agent, session)?;
+    let with = with(&b, &db)?;
+    let lost = Some(notice::lost(&db, &b, &cid, session, &agent)?).filter(|l| !l.is_empty()).map(|l| format!("\n{l}")).unwrap_or_default();
+    Ok(Some((format!("Your request names card {bid}:{cid}: you now show as working on it{with}. Not your work? {} release {cid} --board {bid}{lost}", cli_invocation()), true)))
 }
 
 /// Returns what the Stop hook of session `session` in folder `cwd` reminds it to record (see `remember::ask`), and `transcript` is the file with its conversation, keeping the count in its seen-file; in a session with no person (see `attended`), whose only output is the last answer, the reminder asks for that answer again. None without a seen-file, a turn it keeps or a board.
@@ -480,7 +500,7 @@ const LEFT: usize = 1200;
 
 const SEVERAL: usize = 400;
 
-const NEWS: &str = "write on a card as in a file: `text <card> --section \"Decisions\" --add \"...\"`, `--replace \"...\" --with \"...\"` for a decision that changed, or edit the file that `claim` names (the history keeps the old line); `check` and `finish` also take --proof, --unproven and --next; `move <card>... done` closes many; `show <card> --mine` lists your items.";
+const NEWS: &str = "a claim only says who is on a card, and no command refuses because of it; a card is also named `<board>:<card>` in every command; the records after the next step come under it.";
 
 /// Returns the text that opens a session, or None when `f` has no board or there is nothing for the session: with no card, one line about what waits for it on the board of the folder (see `waits_line`) and the card `next` gives there (see `next_here`), or, when it gives none, what another session left there: the only card, in up to `LEFT` characters with the marks of the block (see `left_card`), or one line about several, in up to `SEVERAL` (see `left_line`); with cards, only the capsule of those (see `context::capsule`), whose room is `context::LIMIT` characters without the `taken` of what goes before it. `seen` becomes everything true now on the boards of `f`, except the comments on the session's held cards it was not told yet (see `notice::waiting_keys`), its own questions and the stale cards the text names; the lines about stale cards and comments it was told already stay in `seen`. A session with cards whose `seen` is from an earlier version of AnyBoard also gets one line with what changed for agents (`NEWS`), once per version.
 fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<String>, taken: usize) -> crate::error::Result<Option<String>> {
@@ -687,7 +707,8 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
             return Ok(None);
         }
         let text = match adopted {
-            Some(line) => start_text(&db, &f, &session, &cwd, &mut seen, taken)?.map(|t| format!("{line}\n{t}")).or(Some(line)),
+            Some((line, true)) => start_text(&db, &f, &session, &cwd, &mut seen, taken)?.map(|t| format!("{line}\n{t}")).or(Some(line)),
+            Some((line, false)) => prompt_text(&db, &f, &session, &cwd, folder.as_deref(), &mut seen, started)?.map(|t| format!("{line}\n{t}")).or(Some(line)),
             None => prompt_text(&db, &f, &session, &cwd, folder.as_deref(), &mut seen, started)?,
         };
         remember::began(&mut seen, crate::model::time::now_ts() as i64);

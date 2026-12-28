@@ -77,11 +77,11 @@ pub struct Fields {
     pub block: Option<String>,
     #[arg(long)]
     pub unblock: bool,
-    #[arg(long, value_name = "TEXT", help = "waiting on a third party", conflicts_with = "unwait")]
+    #[arg(long, alias = "waiting", value_name = "TEXT", help = "waiting on a third party", conflicts_with = "unwait")]
     pub wait: Option<String>,
     #[arg(long)]
     pub unwait: bool,
-    #[arg(long = "for", alias = "para", value_name = "WHO", conflicts_with = "unassign",
+    #[arg(long = "for", aliases = ["para", "assignee"], value_name = "WHO", conflicts_with = "unassign",
           help = "who the card is for: user, agent, agent:<name>, agent@<repo>, agent:<name>@<repo>")]
     pub assignee: Option<String>,
     #[arg(long, help = "the card is for nobody in particular")]
@@ -165,12 +165,14 @@ pub enum Cmd {
         #[arg(long, help = "folder linked to the board (repeatable)")] repo: Vec<String>,
         #[arg(long, help = "board template from templates/boards/ (default: stages)")] template: Option<String>,
     },
-    #[command(about = "create a card")]
+    #[command(about = "create a card", aliases = ["create", "new"])]
     Add {
         #[command(flatten)] c: Common,
         card: String,
-        #[arg(long)] title: String,
+        #[arg(hide = true, value_name = "TITLE", conflicts_with = "title")] said: Option<String>,
+        #[arg(long, required_unless_present = "said")] title: Option<String>,
         #[arg(long, help = "initial .md (default: the board's card template)")] md_file: Option<String>,
+        #[arg(long = "item", value_name = "TEXT", help = "a checklist item: what delivery means and how to check it (repeatable)")] items: Vec<String>,
         #[arg(long = "sem-checklist", value_name = "REASON", help = "create a started card with no checklist, logging why it needs none")] no_checklist: Option<String>,
         #[command(flatten)] f: Fields,
     },
@@ -185,7 +187,7 @@ pub enum Cmd {
         #[arg(long = "sem-checklist", value_name = "REASON", help = "start a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
         #[command(flatten)] f: Fields,
     },
-    #[command(about = "add checklist items to a card, like set --item, or take some out with --remove; the history keeps their text", visible_alias = "add-item")]
+    #[command(about = "add checklist items to a card, like set --item, or take some out with --remove; the history keeps their text", visible_alias = "add-item", alias = "items")]
     Item {
         #[command(flatten)] c: Common,
         card: String,
@@ -194,8 +196,8 @@ pub enum Cmd {
     },
     #[command(about = "leave something for the user that has no board: it goes to the inbox board, made on first use, and the user files it later; no need to ask first")]
     Todo { #[arg(long, hide = true)] board: Option<String>, #[arg(long, help = "who writes (default: $DEVBOARD_AGENT, else agent)")] by: Option<String>, #[arg(long, help = "machine-readable output")] json: bool, #[arg(help = "what it is, in one line; the user reads only this")] text: String, #[arg(long, help = "the details, in Markdown")] note: Option<String> },
-    #[command(about = "log a milestone on a card, or correct a note of yours with --instead; the history keeps the old one")]
-    Note { #[command(flatten)] c: Common, card: String, #[arg(long, value_name = "WORDS", num_args = 0..=1, require_equals = true, default_missing_value = "", help = "the text takes the place of your last note, or of the one that has WORDS in it (--instead=\"words\")")] instead: Option<String>, #[arg(required_unless_present = "said")] text: Option<String>, #[arg(long = "text", id = "said", value_name = "TEXT", conflicts_with = "text", help = "the note, as a flag")] said: Option<String> },
+    #[command(about = "log a milestone on a card, or correct a note of yours with --instead; the history keeps the old one", alias = "comment")]
+    Note { #[command(flatten)] c: Common, card: String, #[arg(long, value_name = "WORDS", num_args = 0..=1, require_equals = true, default_missing_value = "", help = "the text takes the place of your last note, or of the one that has WORDS in it (--instead=\"words\")")] instead: Option<String>, #[arg(required_unless_present = "said")] text: Option<String>, #[arg(long = "text", short = 'm', alias = "message", id = "said", value_name = "TEXT", conflicts_with = "text", help = "the note, as a flag")] said: Option<String> },
     #[command(about = "record a step without leaving the card: tick checklist items (1-based), all of them or none, with --proof, --unproven, --note (what was decided and why) and --next; the last item takes the card to Final, and `move <card> done` closes it")]
     Check {
         #[command(flatten)] c: Common,
@@ -208,9 +210,9 @@ pub enum Cmd {
         #[arg(long, value_name = "TEXT", help = "what nobody proved; it shows on the card until --proves; repeat it")] unproven: Vec<String>,
         #[arg(long, value_name = "N,N", help = "with --proof: the points not proven yet that it covers, by the number show gives")] proves: Option<String>,
     },
-    #[command(about = "the cards in progress, one line each, and how many are in the other columns")]
+    #[command(about = "the cards in progress, one line each, and how many are in the other columns", alias = "status")]
     Summary { #[command(flatten)] c: Common, #[arg(long, help = "every card of this column")] column: Option<String>, #[arg(long, help = "every card of the board")] all: bool, #[arg(long)] watch: bool },
-    #[command(about = "a card in about 3,000 characters: whole when it fits, else its goal, decisions and limits, open items, what is not proven, open questions, next step and the sections by size; the last line says what is out", alias = "card")]
+    #[command(about = "a card in about 1,500 characters: whole when it fits, else its goal, decisions and limits, open items, what is not proven, open questions, next step and the sections by size; the last line says what is out", aliases = ["card", "get", "view"])]
     Show {
         #[command(flatten)] c: Common,
         #[arg(value_name = "CARD", num_args = 1.., required = true, help = "one or more card ids; the board id may come before them")] at: Vec<String>,
@@ -218,8 +220,8 @@ pub enum Cmd {
         #[arg(long, help = "the whole card, however long")] full: bool,
         #[arg(long, conflicts_with_all = ["json", "full", "events"], help = "only the checklist items this session holds, added, corrected or ticked")] mine: bool,
     },
-    #[command(about = "board timeline, newest first")]
-    History { #[command(flatten)] c: Common, #[arg(long, default_value_t = 30, allow_negative_numbers = true)] limit: i64 },
+    #[command(about = "board timeline, newest first", alias = "log")]
+    History { #[command(flatten)] c: Common, #[arg(help = "only the events of this card")] card: Option<String>, #[arg(long, default_value_t = 30, allow_negative_numbers = true)] limit: i64 },
     #[command(about = "cards with a due date as Timeline bars: from when each started (or was created) to its due date")]
     Timeline { #[command(flatten)] c: Common },
     #[command(about = "read the briefs an agent works from (the board's, the parents' and the card's), or write one: --set a whole brief, --replace a part --with its new text; no card = the board's brief")]
@@ -235,7 +237,7 @@ pub enum Cmd {
         #[command(flatten)] c: Common,
         card: String,
         #[arg(long, allow_hyphen_values = true, conflicts_with = "replace", help = "the new text; - reads it from stdin")] set: Option<String>,
-        #[arg(long, allow_hyphen_values = true, conflicts_with_all = ["set", "replace"], help = "lines for the end of the text or of --section, each rule with its why; what is there stays; - reads them from stdin")] add: Option<String>,
+        #[arg(long, alias = "append", allow_hyphen_values = true, conflicts_with_all = ["set", "replace"], help = "lines for the end of the text or of --section, each rule with its why; what is there stays; - reads them from stdin")] add: Option<String>,
         #[arg(long, allow_hyphen_values = true, value_name = "EXCERPT", requires = "add", conflicts_with = "before", help = "put --add on the line after the one that has this text")] after: Option<String>,
         #[arg(long, allow_hyphen_values = true, value_name = "EXCERPT", requires = "add", help = "put --add on the line before the one that has this text")] before: Option<String>,
         #[arg(long, value_name = "WORDS", conflicts_with_all = ["set", "add", "replace", "summary", "next", "tree"], help = "print only the lines that have these words, with their number in the file and their section")] find: Option<String>,
@@ -262,7 +264,7 @@ pub enum Cmd {
     Validate { #[command(flatten)] c: Common },
     #[command(about = "replay history vs files (exit 1 on drift)")]
     Audit { #[command(flatten)] c: Common },
-    #[command(about = "run a batch of ops from a JSON file: all of them or none", after_help = "The file is {\"board\": \"<id>\", \"ops\": [...]}, or only the list of ops when --board or the current folder gives the board:\n  [{\"op\": \"add\", \"card\": \"login\", \"title\": \"Login page\"},\n   {\"op\": \"set\", \"card\": \"login\", \"changes\": {\"next\": \"draw the form\"}, \"note\": \"scope agreed\"}]\nOps: add, set, move (with status, the column), note, check, ask, relate, unrelate, text.")]
+    #[command(about = "run a batch of ops from a JSON file: all of them or none", after_help = "The file is {\"board\": \"<id>\", \"ops\": [...]}, or only the list of ops when --board or the current folder gives the board:\n  [{\"op\": \"add\", \"card\": \"login\", \"title\": \"Login page\"},\n   {\"op\": \"set\", \"card\": \"login\", \"changes\": {\"next\": \"draw the form\"}, \"note\": \"scope agreed\"}]\nOps: add, set, move (with status, the column), note, check, ask, relate, unrelate, text.", alias = "batch")]
     Apply { #[command(flatten)] c: Common, file: String, #[arg(long)] dry_run: bool },
     #[command(about = "import columns and cards from a JSON file {columns, cards}, or the findings of a table in a .md file, one card per row, into the board; all checked before anything is written", after_help = "A table needs a column with a code (Ficha, Código or ID). Importing the file again updates the cards by their code. Owner, severity and type become tags: search tag:dono:kernel tag:gravidade:grave")]
     Import {
@@ -279,7 +281,7 @@ pub enum Cmd {
         #[arg(long = "as", help = "your agent name (default: $DEVBOARD_AGENT)")] as_: Option<String>,
         #[arg(long, default_value = "2h", help = "how long the claim lasts: 30m, 2h, 1d (default 2h)")] ttl: String,
         #[arg(long, help = "what you are doing, for the others")] note: Option<String>,
-        #[arg(long, help = "take over another agent's active claim (logged)")] force: bool,
+        #[arg(long, hide = true, help = "accepted and without effect: a claim never needs it")] force: bool,
         #[arg(long, value_name = "N", help = "take only checklist item N (1-based), so other agents can take the rest of the card")] item: Option<i64>,
         #[arg(long = "sem-checklist", value_name = "REASON", help = "claim a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
     },
@@ -321,9 +323,11 @@ pub enum Cmd {
     },
     #[command(about = "active claims: which agent works on which card")]
     Who { #[command(flatten)] c: Common },
-    #[command(about = "move cards to a column (leaving blocked clears the reason): move <card>... <column>, or move --under <card> <column> for every subcard of a card", override_usage = "devboard move [OPTIONS] <CARD>... <COLUMN>\n       devboard move [OPTIONS] --under <CARD> <COLUMN>")]
+    #[command(about = "move cards to a column (leaving blocked clears the reason): move <card>... <column>, or move --under <card> <column> for every subcard of a card; to another board: move <card>... --to <board>", override_usage = "devboard move [OPTIONS] <CARD>... <COLUMN>\n       devboard move [OPTIONS] --under <CARD> <COLUMN>\n       devboard move [OPTIONS] <CARD>... --to <BOARD> [--dry-run]")]
     Move {
         #[command(flatten)] c: Common,
+        #[arg(long, value_name = "BOARD", conflicts_with_all = ["under", "rank"], help = "move the cards to this board, with their subcards, text, history and attachments; the ones here are archived and what named them names the new ones")] to: Option<String>,
+        #[arg(long, requires = "to", help = "with --to: only say what would move and under which ids")] dry_run: bool,
         #[arg(value_name = "CARD... COLUMN", num_args = 1.., required = true, help = "one or more cards, then the column: todo, blocked, doing, final, done or a column of the board")] at: Vec<String>,
         #[arg(long, value_name = "CARD", help = "move the subcards of this card instead, those neither archived nor in the column yet")] under: Option<String>,
         #[arg(long, allow_negative_numbers = true, help = "place in the column (lower goes first); in the same column only the place changes")] rank: Option<f64>,
@@ -357,6 +361,8 @@ pub enum Cmd {
         #[arg(long, value_name = "#RRGGBB", help = "color line on top of the column (empty = the color of its status)")] color: Option<String>,
         #[arg(long, conflicts_with_all = ["no_later", "remove"], help = "ideas and future: the cards of the column stay out of today")] later: bool,
         #[arg(long, conflicts_with = "remove", help = "the cards of the column show in today again")] no_later: bool,
+        #[arg(long, conflicts_with_all = ["no_approval", "remove"], help = "the cards of the column are candidates: next offers one only after the person approves it (devboard approve)")] approval: bool,
+        #[arg(long, conflicts_with = "remove", help = "the cards of the column need no approval again")] no_approval: bool,
         #[arg(long, help = "remove the column (it must be empty; a base column only when another column is default for its status)")] remove: bool,
     },
     #[command(about = "the board's tags with their color (chosen, or auto: derived from the name) and how many cards carry each")]
@@ -380,14 +386,14 @@ pub enum Cmd {
     },
     #[command(about = "messages the humans left for the agent (read at the start of a round)")]
     Inbox { #[command(flatten)] c: Common, #[arg(long)] watch: bool },
-    #[command(about = "find cards across boards, the most likely first, 10 a page; when nothing matches, similar ones (for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files re:<regex>, plus free text)")]
+    #[command(about = "find cards across boards, the most likely first, 10 a page; when nothing matches, similar ones (for:user is:blocked tag:x p:1 col:doing claimed:<agent> board:<id> has:files re:<regex>, plus free text)", alias = "find")]
     Search {
         #[command(flatten)] c: Common,
         #[arg(required = true, num_args = 1..)] query: Vec<String>,
         #[arg(long, help = "also look in messages and replies, events and attachment names, and say where each card was found")] deep: bool,
         #[arg(long, default_value_t = 1, help = "page of the results (--json has them all)")] page: usize,
     },
-    #[command(about = "where you are: your board and card, its parent and siblings, the next step and the commands to go on; without a card of yours, what is free to take; with a card named, what is around it: its parent, subcards, related cards, the others of its column and every column")]
+    #[command(about = "where you are: your board and card, its parent and siblings, the next step and the commands to go on; without a card of yours, what is free to take; with a card named, what is around it: its parent, subcards, related cards, the others of its column and every column", alias = "context")]
     Where {
         #[command(flatten)] c: Common,
         #[arg(help = "a card, to see what is around it")] card: Option<String>,
@@ -401,12 +407,24 @@ pub enum Cmd {
         #[arg(long, help = "the name is a card (when a column has it too)")] card: bool,
         #[arg(long, default_value_t = 1, help = "page of the list (--json has every card)")] page: usize,
     },
-    #[command(about = "ask the user for something; the card is for the user until they answer")]
-    Ask { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, value_name = "N", help = "take back your open question N, which this one corrects")] instead: Option<i64>, #[arg(long = "option", value_name = "TEXT", allow_hyphen_values = true, help = "an answer the person can pick with one click (repeatable)")] options: Vec<String>, #[arg(long, value_name = "N", requires = "options", help = "the option you recommend (1 = the first)")] suggest: Option<i64>, #[arg(long, value_name = "TEXT", allow_hyphen_values = true, help = "what holds until they answer")] meanwhile: Option<String> },
+    #[command(about = "record that the person approved a card, in their words; a later change of its title, brief or checklist items ends the approval, and the yes to a card covers its subcards")]
+    Approve { #[command(flatten)] c: Common, card: String, #[arg(long, value_name = "WORDS", allow_hyphen_values = true, help = "what the person said, word for word")] quote: String, #[arg(long, value_name = "TEXT", required_unless_present = "withdraw", allow_hyphen_values = true, help = "what the yes covers")] covers: Option<String>, #[arg(long = "not", value_name = "TEXT", allow_hyphen_values = true, help = "what it does not cover")] not: Option<String>, #[arg(long, conflicts_with_all = ["covers", "not"], help = "the person took the approval back")] withdraw: bool },
+    #[command(about = "whose computer this is: every record made here carries the name, so other people see <name>'s agent; without a name, prints it")]
+    Me { #[command(flatten)] c: Common, name: Option<String> },
+    #[command(about = "what the person approved: each card with their words, what the yes covers and whether it still holds")]
+    Approvals { #[command(flatten)] c: Common },
+    #[command(about = "ask the user for something; the card is for the user until they answer; with --to, ask another agent, which is told at once")]
+    Ask { #[command(flatten)] c: Common, card: String, text: String, #[arg(long, value_name = "AGENT", conflicts_with_all = ["instead", "options", "suggest", "meanwhile"], help = "you stopped and need this agent: it is told even when it is not on the card, and today shows the wait until someone answers")] to: Option<String>, #[arg(long, value_name = "N", help = "take back your open question N, which this one corrects")] instead: Option<i64>, #[arg(long = "option", value_name = "TEXT", allow_hyphen_values = true, help = "an answer the person can pick with one click (repeatable)")] options: Vec<String>, #[arg(long, value_name = "N", requires = "options", help = "the option you recommend (1 = the first)")] suggest: Option<i64>, #[arg(long, value_name = "TEXT", allow_hyphen_values = true, help = "what holds until they answer")] meanwhile: Option<String> },
     #[command(about = "what waits for the user: the requests the agents left and the cards assigned to them (--all: every board)")]
     Requests { #[command(flatten)] c: Common, #[arg(long, help = "across all boards (the automatic 'user' board)")] all: bool },
     #[command(about = "today across every board, or on one with --board: what waits for the user, is in progress, fell behind and was finished today (at most 2,000 characters; --json has every card)")]
     Today { #[command(flatten)] c: Common },
+    #[command(about = "what each person and their agents did, board by board, on the boards you open; with a name, only that person")]
+    Activity {
+        #[command(flatten)] c: Common,
+        #[arg(help = "only this person and their agents (default: everyone)")] who: Option<String>,
+        #[arg(long, default_value = "7d", help = "from when: a length back from now (2h, 7d) or a date (2026-12-20)")] since: String,
+    },
     #[command(about = "open a place for the person: today, a card or a board, in the AnyBoard app (without it, in the browser)")]
     Open {
         #[command(flatten)] c: Common,
@@ -414,7 +432,7 @@ pub enum Cmd {
         #[arg(long, default_value_t = 8765, help = "port of the page when the app is not installed")] port: u16,
     },
     #[command(about = "answer message N of a card (the first answer closes it; later ones continue its thread)")]
-    Reply { #[command(flatten)] c: Common, card: String, #[arg(allow_negative_numbers = true)] n: i64, text: String },
+    Reply { #[command(flatten)] c: Common, card: String, #[arg(allow_negative_numbers = true)] n: i64, #[arg(required_unless_present = "ask")] text: Option<String>, #[arg(long, value_name = "QUESTION", num_args = 0..=1, default_missing_value = "", allow_hyphen_values = true, help = "your answer asks the person something: the card waits for them (alone, the answer is the question)")] ask: Option<String> },
     #[command(about = "attach files to a card, all of them or none (copied; --link keeps them in place)")]
     Attach {
         #[command(flatten)] c: Common,
@@ -578,6 +596,29 @@ fn one_board(args: Vec<String>) -> crate::error::Result<Vec<String>> {
     Ok(out)
 }
 
+/// Returns `args`, the program name first, in the form the commands take: a `--board=<id>` that comes before the command goes to the end, or before a `--`; `done <card>...` is `move <card>... done`; and `--card <id>`, or `check --item <n>`, is the bare value in a command that has no such option.
+fn usual(mut args: Vec<String>, cmd: &clap::Command) -> Vec<String> {
+    let end = |args: &[String]| args.iter().position(|a| a == "--").unwrap_or(args.len());
+    if args.get(1).is_some_and(|a| a.starts_with("--board=")) {
+        let board = args.remove(1);
+        args.insert(end(&args), board);
+    }
+    let Some(name) = args.get(1).cloned() else { return args };
+    if name == "done" {
+        args[1] = "move".into();
+        let at = args.iter().skip(2).position(|a| a.starts_with('-')).map_or(args.len(), |i| i + 2);
+        args.insert(at, "done".into());
+    }
+    let has = cmd.find_subcommand(&name).is_none_or(|c| c.has_subcommands() || c.get_arguments().any(|a| a.get_long() == Some("card")));
+    if let Some(i) = args[..end(&args)].iter().position(|a| a == "--card").filter(|_| !has) {
+        args.remove(i);
+    }
+    while let Some(i) = args[..end(&args)].iter().position(|a| a == "--item").filter(|_| name == "check") {
+        args.remove(i);
+    }
+    args
+}
+
 /// Parses the process arguments with long options accepted by unique prefix on every subcommand (`--prio` for `--priority`); prints help and exits 0 for `-h`/`--help`, prints `devboard <version>` and exits 0 for `-V`/`--version`, prints the error and exits 2 on a usage error.
 pub fn parse() -> Cli {
     use clap::{CommandFactory, FromArgMatches};
@@ -586,6 +627,7 @@ pub fn parse() -> Cli {
         eprintln!("{}", e.render());
         std::process::exit(e.exit_code())
     });
+    let args = usual(args, &cmd);
     let matches = cmd.try_get_matches_from(args);
     matches.and_then(|m| Cli::from_arg_matches(&m)).unwrap_or_else(|e| {
         if !e.use_stderr() {
@@ -600,7 +642,8 @@ pub fn parse() -> Cli {
 pub fn parse_from(args: &[String]) -> crate::error::Result<Cli> {
     use clap::{CommandFactory, FromArgMatches};
     let cmd = Cli::command().infer_long_args(true).mut_subcommands(|s| s.infer_long_args(true));
-    let m = cmd.try_get_matches_from(one_board(dashed(std::iter::once("devboard".to_string()).chain(args.iter().cloned())))?).map_err(|e| crate::error::BoardError::Usage(e.to_string().trim().to_string()))?;
+    let args = usual(one_board(dashed(std::iter::once("devboard".to_string()).chain(args.iter().cloned())))?, &cmd);
+    let m = cmd.try_get_matches_from(args).map_err(|e| crate::error::BoardError::Usage(e.to_string().trim().to_string()))?;
     Cli::from_arg_matches(&m).map_err(|e| crate::error::BoardError::Usage(e.to_string().trim().to_string()))
 }
 
@@ -614,7 +657,7 @@ pub fn default_by() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{dashed, one_board, Cli, HELP, STACK};
+    use super::{dashed, one_board, parse_from, usual, Cli, HELP, STACK};
     use clap::CommandFactory;
 
     #[test]
@@ -635,7 +678,7 @@ mod tests {
     fn teach_only_what_exists() {
         let mut cli = Cli::command();
         cli.build();
-        let docs = [include_str!("../../skills/devboard/SKILL.md"), include_str!("../../skills/devboard/reference/working.md"), include_str!("../../skills/devboard/reference/commands.md")];
+        let docs = [include_str!("../../skills/devboard/SKILL.md"), include_str!("../../skills/devboard/reference/operator.md"), include_str!("../../skills/devboard/reference/orchestrator.md"), include_str!("../../skills/organize/SKILL.md"), include_str!("../../skills/devboard/reference/working.md"), include_str!("../../skills/devboard/reference/commands.md")];
         let taught = docs.iter().flat_map(|d| d.split('\n').flat_map(|l| l.split('`').skip(1).step_by(2)));
         let helped = HELP.lines().filter_map(|l| l.strip_prefix("  "));
         for line in taught.chain(helped) {
@@ -651,6 +694,21 @@ mod tests {
                 assert!(nested.iter().any(|c| c.get_arguments().any(|a| a.get_long() == Some(flag))), "{name} has no --{flag}: {line}");
             }
         }
+    }
+
+    #[test]
+    fn the_usual_wrong_forms_are_understood() {
+        std::thread::Builder::new().stack_size(STACK).spawn(|| {
+            let of = |l: &[&str]| usual(l.iter().map(|s| s.to_string()).collect(), &Cli::command()).join(" ");
+            assert_eq!(of(&["devboard", "--board=p", "note", "1", "--", "- x"]), "devboard note 1 --board=p -- - x");
+            assert_eq!(of(&["devboard", "done", "1", "2", "--board=p"]), "devboard move 1 2 done --board=p");
+            assert_eq!(of(&["devboard", "note", "--card", "1", "x"]), "devboard note 1 x");
+            assert_eq!(of(&["devboard", "archive", "--card", "1"]), "devboard archive --card 1");
+            for l in ["--board p show 1", "create 1 Login --assignee agent:ana", "items 1 a", "log", "status", "find login", "context", "batch a.json", "set 1 --waiting ana", "finish 1", "done 1", "add 1 Login --item a --item b", "check 1 --item 1", "note 1 -m x", "comment 1 x", "get p:1", "view p/1", "text 1 --append x", "history 1"] {
+                let args: Vec<String> = l.split(' ').map(str::to_string).collect();
+                assert!(parse_from(&args).is_ok(), "{l}");
+            }
+        }).unwrap().join().unwrap();
     }
 
     #[test]

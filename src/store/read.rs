@@ -23,9 +23,24 @@ pub fn sort_ids(ids: &mut [String]) {
     });
 }
 
-/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee`, `session`, `host` and the choices of a question, `options`, `suggest` and `meanwhile`, kept when present, and `back`, the way back to the session that wrote it, see `board::back_link`; `replies` empty); each `reply` to it adds {ts, by, text, plus session, host and back the same way} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread. A `react` event turns its writer's reaction `emoji` on (or off, with `on` false) on message n, or on its first answer written by `reply_by` at `reply_ts`, see `react_on`.
+/// Replays a card's events into its messages: each `message` event opens message n (`to` defaults to `agent`, `prev_assignee`, `session`, `host` and the choices of a question, `options`, `suggest` and `meanwhile`, and the agent it calls, `for` and `for_session` (see `Board::call`), kept when present, and `back`, the way back to the session that wrote it, see `board::back_link`; `replies` empty); each `reply` to it adds {ts, by, text, plus session, host and back the same way} to `replies` in order. A reply marked `reopen` leaves the message open for the agents (`to` becomes `agent`); any other reply closes an open message, and the first reply that closes it is its `reply`. An `unsay` event removes message n with its thread. A `react` event turns its writer's reaction `emoji` on (or off, with `on` false) on message n, or on its first answer written by `reply_by` at `reply_ts`, see `react_on`.
 pub fn messages_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
     said_of(evs).0
+}
+
+/// Returns where in `list` is the message event `ev` points to with number `n`: the one its `of` {ts, by} names, whatever number it has now, else the oldest one numbered `n`.
+fn pointed(list: &[(i64, Map<String, Value>)], ev: &Map<String, Value>, n: i64) -> Option<usize> {
+    let age = |m: &Map<String, Value>| ["ts", "by", "text"].map(|f| m[f].as_str().unwrap_or_default().to_string());
+    let named = ev.get("of").and_then(|of| list.iter().enumerate().filter(|(_, (_, m))| m["ts"] == of["ts"] && m["by"] == of["by"]).min_by_key(|(_, (k, _))| *k != n));
+    named.or_else(|| list.iter().enumerate().filter(|(_, (k, _))| *k == n).min_by_key(|(_, (_, m))| age(m))).map(|(i, _)| i)
+}
+
+/// Returns the messages of a card that share their number with an older one (by `ts`, then `by`), deleted ones included, each as (its number, {ts, by}): two machines gave the number before they met.
+pub fn same_number(evs: &[Map<String, Value>]) -> Vec<(i64, Value)> {
+    let (live, gone) = said_of(evs);
+    let mut all: Vec<(i64, String, String)> = live.iter().chain(&gone).map(|m| (m["n"].as_i64().unwrap_or(0), m["ts"].as_str().unwrap_or_default().to_string(), m["by"].as_str().unwrap_or_default().to_string())).collect();
+    all.sort();
+    all.windows(2).filter(|w| w[0].0 == w[1].0).map(|w| (w[1].0, json!({"ts": w[1].1, "by": w[1].2}))).collect()
 }
 
 /// Replays a card's events like `messages_of` and returns (the messages, the deleted ones): an `unsay` moves message n, as it stood, to the deleted list with `unsaid` {ts, by} added, and a `resay` brings it back without `unsaid`, the messages kept in number order. The deleted list is in the order the messages were deleted.
@@ -45,7 +60,7 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                 m.insert("open".into(), json!(true));
                 m.insert("reply".into(), Value::Null);
                 m.insert("replies".into(), json!([]));
-                for k in ["prev_assignee", "session", "host", "options", "suggest", "meanwhile"] {
+                for k in ["prev_assignee", "session", "host", "options", "suggest", "meanwhile", "for", "for_session", "owner", "theirs"] {
                     if let Some(v) = ev.get(k) {
                         m.insert(k.into(), v.clone());
                     }
@@ -53,23 +68,31 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                 if let Some(b) = crate::store::board::back_link(ev) {
                     m.insert("back".into(), json!(b));
                 }
-                match out.iter_mut().find(|(k, _)| *k == n) {
+                match out.iter_mut().find(|(k, o)| *k == n && ["ts", "by", "text"].iter().all(|f| o[*f] == m[*f])) {
                     Some(slot) => slot.1 = m,
                     None => out.push((n, m)),
                 }
             }
             Some("unsay") => {
                 let Some(n) = ev.get("n").and_then(Value::as_i64) else { continue };
-                if let Some(i) = out.iter().position(|(k, _)| *k == n) {
+                if let Some(i) = pointed(&out, ev, n) {
                     let (k, mut m) = out.remove(i);
                     m.insert("unsaid".into(), json!({"ts": ev.get("ts").cloned().unwrap_or(Value::Null), "by": ev.get("by").cloned().unwrap_or(Value::Null)}));
-                    gone.retain(|(g, _)| *g != k);
+                    gone.retain(|(g, o)| *g != k || ["ts", "by", "text"].iter().any(|f| o[*f] != m[*f]));
                     gone.push((k, m));
+                }
+            }
+            Some("renumber") => {
+                let (Some(n), Some(to)) = (ev.get("n").and_then(Value::as_i64), ev.get("to_n").and_then(Value::as_i64)) else { continue };
+                let same = out.iter_mut().chain(gone.iter_mut()).filter(|(k, m)| *k == n && m["ts"] == ev["of"]["ts"] && m["by"] == ev["of"]["by"]);
+                if let Some((k, m)) = same.max_by_key(|(_, m)| m["text"].as_str().unwrap_or_default().to_string()) {
+                    *k = to;
+                    m.insert("n".into(), json!(to));
                 }
             }
             Some("resay") => {
                 let Some(n) = ev.get("n").and_then(Value::as_i64) else { continue };
-                if let Some(i) = gone.iter().position(|(k, _)| *k == n) {
+                if let Some(i) = pointed(&gone, ev, n) {
                     let (k, mut m) = gone.remove(i);
                     m.remove("unsaid");
                     let at = out.iter().position(|(o, _)| *o > k).unwrap_or(out.len());
@@ -78,7 +101,7 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
             }
             Some("react") => {
                 let (Some(n), Some(emoji)) = (ev.get("n").and_then(Value::as_i64), ev.get("emoji").and_then(Value::as_str)) else { continue };
-                let Some((_, m)) = out.iter_mut().find(|(k, _)| *k == n) else { continue };
+                let Some((_, m)) = pointed(&out, ev, n).map(|i| &mut out[i]) else { continue };
                 let slot = match (ev.get("reply_by"), ev.get("reply_ts")) {
                     (Some(rb), Some(rt)) => m.get_mut("replies").and_then(Value::as_array_mut).and_then(|l| l.iter_mut().find(|x| x["by"] == *rb && x["ts"] == *rt)).and_then(Value::as_object_mut),
                     _ => Some(m),
@@ -89,9 +112,9 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
             }
             Some("reply") => {
                 let Some(n) = ev.get("reply_to").and_then(Value::as_i64) else { continue };
-                if let Some((_, m)) = out.iter_mut().find(|(k, _)| *k == n) {
+                if let Some((_, m)) = pointed(&out, ev, n).map(|i| &mut out[i]) {
                     let mut r = json!({"ts": ev.get("ts").cloned().unwrap_or(Value::Null), "by": ev.get("by").cloned().unwrap_or(Value::Null), "text": ev.get("note").cloned().unwrap_or(json!(""))});
-                    for k in ["session", "host"] {
+                    for k in ["session", "host", "owner", "theirs"] {
                         if let Some(v) = ev.get(k) {
                             r[k] = v.clone();
                         }
@@ -179,6 +202,11 @@ pub fn filed_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map
                 let mut rec = Map::new();
                 for k in ["name", "size", "sha1", "mode", "path", "ts", "by"] {
                     rec.insert(k.into(), ev.get(k).cloned().unwrap_or(Value::Null));
+                }
+                for k in ["url", "place"] {
+                    if let Some(v) = ev.get(k).filter(|v| k != "url" || v.as_str().is_some_and(crate::sync::opens)) {
+                        rec.insert(k.into(), v.clone());
+                    }
                 }
                 gone.retain(|(n, _)| *n != name);
                 match out.iter_mut().find(|(n, _)| *n == name) {
@@ -299,6 +327,7 @@ pub struct Projections {
     pub claims: HashMap<String, Vec<Claim>>,
     pub lanes: Vec<Lane>,
     pub children: HashMap<String, Vec<(Map<String, Value>, Option<String>)>>,
+    pub whose: HashMap<String, String>,
 }
 
 /// Returns the base status of a card view: its `state` when the view has one (null for a column that stands for no status), else its column.
@@ -328,11 +357,14 @@ impl Board {
         Ok(ids)
     }
 
-    /// Returns a card's events in history order, without those `SAID` leaves out, each as the JSON object devboard 0.7 wrote (ts, by, kind, then the other keys).
+    /// Returns a card's events in history order, without those `SAID` leaves out, each as the JSON object devboard 0.7 wrote (ts, by, kind, then the other keys) as this connection may see it (see `owner::seen`), and with the whole texts of its `text` events (see `diff::unpack`).
     pub fn events(&self, conn: &Connection, cid: &str) -> Result<Vec<Map<String, Value>>> {
         let mut st = conn.prepare_cached(&format!("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND {SAID} ORDER BY seq")).map_err(sql_err)?;
         let lines: Vec<String> = st.query_map(params![self.id, cid], |r| r.get(0)).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
-        Ok(lines.iter().filter_map(|l| serde_json::from_str(l).ok()).collect())
+        let me = crate::store::owner::me(conn);
+        let mut evs: Vec<Map<String, Value>> = lines.iter().filter_map(|l| serde_json::from_str(l).ok()).map(|e| crate::store::owner::seen(e, me.as_deref())).collect();
+        crate::store::diff::unpack(&mut evs);
+        Ok(evs)
     }
 
     /// Returns the per-card counters of the board read from the projections: open messages to the agent, open requests to the user, attachments, active (unexpired) claims in the order the agents came, the board's columns, and per parent card its subtasks (divider and link cards left out, and those that do not count, see `counts`) in display order as ({id, title, column, progress}, the status their column stands for), each subtask's progress and column settled from its own subtasks first.
@@ -344,6 +376,7 @@ impl Board {
             claims: crate::store::claims::active(conn, &self.id)?,
             lanes: self.lanes(),
             children: HashMap::new(),
+            whose: HashMap::new(),
         };
         let mut st = conn
             .prepare_cached("SELECT id, json FROM cards WHERE board = ?1 AND json_extract(json, '$.parent') IS NOT NULL AND json_extract(json, '$.kind') IS NULL")
@@ -368,7 +401,8 @@ impl Board {
             p.children.insert(parent, list);
         }
         let mut st = conn
-            .prepare_cached("SELECT card, to_, count(*) FROM messages WHERE board = ?1 AND open = 1 GROUP BY card, to_")
+            .prepare_cached("SELECT card, to_, count(*) FROM messages m WHERE board = ?1 AND open = 1 AND (to_ <> 'user' OR NOT EXISTS (SELECT 1 FROM events e WHERE e.board = m.board AND e.card = m.card AND e.kind = 'message' \
+                 AND json_extract(e.line, '$.n') = m.n AND lower(json_extract(e.line, '$.owner')) <> lower(COALESCE((SELECT name FROM temp.me), '')))) GROUP BY card, to_")
             .map_err(sql_err)?;
         let rows = st.query_map([&self.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))).map_err(sql_err)?;
         for (card, to, n) in rows.flatten() {
@@ -376,6 +410,16 @@ impl Board {
                 p.requests_open.insert(card, n);
             } else if to == "agent" {
                 p.messages_open.insert(card, n);
+            }
+        }
+        let mut st = conn
+            .prepare_cached("SELECT c.id, (SELECT json_extract(e.line, '$.owner') FROM events e WHERE e.board = c.board AND e.card = c.id AND (e.kind = 'create' OR json_extract(e.line, '$.changes.assignee') IS NOT NULL \
+                 OR json_type(e.line, '$.prev_assignee') IS NOT NULL) ORDER BY e.seq DESC LIMIT 1) FROM cards c WHERE c.board = ?1 AND json_extract(c.json, '$.assignee') = 'user'")
+            .map_err(sql_err)?;
+        let me = crate::store::owner::me(conn);
+        for (card, owner) in st.query_map([&self.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).map_err(sql_err)?.flatten() {
+            if let Some(o) = owner.filter(|o| crate::store::owner::foreign(Some(o), me.as_deref())) {
+                p.whose.insert(card, o);
             }
         }
         let mut st = conn.prepare_cached("SELECT card, count(*) FROM files WHERE board = ?1 GROUP BY card").map_err(sql_err)?;
@@ -412,6 +456,9 @@ impl Board {
         }
         v.insert("column".into(), json!(column));
         v.insert("etag".into(), json!(etag));
+        if let Some(o) = p.whose.get(&cid) {
+            v.insert("assignee".into(), json!(format!("user:{o}")));
+        }
         v.insert("messages_open".into(), json!(p.messages_open.get(&cid).copied().unwrap_or(0)));
         v.insert("requests_open".into(), json!(p.requests_open.get(&cid).copied().unwrap_or(0)));
         v.insert("files_count".into(), json!(p.files_count.get(&cid).copied().unwrap_or(0)));
@@ -472,6 +519,7 @@ impl Board {
         let p = self.projections(conn)?;
         let mut v = [self.build_view(card, &md, etag, &p)];
         self.mark_stale(conn, &mut v)?;
+        self.mark_candidates(conn, &mut v)?;
         self.mark_time(conn, &mut v)?;
         let [v] = v;
         Ok(v)
@@ -532,6 +580,7 @@ impl Board {
             out.push(self.build_view(card, &String::from_utf8_lossy(&md), etag, &p));
         }
         self.mark_stale(conn, &mut out)?;
+        self.mark_candidates(conn, &mut out)?;
         if with_etag {
             self.mark_time(conn, &mut out)?;
         }
@@ -546,6 +595,7 @@ impl Board {
         flatten(&p.children, cid, 0, &mut Vec::new(), &mut subtasks);
         let mut v = [self.build_view(card, &md, etag, &p)];
         self.mark_stale(conn, &mut v)?;
+        self.mark_candidates(conn, &mut v)?;
         self.mark_time(conn, &mut v)?;
         let [mut v] = v;
         if !subtasks.is_empty() {
@@ -583,7 +633,7 @@ impl Board {
         Ok(v)
     }
 
-    /// Returns the board timeline: every event (without those `SAID` leaves out) with `card`, `seq` (its index in the card's history) and, for an event an agent session wrote, `back` (see `with_back`) added, sorted newest first by (time, card id as text, seq), limited to the first `limit` (0 means all). SQLite sorts and cuts, so only the returned events are parsed.
+    /// Returns the board timeline: every event (without those `SAID` leaves out, nor the texts of a `text` event, see `diff::strip`) with `card`, `seq` (its index in the card's history) and, for an event an agent session wrote, `back` (see `with_back`) added, sorted newest first by (time, card id as text, seq), limited to the first `limit` (0 means all). SQLite sorts and cuts, so only the returned events are parsed.
     pub fn history(&self, conn: &Connection, limit: i64) -> Result<Vec<Map<String, Value>>> {
         let mut st = conn
             .prepare_cached(&format!(
@@ -595,10 +645,12 @@ impl Board {
             .map_err(sql_err)?
             .filter_map(|r| r.ok())
             .collect();
+        let me = crate::store::owner::me(conn);
         let all: Vec<Map<String, Value>> = rows
             .into_iter()
             .filter_map(|(card, line, n)| {
-                let mut ev = serde_json::from_str::<Value>(&line).ok()?.as_object()?.clone();
+                let mut ev = crate::store::owner::seen(serde_json::from_str(&line).ok()?, me.as_deref());
+                crate::store::diff::strip(&mut ev);
                 ev.insert("card".into(), json!(card));
                 ev.insert("seq".into(), json!(n));
                 Some(with_back(ev))

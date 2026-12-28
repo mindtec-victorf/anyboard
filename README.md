@@ -160,11 +160,11 @@ $ devboard who
    6 codex-tests until 17:55 — load test at 2x Black Friday  (Load testing)
 
 $ DEVBOARD_AGENT=claude-review devboard claim 3
-conflict: card "3" is claimed by claude-main until 18:30 (tuning the fraud threshold); pick another card or use --force
+   3 doing    60% P1  Fraud checks | claimed: claude-main, claude-review
 ```
 
 A claim lasts 2 hours unless the agent renews it, so an agent that crashes never blocks a card.
-Claims coordinate; they don't lock anything. You can still change any card from the page.
+Claims say who is there; they don't lock anything. Several agents can work on one card, and every edit is kept and signed.
 
 ## Working in the browser
 

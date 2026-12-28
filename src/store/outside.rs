@@ -23,7 +23,7 @@ impl Edited {
 }
 
 /// Returns the stamp (see `stamp_of`) of every file of folder `dir` by name, empty when it cannot be read.
-fn listing(dir: &Path) -> HashMap<String, (i64, i64)> {
+pub(crate) fn listing(dir: &Path) -> HashMap<String, (i64, i64)> {
     let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
     entries.filter_map(|e| Some((e.file_name().into_string().ok()?, stamp_of(&e.metadata().ok()?)?))).collect()
 }
@@ -74,7 +74,7 @@ pub fn record_board(db: &mut Db, bid: &str) -> Result<usize> {
 fn record_all(db: &mut Db, found: &[Edited]) -> Result<usize> {
     let mut n = 0;
     for e in found {
-        n += usize::from(Board::open(&db.conn, &db.home, &e.board)?.record_edit(db, &e.card, OUTSIDE, None)?);
+        n += usize::from(Board::open(&db.conn, &db.home, &e.board)?.record_edit(db, &e.card, OUTSIDE, None, true)?);
     }
     Ok(n)
 }

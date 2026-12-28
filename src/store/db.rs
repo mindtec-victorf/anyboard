@@ -84,6 +84,7 @@ impl Db {
             conn.pragma_update(None, "user_version", schema::VERSION).map_err(sql_err)?;
         }
         crate::store::claims::make_view(&conn)?;
+        crate::store::owner::make_view(&conn)?;
         Ok(Db { conn, home: home.to_path_buf(), shared, person: false, warnings: Vec::new(), only: None })
     }
 
@@ -92,6 +93,7 @@ impl Db {
         let conn = Connection::open_in_memory().map_err(sql_err)?;
         conn.execute_batch(schema::SQL).map_err(sql_err)?;
         crate::store::claims::make_view(&conn)?;
+        crate::store::owner::make_view(&conn)?;
         Ok(Db { conn, home: home.to_path_buf(), shared: false, person: false, warnings: Vec::new(), only: None })
     }
 
@@ -115,6 +117,7 @@ impl Db {
             .map_err(sql_err)?;
         configure(&conn, busy)?;
         crate::store::claims::make_view(&conn)?;
+        crate::store::owner::make_view(&conn)?;
         Ok(Some(Db { conn, home: home.to_path_buf(), shared: false, person: false, warnings: Vec::new(), only: None }))
     }
 

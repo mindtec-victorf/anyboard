@@ -130,7 +130,7 @@ fn session_start_names_the_session_in_the_env_file() {
     std::fs::remove_file(&env_file).unwrap();
     assert_eq!(run(&home, &repo, &["hook"], &[("CLAUDE_ENV_FILE", f), ("DEVBOARD_AGENT", "codex-1")], &start).2, 0);
     let text = std::fs::read_to_string(&env_file).unwrap();
-    assert!(text.contains("DEVBOARD_SESSION") && !text.contains("DEVBOARD_AGENT"), "{text}");
+    assert!(text.contains("DEVBOARD_SESSION") && !text.contains("DEVBOARD_AGENT") && text.contains("devboard() {"), "{text}");
 }
 
 #[test]
@@ -341,7 +341,7 @@ fn a_session_hears_about_the_card_it_holds_not_about_the_folder() {
     let text = context(&home, &repo, "UserPromptSubmit");
     assert_eq!(text, "", "its card was just taken, and p stays quiet");
     let text = context(&home, &repo, "SessionStart");
-    for part in ["You hold q:7 — Ship the export", "brief: CSV with accents", "next step, written before the last change: run it in staging", "open items: 1 of 2 (1 done)\n  2. keeps accents", "/q/cards/7.md", "text 7 --board q"] {
+    for part in ["You hold q:7 — Ship the export", "brief: CSV with accents", "next step: run it in staging\nrecorded after the next step was written:\n", "open items: 1 of 2 (1 done)\n  2. keeps accents", "/q/cards/7.md", "check q:7 <n> --proof"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(!text.contains("Board ") && !text.contains("open item 1"), "only what is of the card: {text}");
@@ -367,13 +367,13 @@ fn a_resumed_session_finds_its_last_open_card() {
 }
 
 #[test]
-fn a_card_another_session_took_is_not_offered() {
+fn a_card_another_session_took_is_offered_with_who_is_on_it() {
     let (t, home, repo) = board("x", &[]);
     let other = other_board(t.path(), &home, &["opens in Excel"]);
     context(&home, &repo, "SessionEnd");
     assert_eq!(run(&home, &other, &["claim", "7"], &[("DEVBOARD_SESSION", "s2"), ("DEVBOARD_AGENT", "claude-s2")], "").2, 0);
     let text = context(&home, &repo, "SessionStart");
-    assert!(!text.contains("q:7"), "{text}");
+    assert!(text.contains("q:7") && text.contains("others: claude-s2"), "{text}");
 }
 
 #[test]
@@ -587,7 +587,7 @@ fn a_session_starts_with_the_handoff_text_of_its_card() {
     assert!(text.contains("next step: open the file") && !text.contains("its text has") && !text.contains(" — run: "), "{text}");
     write(&format!("First line.\n{}", "long line ".repeat(200)));
     let text = context(&home, &repo, "SessionStart");
-    assert!(!text.contains("First line.") && text.contains("sections, in characters: Context (2011)") && text.lines().any(|l| l.starts_with("whole text: ") && l.contains(" text 7 --board") && l.chars().count() <= 130), "a long text comes by name, never cut: {text}");
+    assert!(!text.contains("First line.") && text.contains("sections, in characters: Context (2011)") && text.contains("/cards/7.md"), "a long text comes by name, never cut: {text}");
     assert!(text.chars().count() <= 2000, "{text}");
     let (out, _, code, _) = run(&home, &other, &["text", "7", "--summary", &"x".repeat(601)], &SESSION, "");
     assert!(code == 2 && out.is_empty(), "{code} {out}");
@@ -623,7 +623,7 @@ fn a_request_that_names_a_card_starts_the_session_on_it() {
     assert_eq!(claim(&home, &other, "7")["agent"], "claude-child-01");
     assert!(!ask("child-01").contains("names card"), "only the first request");
     let second = ask("child-02");
-    assert!(second.contains("claude-child-01") && second.contains("already works") && second.contains("--item <n>"), "{second}");
+    assert!(second.contains("you now show as working on it, beside claude-child-01") && second.contains("You hold q:7"), "{second}");
     assert_eq!(told(&home, &repo, "UserPromptSubmit", "child-03", serde_json::json!({"prompt": "see p:404"})).contains("names card"), false);
 }
 
@@ -662,16 +662,19 @@ fn work_with_nothing_written_is_asked_for_once_at_the_end_of_the_turn() {
 }
 
 #[test]
-fn a_note_says_what_was_saved_and_that_the_next_step_got_old() {
+fn a_note_says_what_was_saved_and_no_alarm_about_the_next_step() {
     let (_t, home, repo) = board("x", &[]);
     let note = |args: &[&str]| run(&home, &repo, &[&["note", "1"][..], args].concat(), &SESSION, "");
     assert!(note(&["the /api/x answers"]).0.contains("saved · note, 18 characters"));
     assert_eq!(run(&home, &repo, &["set", "1", "--next", "ship", "--item", "one"], &SESSION, "").2, 0);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     let (one, _, code, _) = note(&["--text", "as a flag"]);
     assert!(code == 0 && one.contains("note, 9 characters") && !one.contains("older"), "{one}");
     note(&["b"]);
     let three = note(&["c"]).0;
-    assert!(three.contains("older than the last 3 entries: \"ship\"") && !three.contains("every item"), "{three}");
+    assert!(!three.contains("older") && !three.contains("every item"), "{three}");
+    let show = run(&home, &repo, &["show", "1"], &SESSION, "").0;
+    assert!(show.contains("recorded after the next step was written:\n") && show.matches("as a flag").count() == 1 && !show.contains("--- events"), "{show}");
     note(&["c2"]);
     assert!(note(&["c3"]).0.contains("0 of 1 items ticked, none in the last 6 entries"));
     assert_eq!(run(&home, &repo, &["show", "p", "1"], &[], "").0, run(&home, &repo, &["card", "1", "--board", "p"], &[], "").0);
@@ -682,17 +685,6 @@ fn a_note_says_what_was_saved_and_that_the_next_step_got_old() {
     let d = |args: &[&str]| run(&home, &repo, args, &SESSION, "").0;
     d(&["text", "1", "--section", "Decisions", "--set", "keep it"]);
     assert!(d(&["show", "1"]).contains("text Decisions"), "{}", d(&["show", "1"]));
-    d(&["set", "1", "--next", "ship it", "--item", "two"]);
-    for n in ["e", "f"] {
-        note(&[n]);
-    }
-    let old = note(&["g"]).0;
-    assert!(old.contains("older than the last") && old.contains("text of the card is as old"), "{old}");
-    d(&["text", "1", "--section", "Decisions", "--set", "changed"]);
-    note(&["h"]);
-    note(&["i"]);
-    let fresh = note(&["j"]).0;
-    assert!(fresh.contains("older than the last") && !fresh.contains("text of the card is as old"), "{fresh}");
 }
 
 #[test]
@@ -702,7 +694,7 @@ fn another_name_of_the_same_session_is_not_another_agent() {
     assert!(!run(&home, &repo, &["note", "1", "mine"], &SESSION, "").1.contains("claimed by"));
     let other = |args: &[&str]| run(&home, &repo, args, &[("DEVBOARD_SESSION", "s2"), ("DEVBOARD_AGENT", "codex-1")], "").1;
     assert!(!other(&["note", "1", "theirs"]).contains("claimed by"), "a note from another agent is welcome");
-    assert!(other(&["set", "1", "--next", "theirs"]).contains("claimed by claude-main"));
+    assert!(!other(&["set", "1", "--next", "theirs"]).contains("claimed by"), "a claim is only presence");
 }
 
 #[test]
@@ -745,8 +737,6 @@ fn finish_then_takes_the_next_card_or_changes_nothing() {
     assert_eq!(d(&["note", "a", "--", "- after the mark"]).2, 0);
     let whole = d(&["show", "a", "--events", "0"]).0;
     assert!(whole.contains("note - text with a dash") && whole.contains("note - after the mark"), "{whole}");
-    d(&["claim", "c", "--as", "other"]);
-    assert_ne!(d(&["finish", "a", "--did", "1", "--then", "c"]).2, 0);
     assert_ne!(d(&["finish", "a", "--did", "9", "--then", "b"]).2, 0);
     let who = d(&["who"]).0;
     assert!(who.contains("nina") && !who.contains("(b)"), "{who}");
@@ -819,7 +809,7 @@ fn work_another_session_left_is_named_when_a_new_one_opens() {
         v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
     };
     let text = opened();
-    for part in ["claim it first: that is part of the task, no need to ask: ", " claim 20 --board p. These rules hold either way.\n", "/p/cards/20.md\n", "decisions and limits:\n- comma, because Excel\n- no dates\n", "next step, written before the last change: run it in staging", "open items: 1 of 1"] {
+    for part in ["claim it first: that is part of the task, no need to ask: ", " claim 20 --board p. These rules hold either way.\n", "/p/cards/20.md\n", "decisions and limits:\n- comma, because Excel\n- no dates\n", "next step: run it in staging", "recorded after the next step was written:\n  2026-12-01 ", "open items: 1 of 1"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     let rules: Vec<String> = (1..40).map(|n| format!("- rule {n} is told whole or not at all")).collect();

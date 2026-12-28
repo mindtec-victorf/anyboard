@@ -69,7 +69,7 @@ fn with(c: &Value) -> Option<String> {
     c.as_object().map(|c| agents_on(c).join(", ")).filter(|a| !a.is_empty())
 }
 
-/// Returns one line per card, ids and progress aligned: `  <id>  <progress>  <title>`, then ` · <column>` when it is not `column`, ` · blocked`, ` · waiting` and ` · with <agents>` for a claimed card.
+/// Returns one line per card, ids and progress aligned: `  <id>  <progress>  <title>`, then ` · <column>` when it is not `column`, ` · blocked`, ` · waiting`, ` · candidate` for one that waits for the person's approval and ` · with <agents>` for a claimed card.
 fn rows(cards: &[Value], column: &str) -> String {
     let width = cards.iter().map(|c| get(c, "id").chars().count()).max().unwrap_or(0);
     let mut s = String::new();
@@ -78,7 +78,7 @@ fn rows(cards: &[Value], column: &str) -> String {
         if get(c, "column") != column {
             s.push_str(&format!(" · {}", get(c, "column")));
         }
-        for k in ["blocked", "waiting"] {
+        for k in ["blocked", "waiting", "candidate"] {
             if truthy(c.get(k)) {
                 s.push_str(&format!(" · {k}"));
             }
@@ -588,8 +588,9 @@ pub fn asked(cmd: &Cmd) -> Option<Asked> {
         Cmd::Item { c, card, .. } => make("item", c, card, false),
         Cmd::Note { c, card, .. } => make("note", c, card, false),
         Cmd::Check { c, card, .. } => make("check", c, card, false),
-        Cmd::Move { c, at, under: None, .. } if at.len() == 2 => make("move", c, &at[0], false),
+        Cmd::Move { c, at, under: None, to: None, .. } if at.len() == 2 => make("move", c, &at[0], false),
         Cmd::Advance { c, card } => make("advance", c, card, false),
+        Cmd::Approve { c, card, .. } => make("approve", c, card, false),
         Cmd::Diverge { c, card, .. } => make("diverge", c, card, false),
         Cmd::Verify { c, card, .. } => make("verify", c, card, false),
         Cmd::Claim { c, card, .. } => make("claim", c, card, false),
@@ -678,10 +679,36 @@ pub fn board_first(cmd: &mut Cmd, known: impl Fn(&str) -> Result<bool>) -> Resul
 fn common(cmd: &mut Cmd) -> Option<&mut Common> {
     match cmd {
         Cmd::Show { c, .. } | Cmd::Files { c, .. } | Cmd::Where { c, .. } | Cmd::List { c, .. } | Cmd::Brief { c, .. } | Cmd::Text { c, .. } | Cmd::Set { c, .. } | Cmd::Item { c, .. } | Cmd::Note { c, .. } | Cmd::Check { c, .. }
-        | Cmd::Move { c, .. } | Cmd::Advance { c, .. } | Cmd::Diverge { c, .. } | Cmd::Verify { c, .. } | Cmd::Claim { c, .. } | Cmd::Time { what: TimeCmd::Add { c, .. } } | Cmd::Release { c, .. }
+        | Cmd::Move { c, .. } | Cmd::Advance { c, .. } | Cmd::Approve { c, .. } | Cmd::Diverge { c, .. } | Cmd::Verify { c, .. } | Cmd::Claim { c, .. } | Cmd::Time { what: TimeCmd::Add { c, .. } } | Cmd::Release { c, .. }
         | Cmd::Finish { c, .. } | Cmd::Ask { c, .. } | Cmd::Reply { c, .. } | Cmd::Attach { c, .. } | Cmd::Detach { c, .. } | Cmd::Relate { c, .. } | Cmd::Unrelate { c, .. } | Cmd::Archive { c, .. }
         | Cmd::Restore { c, .. } => Some(c),
         _ => None,
+    }
+}
+
+/// Returns the name that signs the writes of `cmd`: `--by`, else the default one.
+pub fn signer(mut cmd: Cmd) -> String {
+    common(&mut cmd).and_then(|c| c.by.clone()).unwrap_or_else(crate::cli::args::default_by)
+}
+
+/// Turns each card `cmd` names as `<board>:<card>` or `<board>/<card>` into the card alone, on that board: the board becomes `--board`. A command with another `--board` stays as it is, since the cards of For you and the linked ones are named so there.
+pub fn addressed(cmd: &mut Cmd) {
+    let (c, cards): (&mut Common, Vec<&mut String>) = match cmd {
+        Cmd::Show { c, at, .. } if at.len() == 1 => (c, at.iter_mut().collect()),
+        Cmd::Move { c, at, under, .. } => (c, at.iter_mut().chain(under.as_mut()).collect()),
+        Cmd::Brief { c, card, .. } | Cmd::Finish { c, card, .. } | Cmd::Where { c, card, .. } | Cmd::History { c, card, .. } | Cmd::Archive { c, card, .. } | Cmd::Restore { c, card, .. } => (c, card.iter_mut().collect()),
+        Cmd::List { c, what, column: false, .. } => (c, what.iter_mut().collect()),
+        Cmd::Add { c, card, .. } | Cmd::Files { c, card } | Cmd::Text { c, card, .. } | Cmd::Set { c, card, .. } | Cmd::Item { c, card, .. } | Cmd::Note { c, card, .. } | Cmd::Check { c, card, .. }
+        | Cmd::Advance { c, card } | Cmd::Approve { c, card, .. } | Cmd::Diverge { c, card, .. } | Cmd::Verify { c, card, .. } | Cmd::Claim { c, card, .. } | Cmd::Time { what: TimeCmd::Add { c, card, .. } } | Cmd::Release { c, card, .. }
+        | Cmd::Ask { c, card, .. } | Cmd::Reply { c, card, .. } | Cmd::Attach { c, card, .. } | Cmd::Detach { c, card, .. } | Cmd::Relate { c, card, .. } | Cmd::Unrelate { c, card, .. } => (c, vec![card]),
+        _ => return,
+    };
+    for card in cards {
+        let Some((board, id)) = crate::special::parse_ref(card).ok().and_then(|r| r.split_once(':').map(|(b, i)| (b.to_string(), i.to_string()))) else { continue };
+        if c.board.as_ref().is_none_or(|b| b.is_empty() || *b == board) {
+            c.board = Some(board);
+            *card = id;
+        }
     }
 }
 

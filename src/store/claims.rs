@@ -6,7 +6,7 @@ use crate::error::{BoardError, Result};
 use crate::model::derive;
 use crate::model::ids::{check_agent, check_by, parse_ttl};
 use crate::model::text::quoted;
-use crate::model::time::{iso, now_ts, parse_ts, short_time};
+use crate::model::time::{iso, now_ts, parse_ts};
 use crate::store::board::{host_session, Board};
 use crate::store::db::{sql_err, Db, WriteCtx};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -23,6 +23,9 @@ pub struct Claim {
     pub note: Option<String>,
     pub session: Option<String>,
     pub host: Option<String>,
+    pub wrote: Option<String>,
+    pub owner: Option<String>,
+    pub theirs: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,11 +59,20 @@ impl Claim {
         m
     }
 
-    /// Returns the claim as `to_map` does, with `n` added: the number of the first item of `items` whose text is the claim's item, absent when the item was rewritten or removed.
+    /// Returns the claim as `to_map` does, with `n` added: the number of the first item of `items` whose text is the claim's item, absent when the item was rewritten or removed, and `wrote`, `owner` and `theirs: true` when they are known (see `active`).
     pub fn view(&self, items: &[(usize, bool, String)]) -> Map<String, Value> {
         let mut m = self.to_map();
         if let Some(n) = self.item.as_ref().and_then(|t| number_of(items, t)) {
             m.insert("n".into(), json!(n));
+        }
+        if let Some(t) = &self.wrote {
+            m.insert("wrote".into(), json!(t));
+        }
+        if let Some(o) = &self.owner {
+            m.insert("owner".into(), json!(o));
+        }
+        if self.theirs {
+            m.insert("theirs".into(), json!(true));
         }
         m
     }
@@ -71,7 +83,7 @@ pub fn number_of(items: &[(usize, bool, String)], text: &str) -> Option<i64> {
     items.iter().position(|i| i.2 == text).map(|i| i as i64 + 1)
 }
 
-/// Applies one event to the claims of a card, expired ones included. A `claim` replaces the claim of the same agent in its place, keeping `since` when that one had not expired at the event's time. A claim on the whole card ends every other claim; a claim on an item ends any other on that item and any on the whole card. Either way the other agents' claims that had expired and hold no other item end too. A `release` ends the claim of its `agent`, or every claim when it names none. Other kinds change nothing.
+/// Applies one event to the claims of a card, expired ones included. A `claim` replaces the claim of the same agent in its place, keeping `since` when that one had not expired at the event's time. The claims of the other agents stay beside it, on the card or on the same item, but those that had expired and hold no item. One with `forced_from`, which earlier versions wrote to take a place over, ends those it took: every other claim when it is on the whole card; when it is on an item, any other on that item and any on the whole card. A `release` ends the claim of its `agent`, or every claim when it names none. Other kinds change nothing.
 pub fn apply(list: &mut Vec<Claim>, ev: &Map<String, Value>) {
     let s = |k: &str| ev.get(k).and_then(Value::as_str).map(str::to_string);
     match ev.get("kind").and_then(Value::as_str) {
@@ -87,7 +99,11 @@ pub fn apply(list: &mut Vec<Claim>, ev: &Map<String, Value>) {
                 note: s("note"),
                 session: s("session"),
                 host: s("host"),
+                wrote: None,
+                owner: None,
+                theirs: false,
             };
+            let took = ev.contains_key("forced_from");
             let own = list.iter().position(|c| c.agent == new.agent);
             if let Some(old) = own.map(|i| &list[i]).filter(|c| c.until_ts > at) {
                 new.since = old.since.clone();
@@ -98,7 +114,7 @@ pub fn apply(list: &mut Vec<Claim>, ev: &Map<String, Value>) {
             }
             list.retain(|c| {
                 c.agent == new.agent
-                    || !(new.whole() || (new.item.is_some() && (c.item == new.item || c.whole())) || (c.item.is_none() && c.until_ts <= at))
+                    || !((took && (new.whole() || (new.item.is_some() && (c.item == new.item || c.whole())))) || (c.item.is_none() && c.until_ts <= at))
             });
         }
         Some("release") => match s("agent") {
@@ -169,17 +185,27 @@ fn from_row(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Claim> {
         note: r.get(at + 6)?,
         session: r.get(at + 7)?,
         host: r.get(at + 8)?,
+        wrote: None,
+        owner: None,
+        theirs: false,
     })
 }
 
-/// Returns the active claims of every card of a board, each card's in the order the agents came.
+/// Returns the active claims of every card of a board, each card's in the order the agents came, with `wrote`: when the agent last recorded something itself on the card, else since when it is there, and `owner`, whose agent it is (see `owner`); the claim of someone else's agent is `theirs` and has no session nor host.
 pub fn active(conn: &Connection, board: &str) -> Result<std::collections::HashMap<String, Vec<Claim>>> {
     let mut st = conn
-        .prepare_cached("SELECT card, agent, item, presence, since, until, until_ts, note, session, host FROM holds WHERE board = ?1 AND until_ts > ?2 ORDER BY card, pos")
+        .prepare_cached("SELECT card, agent, item, presence, since, until, until_ts, note, session, host, \
+             COALESCE((SELECT e.ts FROM events e WHERE e.board = h.board AND e.card = h.card AND e.by_ = h.agent AND instr(e.line, '\"auto\":') = 0 ORDER BY e.seq DESC LIMIT 1), since), \
+             (SELECT json_extract(e.line, '$.owner') FROM events e WHERE e.board = h.board AND e.card = h.card AND e.by_ = h.agent AND json_extract(e.line, '$.owner') IS NOT NULL ORDER BY e.seq DESC LIMIT 1) \
+             FROM holds h WHERE board = ?1 AND until_ts > ?2 ORDER BY card, pos")
         .map_err(sql_err)?;
-    let rows = st.query_map(params![board, now_ts()], |r| Ok((r.get::<_, String>(0)?, from_row(r, 1)?))).map_err(sql_err)?;
+    let rows = st.query_map(params![board, now_ts()], |r| Ok((r.get::<_, String>(0)?, Claim { wrote: r.get(10)?, owner: r.get(11)?, ..from_row(r, 1)? }))).map_err(sql_err)?;
     let mut out: std::collections::HashMap<String, Vec<Claim>> = std::collections::HashMap::new();
-    for (card, c) in rows.flatten() {
+    let me = crate::store::owner::me(conn);
+    for (card, mut c) in rows.flatten() {
+        if crate::store::owner::foreign(c.owner.as_deref(), me.as_deref()) {
+            (c.theirs, c.session, c.host) = (true, None, None);
+        }
         out.entry(card).or_default().push(c);
     }
     Ok(out)
@@ -231,50 +257,33 @@ pub fn make_view(conn: &Connection) -> Result<()> {
     conn.execute_batch(&format!("DROP VIEW IF EXISTS temp.holds; CREATE TEMP VIEW holds AS {sql}")).map_err(sql_err)
 }
 
-/// Returns why `agent` may not take what it asked of card `cid`: a line for the agent in the way and, on a card already divided into items, the free ones with the command that takes one.
-fn refusal(cid: &str, item: Option<i64>, holder: &Claim, others: &[Claim], free: &[(i64, String)]) -> BoardError {
-    let until = short_time(holder.until.as_deref().unwrap_or(""));
-    BoardError::Claimed(if let Some(n) = item.filter(|_| holder.item.is_some()) {
-        format!("item {n} of card {} is claimed by {} until {until}\n{}", quoted(cid), holder.agent, free_text(cid, free))
-    } else if others.iter().any(|c| c.item.is_some()) {
-        let who = if others.len() == 1 { "1 agent".to_string() } else { format!("{} agents", others.len()) };
-        format!("card {} has {who} on its items; say which item you take\n{}", quoted(cid), free_text(cid, free))
-    } else {
-        let why = holder.note.as_deref().filter(|n| !n.is_empty()).map(|n| format!(" ({n})")).unwrap_or_default();
-        format!("card {} is claimed by {} until {until}{why}; pick another card or use --force", quoted(cid), holder.agent)
-    })
-}
-
 impl Board {
-    /// Records that `agent` works on a card for `ttl` (30m, 2h, 1d): renews the item it holds, else takes the whole card, which needs nobody else on it. What another agent holds fails as `refusal` says unless `force`, which takes it and logs `forced_from`. The event is the one `claim_on` writes, with the agent session of `DEVBOARD_SESSION` when set.
+    /// Records that `agent` works on a card for `ttl` (30m, 2h, 1d): renews the item it holds, else takes the whole card. A claim only says who is on the card: it is never refused because of another agent, whose claim stays. The event is the one `claim_on` writes, with the agent session of `DEVBOARD_SESSION` when set.
     #[allow(clippy::too_many_arguments)]
-    pub fn claim(&self, db: &mut Db, cid: &str, agent: &str, ttl: &str, note: Option<&str>, force: bool, src: Option<&str>) -> Result<Map<String, Value>> {
-        self.claim_want(db, cid, agent, ttl, note, Want::Any, force, src)
+    pub fn claim(&self, db: &mut Db, cid: &str, agent: &str, ttl: &str, note: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
+        self.claim_want(db, cid, agent, ttl, note, Want::Any, src)
     }
 
-    /// Records, like `claim`, that `agent` works on checklist item `n` (1-based) of a card alone. An item is refused while another agent holds it or the whole card, when it is already ticked and when the checklist has no such number; an agent holds one item at a time, so a claim on another item moves it.
+    /// Records, like `claim`, that `agent` works on checklist item `n` (1-based) of a card alone. An item is refused when it is already ticked and when the checklist has no such number, never because another agent holds it; an agent holds one item at a time, so a claim on another item moves it.
     #[allow(clippy::too_many_arguments)]
-    pub fn claim_item(&self, db: &mut Db, cid: &str, agent: &str, ttl: &str, note: Option<&str>, n: i64, force: bool, src: Option<&str>) -> Result<Map<String, Value>> {
-        self.claim_want(db, cid, agent, ttl, note, Want::Item(n), force, src)
+    pub fn claim_item(&self, db: &mut Db, cid: &str, agent: &str, ttl: &str, note: Option<&str>, n: i64, src: Option<&str>) -> Result<Map<String, Value>> {
+        self.claim_want(db, cid, agent, ttl, note, Want::Item(n), src)
     }
 
     /// Writes a claim (see `claim_on`) in a transaction of its own, from the agent session of `DEVBOARD_SESSION` when set, and returns the card's view.
     #[allow(clippy::too_many_arguments)]
-    fn claim_want(&self, db: &mut Db, cid: &str, agent: &str, ttl: &str, note: Option<&str>, want: Want, force: bool, src: Option<&str>) -> Result<Map<String, Value>> {
+    fn claim_want(&self, db: &mut Db, cid: &str, agent: &str, ttl: &str, note: Option<&str>, want: Want, src: Option<&str>) -> Result<Map<String, Value>> {
         let session = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty());
-        db.write(|ctx| self.claim_on(ctx, cid, agent, ttl, note, want, false, force, src, session.as_deref()))?;
+        db.write(|ctx| self.claim_on(ctx, cid, agent, ttl, note, want, false, src, session.as_deref()))?;
         self.view(&db.conn, cid)
     }
 
-    /// Keeps `agent` of agent session `session` on a card: marks it as present for 2h when nobody is on the card, renews its claim as it is with less than an hour left, and leaves the card alone when only others are on it or the claim has an hour or more left. The event carries `auto: true`, so it does not pass for a claim the agent asked for (see `home::idle`). Returns whether a claim was written.
+    /// Keeps `agent` of agent session `session` on a card: marks it as present for 2h, beside whoever is there, when it is not on the card yet, renews its claim as it is with less than an hour left, and leaves the card alone when the claim has an hour or more left. The event carries `auto: true`, so it does not pass for a claim the agent asked for (see `home::idle`). Returns whether a claim was written.
     pub fn hold(&self, db: &mut Db, cid: &str, agent: &str, session: &str) -> Result<bool> {
         let list = claims_of(&self.events(&db.conn, cid)?);
-        let due = match list.iter().find(|c| c.agent == agent) {
-            Some(c) => c.until_ts - now_ts() < 3600.0,
-            None => list.is_empty(),
-        };
+        let due = list.iter().find(|c| c.agent == agent).is_none_or(|c| c.until_ts - now_ts() < 3600.0);
         if due {
-            db.write(|ctx| self.claim_on(ctx, cid, agent, "2h", None, Want::Presence, true, false, None, Some(session)))?;
+            db.write(|ctx| self.claim_on(ctx, cid, agent, "2h", None, Want::Presence, true, None, Some(session)))?;
         }
         Ok(due)
     }
@@ -291,13 +300,13 @@ impl Board {
             Some(text) => free_items(&md, &[], None).into_iter().find(|i| i.1 == *text).map_or(Want::Presence, |i| Want::Item(i.0)),
         };
         let ttl = events.iter().rev().find(|e| e.get("kind") == Some(&json!("claim")) && e.get("agent") == Some(&json!(agent))).and_then(|e| e.get("ttl")).and_then(Value::as_str).unwrap_or("2h");
-        db.write(|ctx| self.claim_on(ctx, cid, agent, ttl, old.note.as_deref(), want, true, false, None, Some(session)))?;
+        db.write(|ctx| self.claim_on(ctx, cid, agent, ttl, old.note.as_deref(), want, true, None, Some(session)))?;
         Ok(true)
     }
 
     /// Writes a claim of what `want` says in the open transaction. The event carries agent, ttl, until (ISO), until_ts (epoch seconds), `item` (the text of the item) or `presence` when the claim has them, `auto: true` when `auto` says nobody asked for it, and, when `session` is given, that agent session and, when the app running it names it (see `host_session`), that name as `host`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn claim_on(&self, ctx: &WriteCtx, cid: &str, agent: &str, ttl: &str, note: Option<&str>, want: Want, auto: bool, force: bool, src: Option<&str>, session: Option<&str>) -> Result<()> {
+    pub(super) fn claim_on(&self, ctx: &WriteCtx, cid: &str, agent: &str, ttl: &str, note: Option<&str>, want: Want, auto: bool, src: Option<&str>, session: Option<&str>) -> Result<()> {
         let agent = check_agent(agent)?;
         let seconds = parse_ttl(ttl)?;
         let note = note.map(str::trim).filter(|n| !n.is_empty());
@@ -309,28 +318,15 @@ impl Board {
             Want::Item(_) => None,
             _ => mine.first().and_then(|c| c.item.clone()).filter(|t| number_of(&items, t).is_some()),
         };
-        let mut blocker = None;
         if let Want::Item(n) = want {
             let (_, text) = derive::toggle(&md, n, true)?;
             if items[n as usize - 1].1 {
                 return Err(BoardError::Usage(format!("item {n} of card {} is already done\n{}", quoted(cid), free_text(cid, &free))));
             }
-            blocker = others.iter().find(|c| c.whole() || c.item.as_deref() == Some(text.as_str()));
             item = Some(text);
-        } else if want == Want::Any && item.is_none() {
-            blocker = others.iter().find(|c| !c.presence);
-        }
-        let mut fields = Vec::new();
-        if let Some(b) = blocker {
-            if !force {
-                return Err(refusal(cid, if let Want::Item(n) = want { Some(n) } else { None }, b, &others, &free));
-            }
-            let from = if item.is_some() { b.agent.clone() } else { others.iter().map(|c| c.agent.as_str()).collect::<Vec<_>>().join(", ") };
-            fields.push(("forced_from", json!(from)));
         }
         let until = now_ts() + seconds as f64;
         let mut all = vec![("agent", json!(agent)), ("ttl", json!(ttl)), ("until", json!(iso(until))), ("until_ts", json!(until))];
-        all.append(&mut fields);
         if let Some(t) = item {
             all.push(("item", json!(t)));
         } else if want == Want::Presence && !mine.first().is_some_and(Claim::whole) {
@@ -472,25 +468,24 @@ mod tests {
     }
 
     #[test]
-    fn a_taken_item_is_refused_with_the_free_ones() {
+    fn nobody_is_refused_because_another_agent_is_there() {
         let (_dir, mut db, b) = board();
-        b.claim_item(&mut db, "1", "a", "2h", None, 1, false, None).unwrap();
-        let e = b.claim_item(&mut db, "1", "b", "2h", None, 1, false, None).unwrap_err().message().to_string();
-        assert!(e.contains("claimed by a") && e.contains("free: 2 Test; 3 Write") && e.ends_with("devboard claim 1 --item 2"), "{e}");
-        assert!(b.claim(&mut db, "1", "b", "2h", None, false, None).is_err());
-        let v = b.claim_item(&mut db, "1", "b", "2h", None, 2, false, None).unwrap();
+        b.claim_item(&mut db, "1", "a", "2h", None, 1, None).unwrap();
+        let v = b.claim_item(&mut db, "1", "b", "2h", None, 1, None).unwrap();
         assert_eq!(v["claimed_by"]["agent"], "a");
-        assert_eq!((&v["claims"][1]["agent"], &v["claims"][1]["n"]), (&json!("b"), &json!(2)));
-        let v = b.claim(&mut db, "1", "c", "2h", None, true, None).unwrap();
-        assert_eq!(v["claimed_by"]["agent"], "c");
-        assert!(v.get("claims").is_none());
+        assert_eq!((&v["claims"][1]["agent"], &v["claims"][1]["n"]), (&json!("b"), &json!(1)));
+        let v = b.claim(&mut db, "1", "c", "2h", None, None).unwrap();
+        assert_eq!(v["claims"].as_array().unwrap().len(), 3);
+        assert!(b.hold(&mut db, "1", "d", "s4").unwrap(), "who writes shows beside them");
+        let v = b.finish(&mut db, "1", "e", &[1], Some("Test it"), Some("done"), None).unwrap();
+        assert_eq!((&v["checklist"], v["claims"].as_array().unwrap().len()), (&json!([3, 1]), 4), "who never claimed it finishes too");
     }
 
     #[test]
     fn finishing_frees_only_the_callers_part_and_the_last_one_sets_the_next_step() {
         let (_dir, mut db, b) = board();
-        b.claim_item(&mut db, "1", "a", "2h", None, 1, false, None).unwrap();
-        b.claim_item(&mut db, "1", "b", "2h", None, 2, false, None).unwrap();
+        b.claim_item(&mut db, "1", "a", "2h", None, 1, None).unwrap();
+        b.claim_item(&mut db, "1", "b", "2h", None, 2, None).unwrap();
         let v = b.finish(&mut db, "1", "a", &[1], Some("Ship it"), None, None).unwrap();
         assert!(v.get("next").is_none());
         assert_eq!(v["claimed_by"]["agent"], "b");
@@ -504,7 +499,7 @@ mod tests {
     fn the_stored_claims_match_the_history_and_an_earlier_version_reads_the_first() {
         let (_dir, mut db, b) = board();
         b.hold(&mut db, "1", "a", "s1").unwrap();
-        b.claim_item(&mut db, "1", "b", "2h", None, 2, false, None).unwrap();
+        b.claim_item(&mut db, "1", "b", "2h", None, 2, None).unwrap();
         let evs = b.events(&db.conn, "1").unwrap();
         let kept = active(&db.conn, "p").unwrap().remove("1").unwrap();
         assert_eq!(kept.iter().map(|c| &c.agent).collect::<Vec<_>>(), claims_of(&evs).iter().map(|c| &c.agent).collect::<Vec<_>>());
@@ -517,7 +512,7 @@ mod tests {
     #[test]
     fn the_next_free_item_of_a_divided_card_is_offered_after_the_free_cards() {
         let (dir, mut db, b) = board();
-        b.claim_item(&mut db, "1", "a", "2h", None, 1, false, None).unwrap();
+        b.claim_item(&mut db, "1", "a", "2h", None, 1, None).unwrap();
         let v = b.claim_next(&mut db, "b", dir.path(), "2h", None).unwrap().unwrap();
         assert_eq!(v["claims"][1]["n"], 2);
         b.add(&mut db, "2", "Other", Map::new(), Some("- [ ] One\n".into()), "human", None).unwrap();

@@ -56,6 +56,7 @@ fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&s
         (Some((c, Some((n, text)))), _) => format!("next free item: {} · {} · {n}. {text}\n  start: {} claim {} --item {n} --board {}\n", id(c), title(c), cli_invocation(), id(c), b.id),
         (None, Some(c)) => format!("started, and nobody is on it: {} · {}\n{}  go on with it: {} claim {} --board {}\n", id(&c), title(&c), ahead(&c), cli_invocation(), arg(&id(&c)), arg(&b.id)),
         (None, None) if under.is_some() => String::new(),
+        (None, None) if ready.candidates > 0 => format!("no card is ready: {} are candidates and wait for the person's yes; ask them which ones, then: approve <card> --quote \"<their words>\" --covers \"...\"\n", ready.candidates),
         (None, None) if ready.unplanned > 0 => format!("no card is ready: {} in To do need a checklist first (devboard set <card> --item \"...\")\n", ready.unplanned),
         (None, None) => "no card is ready\n".into(),
     })
@@ -128,13 +129,13 @@ pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
     Ok(format!("{check}{doubts}  card {cid} is in final, not done: add the proof ({proof}), then close it: devboard move {id} done {at}\n"))
 }
 
-/// Claims card `card` of board `b` for `agent` for 2h, as `claim` does, and returns (its board, its id there, whether `agent` was not on it before). Fails, writing nothing, when the card does not exist, is done, has no checklist or another agent holds it.
+/// Claims card `card` of board `b` for `agent` for 2h, as `claim` does, and returns (its board, its id there, whether `agent` was not on it before). Fails, writing nothing, when the card does not exist, is done or has no checklist.
 fn take(b: &Board, db: &mut Db, card: &str, agent: &str) -> Result<(Board, String, bool)> {
     let (tb, tc, _) = crate::special::AnyBoard::Board(b.clone()).target(db, card)?;
     require_open(&tb, db, &tc, card)?;
     require_checklist(&tb, db, &tc, card, agent, None)?;
     let new = !crate::store::read::agents_on(&tb.view(&db.conn, &tc)?).contains(&agent);
-    tb.claim(db, &tc, agent, "2h", None, false, None)?;
+    tb.claim(db, &tc, agent, "2h", None, None)?;
     Ok((tb, tc, new))
 }
 
@@ -188,12 +189,9 @@ fn after_test(note: Option<&str>, next: Option<&str>) -> Option<String> {
     (!all.is_empty()).then(|| all.join("; "))
 }
 
-/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints one line with the column the card is in and why (see `placed`), the release with the agents still on the card, what was ticked, the next step and the items still open, and under it only what is to be done next: the free item to take there, what a card waiting in Final needs (see `to_close`) and the next ready card under the same parent, nothing when the card has no parent or no such card is ready. Fails with `nothing to finish with: ...` when neither items, nor a step (see `commands::step_of`), nor a next step are given; the files among the proofs are attached once the work ended. A card that is done already and that `agent` does not hold any more, as after `move <card> done`, is no error: the answer says it is closed, the step and the note are logged, and `did` and `next` change nothing. With `then`, takes that card of the same board as well (see `take`) before anything else, so nothing changes when it cannot be taken, and drops it again when the work on `card` cannot end; its claim and checklist are printed in place of the next ready card. With `test`, the card goes to the person to test instead (see `Board::hand_over`), and the answer says so, with the items that wait for their ok and the message to send them.
+/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints one line with the column the card is in and why (see `placed`), the release with the agents still on the card, what was ticked, the next step and the items still open, and under it only what is to be done next: the free item to take there, what a card waiting in Final needs (see `to_close`) and the next ready card under the same parent, nothing when the card has no parent or no such card is ready. With nothing but the card it only releases it. The files among the proofs are attached once the work ended. A card that is done already and that `agent` does not hold any more, as after `move <card> done`, is no error: the answer says it is closed, the step and the note are logged, and `did` and `next` change nothing. With `then`, takes that card of the same board as well (see `take`) before anything else, so nothing changes when it cannot be taken, and drops it again when the work on `card` cannot end; its claim and checklist are printed in place of the next ready card. With `test`, the card goes to the person to test instead (see `Board::hand_over`), and the answer says so, with the items that wait for their ok and the message to send them.
 #[allow(clippy::too_many_arguments)]
 pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next: Option<&str>, test: Option<&str>, (step, files): (Step, Vec<String>), note: Option<&str>, then: Option<&str>, as_: Option<&str>) -> Result<()> {
-    if step.is_empty() && did.iter().all(|d| d.trim_matches([',', ' ']).is_empty()) && next.is_none_or(|n| n.trim().is_empty()) && test.is_none() && then.is_none() {
-        return Err(BoardError::Usage("nothing to finish with: give --did <items>, --next \"<next step>\" or both, or --test \"<what to test>\"".into()));
-    }
     let mut db = ctx.rw()?;
     let (tb, tc, agent) = match card {
         Some(card) => {
@@ -339,7 +337,7 @@ fn briefs(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, agent: &str) -> Result<Stri
     Ok(s)
 }
 
-/// Returns what a claim of `agent` prints: the item it took, when it took one, the card line, the briefs to work from (see `briefs`), where a report goes (see `handoff::place`), the card itself, whole or as the short screen with the index of its sections, by its size (see `Sheet::opening` and `screen::OPENING`), and, for an agent session no watch serves, how to start one (see `how_to_watch`).
+/// Returns what a claim of `agent` prints: the item it took, when it took one, the card line, the briefs to work from (see `briefs`), where a report goes (see `handoff::place`), what else to record, once for each session (see `handoff::duties`), the card itself, whole or as the short screen with the index of its sections, by its size (see `Sheet::opening` and `screen::OPENING`), and, for an agent session no watch serves, how to start one (see `how_to_watch`).
 pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Value>, linked: bool, agent: &str) -> Result<String> {
     let detail = tb.detail(&db.conn, cid, 0)?;
     let sheet = Sheet::new(db, tb, cid, &detail);
@@ -349,7 +347,8 @@ pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Valu
         card.remove("next");
     }
     let first_words = handoff::undecided(detail.get("md").and_then(Value::as_str).unwrap_or(""), &tb.render_template(detail.get("title").and_then(Value::as_str).unwrap_or("")));
-    let head = format!("{first}{}\n{}{}\n", line(&card), briefs(ctx, tb, db, cid, agent)?, handoff::place(tb, cid, ctx.only.is_none(), first_words));
+    let duties = if once(&ctx.home, "add:duties") == Some(false) { String::new() } else { handoff::duties(&format!("{}:{cid}", tb.id)) + "\n" };
+    let head = format!("{first}{}\n{}{}\n{}", line(&card), briefs(ctx, tb, db, cid, agent)?, handoff::place(tb, cid, ctx.only.is_none(), first_words), duties);
     once(&ctx.home, &format!("add:here:{}:{cid}", tb.id));
     let watch = how_to_watch(&ctx.home);
     Ok(format!("{head}{}{watch}", sheet.opening(OPENING, head.chars().count() + watch.chars().count(), false)))

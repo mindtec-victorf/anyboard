@@ -16,6 +16,16 @@ pub const GRADIENTS: [(&str, &str); 4] = [
     ("forest", "linear-gradient(135deg,#1f3b2c,#3f6b4a 55%,#9bb38a)"),
     ("slate", "linear-gradient(135deg,#232a33,#3d4a58 55%,#6d7f91)"),
 ];
+const CERNE_GRADIENTS: [(&str, &str); 6] = [
+    ("indigo", "linear-gradient(135deg,#2563eb,#7c3aed)"),
+    ("oceano", "linear-gradient(135deg,#0ea5a4,#2563eb)"),
+    ("poente", "linear-gradient(135deg,#f97316,#db2777)"),
+    ("mata", "linear-gradient(135deg,#16a34a,#0e7490)"),
+    ("ambar", "linear-gradient(135deg,#f59e0b,#ef4444)"),
+    ("noite", "linear-gradient(135deg,#1e3a8a,#0f766e)"),
+];
+const CERNE_COLORS: [(&str, &str); 8] = [("mist", "#e8ecef"), ("sand", "#f4e4c9"), ("green", "#dcecd9"), ("blue", "#d9e6f5"), ("lilac", "#ece0f3"), ("rose", "#f3d9d9"), ("graphite", "#2f3b4a"), ("forest", "#1f6f5c")];
+const CERNE_PHOTOS: [&str; 6] = ["lago", "floresta", "vale", "pinheiral", "serra", "neve"];
 pub const HOME: &str = "home";
 const HOME_BG: &str = "devboard.home.bg";
 const ANY_IMAGE: &str = "image/\x2a";
@@ -48,7 +58,7 @@ fn code_sum(board: &str) -> usize {
 /// Returns the gradient a board shows when it has no image: its chosen gradient, else one picked from the board id.
 fn gradient_of(bg: &Value, board: &str) -> &'static str {
     if s(bg, "kind") == "gradient" {
-        if let Some((_, css)) = GRADIENTS.iter().find(|(k, _)| *k == s(bg, "id")) {
+        if let Some((_, css)) = GRADIENTS.iter().chain(&CERNE_GRADIENTS).find(|(k, _)| *k == s(bg, "id")) {
             return css;
         }
     }
@@ -64,6 +74,15 @@ pub fn auto_pick(board: &str) -> Option<String> {
 pub fn background_css(bg: &Value, board: &str, width: Option<u32>) -> String {
     let under = gradient_of(bg, board);
     match s(bg, "kind").as_str() {
+        "color" => {
+            let id = s(bg, "id");
+            let hex = id.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit())).map(|_| id.as_str());
+            match CERNE_COLORS.iter().find(|(k, _)| *k == id).map(|(_, c)| *c).or(hex) {
+                Some(c) => format!("linear-gradient({c},{c})"),
+                None => under.to_string(),
+            }
+        }
+        "builtin" if CERNE_PHOTOS.contains(&s(bg, "id").as_str()) => format!("url(\"/backgrounds/{}.webp\"), {under}", s(bg, "id")),
         "builtin" => format!("url(\"/backgrounds/{}{}.jpg\"), {under}", s(bg, "id"), if width.is_some_and(|w| w <= 600) { "-sm" } else { "" }),
         "upload" => format!("url(\"/api/b/{}/background?v={}\"), {under}", enc(board), enc(&s(bg, "id"))),
         "gradient" => under.to_string(),
@@ -206,6 +225,10 @@ mod tests {
     #[test]
     fn backgrounds_layer_the_image_over_the_gradient() {
         assert_eq!(background_css(&json!({"kind": "gradient", "id": "sea"}), "x", None), GRADIENTS[1].1);
+        assert_eq!(background_css(&json!({"kind": "gradient", "id": "mata"}), "x", None), CERNE_GRADIENTS[3].1);
+        assert_eq!(background_css(&json!({"kind": "color", "id": "#1f6f5c"}), "x", None), "linear-gradient(#1f6f5c,#1f6f5c)");
+        assert_eq!(background_css(&json!({"kind": "color", "id": "red;x"}), "x", None), gradient_of(&Value::Null, "x"));
+        assert!(background_css(&json!({"kind": "builtin", "id": "lago"}), "x", Some(600)).starts_with("url(\"/backgrounds/lago.webp\")"));
         let b = background_css(&json!({"kind": "builtin", "id": "p1"}), "x", Some(600));
         assert!(b.starts_with("url(\"/backgrounds/p1-sm.jpg\"), linear-gradient"), "{b}");
         assert_eq!(background_css(&Value::Null, "x", None), GRADIENTS[code_sum("x") % 4].1);

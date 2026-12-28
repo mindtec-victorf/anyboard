@@ -1,5 +1,10 @@
 #!/bin/sh
 set -eu
-self=$(readlink -f "$0" 2>/dev/null || echo "$0")
-DEVBOARD_SELF="${self%/*}/../scripts/devboard"
+self=$0
+case "$self" in
+  /*) if [ -L "$self" ]; then self=$(readlink -f "$self"); fi ;;
+  *) self=$(readlink -f "$self" 2>/dev/null || echo "$self") ;;
+esac
+self="${self%/*}"
+DEVBOARD_SELF="${self%/*}/scripts/devboard"
 . "$DEVBOARD_SELF"

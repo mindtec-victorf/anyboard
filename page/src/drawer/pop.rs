@@ -160,7 +160,7 @@ pub(super) fn crew_chip(d: &Value, ro: bool) -> Option<El> {
     let all = crew::agents(d);
     let face: Kid = match &all[..] {
         [] => return None,
-        [a] => Kid::List(vec![avatar(Some(&s(a, "agent")), None).into(), s(a, "agent").into(), Some(crew::until(a)).filter(|u| !u.is_empty()).map(|u| format!(" · {u}")).into()]),
+        [a] => Kid::List(vec![avatar(Some(&s(a, "agent")), None).into(), crew::called(a, "agent").into(), Some(crew::until(a)).filter(|u| !u.is_empty()).map(|u| format!(" · {u}")).into()]),
         l => Kid::List(vec![el("span.avs").c(l.iter().take(3).map(|a| avatar(Some(&s(a, "agent")), None)).collect::<Vec<_>>()).into(), tf("crew.n", &[("n", &l.len())]).into()]),
     };
     Some(chip("crew", face, move || {
@@ -174,7 +174,7 @@ pub(super) fn crew_chip(d: &Value, ro: bool) -> Option<El> {
                 let who = name.clone();
                 acts.push(act("x", &t("crew.free"), move |_| write_later(vec![json!({"op": "free", "agent": who})])));
             }
-            el("li").c(avatar(Some(&name), None)).c(el("span.w").c(el("b").c(&name)).c(el("small").c(crew::what(a)))).c(el("small").c(crew::until(a))).c(group(acts))
+            el("li").c(avatar(Some(&name), None)).c(el("span.w").c(el("b").c(crew::called(a, "agent"))).c(el("small").c(crew::what(a)))).c(el("small").c(crew::until(a))).c(group(acts))
         }).collect::<Vec<_>>())
     }))
 }

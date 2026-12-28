@@ -9,7 +9,12 @@ SHA256_x86_64_pc_windows_msvc=a500a0664b935ca131a90679411481f17524ce5c66e01a9d58
 RELEASES="${DEVBOARD_RELEASES:-https://github.com/mindtec-victorf/anyboard/releases/download}"
 
 self=${DEVBOARD_SELF:-$0}
-self=$(readlink -f "$self" 2>/dev/null || echo "$self")
+case "$self" in
+  */../*|*/./*) plain= ;;
+  /*|[A-Za-z]:*) plain=1 ;;
+  *) plain= ;;
+esac
+if [ -z "$plain" ] || [ -L "$self" ]; then self=$(readlink -f "$self" 2>/dev/null || echo "$self"); fi
 DEVBOARD_LAUNCHER="$self"
 export DEVBOARD_LAUNCHER
 
@@ -47,6 +52,11 @@ if [ "${1:-} ${2:-}" = "hook --wait" ]; then
 fi
 if [ -n "${DEVBOARD_BINARY:-}" ]; then
   run "$DEVBOARD_BINARY" "$@"
+fi
+
+if [ -n "${MSYSTEM:-}" ]; then
+  bin="${CLAUDE_PLUGIN_DATA:-${DEVBOARD_HOME:-$HOME/.devboard}/bin}/devboard-$VERSION.exe"
+  if [ -x "$bin" ]; then run "$bin" "$@"; fi
 fi
 
 case "$(uname -m)" in

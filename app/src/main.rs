@@ -3,16 +3,33 @@
 use devboard::cli::open::{asked, hash_of};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::image::Image;
 use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 /// Requests from agents waiting for the person, as last counted by `watch`.
 static WAITING: AtomicUsize = AtomicUsize::new(0);
 
-/// Starts AnyBoard (devboard) as a desktop app: serves the board of the data root the CLI uses (`DEVBOARD_HOME`, else `~/.devboard`) on a free localhost port, opens it in a window titled with the app's name and version (hidden when started with `--hidden`, as the system does at login), and adds a tray icon that counts the requests waiting for the person (see `watch`). Closing the window hides it to the tray; starting the app again brings the open window forward, on the place it asks for with `--open <route>` or an `anyboard://<route>` link (see `cli::open::asked`; a first start opens there too), or, with `--notice <route> <title> <body>`, shows that notice instead (see `toast`); the page handles drag and drop itself (cards between columns, files onto a card), which on Windows needs the window to leave drops alone; links to other sites, and every page the board asks to open in a new window or tab (My account and the other Cloud entries of the avatar menu, card links, files), open in the default browser instead, while the window stays on the board; a new window asked for any address that is not http or https (such as about:blank) opens nothing. Exits with a message when the server cannot start.
+static PORT: AtomicU16 = AtomicU16::new(0);
+
+static TURN: AtomicU64 = AtomicU64::new(0);
+
+const LINGER: Duration = Duration::from_secs(30);
+
+const TYPED: &str = "[...document.querySelectorAll('textarea,input:not([type=search]):not([type=checkbox]):not([type=radio]):not([type=file])')].some(e => e.value !== e.defaultValue) || !!document.activeElement?.isContentEditable";
+
+struct Place {
+    hash: String,
+    frame: Option<(PhysicalPosition<i32>, PhysicalSize<u32>, bool)>,
+}
+
+static PLACE: Mutex<Option<Place>> = Mutex::new(None);
+
+/// Starts AnyBoard (devboard) as a desktop app: serves the board of the data root the CLI uses (`DEVBOARD_HOME`, else `~/.devboard`) on a free localhost port, opens it in a window titled with the app's name and version (with no window when started with `--hidden`, as the system does at login; see `build`), and adds a tray icon that counts the requests waiting for the person (see `watch`). Closing the window hides it to the tray and, after `LINGER`, frees the memory of the page (see `rest`), while the server, the sync, the notices and the tray go on; starting the app again brings the window back, on the place it asks for with `--open <route>` or an `anyboard://<route>` link (see `cli::open::asked`; a first start opens there too), or, with `--notice <route> <title> <body>`, shows that notice instead (see `toast`); the page handles drag and drop itself (cards between columns, files onto a card), which on Windows needs the window to leave drops alone; links to other sites, and every page the board asks to open in a new window or tab (My account and the other Cloud entries of the avatar menu, card links, files), open in the default browser instead, while the window stays on the board; a new window asked for any address that is not http or https (such as about:blank) opens nothing. Exits with a message when the server cannot start.
 fn main() {
     if std::env::var("DEVBOARD_LANG").map_or(true, |l| l.trim().is_empty()) {
         if let Some(l) = system_lang() {
@@ -38,27 +55,10 @@ fn main() {
         .setup(move |app| {
             let args: Vec<String> = std::env::args().collect();
             let place = asked(&args);
-            let url = format!("http://127.0.0.1:{port}/{}", place.and_then(hash_of).unwrap_or_default()).parse()?;
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title(format!("{} {}", app.package_info().name, app.package_info().version))
-                .inner_size(1440.0, 900.0)
-                .min_inner_size(800.0, 560.0)
-                .disable_drag_drop_handler()
-                .visible(place.is_some() || !args.iter().any(|a| a == "--hidden"))
-                .on_navigation(move |u| {
-                    let local = u.host_str() == Some("127.0.0.1") && u.port() == Some(port);
-                    if !local {
-                        devboard::server::open_browser(u.as_str());
-                    }
-                    local
-                })
-                .on_new_window(|u, _| {
-                    if matches!(u.scheme(), "http" | "https") {
-                        devboard::server::open_browser(u.as_str());
-                    }
-                    NewWindowResponse::Deny
-                })
-                .build()?;
+            PORT.store(port, Ordering::Relaxed);
+            if place.is_some() || !args.iter().any(|a| a == "--hidden") {
+                build(app.handle(), place.and_then(hash_of))?;
+            }
             tray(app.handle())?;
             if let Some((route, title, body)) = notice(&args).filter(|_| place.is_none()) {
                 toast(app.handle(), route, title, body);
@@ -71,11 +71,15 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = e {
                 api.prevent_close();
                 let _ = w.hide();
+                rest(w.app_handle());
             }
         })
         .build(tauri::generate_context!())
         .expect("devboard app")
         .run(|_app, _event| {
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = &_event {
+                api.prevent_exit();
+            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = _event {
                 for u in &urls {
@@ -87,16 +91,107 @@ fn main() {
         });
 }
 
-/// Shows the board window: restores it when minimized, makes it visible and gives it the focus; while requests wait for the person it opens Today on what is for them.
-fn show(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        if WAITING.load(Ordering::Relaxed) > 0 {
-            let _ = w.eval("location.hash = '#/for-you'");
+/// Creates the board window on `hash` (a `#/…` address), else where the last window let go was, with that window's size and position when that place is still on a screen, else on the start page at the default size. The page handles drag and drop itself; links to other sites and new windows open in the default browser (see `main`).
+fn build(app: &AppHandle, hash: Option<String>) -> tauri::Result<WebviewWindow> {
+    let port = PORT.load(Ordering::Relaxed);
+    let last = PLACE.lock().ok().and_then(|mut p| p.take());
+    let hash = hash.or_else(|| last.as_ref().map(|p| p.hash.clone())).unwrap_or_default();
+    let url = format!("http://127.0.0.1:{port}/{hash}").parse().map_err(|_| tauri::Error::WindowNotFound)?;
+    let w = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+        .title(format!("{} {}", app.package_info().name, app.package_info().version))
+        .inner_size(1440.0, 900.0)
+        .min_inner_size(800.0, 560.0)
+        .disable_drag_drop_handler()
+        .visible(last.is_none())
+        .on_navigation(move |u| {
+            let local = u.host_str() == Some("127.0.0.1") && u.port() == Some(port);
+            if !local {
+                devboard::server::open_browser(u.as_str());
+            }
+            local
+        })
+        .on_new_window(|u, _| {
+            if matches!(u.scheme(), "http" | "https") {
+                devboard::server::open_browser(u.as_str());
+            }
+            NewWindowResponse::Deny
+        })
+        .build()?;
+    if let Some(p) = last {
+        let seen = |at: &PhysicalPosition<i32>| app.monitor_from_point(f64::from(at.x + 40), f64::from(at.y + 10)).is_ok_and(|m| m.is_some());
+        if let Some((at, size, maximized)) = p.frame.filter(|f| seen(&f.0)) {
+            let _ = w.set_position(at);
+            let _ = w.set_size(size);
+            if maximized {
+                let _ = w.maximize();
+            }
         }
+        let _ = w.show();
+    }
+    Ok(w)
+}
+
+/// Brings the board window forward, on `hash` when given: restores it when minimized, makes it visible and gives it the focus. When it was let go it is created again (see `build`) from a thread of its own, one at a time, because creating a window inside an event handler blocks the app on Windows.
+fn bring(app: &AppHandle, hash: Option<String>) {
+    TURN.fetch_add(1, Ordering::SeqCst);
+    let front = |w: &WebviewWindow| {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+    };
+    if let Some(w) = app.get_webview_window("main") {
+        if let Some(h) = hash {
+            let _ = w.eval(format!("location.hash = '{h}'"));
+        }
+        return front(&w);
     }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock();
+        let w = app.get_webview_window("main").or_else(|| build(&app, hash).ok());
+        if let Some(w) = w {
+            front(&w);
+        }
+    });
+}
+
+/// Frees the memory of the closed window: `LINGER` after this call, and while nobody showed or closed it since, keeps its address, size and position in `PLACE` and destroys it, page included. While the page holds typed text that was not sent (see `TYPED`), or does not answer, it stays loaded and is asked again after another `LINGER`.
+fn rest(app: &AppHandle) {
+    let turn = TURN.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(LINGER);
+        let Some(w) = app.get_webview_window("main").filter(|_| TURN.load(Ordering::SeqCst) == turn) else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = w.eval_with_callback(TYPED, move |v| {
+            let _ = tx.send(v);
+        });
+        if rx.recv_timeout(Duration::from_secs(5)).is_ok_and(|v| v == "false") {
+            let _ = app.run_on_main_thread(move || {
+                if TURN.load(Ordering::SeqCst) == turn {
+                    let _ = let_go(&w);
+                }
+            });
+            return;
+        }
+    });
+}
+
+/// Keeps the place of window `w` in `PLACE` and destroys it.
+fn let_go(w: &WebviewWindow) -> tauri::Result<()> {
+    let hash = w.url()?.fragment().map(|f| format!("#{f}")).unwrap_or_default();
+    let frame = if w.is_minimized()? { None } else { Some((w.outer_position()?, w.inner_size()?, w.is_maximized()?)) };
+    let place = Place { hash, frame };
+    if let Ok(mut p) = PLACE.lock() {
+        *p = Some(place);
+    }
+    w.destroy()
+}
+
+/// Shows the board window (see `bring`); while requests wait for the person it opens Today on what is for them.
+fn show(app: &AppHandle) {
+    bring(app, (WAITING.load(Ordering::Relaxed) > 0).then(|| "#/for-you".to_string()));
 }
 
 /// Returns the notice asked for in `args`, the strings that follow `--notice`: (route, title, body); None without `--notice` or with fewer than three strings after it.
@@ -110,14 +205,7 @@ fn notice(args: &[String]) -> Option<(String, String, String)> {
 
 /// Shows the board window on `route` (see `hash_of`); an invalid route shows the window where it was.
 fn open(app: &AppHandle, route: &str) {
-    if let Some(w) = app.get_webview_window("main") {
-        if let Some(h) = hash_of(route) {
-            let _ = w.eval(format!("location.hash = '{h}'"));
-        }
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
+    bring(app, hash_of(route));
 }
 
 /// Shows a system notice under the app's own name and icon (Windows toast for the app id), with the logo (written to `anyboard-logo.png` in the temp folder), `title`, `body` and an Open card button; clicking the notice or the button opens `route` in the window (see `open`) on the app's main thread. One thread, alive as long as the app, shows every notice and receives its clicks. On other systems it does nothing.
@@ -159,18 +247,23 @@ fn toast(app: &AppHandle, route: String, title: String, body: String) {
     let _ = (app, route, title, body);
 }
 
-/// Counts the open requests from agents to the person every 5 seconds and mirrors the count on the tray: the tooltip says how many wait, and the icon carries a red dot while at least one does. A data root that cannot be read counts as none.
+/// Counts the open requests from agents to the person, looking every 5 seconds whether the history has a new event and counting again when it does, and at least once a minute, and mirrors the count on the tray: the tooltip says how many wait, and the icon carries a red dot while at least one does. A data root that cannot be read counts as none.
 fn watch(app: AppHandle, home: std::path::PathBuf) {
     let icon = tray_icon();
     let base = (icon.rgba().to_vec(), icon.width(), icon.height());
     let marked = dotted(&base.0, base.1, base.2);
     let mut shown = usize::MAX;
+    let mut counted: Option<(i64, Instant)> = None;
     loop {
-        let n = devboard::store::db::Db::open_ro(&home)
-            .ok()
-            .flatten()
-            .and_then(|db| devboard::special::userboard::requests(&db).ok())
-            .map_or(0, |r| r.len());
+        let db = devboard::store::db::Db::open_ro(&home).ok().flatten();
+        let seq = db.as_ref().and_then(|db| devboard::server::live::max_seq(db).ok()).unwrap_or(0);
+        if counted.is_some_and(|(s, at)| s == seq && at.elapsed() < Duration::from_secs(60)) {
+            drop(db);
+            std::thread::sleep(Duration::from_secs(5));
+            continue;
+        }
+        counted = Some((seq, Instant::now()));
+        let n = db.and_then(|db| devboard::special::userboard::requests(&db).ok()).map_or(0, |r| r.len());
         WAITING.store(n, Ordering::Relaxed);
         if n != shown {
             if let Some(t) = app.tray_by_id("main") {
@@ -180,7 +273,7 @@ fn watch(app: AppHandle, home: std::path::PathBuf) {
             }
             shown = n;
         }
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        std::thread::sleep(Duration::from_secs(5));
     }
 }
 
