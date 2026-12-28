@@ -5,6 +5,12 @@
   archived card, created when missing, and a link stays in its place.
 - **`approvals --open`** lists what the person approved and is not delivered yet, the one waiting longest first.
 - **A decision that replaces another no longer piles up:** adding one that says so ("replaces", "vale sobre") answers with the command that takes the earlier one out of the text. The history keeps it.
+- **The button that goes back to the session opens Claude in the app.** In the desktop app it did nothing. Only the links to a Claude session open; any other `claude://` link is refused.
+- **Commands no longer leave things behind in silence:** `brief --replace` without a card edits the board's brief, `approve` lists the questions still open with the `reply` that records each answer, and `release` without a name finds the claim of your session. The other
+  commands that write on a card also sign with the name your session holds it under.
+- **A complete card no longer closes itself when its wait ends:** when an agent takes off the wait or the block, it stays in Final with its next step, until someone moves it to Done. A person on the page still closes it.
+- **A message from another session no longer puts you on a card:** when another session, a subagent or a background task names a card, your session gets the command that takes it, and stays where it is.
+- **On WSL, commands survive a failed start and keep your name:** when WSL cannot start the Windows program (`accept4 failed`), the launcher tries up to 3 times, and the session and agent name of Claude Code reach it. Hooks and commands that keep running are not repeated.
 
 ## 1.21.0
 - **The history keeps only what changed in a text,** like Git: the first version of a card is whole, each later one is the lines that changed, and any version is put together again and checked before it is shown. On a board with 900 edits of large cards, the same edits take about 2% of the space. History written before stays as it is and still opens. The timeline (`history`) no longer carries the texts; the card does.
