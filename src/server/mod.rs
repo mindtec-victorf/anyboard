@@ -438,6 +438,17 @@ pub fn open_browser(url: &str) {
     let _ = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }
 
+/// Returns whether the desktop app may hand `url`, asked for in a new window, to the system: any `http` or `https` address, and a `claude` link only when it is exactly the way back to an agent session, `claude://code/continue?session=local_<id>`, `claude://code/session_<id>` or `claude://code/cse_<id>`, with an id of ASCII letters, digits, `_` and `-`. The session comes from a field stored on the board, so anything else in a `claude` link (another path or parameter, a user, a port, a fragment) is refused, as is every other scheme.
+pub fn may_open(url: &str) -> bool {
+    if url.split_once(':').is_some_and(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https")) {
+        return true;
+    }
+    let id = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    ["claude://code/continue?session=local_", "claude://code/session_", "claude://code/cse_"]
+        .into_iter()
+        .any(|p| url.strip_prefix(p).is_some_and(id))
+}
+
 /// Answers one request: the Host must be `127.0.0.1:<port>` or `localhost:<port>` (403 otherwise); behind AnyBoard Cloud the request must also name its guest (see `guest`); GET serves static files, translations and reads; POST (which needs `X-Board: 1`) serves writes; other methods are 501.
 async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let host = req.headers().get("host").and_then(|h| h.to_str().ok()).unwrap_or("").to_string();
@@ -1073,4 +1084,48 @@ async fn upload(home: PathBuf, bid: String, cid: String, n: u64, req: Request, b
         Ok((201, Value::Object(tb.attach_stream(&mut db, &tc, &name, &mut sync, n, &by, None)?)))
     }, true)
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may_open;
+
+    #[test]
+    fn only_web_addresses_and_session_links_leave_the_app() {
+        for url in [
+            "http://example.com/",
+            "https://example.com/a?b=c&d=e#f",
+            "HTTPS://example.com/",
+            "claude://code/continue?session=local_0a1b-2c_3D",
+            "claude://code/session_01H",
+            "claude://code/cse_01H-x",
+        ] {
+            assert!(may_open(url), "{url}");
+        }
+        for url in [
+            "",
+            "about:blank",
+            "file:///etc/passwd",
+            "httpx://example.com/",
+            "claude://outro",
+            "claude://code/new?q=x",
+            "claude://code/continue",
+            "claude://code/continue?session=local_",
+            "claude://code/continue?session=abc",
+            "claude://code/continue?session=local_abc&q=x",
+            "claude://code/continue?q=x&session=local_abc",
+            "claude://code/continue?session=local_abc#x",
+            "claude://code/continue?session=local_a%20b",
+            "claude://code/continue?session=local_a/b",
+            "claude://code/continue?session=local_é",
+            "claude://user@code/continue?session=local_abc",
+            "claude://code:80/continue?session=local_abc",
+            "claude://code/session_",
+            "claude://code/session_01H?q=x",
+            "claude://code/session_01H/x",
+            "claude://code/cse_01H#x",
+        ] {
+            assert!(!may_open(url), "{url}");
+        }
+    }
 }
