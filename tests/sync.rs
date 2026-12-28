@@ -1583,6 +1583,32 @@ fn a_data_folder_of_an_earlier_version_goes_on_and_then_holds_another_account() 
 }
 
 #[test]
+fn the_first_account_after_an_update_gets_only_what_is_new_and_then_holds_the_others() {
+    let t = tempfile::tempdir().unwrap();
+    let (ana, bia, a) = (t.path().join("ana"), t.path().join("bia"), t.path().join("a"));
+    let ((_srv, first), (_other, second)) = (serve(&ana), serve(&bia));
+    let (url, seen) = fake(&door(&[("ab_live_ana", &first, 1), ("ab_live_bia", &second, 2)]), None, None);
+    two_boards(&a);
+    for n in ["5", "6", "7"] {
+        bare(&a, &["add", n, "--title", &format!("Antigo {n}"), "--board", "s"]);
+    }
+    round_as(&a, &url, "ab_live_ana", "s");
+    meta(&a, "DELETE FROM meta WHERE key LIKE 'sync.%.with'");
+    for n in ["2", "3"] {
+        bare(&a, &["add", n, "--title", &format!("Novo {n}"), "--board", "s"]);
+        round_as(&a, &url, "ab_live_bia", "s");
+        let sent = requests(&seen, "POST /api/sync");
+        let ids: Vec<&str> = sent.last().unwrap()["boards"]["s"]["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, [n], "only what is new goes, though this Cloud is behind the position kept");
+        assert!(shows_on(&bia, "s", &format!("Novo {n}")));
+    }
+    assert!(requests(&seen, "POST /api/sync/s").is_empty(), "nothing goes again");
+    assert!(!shows_on(&bia, "s", "Hero") && !shows_on(&bia, "s", "Antigo"));
+    round_as(&a, &url, "ab_live_ana", "s");
+    assert!(!shows_on(&ana, "s", "Novo"), "the window is closed: any other account is held");
+}
+
+#[test]
 fn the_same_account_signed_in_again_goes_on_from_where_it_was() {
     for marked in [true, false] {
         let t = tempfile::tempdir().unwrap();

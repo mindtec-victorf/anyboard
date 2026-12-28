@@ -404,10 +404,11 @@ pub(crate) fn adopt(home: &Path) {
     });
 }
 
-/// What one push of a board started from: whom it goes to (see `Peer`), whether that is not whom the board last synced with, the local and the Cloud positions synced up to, the number of the last event in it, how many cards it has, and whether it left events out.
+/// What one push of a board started from: whom it goes to (see `Peer`), whether that is not whom the board last synced with, whether a Cloud behind the position received makes all of it go again (not when a version that kept no mark left the positions and nobody asked for the board, since they may be of another account), the local and the Cloud positions synced up to, the number of the last event in it, how many cards it has, and whether it left events out.
 struct Push {
     with: String,
     fresh: bool,
+    again: bool,
     since: i64,
     remote: i64,
     local: i64,
@@ -433,7 +434,8 @@ fn outgoing(db: &mut Db, bid: &str, url: &str, who: &Peer, asked: bool, room: &m
     let (since, remote) = (at("local")?, at("remote")?);
     let mut out = changes(db, bid, since, room)?;
     out["since"] = json!(remote);
-    let push = Push { with: who.mark.clone(), fresh: !same, since, remote, local: out["seq"].as_i64().unwrap_or(0), cards: out["cards"].as_array().map_or(0, Vec::len), rest: more(&out) };
+    let again = asked || kept(&db.conn, &format!("sync.{bid}.with"))?.is_some();
+    let push = Push { with: who.mark.clone(), fresh: !same, again, since, remote, local: out["seq"].as_i64().unwrap_or(0), cards: out["cards"].as_array().map_or(0, Vec::len), rest: more(&out) };
     Ok((push, out))
 }
 
@@ -444,7 +446,7 @@ fn settle(db: &mut Db, bid: &str, url: &str, push: &Push, back: &Value, expect: 
     *expect = (*expect == Some(before)).then_some(after);
     let named = back["account"].as_str().filter(|_| crate::store::owner::me(&db.conn).is_none()).map(str::to_string);
     let remote = back["seq"].as_i64().unwrap_or(0);
-    let lost = remote < push.remote;
+    let lost = push.again && remote < push.remote;
     let (local, remote) = if lost { (0, 0) } else { (local, remote) };
     let wk = format!("sync.{bid}.with");
     let (lk, rk, uk, ak) = (format!("sync.{bid}.local"), format!("sync.{bid}.remote"), format!("sync.{bid}.url"), format!("sync.{bid}.at"));
