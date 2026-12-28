@@ -1364,3 +1364,94 @@ fn two_messages_with_the_same_number_both_stay_and_each_answer_finds_its_own() {
         assert_eq!(sorted, [(1, "pergunta da maquina a".to_string(), 0), (2, "pergunta da maquina b".to_string(), 1)], "{got:?}");
     }
 }
+
+/// Starts one address that leads to a different Cloud by account and returns it: a request signed with the key of an entry of `rooms` goes unchanged to the server of that entry, as two accounts of one Cloud reach two spaces.
+fn door(rooms: &[(&'static str, &str)]) -> String {
+    let rooms: Vec<(String, String)> = rooms.iter().map(|(k, url)| (format!("Bearer {k}"), url.trim_start_matches("http://").to_string())).collect();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let (first, headers, body) = read_message(&mut BufReader::new(conn.try_clone().unwrap()));
+            let auth = headers.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.clone()).unwrap_or_default();
+            let real = &rooms.iter().find(|(k, _)| *k == auth).unwrap().1;
+            let mut up = std::net::TcpStream::connect(real).unwrap();
+            write!(up, "{first}\r\nHost: {real}\r\nConnection: close\r\nX-Board: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+            up.write_all(&body).unwrap();
+            let (status, _, back) = read_message(&mut BufReader::new(up));
+            let _ = write!(conn, "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", back.len());
+            let _ = conn.write_all(&back);
+        }
+    });
+    addr
+}
+
+#[test]
+fn another_cloud_gets_the_whole_board() {
+    let t = tempfile::tempdir().unwrap();
+    let (one, two, a) = (t.path().join("one"), t.path().join("two"), t.path().join("a"));
+    let ((_srv, first), (_other, second)) = (serve(&one), serve(&two));
+    two_boards(&a);
+    let f = t.path().join("nota.txt");
+    std::fs::write(&f, "conteudo").unwrap();
+    bare(&a, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+    ok(&a, &first, &["sync", "--board", "s"]);
+    ok(&a, &second, &["sync", "--board", "s"]);
+    assert!(bare(&two, &["summary", "--all", "--board", "s"]).contains("Hero"));
+    assert_eq!(std::fs::read_to_string(two.join("s/files/1/nota.txt")).unwrap(), "conteudo");
+
+    bare(&a, &["note", "1", "nota da maquina", "--board", "s"]);
+    bare(&one, &["note", "1", "nota da primeira", "--board", "s"]);
+    ok(&a, &second, &["sync", "--board", "s"]);
+    ok(&a, &first, &["sync", "--board", "s"]);
+    for home in [&one, &a] {
+        let card = bare(home, &["show", "1", "--board", "s", "--events", "0"]);
+        assert_eq!((card.matches("nota da maquina").count(), card.matches("nota da primeira").count()), (1, 1), "{card}");
+    }
+    assert!(ok(&a, &first, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
+}
+
+#[test]
+fn another_account_of_the_same_cloud_gets_the_whole_board() {
+    let t = tempfile::tempdir().unwrap();
+    let (ana, bia, a) = (t.path().join("ana"), t.path().join("bia"), t.path().join("a"));
+    let ((_srv, first), (_other, second)) = (serve(&ana), serve(&bia));
+    let url = door(&[("ab_live_ana", &first), ("ab_live_bia", &second)]);
+    two_boards(&a);
+    let sync = |key: &str| bare(&a, &["sync", "--board", "s", "--cloud", &url, "--key", key]);
+    sync("ab_live_ana");
+    sync("ab_live_bia");
+    assert!(bare(&bia, &["summary", "--all", "--board", "s"]).contains("Hero"));
+    assert!(sync("ab_live_bia").contains("sent 0 cards, got 0 events"));
+}
+
+#[test]
+fn a_cloud_restored_from_a_backup_gets_back_what_it_lost() {
+    for by_hand in [true, false] {
+        let t = tempfile::tempdir().unwrap();
+        let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+        let (_srv, url) = serve(&cloud);
+        let sync = || if by_hand { ok(&a, &url, &["sync", "--board", "s"]); } else { round_on(&a, &url, "s") };
+        two_boards(&a);
+        sync();
+        let db = rusqlite::Connection::open(cloud.join("devboard.db")).unwrap();
+        let backup: i64 = db.query_row("SELECT max(seq) FROM events", [], |r| r.get(0)).unwrap();
+        for n in ["2", "3"] {
+            bare(&a, &["add", n, "--title", &format!("Depois {n}"), "--board", "s"]);
+        }
+        sync();
+        assert!(bare(&cloud, &["summary", "--all", "--board", "s"]).contains("Depois 3"));
+        db.execute("DELETE FROM events WHERE seq > ?1", [backup]).unwrap();
+        db.execute("DELETE FROM cards WHERE id != '1'", []).unwrap();
+        db.execute("UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'events'", [backup]).unwrap();
+        assert!(!bare(&cloud, &["summary", "--all", "--board", "s"]).contains("Depois 3"));
+
+        bare(&a, &["note", "1", "depois da volta", "--board", "s"]);
+        sync();
+        let there = bare(&cloud, &["summary", "--all", "--board", "s"]);
+        assert!(there.contains("Depois 2") && there.contains("Depois 3"), "by hand {by_hand}: {there}");
+        assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 0 events pending"));
+        assert_eq!(bare(&a, &["show", "1", "--board", "s", "--events", "0"]).matches("depois da volta").count(), 1);
+    }
+}

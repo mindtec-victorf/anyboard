@@ -373,7 +373,9 @@ changed there since the last answer. History lines are merged without repeats. A
 the newer `updated` wins, with its text (a text or checklist only the other copy changed stays); a field only the other copy changed since the last sync keeps that change; a
 field both changed to different values keeps the newer one and leaves a `conflict` event by `sync` with
 `{"fields": {"<field>": {"kept": …, "lost": …}}}`, logged once by the side that merges first. The last synced event
-numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with the time of the last sync (`sync.<board>.at`) and why the last one failed (`sync.<board>.error`, gone once it syncs), and that of the last failed round (`sync.failed`). A key that may only read the board brings the changes back without sending any.
+numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with a mark of the Cloud address and account they were kept with (`sync.<board>.with`), the time of the last sync (`sync.<board>.at`) and why the last one failed (`sync.<board>.error`, gone once it syncs), and that of the last failed round (`sync.failed`). A key that may only read the board brings the changes back without sending any.
+With another Cloud or another account, or when the Cloud answers with a `seq` before the one already received (it was restored from a backup), the whole history goes and comes again;
+what the other side already has is not repeated. The first sync after an update from a version without that mark does the same, once. A new sign-in or a new agent key counts as another account.
 An attachment that links a path (`attach --link`), or whose name is not a plain file name, stays on the machine that
 wrote it. The image of an uploaded background goes apart, once, after the board: `GET` and `POST /api/b/<board>/background`.
 

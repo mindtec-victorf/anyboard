@@ -294,10 +294,31 @@ pub fn status(db: &Db, bid: &str) -> Result<(i64, i64, i64)> {
     Ok((pending, local, cursor(db, &format!("sync.{bid}.remote"))?))
 }
 
+/// Returns the text kept under `key` in the data root's meta table, None when missing.
+fn kept(conn: &rusqlite::Connection, key: &str) -> Result<Option<String>> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional().map_err(sql_err)
+}
+
 /// Returns the number kept under `key` in the data root's meta table, 0 when missing.
 pub(crate) fn cursor(db: &Db, key: &str) -> Result<i64> {
-    let v: Option<String> = db.conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional().map_err(sql_err)?;
-    Ok(v.and_then(|v| v.parse().ok()).unwrap_or(0))
+    Ok(kept(&db.conn, key)?.and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+/// Returns the mark of whom the positions of a board are kept with (`sync.<board>.with`): a SHA-256 of the Cloud address `url` and of who signs there, which is agent key `key` or, when `key` is the access token of this machine's login, the client id of that login, the same after the token is renewed. Nothing of the key can be read back from it.
+fn peer(home: &Path, url: &str, key: &str) -> String {
+    let login = crate::login::saved(home).ok().flatten().filter(|v| v["access_token"] == key);
+    let who = login.as_ref().and_then(|v| v["client_id"].as_str()).unwrap_or(key);
+    crate::login::challenge(&format!("{}\n{who}", url.trim_end_matches('/')))
+}
+
+/// What one push of a board started from: whom it goes to (see `peer`), the local and the Cloud positions synced up to, the number of the last event in it, how many cards it has, and whether it left events out.
+struct Push {
+    with: String,
+    since: i64,
+    remote: i64,
+    local: i64,
+    cards: usize,
+    rest: bool,
 }
 
 /// Cloud addresses that answered `POST /api/sync` with 403, 404 or 405 in this process: `batch` sends their boards one request each.
@@ -308,24 +329,33 @@ fn http() -> ureq::Agent {
     crate::login::client().timeout_connect(Some(std::time::Duration::from_secs(5))).timeout_global(Some(std::time::Duration::from_secs(60))).build().into()
 }
 
-/// Returns (the local position board `bid` synced up to, the number of the last event in the push, the push for the Cloud: what changed here since that position, in the shape `changes` returns and within `room`, with `since` set to the Cloud position synced up to).
-fn outgoing(db: &Db, bid: &str, room: &mut usize) -> Result<(i64, i64, Value)> {
-    let since = cursor(db, &format!("sync.{bid}.local"))?;
+/// Returns the push of board `bid` for `with` (see `peer`) and its body: what changed here since the local position synced up to, in the shape `changes` returns and within `room`, with `since` set to the Cloud position synced up to. Positions kept with another Cloud or account, or by a version that did not say with whom, do not count: the push then starts from the beginning.
+fn outgoing(db: &Db, bid: &str, with: &str, room: &mut usize) -> Result<(Push, Value)> {
+    let same = kept(&db.conn, &format!("sync.{bid}.with"))?.as_deref() == Some(with);
+    let at = |side: &str| if same { cursor(db, &format!("sync.{bid}.{side}")) } else { Ok(0) };
+    let (since, remote) = (at("local")?, at("remote")?);
     let mut out = changes(db, bid, since, room)?;
-    out["since"] = json!(cursor(db, &format!("sync.{bid}.remote"))?);
-    Ok((since, out["seq"].as_i64().unwrap_or(0), out))
+    out["since"] = json!(remote);
+    let push = Push { with: with.to_string(), since, remote, local: out["seq"].as_i64().unwrap_or(0), cards: out["cards"].as_array().map_or(0, Vec::len), rest: more(&out) };
+    Ok((push, out))
 }
 
-/// Merges answer `back` of the Cloud at `url` for board `bid` (see `merge`, with local position `since`) and remembers the address, the time (`sync.<board>.at`, epoch seconds) and both positions, and clears the failure on record (see `record`). `expect` is the newest event number this sync knows of: while the number before the merge is still `expect`, the local position moves past the merged events and `expect` becomes the number after them; otherwise something else was written meanwhile, the local position moves only to `local` so those writes go out next time, and `expect` becomes None. Returns how many events were new.
-fn settle(db: &mut Db, bid: &str, url: &str, back: &Value, since: i64, local: i64, expect: &mut Option<i64>) -> Result<usize> {
-    let (got, before, after) = merge(db, bid, back, since)?;
-    let local = if *expect == Some(before) { after } else { local };
+/// Merges answer `back` of the Cloud at `url` to `push` of board `bid` (see `merge`, with the local position of the push) and remembers the address, the time (`sync.<board>.at`, epoch seconds), whom it synced with and both positions, and clears the failure on record (see `record`). `expect` is the newest event number this sync knows of: while the number before the merge is still `expect`, the local position moves past the merged events and `expect` becomes the number after them; otherwise something else was written meanwhile, the local position moves only to the end of the push so those writes go out next time, and `expect` becomes None. An answer that ends before the Cloud position synced up to comes from a Cloud that lost events (one restored from a backup): both positions go back to the beginning, so all of the history goes and comes again. With another Cloud or account, and after such a restore, attachments and the background are looked at again too. Returns how many events were new and whether there is more to sync.
+fn settle(db: &mut Db, bid: &str, url: &str, push: &Push, back: &Value, expect: &mut Option<i64>) -> Result<(usize, bool)> {
+    let (got, before, after) = merge(db, bid, back, push.since)?;
+    let local = if *expect == Some(before) { after } else { push.local };
     *expect = (*expect == Some(before)).then_some(after);
     let named = back["account"].as_str().filter(|_| crate::store::owner::me(&db.conn).is_none()).map(str::to_string);
     let remote = back["seq"].as_i64().unwrap_or(0);
+    let lost = remote < push.remote;
+    let (local, remote) = if lost { (0, 0) } else { (local, remote) };
+    let wk = format!("sync.{bid}.with");
     let (lk, rk, uk, ak) = (format!("sync.{bid}.local"), format!("sync.{bid}.remote"), format!("sync.{bid}.url"), format!("sync.{bid}.at"));
     db.write(|ctx| {
-        for (k, v) in [(&lk, local.to_string()), (&rk, remote.to_string()), (&uk, url.trim_end_matches('/').to_string()), (&ak, chrono::Utc::now().timestamp().to_string())] {
+        if lost || kept(&ctx.tx, &wk)?.as_ref() != Some(&push.with) {
+            ctx.tx.execute("DELETE FROM meta WHERE key IN (?1, ?2)", [format!("sync.{bid}.files"), format!("sync.{bid}.bg")]).map_err(sql_err)?;
+        }
+        for (k, v) in [(&wk, push.with.clone()), (&lk, local.to_string()), (&rk, remote.to_string()), (&uk, url.trim_end_matches('/').to_string()), (&ak, chrono::Utc::now().timestamp().to_string())] {
             ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![k, v]).map_err(sql_err)?;
         }
         ctx.tx.execute("DELETE FROM meta WHERE key = ?1", [format!("sync.{bid}.error")]).map_err(sql_err)?;
@@ -334,14 +364,13 @@ fn settle(db: &mut Db, bid: &str, url: &str, back: &Value, since: i64, local: i6
         }
         Ok(())
     })?;
-    Ok(got)
+    Ok((got, lost || push.rest || more(back)))
 }
 
-/// Runs one exchange of board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request to `/api/sync/<board>`: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it and remembers where both sides are (see `settle`). A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received). Fails with `cloud: …` when the Cloud cannot be reached or refuses (a refused key, HTTP 401, gives exactly `REFUSED`), leaving everything to send for the next try.
+/// Runs one exchange of board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request to `/api/sync/<board>`: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it and remembers where both sides are (see `settle`). A key that may only read the board gets the changes without sending its own. Returns (cards sent, events received, whether there is more to sync). Fails with `cloud: …` when the Cloud cannot be reached or refuses (a refused key, HTTP 401, gives exactly `REFUSED`), leaving everything to send for the next try.
 fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usize, bool)> {
     let mut db = Db::open_rw(home)?;
-    let (since, local, out) = outgoing(&db, bid, &mut { ROOM })?;
-    let sent = out["cards"].as_array().map_or(0, Vec::len);
+    let (push, out) = outgoing(&db, bid, &peer(home, url, key), &mut { ROOM })?;
     let fail = |e: String| BoardError::Io(format!("cloud: {e}"));
     let at = format!("{}/api/sync/{bid}", url.trim_end_matches('/'));
     let auth = format!("Bearer {key}");
@@ -355,19 +384,19 @@ fn once(home: &Path, bid: &str, url: &str, key: &str) -> Result<(usize, usize, b
         e => fail(e.to_string()),
     })?;
     let back: Value = resp.body_mut().with_config().limit(LIMIT).read_json().map_err(|e| fail(e.to_string()))?;
-    let got = settle(&mut db, bid, url, &back, since, local, &mut Some(local))?;
-    Ok((sent, got, more(&out) || more(&back)))
+    let (got, rest) = settle(&mut db, bid, url, &push, &back, &mut Some(push.local))?;
+    Ok((push.cards, got, rest))
 }
 
-/// Syncs `boards` of `home` with the Cloud at `url` in one request to `/api/sync` signed with `key`: each board sends what changed here and gets what changed there, like `once`, and a board the Cloud refuses ({error, status} in the answer) gets that error while the others go on. Returns None when the Cloud has no such route (403, 404 or 405), else one result per board in order: (cards sent, events received). Fails like `once` when the request does not get through.
+/// Syncs `boards` of `home` with the Cloud at `url` in one request to `/api/sync` signed with `key`: each board sends what changed here and gets what changed there, like `once`, and a board the Cloud refuses ({error, status} in the answer) gets that error while the others go on. Returns None when the Cloud has no such route (403, 404 or 405), else one result per board in order: (cards sent, events received, whether there is more to sync). Fails like `once` when the request does not get through.
 fn post_batch(home: &Path, boards: &[&String], url: &str, key: &str) -> Result<Option<Vec<(String, Result<(usize, usize, bool)>)>>> {
     let mut db = Db::open_rw(home)?;
     let (mut body, mut plan, mut seqs) = (Map::new(), Vec::new(), BTreeSet::new());
-    let mut room = ROOM;
+    let (with, mut room) = (peer(home, url, key), ROOM);
     for b in boards {
-        let (since, local, out) = outgoing(&db, b, &mut room)?;
-        seqs.insert(local);
-        plan.push((b.to_string(), since, local, out["cards"].as_array().map_or(0, Vec::len), more(&out)));
+        let (push, out) = outgoing(&db, b, &with, &mut room)?;
+        seqs.insert(push.local);
+        plan.push((b.to_string(), push));
         body.insert(b.to_string(), out);
     }
     let fail = |e: String| BoardError::Io(format!("cloud: {e}"));
@@ -380,10 +409,10 @@ fn post_batch(home: &Path, boards: &[&String], url: &str, key: &str) -> Result<O
     };
     let back: Value = resp.body_mut().with_config().limit(LIMIT).read_json().map_err(|e| fail(e.to_string()))?;
     let mut expect = if seqs.len() == 1 { seqs.first().copied() } else { None };
-    let done = plan.into_iter().map(|(b, since, local, sent, rest)| {
+    let done = plan.into_iter().map(|(b, push)| {
         let r = match back["boards"].get(&b) {
             Some(v) if v.get("error").is_some() => Err(fail(format!("{} ({})", v["error"].as_str().unwrap_or("refused"), v["status"]))),
-            Some(v) => settle(&mut db, &b, url, v, since, local, &mut expect).map(|got| (sent, got, rest || more(v))),
+            Some(v) => settle(&mut db, &b, url, &push, v, &mut expect).map(|(got, rest)| (push.cards, got, rest)),
             None => Err(fail("no answer for this board".into())),
         };
         (b, r)
