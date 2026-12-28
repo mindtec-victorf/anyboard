@@ -1,1 +1,0 @@
-{"setup":[["init","p","--title","Project","--repo","{repo}"]],"run":["--board","p","summary"],"match":"contains","contains":[]}

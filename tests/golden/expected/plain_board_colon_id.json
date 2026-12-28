@@ -1,5 +1,5 @@
 {
-  "stdout": "",
-  "stderr": "error: invalid card id \"src:a1\": lowercase letters, digits and '-', max 41 chars\n",
-  "code": 2
+  "stdout": "  a1 final    95% -   Alpha\n  updated: <TS>\n  etag: <ETAG>\n---\n# Alpha\n\n## Goal\n\n## Context\n\n## Checklist\n\nAdd `- [ ]` items here. Once there is one, the card's progress comes from this list.\n\n## Decisions\n--- events\n  <TSM> agent create progress: — → 95; title: — → Alpha\n",
+  "stderr": "",
+  "code": 0
 }
