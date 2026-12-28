@@ -452,6 +452,52 @@ fn written(name: &str, body: &str) -> Vec<String> {
     sections(&text).into_iter().map(|(n, b)| format!("section {n:?} ({} characters)", b.trim().chars().count())).collect()
 }
 
+/// Characters from which a card text is told to be too large: past them, what matters no longer shows.
+const LARGE: usize = 30_000;
+
+/// Returns what to tell who writes on card `cid` of board `bid`, whose text is `md` now, when the text passed `LARGE` characters: its size, its largest section without checklist items and the command that takes that section out; None below that.
+fn bloated(md: &str, cid: &str, bid: &str) -> Option<String> {
+    let size = md.chars().count();
+    let all = sections(md);
+    let (name, len) = all.iter().filter(|(n, b)| checklist(b).is_empty() && !is_summary(n)).map(|(n, b)| (*n, b.chars().count())).max_by_key(|s| s.1).filter(|_| size > LARGE)?;
+    Some(format!("the card has {size} characters in {} sections, too much to read; take the old ones out, the largest first ({len}): text {} --section {} --move-to {} --board {}", all.len(), arg(cid), arg(name), arg(&format!("{cid}-old")), arg(bid)))
+}
+
+/// Runs `text --section <name> --move-to <to>`: appends the section to card `to` of the same board, created archived and related to this one when there is none, then leaves a line with its link in its place. The copy is written first, so a
+/// failure in between leaves the section in both. Refuses a section with checklist items, which count for the card.
+pub fn shed(ctx: &Ctx, c: &Common, card: &str, name: &str, to: &str) -> Result<()> {
+    let mut db = ctx.rw()?;
+    let (tb, tc, _) = board_of(ctx, Some(&db), c)?.target(&db, card)?;
+    if to == tc {
+        return Err(BoardError::Usage("the section is already in this card".into()));
+    }
+    let by = by_of(c);
+    let (fields, cur, _) = tb.read_card(&db.conn, &tc)?;
+    let body = cur[within(&cur, name)?].trim().to_string();
+    if body.is_empty() || !checklist(&body).is_empty() {
+        return Err(BoardError::Usage(format!("section {name:?} {}", if body.is_empty() { "is empty" } else { "has checklist items, which count for this card" })));
+    }
+    let title = fields.get("title").and_then(Value::as_str).unwrap_or(&tc);
+    let name = name.trim_start_matches('#').trim();
+    let kept = format!("## {name}\n\n{body}\n");
+    if tb.read_card(&db.conn, to).is_ok() {
+        tb.rewrite_with(&mut db, to, &by, None, |md| Ok(format!("{}\n\n{kept}", md.trim_end()).trim_start().to_string()))?;
+    } else {
+        tb.add(&mut db, to, &format!("{title} (old sections)"), Map::new(), Some(kept), &by, None)?;
+        tb.set(&mut db, to, Map::from_iter([("archived".to_string(), json!(true))]), None, &by, None, None)?;
+        tb.relate(&mut db, &tc, &format!("{}:{to}", tb.id), true, &by, None)?;
+    }
+    let link = format!("Moved to {}:{to}: devboard text {} --section {} --board {}", tb.id, arg(to), arg(name), arg(&tb.id));
+    tb.rewrite_with(&mut db, &tc, &by, None, |md| {
+        if md[within(md, name)?].trim() != body {
+            return Err(BoardError::Usage(format!("section {name:?} changed meanwhile; it is copied in {to}, run it again")));
+        }
+        Ok(with_section(md, name, &link))
+    })?;
+    out(&format!("moved · section {name:?} ({} characters) to {}:{to}\n", body.chars().count(), tb.id));
+    Ok(())
+}
+
 /// Runs `text`: a reading, but with `--json`, first tells on stderr, apart from the text, that the parent card has decisions and rules that hold here too (see `screen::above`). With `find`, prints the lines that have every word of it, each as `<number in the file> · <section> · <line>`; else prints the text of a card without what nobody wrote (see `tidy`), or its section `part` as it is, or with `under` the card and the open ones under it (see `tree`); a card whose text hands nothing over yet starts with its brief. Or writes the text as `rewritten` says, or with `add` puts those lines at the end of the text or of `part` (see `put`, for `near`), `set` or `add` being `-` for the text on stdin, and with `next` the card's next step too. A write logs a `text` event that keeps the text before it (see `Board::rewrite`). With a blank `short` and nothing to write, prints the summary and its `tail`. With any other `short` it also writes the summary of the card, up to `SUMMARY` characters, in the section the text has for it or a new one; the answer to a write is one line that names every section it wrote, with its size: a `## ` heading inside the new content makes one of its own. After a write other than `add` that leaves a text longer than that without a summary, or with an older one, the line says how to write it, each once per session and card. The text is read and written in one transaction. Fails when the section to read does not exist, naming the ones there are, and for `next` without a text to write.
 #[allow(clippy::too_many_arguments)]
 pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<String>, near: Option<(bool, String)>, replace: Option<(String, String)>, part: Option<&str>, next: Option<&str>, under: bool, short: Option<&str>, find: Option<&str>) -> Result<()> {
@@ -523,8 +569,9 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
         told.extend(next.map(|_| "next".to_string()));
         let template = tb.render_template(fields.get("title").and_then(Value::as_str).unwrap_or(""));
         let bare = (add.is_some() || replace.is_some()) && unreasoned(&cur, &new, &template);
+        let large = bloated(&new, &tc, &tb.id).filter(|_| crate::cli::notice::once(&ctx.home, &format!("large:{}:{tc}", tb.id)) != Some(false));
         if add.is_some() {
-            told.extend(bare.then(|| NO_WHY.to_string()));
+            told.extend(bare.then(|| NO_WHY.to_string()).into_iter().chain(large));
             out(&format!("saved · {}\n", told.join(" · ")));
             return Ok(());
         }
@@ -534,7 +581,7 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
             let why = if none { "has no summary" } else { "has a summary older than this" };
             told.push(format!("the card {why}; write it, up to {SUMMARY} characters: text {} --summary \"...\" --board {}", arg(&tc), arg(&tb.id)));
         }
-        told.extend(bare.then(|| NO_WHY.to_string()));
+        told.extend(bare.then(|| NO_WHY.to_string()).into_iter().chain(large));
         out(&format!("saved · {}\n{}", told.join(" · "), unlisted(&cur, &new, &tc, &tb.id)));
         return Ok(());
     }
