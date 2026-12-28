@@ -17,7 +17,6 @@ pub const OPENING: usize = 1500;
 
 pub const READING: usize = 3000;
 
-/// The most characters `show` gives of a card before it takes the short screen, and the room that screen has.
 pub const SHOWN: usize = 1500;
 
 const ITEM: usize = 200;

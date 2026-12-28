@@ -14,25 +14,19 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 /// Requests from agents waiting for the person, as last counted by `watch`.
 static WAITING: AtomicUsize = AtomicUsize::new(0);
 
-/// Port of the board server of this process.
 static PORT: AtomicU16 = AtomicU16::new(0);
 
-/// How many times the window was shown or closed: a window closed at count N is let go only while the count is still N.
 static TURN: AtomicU64 = AtomicU64::new(0);
 
-/// How long a closed window stays loaded, so opening it again right away is instant.
 const LINGER: Duration = Duration::from_secs(30);
 
-/// JavaScript that tells whether the page holds typed text that was not sent: a text field that differs from what it opened with, or an editable text with the focus.
 const TYPED: &str = "[...document.querySelectorAll('textarea,input:not([type=search]):not([type=checkbox]):not([type=radio]):not([type=file])')].some(e => e.value !== e.defaultValue) || !!document.activeElement?.isContentEditable";
 
-/// Where the window was when it was let go, to open it again in the same place: its page address, and its position, size and whether it was maximized (None when it was minimized, which has no place on the screen).
 struct Place {
     hash: String,
     frame: Option<(PhysicalPosition<i32>, PhysicalSize<u32>, bool)>,
 }
 
-/// The place of the last window let go; None while none was.
 static PLACE: Mutex<Option<Place>> = Mutex::new(None);
 
 /// Starts AnyBoard (devboard) as a desktop app: serves the board of the data root the CLI uses (`DEVBOARD_HOME`, else `~/.devboard`) on a free localhost port, opens it in a window titled with the app's name and version (with no window when started with `--hidden`, as the system does at login; see `build`), and adds a tray icon that counts the requests waiting for the person (see `watch`). Closing the window hides it to the tray and, after `LINGER`, frees the memory of the page (see `rest`), while the server, the sync, the notices and the tray go on; starting the app again brings the window back, on the place it asks for with `--open <route>` or an `anyboard://<route>` link (see `cli::open::asked`; a first start opens there too), or, with `--notice <route> <title> <body>`, shows that notice instead (see `toast`); the page handles drag and drop itself (cards between columns, files onto a card), which on Windows needs the window to leave drops alone; links to other sites, and every page the board asks to open in a new window or tab (My account and the other Cloud entries of the avatar menu, card links, files), open in the default browser instead, while the window stays on the board; a new window asked for any address that is not http or https (such as about:blank) opens nothing. Exits with a message when the server cannot start.

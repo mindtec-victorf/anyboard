@@ -214,7 +214,6 @@ fn downloaded(path: &str) -> bool {
     folder.starts_with("devboard") && name.strip_prefix("devboard-").is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// The shell function `devboard`, which runs the binary of `DEVBOARD_BINARY` with no script in between, or the command of the PATH when there is none. In the commands that take free text it keeps Git Bash from turning a word that starts with `/` into a Windows path, as `run` of scripts/devboard does.
 const DIRECT: &str = r#"devboard() {
   [ -x "${DEVBOARD_BINARY:-}" ] || { command devboard "$@"; return; }
   case "$*" in

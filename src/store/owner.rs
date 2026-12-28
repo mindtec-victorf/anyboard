@@ -5,7 +5,6 @@ use crate::store::db::{sql_err, Db};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 
-/// Who asks a server behind AnyBoard Cloud: the person, the boards they may open, and whether it is a program of theirs (an agent or another platform) and not the page.
 #[derive(Clone)]
 pub struct Caller {
     pub person: String,
