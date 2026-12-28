@@ -678,6 +678,79 @@ fn a_repeated_event_in_the_same_second_survives_the_sync() {
     }
 }
 
+/// Starts a fake Cloud in front of the real one at `real` and returns its address and the switch of the account's role: while it is true the account may only read, so every POST is answered 403; every other request goes to the real Cloud.
+fn reader(real: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (real, on) = (real.trim_start_matches("http://").to_string(), reads.clone());
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let (first, headers, body) = read_message(&mut BufReader::new(conn.try_clone().unwrap()));
+            if first.starts_with("POST ") && on.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = write!(conn, "HTTP/1.1 403 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            }
+            let mut up = std::net::TcpStream::connect(&real).unwrap();
+            write!(up, "{first}\r\nHost: {real}\r\nConnection: close\r\nX-Board: 1\r\n").unwrap();
+            for (k, v) in headers.iter().filter(|(k, _)| matches!(k.as_str(), "authorization" | "content-type" | "x-filename" | "range")) {
+                write!(up, "{k}: {v}\r\n").unwrap();
+            }
+            write!(up, "Content-Length: {}\r\n\r\n", body.len()).unwrap();
+            up.write_all(&body).unwrap();
+            let (status, _, back) = read_message(&mut BufReader::new(up));
+            let _ = write!(conn, "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", back.len());
+            let _ = conn.write_all(&back);
+        }
+    });
+    (addr, reads)
+}
+
+#[test]
+fn what_a_reader_wrote_goes_up_once_they_may_edit() {
+    for by_hand in [true, false] {
+        let t = tempfile::tempdir().unwrap();
+        let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+        let (_srv, real) = serve(&cloud);
+        let (url, reads) = reader(&real);
+        let sync = || if by_hand { ok(&a, &url, &["sync", "--board", "s"]); } else { round_on(&a, &url, "s") };
+        let waiting = || bare(&a, &["sync", "--board", "s", "--status"]).split(" events pending").next().unwrap().to_string();
+        let card = |home: &Path| bare(home, &["show", "1", "--board", "s", "--events", "0"]);
+        two_boards(&cloud);
+        ok(&a, &url, &["sync", "--board", "s"]);
+        assert!(card(&a).contains("Hero"));
+        assert_eq!(waiting(), "s: 0");
+
+        bare(&a, &["note", "1", "nota do leitor", "--board", "s"]);
+        bare(&a, &["add", "2", "--title", "Card do leitor", "--board", "s"]);
+        let f = t.path().join("nota.txt");
+        std::fs::write(&f, "conteudo").unwrap();
+        bare(&a, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+        let mine = waiting();
+        assert_ne!(mine, "s: 0");
+        for n in ["primeira", "segunda"] {
+            bare(&cloud, &["note", "1", &format!("nota {n} do Cloud"), "--board", "s"]);
+            sync();
+            assert!(card(&a).contains(&format!("nota {n} do Cloud")), "by hand {by_hand}: a reader still receives");
+            assert_eq!(waiting(), mine, "by hand {by_hand}: what the reader wrote waits, and what came does not");
+        }
+        assert!(!card(&cloud).contains("nota do leitor"));
+
+        reads.store(false, std::sync::atomic::Ordering::SeqCst);
+        sync();
+        assert_eq!(waiting(), "s: 0");
+        for home in [&cloud, &a] {
+            let one = card(home);
+            assert_eq!((one.matches("nota do leitor").count(), one.matches("nota segunda do Cloud").count()), (1, 1), "by hand {by_hand}: {one}");
+            assert!(bare(home, &["summary", "--all", "--board", "s"]).contains("Card do leitor"));
+            assert!(!bare(home, &["show", "1", "--board", "s", "--events", "0", "--json"]).contains("\"conflict\""), "by hand {by_hand}: nothing was in dispute");
+        }
+        assert_eq!(std::fs::read_to_string(cloud.join("s/files/1/nota.txt")).unwrap(), "conteudo");
+        assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
+    }
+}
+
 #[test]
 fn the_batch_route_checks_each_board_of_a_guest() {
     let t = tempfile::tempdir().unwrap();
@@ -713,6 +786,7 @@ fn the_batch_route_checks_each_board_of_a_guest() {
         assert!(status.contains(" 200 "), "{role}: {status}");
         let back: serde_json::Value = serde_json::from_slice(&back).unwrap();
         assert!(back["boards"]["p"]["cards"].is_array(), "{role}: a reader still gets the changes: {back}");
+        assert_eq!(back["boards"]["p"]["read"], true, "{role}: the answer says nothing was taken: {back}");
     }
     for b in ["p", "q"] {
         assert!(!bare(&home, &["show", "1", "--board", b, "--events", "0"]).contains("lote do leitor"), "a reader writes nothing through the batch");
