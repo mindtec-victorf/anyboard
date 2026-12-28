@@ -719,10 +719,10 @@ pub fn on_board(cmd: &mut Cmd, board: &str) {
     }
 }
 
-/// Signs the write `cmd` on the card of `a` with the name this agent session (`DEVBOARD_SESSION`) holds that card under, when `--by` and `--as` are not given: only where `DEVBOARD_AGENT` is empty or the session's automatic name (`claude-` and its first 8 characters), that name does not hold the card and exactly one other name of the session does. Any other command stays as it is.
+/// Signs the write `cmd` on the card of `a` with the name this agent session (`DEVBOARD_SESSION`, else `CLAUDE_CODE_SESSION_ID`) holds that card under, when `--by` and `--as` are not given: only where `DEVBOARD_AGENT` is empty or the session's automatic name (`claude-` and its first 8 characters), that name does not hold the card and exactly one other name of the session does. Any other command stays as it is.
 pub fn sign(cmd: &mut Cmd, a: &Asked) -> Result<()> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let Some(session) = env("DEVBOARD_SESSION") else { return Ok(()) };
+    let Some(session) = env("DEVBOARD_SESSION").or_else(|| env("CLAUDE_CODE_SESSION_ID")) else { return Ok(()) };
     let own = format!("claude-{}", session.chars().take(8).collect::<String>());
     if env("DEVBOARD_AGENT").is_some_and(|n| n != own) || matches!(cmd, Cmd::Claim { .. }) {
         return Ok(());

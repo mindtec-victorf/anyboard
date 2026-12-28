@@ -292,7 +292,7 @@ pub enum Cmd {
     Release {
         #[command(flatten)] c: Common,
         card: String,
-        #[arg(long = "as", help = "your agent name (default: $DEVBOARD_AGENT)")] as_: Option<String>,
+        #[arg(long = "as", help = "your agent name (default: $DEVBOARD_AGENT, else the name this session holds the card with)")] as_: Option<String>,
         #[arg(long, help = "handoff note for whoever picks it up")] note: Option<String>,
     },
     #[command(about = "end your work on a card in one step, all or nothing: tick the items done, save the proof, what is not proven and the next step, drop the claim; prints the column it is in and why, what is still open and the next ready card under the same parent")]
@@ -408,7 +408,7 @@ pub enum Cmd {
         #[arg(long, help = "the name is a card (when a column has it too)")] card: bool,
         #[arg(long, default_value_t = 1, help = "page of the list (--json has every card)")] page: usize,
     },
-    #[command(about = "record that the person approved a card, in their words; a later change of its title, brief or checklist items ends the approval, and the yes to a card covers its subcards")]
+    #[command(about = "record that the person approved a card, in their words; a later change of its title, brief or checklist items ends the approval, and the yes to a card covers its subcards; it answers no open question, and lists those with the command that records each answer")]
     Approve { #[command(flatten)] c: Common, card: String, #[arg(long, value_name = "WORDS", allow_hyphen_values = true, help = "what the person said, word for word")] quote: String, #[arg(long, value_name = "TEXT", required_unless_present = "withdraw", allow_hyphen_values = true, help = "what the yes covers")] covers: Option<String>, #[arg(long = "not", value_name = "TEXT", allow_hyphen_values = true, help = "what it does not cover")] not: Option<String>, #[arg(long, conflicts_with_all = ["covers", "not"], help = "the person took the approval back")] withdraw: bool },
     #[command(about = "whose computer this is: every record made here carries the name, so other people see <name>'s agent; without a name, prints it")]
     Me { #[command(flatten)] c: Common, name: Option<String> },

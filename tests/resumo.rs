@@ -40,6 +40,57 @@ fn a_card_is_born_with_a_brief_edited_by_parts() {
 }
 
 #[test]
+fn the_board_brief_is_edited_by_parts_too() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["brief", "--set", "Quadro: site azul"]).2, 0);
+    let (out, err, code) = dev(h, &["brief", "--replace", "azul", "--with", "verde"]);
+    assert!(code == 0 && out.contains("board brief saved"), "{out} {err}");
+    assert_eq!(dev(h, &["brief"]).0, "Quadro: site verde\n");
+    let (_, err, code) = dev(h, &["brief", "--replace", "roxo", "--with", "x"]);
+    assert!(code == 2 && err.contains("the brief of board p has 0 copies"), "{err}");
+    assert_eq!(dev(h, &["brief"]).0, "Quadro: site verde\n");
+}
+
+#[test]
+fn an_approval_lists_the_questions_it_leaves_open() {
+    let t = board();
+    let h = t.path();
+    let yes = ["approve", "1", "--quote", "pode fazer", "--covers", "tudo"];
+    assert!(!dev(h, &yes).0.contains("still open"));
+    assert_eq!(dev(h, &["ask", "1", "Azul ou verde?"]).2, 0);
+    let (out, err, code) = dev(h, &yes);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("#1 Azul ou verde?") && out.contains("devboard reply 1 1 \"<their answer>\" --board p"), "{out}");
+    assert_eq!(dev(h, &["reply", "1", "1", "verde"]).2, 0);
+    assert!(!dev(h, &yes).0.contains("still open"));
+}
+
+#[test]
+fn a_release_without_a_name_finds_the_claim_of_the_session() {
+    let t = board();
+    let h = t.path();
+    for var in ["DEVBOARD_SESSION", "CLAUDE_CODE_SESSION_ID"] {
+        let at = |args: &[&str], envs: &[(&str, &str)]| {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+            c.args(args).args(["--board", "p"]).env("DEVBOARD_HOME", h).env("DEVBOARD_NOTIFY", "0");
+            for k in ["DEVBOARD_LANG", "BOARD_ACTOR", "DEVBOARD_AGENT", "DEVBOARD_SESSION", "CLAUDE_CODE_SESSION_ID"] {
+                c.env_remove(k);
+            }
+            let o = c.envs(envs.iter().copied()).output().unwrap();
+            (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned(), o.status.code().unwrap_or(-1))
+        };
+        assert_eq!(at(&["claim", "1", "--as", "codex-1", "--sem-checklist", "test"], &[("DEVBOARD_SESSION", "s1")]).2, 0);
+        for session in ["", "s2"] {
+            let (_, err, code) = at(&["release", "1"], &[(var, session)]);
+            assert!(code == 2 && err.contains("say who you are"), "{var}: {err}");
+        }
+        let (out, err, code) = at(&["release", "1"], &[(var, "s1")]);
+        assert!(code == 0 && out.contains("released"), "{var}: {out} {err}");
+    }
+}
+
+#[test]
 fn the_agent_reads_the_briefs_of_the_board_the_parents_and_the_card() {
     let t = board();
     let h = t.path();
