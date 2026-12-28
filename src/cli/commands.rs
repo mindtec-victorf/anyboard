@@ -209,6 +209,26 @@ pub(super) fn checklist_text(md: &str) -> String {
     s
 }
 
+/// Returns the brief `brief` writes over `cur`, the brief of `whose` (`card <id>` or `board <id>`): `set` whole, or `cur` with the old text of `part` changed for its new one; None when neither is given. Fails with `the brief of <whose> has <n> copies of <old>; --replace needs exactly one` unless `cur` has the old text exactly once.
+fn rebrief(cur: &str, whose: &str, set: Option<String>, part: Option<(String, String)>) -> Result<Option<String>> {
+    let Some((old, new)) = part.filter(|_| set.is_none()) else { return Ok(set) };
+    let n = if old.is_empty() { 0 } else { cur.matches(old.as_str()).count() };
+    if n != 1 {
+        return Err(BoardError::Usage(format!("the brief of {whose} has {n} copies of {old:?}; --replace needs exactly one")));
+    }
+    Ok(Some(cur.replacen(old.as_str(), &new, 1)))
+}
+
+/// Returns the open questions of card `cid` of `tb` to the person, one `  #<n> <question>` line each with the `reply` that records their answer, under a line that says the approval did not answer them; empty when there is none.
+fn unanswered(tb: &Board, db: &Db, cid: &str) -> Result<String> {
+    let open: String = crate::store::read::messages_of(&tb.events(&db.conn, cid)?)
+        .iter()
+        .filter(|m| m.get("to").and_then(Value::as_str) == Some("user") && m.get("open").and_then(Value::as_bool) == Some(true))
+        .map(|m| format!("  #{n} {}\n    devboard reply {} {n} \"<their answer>\" --board {}\n", clip(&plain(&m["text"]), 200), navigate::arg(cid), navigate::arg(&tb.id), n = plain(&m["n"])))
+        .collect();
+    Ok(if open.is_empty() { open } else { format!("still open: the approval does not answer what was asked; record each answer the person gave\n{open}") })
+}
+
 /// Returns the agent name of claim/release: `--as`, else `DEVBOARD_AGENT`; fails with `say who you are: --as <agent-name> or DEVBOARD_AGENT=<agent-name> (e.g. codex-1)`.
 pub(super) fn agent_name(as_: Option<&str>) -> Result<String> {
     as_.filter(|a| !a.is_empty())
@@ -1019,29 +1039,20 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let Some(card) = card else {
-                match set {
+                let cur = b.meta(&db).get("brief").and_then(Value::as_str).map(str::to_string);
+                match rebrief(cur.as_deref().unwrap_or(""), &format!("board {}", b.id()), set, replace.zip(with))? {
                     Some(t) => {
                         warn_long_brief(Some(&t));
                         crate::store::admin::set_board_brief(&mut db, &b.id(), &t, &by_of(&c))?;
                         out("board brief saved\n");
                     }
-                    None => out(&format!("{}\n", b.meta(&db).get("brief").and_then(Value::as_str).unwrap_or("(no board brief)"))),
+                    None => out(&format!("{}\n", cur.as_deref().unwrap_or("(no board brief)"))),
                 }
                 return Ok(());
             };
             let (tb, tc, _) = b.target(&db, &card)?;
             let cur = tb.view(&db.conn, &tc)?.get("brief").and_then(Value::as_str).unwrap_or("").to_string();
-            let new = match (set, replace, with) {
-                (Some(t), _, _) => Some(t),
-                (None, Some(old), Some(w)) => {
-                    let n = if old.is_empty() { 0 } else { cur.matches(old.as_str()).count() };
-                    if n != 1 {
-                        return Err(BoardError::Usage(format!("the brief of card {card} has {n} copies of {old:?}; --replace needs exactly one")));
-                    }
-                    Some(cur.replacen(old.as_str(), &w, 1))
-                }
-                _ => None,
-            };
+            let new = rebrief(&cur, &format!("card {card}"), set, replace.zip(with))?;
             match new {
                 Some(t) => {
                     warn_long_brief(Some(&t));
@@ -1061,7 +1072,8 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let (tb, tc, _) = b.target(&db, &card)?;
             tb.approve(&mut db, &tc, &quote, covers.as_deref().unwrap_or(""), not.as_deref().unwrap_or(""), withdraw, &by_of(&c))?;
             let a = tb.approval(&db.conn, &tc)?.map(|a| crate::cli::screen::approval_line(&a)).unwrap_or_default();
-            out(&format!("saved · card {card} · {a}"));
+            let open = if withdraw { String::new() } else { unanswered(&tb, &db, &tc)? };
+            out(&format!("saved · card {card} · {a}{open}"));
         }
         Cmd::Me { c: _, name } => match name {
             Some(n) => {
