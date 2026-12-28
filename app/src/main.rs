@@ -29,7 +29,7 @@ struct Place {
 
 static PLACE: Mutex<Option<Place>> = Mutex::new(None);
 
-/// Starts AnyBoard (devboard) as a desktop app: serves the board of the data root the CLI uses (`DEVBOARD_HOME`, else `~/.devboard`) on a free localhost port, opens it in a window titled with the app's name and version (with no window when started with `--hidden`, as the system does at login; see `build`), and adds a tray icon that counts the requests waiting for the person (see `watch`). Closing the window hides it to the tray and, after `LINGER`, frees the memory of the page (see `rest`), while the server, the sync, the notices and the tray go on; starting the app again brings the window back, on the place it asks for with `--open <route>` or an `anyboard://<route>` link (see `cli::open::asked`; a first start opens there too), or, with `--notice <route> <title> <body>`, shows that notice instead (see `toast`); the page handles drag and drop itself (cards between columns, files onto a card), which on Windows needs the window to leave drops alone; links to other sites, and every page the board asks to open in a new window or tab (My account and the other Cloud entries of the avatar menu, card links, files), open in the default browser instead, while the window stays on the board; a new window asked for any address that is not http or https (such as about:blank) opens nothing. Exits with a message when the server cannot start.
+/// Starts AnyBoard (devboard) as a desktop app: serves the board of the data root the CLI uses (`DEVBOARD_HOME`, else `~/.devboard`) on a free localhost port, opens it in a window titled with the app's name and version (with no window when started with `--hidden`, as the system does at login; see `build`), and adds a tray icon that counts the requests waiting for the person (see `watch`). Closing the window hides it to the tray and, after `LINGER`, frees the memory of the page (see `rest`), while the server, the sync, the notices and the tray go on; starting the app again brings the window back, on the place it asks for with `--open <route>` or an `anyboard://<route>` link (see `cli::open::asked`; a first start opens there too), or, with `--notice <route> <title> <body>`, shows that notice instead (see `toast`); the page handles drag and drop itself (cards between columns, files onto a card), which on Windows needs the window to leave drops alone; links to other sites, and every page the board asks to open in a new window or tab (My account and the other Cloud entries of the avatar menu, card links, files), open in the default browser instead, while the window stays on the board; a `claude://` link, the way back to an agent session, opens the Claude desktop app the same way; a new window asked for any other address (such as about:blank) opens nothing. Exits with a message when the server cannot start.
 fn main() {
     if std::env::var("DEVBOARD_LANG").map_or(true, |l| l.trim().is_empty()) {
         if let Some(l) = system_lang() {
@@ -91,7 +91,7 @@ fn main() {
         });
 }
 
-/// Creates the board window on `hash` (a `#/…` address), else where the last window let go was, with that window's size and position when that place is still on a screen, else on the start page at the default size. The page handles drag and drop itself; links to other sites and new windows open in the default browser (see `main`).
+/// Creates the board window on `hash` (a `#/…` address), else where the last window let go was, with that window's size and position when that place is still on a screen, else on the start page at the default size. The page handles drag and drop itself; links to other sites and new windows open in the default browser, and `claude://` links in the Claude desktop app (see `main`).
 fn build(app: &AppHandle, hash: Option<String>) -> tauri::Result<WebviewWindow> {
     let port = PORT.load(Ordering::Relaxed);
     let last = PLACE.lock().ok().and_then(|mut p| p.take());
@@ -111,7 +111,7 @@ fn build(app: &AppHandle, hash: Option<String>) -> tauri::Result<WebviewWindow> 
             local
         })
         .on_new_window(|u, _| {
-            if matches!(u.scheme(), "http" | "https") {
+            if matches!(u.scheme(), "http" | "https" | "claude") {
                 devboard::server::open_browser(u.as_str());
             }
             NewWindowResponse::Deny
