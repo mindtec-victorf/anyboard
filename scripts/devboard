@@ -95,6 +95,17 @@ fi
 if [ -n "$winhome" ]; then
   os=pc-windows-msvc; ext=.exe
   cache="$winhome/.devboard/bin"
+  verb="${1:-}"
+  case "$verb" in --bo*=*) verb="${2:-}" ;; --bo*) verb="${3:-}" ;; esac
+  case "$verb" in
+    hook|mcp|serve) ;;
+    *)
+      DEVBOARD_SESSION="${DEVBOARD_SESSION:-${CLAUDE_CODE_SESSION_ID:-}}"
+      if [ -n "$DEVBOARD_SESSION" ]; then
+        DEVBOARD_AGENT="${DEVBOARD_AGENT:-claude-$(printf %.8s "$DEVBOARD_SESSION")}"
+        export DEVBOARD_SESSION DEVBOARD_AGENT
+      fi ;;
+  esac
   DEVBOARD_WSL_DISTRO="${WSL_DISTRO_NAME:-}"
   WSLENV="${WSLENV:+$WSLENV:}DEVBOARD_WSL_DISTRO:DEVBOARD_SESSION:DEVBOARD_AGENT:DEVBOARD_LANG:DEVBOARD_LAUNCHER:CLAUDE_CODE_SESSION_ID:CLAUDE_CODE_HOST_SESSION_ID:CLAUDE_CODE_REMOTE_SESSION_ID:CLAUDE_PLUGIN_ROOT/p${DEVBOARD_HOME:+:DEVBOARD_HOME/p}"
   export DEVBOARD_WSL_DISTRO WSLENV
@@ -147,4 +158,44 @@ if [ ! -x "$bin" ]; then
   fi
   fetch || { code=$?; [ "$code" -eq 2 ] || echo "devboard: download failed; install from https://github.com/mindtec-victorf/anyboard/releases/tag/v$VERSION" >&2; exit 2; }
 fi
-run "$bin" "$@"
+if [ -z "$winhome" ]; then run "$bin" "$@"; fi
+
+case "$verb $*" in
+  hook\ *|serve\ *|mcp\ *|watch\ *|login\ *|open\ *|sync\ *|export\ *|summary\ *--w*|status\ *--w*|inbox\ *--w*) run "$bin" "$@" ;;
+esac
+tmp=$(mktemp -d 2>/dev/null) || run "$bin" "$@"
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+input= prev=
+for a do
+  case "$verb $prev=$a $a" in text\ --[as]*=-\ -|text\ *\ --[as]*=-) input="$tmp/in" ;; esac
+  prev="$a"
+done
+if [ -n "$input" ]; then cat > "$input"; fi
+lost='UtilAcceptVsock|accept4 failed'
+joined=
+if [ /proc/self/fd/1 -ef /proc/self/fd/2 ]; then joined=1; fi
+
+attempt() {
+  code=0
+  : > "$tmp/out"
+  if [ -n "$input" ]; then exec < "$input"; fi
+  if [ -n "$joined" ]; then "$bin" "$@" > "$tmp/err" 2>&1 || code=$?
+  else "$bin" "$@" > "$tmp/out" 2> "$tmp/err" || code=$?; fi
+}
+
+unopened() {
+  [ "$code" -ne 0 ] && [ ! -s "$tmp/out" ] && grep -qE "$lost" "$tmp/err" && { [ -z "$joined" ] || ! grep -qvE "$lost" "$tmp/err"; }
+}
+
+attempt "$@"
+for try in 2 3; do
+  if ! unopened; then break; fi
+  sleep 2
+  attempt "$@"
+done
+cat "$tmp/out"
+cat "$tmp/err" >&2
+if unopened; then echo "devboard: WSL could not start the Windows devboard after 3 tries (accept4 failed); run the command again" >&2; fi
+exit "$code"

@@ -328,3 +328,63 @@ fn a_binary_of_an_older_plugin_gives_way_to_the_launcher_version() {
     assert_eq!(runs(&own, &[]), format!("{0} {0}", own.display()));
     assert_eq!(runs(&chosen, &[]), format!("{0} {0}", chosen.display()));
 }
+
+/// Puts in place of the Windows binary of `fake_windows` one that counts its starts in `w/tries` and, in the first `FAIL` of them, ends as WSL does when it cannot start a Windows program; in the others it adds its arguments to `w/ran`, and its input too for `text`, prints its session and agent, warns on stderr and ends with `CODE`. Returns a function that runs `<launcher> <args>` under `sh` with that Windows side, extra environment and input, `joined` sending stderr to stdout, and gives what `run` returns plus how many times the binary started and what `ran` holds.
+fn flaky_windows(w: &Path) -> impl Fn(&[&str], &[(&str, &str)], &str, bool) -> (String, String, i32, usize, String) {
+    let path = fake_windows(w);
+    let (tries, ran) = (w.join("tries"), w.join("ran"));
+    script(
+        &w.join(format!("win/.devboard/bin/devboard-{}.exe", pinned())),
+        &format!(
+            "echo x >> '{tries}'\nif [ \"$(wc -l < '{tries}')\" -le \"${{FAIL:-0}}\" ]; then echo '<3>WSL (1 - ) ERROR: UtilAcceptVsock:271: accept4 failed 110' >&2; exit 1; fi\necho \"$*\" >> '{ran}'\nif [ \"$1\" = text ]; then cat >> '{ran}'; fi\necho \"session=${{DEVBOARD_SESSION:-}} agent=${{DEVBOARD_AGENT:-}}\"\necho warned >&2\necho last\nexit \"${{CODE:-0}}\"",
+            tries = tries.display(),
+            ran = ran.display()
+        ),
+    );
+    let cache = w.join("cache").to_string_lossy().into_owned();
+    move |args, envs, stdin, joined| {
+        let _ = (std::fs::remove_file(&tries), std::fs::remove_file(&ran));
+        let launcher = root().join("scripts/devboard");
+        let line = if joined { "exec sh \"$0\" \"$@\" 2>&1" } else { "exec sh \"$0\" \"$@\"" };
+        let all: Vec<&str> = ["-c", line, launcher.to_str().unwrap()].into_iter().chain(args.iter().copied()).collect();
+        let base = [("PATH", path.as_str()), ("WSL_DISTRO_NAME", "Ubuntu"), ("DEVBOARD_WSL", ""), ("XDG_CACHE_HOME", cache.as_str()), ("DEVBOARD_AGENT", ""), ("CLAUDE_CODE_SESSION_ID", "")];
+        let envs: Vec<(&str, &str)> = base.into_iter().chain(envs.iter().copied()).collect();
+        let (out, err, code) = run("sh", &all, &envs, stdin);
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+        (out, err, code, read(&tries).lines().count(), read(&ran))
+    }
+}
+
+/// Checks that on WSL a command whose Windows binary did not start runs again and writes once, with the same input, output, order and exit code; that an error of the command itself is not repeated; that three failures end with an error; and that a hook or a command that keeps running gets no second try.
+#[test]
+fn wsl_repeats_a_command_only_when_windows_did_not_start_it() {
+    let w = tempfile::tempdir().unwrap();
+    let call = flaky_windows(w.path());
+    let (out, err, code, tries, ran) = call(&["note", "1", "two words"], &[("FAIL", "1")], "", false);
+    assert_eq!((out.as_str(), err.as_str(), code, tries, ran.as_str()), ("session= agent=\nlast", "warned\n", 0, 2, "note 1 two words\n"));
+    let (_, err, code, tries, ran) = call(&["text", "1", "--set", "-"], &[("FAIL", "1")], "a line\nanother\n", false);
+    assert_eq!((code, tries, ran.as_str()), (0, 2, "text 1 --set -\na line\nanother\n"), "{err}");
+    let (out, _, code, tries, _) = call(&["note", "1", "x"], &[("FAIL", "1"), ("CODE", "3")], "", true);
+    assert_eq!((out.as_str(), code, tries), ("session= agent=\nwarned\nlast", 3, 2), "one stream keeps its order");
+    let (_, err, code, tries, _) = call(&["note", "1", "x"], &[("CODE", "2")], "", false);
+    assert_eq!((err.as_str(), code, tries), ("warned\n", 2, 1), "an error of the command is not repeated");
+    let (out, err, code, tries, ran) = call(&["note", "1", "x"], &[("FAIL", "9")], "", false);
+    assert!(out.is_empty() && err.contains("after 3 tries") && code == 1 && tries == 3 && ran.is_empty(), "{out} {err} {code} {tries}");
+    for direct in [&["hook"][..], &["watch"][..], &["--board", "p", "serve"][..], &["inbox", "--watch"][..]] {
+        let (_, _, code, tries, _) = call(direct, &[("FAIL", "9")], "", false);
+        assert_eq!((code, tries), (1, 1), "{direct:?}");
+    }
+}
+
+/// Checks that on WSL the Windows binary gets the session of Claude Code and the agent name the hook gives it when nobody set them, that a name the person gave wins, and that the hook gets neither.
+#[test]
+fn wsl_hands_the_session_and_the_agent_to_windows() {
+    let w = tempfile::tempdir().unwrap();
+    let call = flaky_windows(w.path());
+    let id = ("CLAUDE_CODE_SESSION_ID", "0f3a9c1e-77b2-4d1a");
+    let says = |args: &[&str], envs: &[(&str, &str)]| call(args, envs, "", false).0;
+    assert_eq!(says(&["where"], &[id]), "session=0f3a9c1e-77b2-4d1a agent=claude-0f3a9c1e\nlast");
+    assert_eq!(says(&["where"], &[id, ("DEVBOARD_AGENT", "ana")]), "session=0f3a9c1e-77b2-4d1a agent=ana\nlast");
+    assert_eq!(says(&["where"], &[id, ("DEVBOARD_SESSION", "s1")]), "session=s1 agent=claude-s1\nlast");
+    assert_eq!(says(&["hook"], &[id]), "session= agent=\nlast");
+}

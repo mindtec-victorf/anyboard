@@ -7,3 +7,6 @@ app and copies `devboard.db` and the board folders from the old data folder to `
 for them. `DEVBOARD_WSL=native`, `DEVBOARD_BINARY` or a `DEVBOARD_HOME` on the Linux side keep the Linux devboard and
 its data (the last one with a one-time notice that the data was not moved); a `DEVBOARD_HOME` under `/mnt/<drive>/` goes
 to the Windows devboard.
+
+When WSL fails to start the Windows program (`accept4 failed`), the launcher tries up to 3 times by itself; if it still
+says so, run the command again.
