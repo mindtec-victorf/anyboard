@@ -452,7 +452,6 @@ fn written(name: &str, body: &str) -> Vec<String> {
     sections(&text).into_iter().map(|(n, b)| format!("section {n:?} ({} characters)", b.trim().chars().count())).collect()
 }
 
-/// Characters from which a card text is told to be too large: past them, what matters no longer shows.
 const LARGE: usize = 30_000;
 
 /// Returns what to tell who writes on card `cid` of board `bid`, whose text is `md` now, when the text passed `LARGE` characters: its size, its largest section without checklist items and the command that takes that section out; None below that.
