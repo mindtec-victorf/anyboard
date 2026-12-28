@@ -244,6 +244,23 @@ fn a_write_answers_with_what_changed() {
 }
 
 #[test]
+fn a_complete_card_whose_wait_ends_stays_in_final_and_keeps_its_next_step() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["item", "1", "a"]).2, 0);
+    assert_eq!(dev(h, &["check", "1", "1"]).2, 0);
+    for (stop, go) in [("--wait", "--unwait"), ("--block", "--unblock")] {
+        assert_eq!(dev(h, &["set", "1", stop, "ana"]).2, 0);
+        assert!(dev(h, &["show", "1", "--json"]).0.contains("\"column\": \"blocked\""));
+        let (_, err, code) = dev(h, &["set", "1", go, "--next", "ask for the review"]);
+        assert_eq!(code, 0, "{err}");
+        let show = dev(h, &["show", "1", "--json"]).0;
+        assert!(show.contains("\"column\": \"final\"") && show.contains("\"next\": \"ask for the review\""), "{go}: {show}");
+    }
+    assert_eq!(dev(h, &["move", "1", "done"]).2, 0);
+}
+
+#[test]
 fn show_keeps_items_out_of_the_events_and_lists_those_of_one_agent() {
     let t = board();
     let h = t.path();

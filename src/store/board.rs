@@ -487,7 +487,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses, a status that is not a column of the board and a cover `check_cover` refuses, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (numbers by value; null and [] count as equal), changes the `# ` heading of the card text with the title when it was the old title (see `derive::retitle`), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, both updating `updated`, or nothing at all; a card that enters Done loses its `next` and one that leaves it gets it back (see `carry_next`); with `etag`, a stale etag fails with `Conflict`.
+    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses, a status that is not a column of the board and a cover `check_cover` refuses, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (numbers by value; null and [] count as equal), changes the `# ` heading of the card text with the title when it was the old title (see `derive::retitle`), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, both updating `updated`, or nothing at all; a complete card whose block or wait an agent clears without a status goes to Final, not Done (see `hold_final`); a card that enters Done loses its `next` and one that leaves it gets it back (see `carry_next`); with `etag`, a stale etag fails with `Conflict`.
     #[allow(clippy::too_many_arguments)]
     pub fn set(
         &self,
@@ -535,6 +535,7 @@ impl Board {
             if diff.is_empty() && note.is_none() {
                 return Ok(diff);
             }
+            let mut pin = None;
             if !diff.is_empty() {
                 for (k, pair) in &diff {
                     card.insert(k.clone(), pair[1].clone());
@@ -545,10 +546,13 @@ impl Board {
                 if let Some(text) = titles.and_then(|(old, new)| derive::retitle(&md, old, new)) {
                     self.write_card_md(ctx, cid, &text)?;
                 }
+                let freed = !changes.contains_key("status") && ["blocked", "waiting"].iter().any(|k| diff.get(*k).is_some_and(|p| is_nothing(p.get(1))));
+                pin = if freed { self.hold_final(ctx, cid, before.as_deref())? } else { None };
                 self.require_proof(ctx, cid, before.as_deref())?;
             }
             let kind = if diff.is_empty() { "note" } else { "set" };
             self.append_event(ctx, cid, &by, kind, Some(diff.clone()), note.as_deref(), vec![], src)?;
+            self.log_pin(ctx, cid, pin, &by, src)?;
             self.carry_next(ctx, cid, before.as_deref(), &by, src)?;
             Ok(diff)
         })?;
@@ -583,7 +587,7 @@ impl Board {
         Ok(())
     }
 
-    /// Pins card `cid`, read in the open transaction after a write to its checklist, to the column where Final cards land when an agent's write completed it (see `complete`) from a state `before` that was not Done and it now sits in To do, Doing or Done: only a move, or a `finish` with a proof, closes a card for an agent. Takes that pin off again, whoever writes, once the card is no longer complete, so its column follows the checklist. Returns the change of `status` as [old, new], for `log_pin`, or None when it changed nothing; a person's tick (`WriteCtx::person`) never pins.
+    /// Pins card `cid`, read in the open transaction after a write to its checklist or one that cleared its block or wait, to the column where Final cards land when an agent's write left it complete (see `complete`) from a state `before` that was not Done and it now sits in To do, Doing or Done: only a move, or a `finish` with a proof, closes a card for an agent. Takes that pin off again, whoever writes, once the card is no longer complete, so its column follows the checklist. Returns the change of `status` as [old, new], for `log_pin`, or None when it changed nothing; a person's tick (`WriteCtx::person`) never pins.
     pub(super) fn hold_final(&self, ctx: &WriteCtx, cid: &str, before: Option<&str>) -> Result<Option<Value>> {
         let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
         let old = card.get("status").cloned().unwrap_or(Value::Null);
