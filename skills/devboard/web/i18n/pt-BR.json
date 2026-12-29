@@ -623,7 +623,7 @@
  "cloud.err_why": "Motivo: {why}. Tudo continua salvo neste computador.",
  "cloud.err_each": "O motivo aparece em cada quadro. Tudo continua salvo neste computador.",
  "cloud.why_login": "acesso recusado, conecte de novo",
- "cloud.why_access": "sua conta não tem acesso a este quadro",
+ "cloud.why_access": "este quadro não está liberado para a conta conectada; para enviá-lo a ela, desligue e ligue o quadro",
  "cloud.why_certificate": "certificado de segurança recusado",
  "cloud.why_offline": "sem conexão com o Cloud",
  "cloud.why_server": "o Cloud respondeu com erro",

@@ -576,13 +576,18 @@ fn fake(real: &str, old: Option<u16>, refuse: Option<&'static str>) -> (String, 
 
 /// Runs `devboard sync --drain` on data root `home` with the Cloud at `url` and `boards` as `DEVBOARD_CLOUD_BOARDS`, so one automatic sync round runs on those boards; fails the test when the command fails.
 fn round_on(home: &Path, url: &str, boards: &str) {
+    round_as(home, url, "ab_live_test", boards);
+}
+
+/// Runs the automatic round of `round_on` signed with agent key `key`.
+fn round_as(home: &Path, url: &str, key: &str, boards: &str) {
     let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
         .args(["sync", "--drain"])
         .env_remove("DEVBOARD_ROLLOUTS")
         .env("DEVBOARD_HOME", home)
         .env("DEVBOARD_NOTIFY", "0")
         .env("DEVBOARD_CLOUD_URL", url)
-        .env("DEVBOARD_CLOUD_KEY", "ab_live_test")
+        .env("DEVBOARD_CLOUD_KEY", key)
         .env("DEVBOARD_CLOUD_BOARDS", boards)
         .output()
         .unwrap();
@@ -1365,6 +1370,297 @@ fn two_messages_with_the_same_number_both_stay_and_each_answer_finds_its_own() {
     }
 }
 
+/// Starts one address that leads to a different Cloud by account and returns it. Each entry of `rooms` is (agent key, server, account id): a request signed with that key goes unchanged to that server, as two accounts of one Cloud reach two spaces, and `GET /api/sync` also answers `space` and `account.id`, both that id.
+fn door(rooms: &[(&str, &str, i64)]) -> String {
+    let rooms: Vec<(String, String, i64)> = rooms.iter().map(|(k, url, id)| (format!("Bearer {k}"), url.trim_start_matches("http://").to_string(), *id)).collect();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let (first, headers, body) = read_message(&mut BufReader::new(conn.try_clone().unwrap()));
+            let auth = headers.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.clone()).unwrap_or_default();
+            let (_, real, id) = rooms.iter().find(|(k, _, _)| *k == auth).unwrap();
+            let mut up = std::net::TcpStream::connect(real).unwrap();
+            write!(up, "{first}\r\nHost: {real}\r\nConnection: close\r\nX-Board: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+            up.write_all(&body).unwrap();
+            let (status, _, mut back) = read_message(&mut BufReader::new(up));
+            if first.starts_with("GET /api/sync ") {
+                let mut v: serde_json::Value = serde_json::from_slice(&back).unwrap();
+                v["space"] = serde_json::json!(id);
+                v["account"] = serde_json::json!({"id": id, "handle": "ana"});
+                back = v.to_string().into_bytes();
+            }
+            let _ = write!(conn, "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", back.len());
+            let _ = conn.write_all(&back);
+        }
+    });
+    addr
+}
+
+#[test]
+fn another_cloud_gets_the_whole_board() {
+    let t = tempfile::tempdir().unwrap();
+    let (one, two, a) = (t.path().join("one"), t.path().join("two"), t.path().join("a"));
+    let ((_srv, first), (_other, second)) = (serve(&one), serve(&two));
+    two_boards(&a);
+    let f = t.path().join("nota.txt");
+    std::fs::write(&f, "conteudo").unwrap();
+    bare(&a, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+    ok(&a, &first, &["sync", "--board", "s"]);
+    round_on(&a, &second, "s");
+    assert!(!shows_on(&two, "s", "Hero"), "nothing goes to another Cloud on its own");
+    ok(&a, &second, &["sync", "--board", "s"]);
+    assert!(bare(&two, &["summary", "--all", "--board", "s"]).contains("Hero"));
+    assert_eq!(std::fs::read_to_string(two.join("s/files/1/nota.txt")).unwrap(), "conteudo");
+
+    bare(&a, &["note", "1", "nota da maquina", "--board", "s"]);
+    bare(&one, &["note", "1", "nota da primeira", "--board", "s"]);
+    ok(&a, &second, &["sync", "--board", "s"]);
+    ok(&a, &first, &["sync", "--board", "s"]);
+    for home in [&one, &a] {
+        let card = bare(home, &["show", "1", "--board", "s", "--events", "0"]);
+        assert_eq!((card.matches("nota da maquina").count(), card.matches("nota da primeira").count()), (1, 1), "{card}");
+    }
+    assert!(ok(&a, &first, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
+}
+
+#[test]
+fn another_account_gets_nothing_on_its_own_and_the_whole_board_when_asked() {
+    let t = tempfile::tempdir().unwrap();
+    let (ana, bia, a) = (t.path().join("ana"), t.path().join("bia"), t.path().join("a"));
+    let ((_srv, first), (_other, second)) = (serve(&ana), serve(&bia));
+    let url = door(&[("ab_live_ana", &first, 1), ("ab_live_bia", &second, 2)]);
+    two_boards(&a);
+    round_as(&a, &url, "ab_live_ana", "s");
+    assert!(shows_on(&ana, "s", "Hero"));
+    bare(&bia, &["init", "s", "--title", "Outro"]);
+    bare(&bia, &["add", "9", "--title", "Da outra conta", "--board", "s"]);
+    bare(&a, &["note", "1", "nota nova", "--board", "s"]);
+
+    round_as(&a, &url, "ab_live_bia", "s");
+    assert!(!shows_on(&bia, "s", "Hero") && !shows_on(&a, "s", "Da outra conta"));
+    let waiting = bare(&a, &["sync", "--board", "s", "--status"]);
+    assert!(waiting.contains("syncs with another account") && !waiting.contains("s: 0 events pending"), "{waiting}");
+
+    let sync = |key: &str| bare(&a, &["sync", "--board", "s", "--cloud", &url, "--key", key]);
+    sync("ab_live_bia");
+    assert!(shows_on(&bia, "s", "Hero") && shows_on(&a, "s", "Da outra conta"));
+    assert!(bare(&bia, &["show", "1", "--board", "s", "--events", "0"]).contains("nota nova"));
+    let status = bare(&a, &["sync", "--board", "s", "--status"]);
+    assert!(status.contains("s: 0 events pending") && !status.contains("another account"), "{status}");
+    assert!(sync("ab_live_bia").contains("sent 0 cards, got 0 events"));
+}
+
+#[test]
+fn the_page_holds_the_boards_of_another_account_until_one_is_switched_on() {
+    let t = tempfile::tempdir().unwrap();
+    let (ana, bia, a) = (t.path().join("ana"), t.path().join("bia"), t.path().join("a"));
+    let ((_srv, first), (_other, second)) = (serve(&ana), serve(&bia));
+    let url = door(&[("ab_live_ana", &first, 1), ("ab_live_test", &second, 2)]);
+    two_boards(&a);
+    round_as(&a, &url, "ab_live_ana", "s,t");
+    let (_page, page) = serve_signed(&a, &url);
+    let (code, status) = post_cloud(&page, "/api/cloud/sync", serde_json::json!({}));
+    assert_eq!(code, 200, "{status}");
+    for b in status["boards"].as_array().unwrap() {
+        assert_eq!((b["on"].as_bool(), b["held"].as_bool(), b["error"].as_str()), (Some(true), Some(true), Some("access")), "{status}");
+        assert!(b["pending"].as_i64().unwrap() > 0, "{status}");
+    }
+    assert!(!shows_on(&bia, "s", "Hero") && !shows_on(&bia, "t", "Banner"));
+    let (code, status) = post_cloud(&page, "/api/cloud/boards/s", serde_json::json!({"on": true}));
+    assert_eq!(code, 200, "{status}");
+    assert!(shows_on(&bia, "s", "Hero") && !shows_on(&bia, "t", "Banner"), "{status}");
+    let s = status["boards"].as_array().unwrap().iter().find(|b| b["id"] == "s").unwrap();
+    assert!(s["error"].is_null() && s.get("held").is_none() && s["pending"] == 0, "{status}");
+}
+
+#[test]
+fn sync_all_of_one_account_does_not_send_new_boards_to_another() {
+    let t = tempfile::tempdir().unwrap();
+    let (ana, bia, a) = (t.path().join("ana"), t.path().join("bia"), t.path().join("a"));
+    let ((_srv, first), (_other, second)) = (serve(&ana), serve(&bia));
+    let url = door(&[("ab_live_test", &first, 1), ("ab_live_bia", &second, 2)]);
+    two_boards(&a);
+    let (server, page) = serve_signed(&a, &url);
+    assert_eq!(post_cloud(&page, "/api/cloud/all", serde_json::json!({"on": true})).0, 200);
+    assert!(until(15.0, || shows_on(&ana, "s", "Hero") && shows_on(&ana, "t", "Banner")));
+    drop(server);
+    bare(&a, &["init", "u", "--title", "u"]);
+    bare(&a, &["add", "1", "--title", "Criado depois", "--board", "u"]);
+    round_as(&a, &url, "ab_live_bia", "s,t,u");
+    for (b, title) in [("s", "Hero"), ("t", "Banner"), ("u", "Criado depois")] {
+        assert!(!shows_on(&bia, b, title), "{b}");
+    }
+    round_as(&a, &url, "ab_live_test", "s,t,u");
+    assert!(shows_on(&ana, "u", "Criado depois"), "the account that turned it on still gets new boards");
+}
+
+/// Changes the meta table of data root `home` with `sql`.
+fn meta(home: &Path, sql: &str) {
+    rusqlite::Connection::open(home.join("devboard.db")).unwrap().execute(sql, []).unwrap();
+}
+
+/// Runs `devboard sync` without a board on data root `home`, signed with `key` at `url`, outside any board folder, and returns what it printed.
+fn sync_folder(home: &Path, url: &str, key: &str) -> String {
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(["sync"])
+        .current_dir(home)
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_CLOUD_URL", url)
+        .env("DEVBOARD_CLOUD_KEY", key)
+        .output()
+        .unwrap();
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+#[test]
+fn sync_without_a_board_keeps_a_new_board_from_another_account() {
+    let t = tempfile::tempdir().unwrap();
+    let (ana, bia, a) = (t.path().join("ana"), t.path().join("bia"), t.path().join("a"));
+    let ((_srv, first), (_other, second)) = (serve(&ana), serve(&bia));
+    let url = door(&[("ab_live_test", &first, 1), ("ab_live_bia", &second, 2)]);
+    two_boards(&a);
+    let (server, page) = serve_signed(&a, &url);
+    assert_eq!(post_cloud(&page, "/api/cloud/all", serde_json::json!({"on": true})).0, 200);
+    assert!(until(15.0, || shows_on(&ana, "s", "Hero") && shows_on(&ana, "t", "Banner")));
+    drop(server);
+    bare(&a, &["init", "u", "--title", "u"]);
+    bare(&a, &["add", "1", "--title", "Criado depois", "--board", "u"]);
+    let said = sync_folder(&a, &url, "ab_live_bia");
+    assert!(said.contains("u: syncs with another account"), "{said}");
+    for (b, title) in [("s", "Hero"), ("t", "Banner"), ("u", "Criado depois")] {
+        assert!(!shows_on(&bia, b, title), "{b}");
+    }
+    sync_folder(&a, &url, "ab_live_test");
+    assert!(shows_on(&ana, "u", "Criado depois"));
+}
+
+#[test]
+fn sync_all_without_a_known_account_changes_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let a = t.path().join("a");
+    two_boards(&a);
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (_page, page) = serve_signed(&a, &format!("http://{closed}"));
+    let (code, said) = post_cloud(&page, "/api/cloud/all", serde_json::json!({"on": true}));
+    assert!(code >= 400 && said.to_string().contains("nothing changed"), "{code} {said}");
+    let db = rusqlite::Connection::open(a.join("devboard.db")).unwrap();
+    let on: i64 = db.query_row("SELECT count(*) FROM meta WHERE key LIKE 'sync.all%'", [], |r| r.get(0)).unwrap();
+    assert_eq!(on, 0);
+}
+
+#[test]
+fn a_data_folder_of_an_earlier_version_goes_on_and_then_holds_another_account() {
+    let t = tempfile::tempdir().unwrap();
+    let (ana, bia, a) = (t.path().join("ana"), t.path().join("bia"), t.path().join("a"));
+    let ((_srv, first), (_other, second)) = (serve(&ana), serve(&bia));
+    let (url, seen) = fake(&door(&[("ab_live_ana", &first, 1), ("ab_live_bia", &second, 2)]), None, None);
+    two_boards(&a);
+    round_as(&a, &url, "ab_live_ana", "s,t");
+    meta(&a, "DELETE FROM meta WHERE key LIKE 'sync.%.with'");
+    meta(&a, &format!("INSERT INTO meta (key, value) VALUES ('sync.all', '{url}')"));
+    bare(&a, &["add", "2", "--title", "Depois", "--board", "s"]);
+    sync_folder(&a, &url, "ab_live_ana");
+    assert!(shows_on(&ana, "s", "Depois"));
+    let pushes = requests(&seen, "POST /api/sync/s");
+    let push = pushes.last().unwrap();
+    assert!(push["since"].as_i64().unwrap() > 0 && push["cards"].as_array().unwrap().len() == 1, "{push}");
+
+    bare(&a, &["init", "u", "--title", "u"]);
+    bare(&a, &["add", "1", "--title", "Criado depois", "--board", "u"]);
+    bare(&a, &["note", "1", "nota nova", "--board", "t"]);
+    let before = requests(&seen, "POST /api/sync").len();
+    round_as(&a, &url, "ab_live_bia", "s,t,u");
+    sync_folder(&a, &url, "ab_live_bia");
+    assert_eq!(requests(&seen, "POST /api/sync").len(), before, "nothing is sent");
+    for (b, title) in [("s", "Hero"), ("t", "Banner"), ("u", "Criado depois")] {
+        assert!(!shows_on(&bia, b, title), "{b}");
+    }
+}
+
+#[test]
+fn the_first_account_after_an_update_gets_only_what_is_new_and_then_holds_the_others() {
+    let t = tempfile::tempdir().unwrap();
+    let (ana, bia, a) = (t.path().join("ana"), t.path().join("bia"), t.path().join("a"));
+    let ((_srv, first), (_other, second)) = (serve(&ana), serve(&bia));
+    let (url, seen) = fake(&door(&[("ab_live_ana", &first, 1), ("ab_live_bia", &second, 2)]), None, None);
+    two_boards(&a);
+    for n in ["5", "6", "7"] {
+        bare(&a, &["add", n, "--title", &format!("Antigo {n}"), "--board", "s"]);
+    }
+    round_as(&a, &url, "ab_live_ana", "s");
+    meta(&a, "DELETE FROM meta WHERE key LIKE 'sync.%.with'");
+    for n in ["2", "3"] {
+        bare(&a, &["add", n, "--title", &format!("Novo {n}"), "--board", "s"]);
+        round_as(&a, &url, "ab_live_bia", "s");
+        let sent = requests(&seen, "POST /api/sync");
+        let ids: Vec<&str> = sent.last().unwrap()["boards"]["s"]["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, [n], "only what is new goes, though this Cloud is behind the position kept");
+        assert!(shows_on(&bia, "s", &format!("Novo {n}")));
+    }
+    assert!(requests(&seen, "POST /api/sync/s").is_empty(), "nothing goes again");
+    assert!(!shows_on(&bia, "s", "Hero") && !shows_on(&bia, "s", "Antigo"));
+    round_as(&a, &url, "ab_live_ana", "s");
+    assert!(!shows_on(&ana, "s", "Novo"), "the window is closed: any other account is held");
+}
+
+#[test]
+fn the_same_account_signed_in_again_goes_on_from_where_it_was() {
+    for marked in [true, false] {
+        let t = tempfile::tempdir().unwrap();
+        let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+        let (_srv, real) = serve(&cloud);
+        let (url, seen) = fake(&door(&[("ab_live_before", &real, 1), ("ab_live_after", &real, 1)]), None, None);
+        two_boards(&a);
+        round_as(&a, &url, "ab_live_before", "s");
+        if !marked {
+            meta(&a, "DELETE FROM meta WHERE key = 'sync.s.with'");
+        }
+        bare(&a, &["add", "2", "--title", "Depois", "--board", "s"]);
+        round_as(&a, &url, "ab_live_after", "s");
+        assert!(shows_on(&cloud, "s", "Depois"));
+        let sent = requests(&seen, "POST /api/sync");
+        let push = &sent.last().unwrap()["boards"]["s"];
+        assert!(push["since"].as_i64().unwrap() > 0, "marked {marked}: {push}");
+        let ids: Vec<&str> = push["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["2"], "marked {marked}: only what is new goes");
+    }
+}
+
+#[test]
+fn a_cloud_restored_from_a_backup_gets_back_what_it_lost() {
+    for by_hand in [true, false] {
+        let t = tempfile::tempdir().unwrap();
+        let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+        let (_srv, url) = serve(&cloud);
+        let sync = || if by_hand { ok(&a, &url, &["sync", "--board", "s"]); } else { round_on(&a, &url, "s") };
+        two_boards(&a);
+        sync();
+        let db = rusqlite::Connection::open(cloud.join("devboard.db")).unwrap();
+        let backup: i64 = db.query_row("SELECT max(seq) FROM events", [], |r| r.get(0)).unwrap();
+        for n in ["2", "3"] {
+            bare(&a, &["add", n, "--title", &format!("Depois {n}"), "--board", "s"]);
+        }
+        sync();
+        assert!(bare(&cloud, &["summary", "--all", "--board", "s"]).contains("Depois 3"));
+        db.execute("DELETE FROM events WHERE seq > ?1", [backup]).unwrap();
+        db.execute("DELETE FROM cards WHERE id != '1'", []).unwrap();
+        db.execute("UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'events'", [backup]).unwrap();
+        assert!(!bare(&cloud, &["summary", "--all", "--board", "s"]).contains("Depois 3"));
+
+        bare(&a, &["note", "1", "depois da volta", "--board", "s"]);
+        sync();
+        let there = bare(&cloud, &["summary", "--all", "--board", "s"]);
+        assert!(there.contains("Depois 2") && there.contains("Depois 3"), "by hand {by_hand}: {there}");
+        assert!(bare(&a, &["sync", "--board", "s", "--status"]).contains("s: 0 events pending"));
+        assert_eq!(bare(&a, &["show", "1", "--board", "s", "--events", "0"]).matches("depois da volta").count(), 1);
+    }
+}
+
 /// Returns the metadata of board s on data root `home`.
 fn settings_of(home: &Path) -> serde_json::Value {
     let db = devboard::store::db::Db::open_ro(home).unwrap().unwrap();
@@ -1427,4 +1723,119 @@ fn a_board_setting_both_sides_changed_keeps_the_one_that_lost() {
             assert_eq!((&logged[0]["brief"]["lost"], &logged[0]["brief"]["by"]), (&serde_json::json!(lost), &serde_json::json!(by)), "{name}");
         }
     }
+}
+
+/// Runs the devboard CLI on data root `home` with no Cloud and the clock at `when`, failing the test when the command fails.
+fn bare_at(home: &Path, when: &str, args: &[&str]) {
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(args)
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env_remove("DEVBOARD_CLOUD_URL")
+        .env_remove("DEVBOARD_CLOUD_KEY")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_NOW", when)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
+fn board_settings_of_both_sides_stay_when_the_board_goes_to_another_account() {
+    let t = tempfile::tempdir().unwrap();
+    let (ana, bia, a) = (t.path().join("ana"), t.path().join("bia"), t.path().join("a"));
+    let ((_srv, first), (_other, second)) = (serve(&ana), serve(&bia));
+    let url = door(&[("ab_live_ana", &first, 1), ("ab_live_bia", &second, 2)]);
+    let sync = |key: &str| bare(&a, &["sync", "--board", "s", "--cloud", &url, "--key", key]);
+    two_boards(&a);
+    bare_at(&a, "2026-01-01T09:00:00+00:00", &["column", "review", "--status", "doing", "--board", "s"]);
+    sync("ab_live_ana");
+    bare_at(&a, "2026-01-01T12:00:00+00:00", &["brief", "--set", "Da maquina", "--board", "s"]);
+    bare(&bia, &["init", "s", "--title", "Outro"]);
+    bare_at(&bia, "2026-01-01T11:00:00+00:00", &["tag", "bug", "--color", "#7b61ff", "--board", "s"]);
+    bare_at(&bia, "2026-01-01T13:00:00+00:00", &["brief", "--set", "Da outra conta", "--board", "s"]);
+    for key in ["ab_live_bia", "ab_live_bia", "ab_live_ana", "ab_live_bia"] {
+        sync(key);
+    }
+    for (name, h) in [("a", &a), ("bia", &bia), ("ana", &ana)] {
+        let m = settings_of(h);
+        assert!(m["lanes"].to_string().contains("\"review\""), "{name}: {m}");
+        assert_eq!((&m["brief"], &m["tag_colors"]["bug"]), (&serde_json::json!("Da outra conta"), &serde_json::json!("#7b61ff")), "{name}");
+        let lost = board_conflicts(h);
+        assert_eq!(lost.len(), 1, "{name}: {lost:?}");
+        assert_eq!(lost[0].as_object().unwrap().keys().collect::<Vec<_>>(), ["brief"], "{name}");
+        assert_eq!(lost[0]["brief"]["lost"], "Da maquina", "{name}");
+    }
+}
+
+#[test]
+fn board_settings_of_both_sides_stay_when_the_cloud_comes_back_from_a_backup() {
+    for (by_hand, late) in [(true, true), (true, false), (false, true), (false, false)] {
+        let t = tempfile::tempdir().unwrap();
+        let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+        let (_srv, url) = serve(&cloud);
+        let sync = || if by_hand { ok(&a, &url, &["sync", "--board", "s"]); } else { round_on(&a, &url, "s") };
+        two_boards(&a);
+        bare_at(&a, "2026-01-01T09:00:00+00:00", &["tag", "bug", "--color", "#111111", "--board", "s"]);
+        bare_at(&a, "2026-01-01T09:00:00+00:00", &["brief", "--set", "Primeiro", "--board", "s"]);
+        sync();
+        let db = rusqlite::Connection::open(cloud.join("devboard.db")).unwrap();
+        let backup: i64 = db.query_row("SELECT max(seq) FROM events", [], |r| r.get(0)).unwrap();
+        let saved = settings_of(&cloud).to_string();
+        bare_at(&a, "2026-01-01T10:00:00+00:00", &["brief", "--set", "Segundo", "--board", "s"]);
+        bare_at(&a, "2026-01-01T10:00:00+00:00", &["column", "review", "--status", "doing", "--board", "s"]);
+        for n in 0..6 {
+            bare(&a, &["note", "1", &format!("antes da volta {n}"), "--board", "s"]);
+        }
+        sync();
+        db.execute("DELETE FROM events WHERE seq > ?1", [backup]).unwrap();
+        db.execute("UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'events'", [backup]).unwrap();
+        db.execute("UPDATE boards SET meta_json = ?1 WHERE id = 's'", [&saved]).unwrap();
+        bare_at(&cloud, "2026-01-01T11:00:00+00:00", &["brief", "--set", "Do Cloud", "--board", "s"]);
+        bare_at(&cloud, "2026-01-01T12:00:00+00:00", &["tag", "bug", "--color", "#222222", "--board", "s"]);
+        bare_at(&a, if late { "2026-01-01T13:00:00+00:00" } else { "2026-01-01T10:30:00+00:00" }, &["brief", "--set", "Terceiro", "--board", "s"]);
+        sync();
+        sync();
+        let (stays, goes) = if late { ("Terceiro", "Do Cloud") } else { ("Do Cloud", "Terceiro") };
+        for (name, h) in [("a", &a), ("cloud", &cloud)] {
+            let at = format!("{name}, by hand {by_hand}, late {late}");
+            let m = settings_of(h);
+            assert!(m["lanes"].to_string().contains("\"review\""), "{at}: {m}");
+            assert_eq!((&m["brief"], &m["tag_colors"]["bug"]), (&serde_json::json!(stays), &serde_json::json!("#222222")), "{at}");
+            let lost = board_conflicts(h);
+            assert_eq!(lost.len(), 1, "{at}: only what both sides changed is a conflict: {lost:?}");
+            assert_eq!(lost[0].as_object().unwrap().keys().collect::<Vec<_>>(), ["brief"], "{at}");
+            assert_eq!(lost[0]["brief"]["lost"], goes, "{at}");
+        }
+    }
+}
+
+#[test]
+fn a_whole_history_in_many_parts_makes_no_conflict_of_a_setting_only_one_side_changed() {
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = (t.path().join("a"), t.path().join("b"));
+    let open = |home: &Path| devboard::store::db::Db::open_rw(home).unwrap();
+    two_boards(&a);
+    bare_at(&a, "2026-01-01T09:00:00+00:00", &["brief", "--set", "Primeiro", "--board", "s"]);
+    let known = devboard::sync::changes(&open(&a), "s", 0, &mut { devboard::sync::ROOM }).unwrap();
+    devboard::sync::merge(&mut open(&b), "s", &known, 0).unwrap();
+    for n in 0..3 {
+        bare(&a, &["note", "1", &format!("nota {n}"), "--board", "s"]);
+    }
+    bare_at(&a, "2026-01-01T10:00:00+00:00", &["brief", "--set", "Segundo", "--board", "s"]);
+    bare(&a, &["note", "1", "ultima nota", "--board", "s"]);
+    let (mut since, mut parts) = (0, 0);
+    loop {
+        let part = devboard::sync::changes(&open(&a), "s", since, &mut 1).unwrap();
+        devboard::sync::merge(&mut open(&b), "s", &part, 0).unwrap();
+        (since, parts) = (part["seq"].as_i64().unwrap(), parts + 1);
+        if part["more"] != true {
+            break;
+        }
+    }
+    assert!(parts > 3, "{parts}");
+    assert_eq!(settings_of(&b)["brief"], "Segundo");
+    assert!(board_conflicts(&b).is_empty(), "{:?}", board_conflicts(&b));
+    assert!(bare(&b, &["show", "1", "--board", "s", "--events", "0"]).contains("ultima nota"));
 }

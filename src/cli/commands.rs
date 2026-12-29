@@ -1662,6 +1662,9 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                     let (pending, local, remote) = crate::sync::status(&db, b)?;
                     out(&format!("{b}: {pending} events pending, synced up to local seq {local} and cloud seq {remote}
 "));
+                    if crate::sync::error(&db, b)?.as_deref() == Some("account") {
+                        out(&format!("{b}: {}\n", crate::sync::HELD));
+                    }
                 }
                 return Ok(());
             }
@@ -1689,12 +1692,17 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                     return Err(e);
                 }
             }
+            let mut asked = c.board.is_some();
             loop {
                 let mut failed = None;
                 for b in &boards {
-                    match crate::sync::run(&ctx.home, b, &url, key.as_deref()) {
+                    match crate::sync::run(&ctx.home, b, &url, key.as_deref(), asked) {
                         Ok((sent, got)) => out(&format!("{b}: sent {sent} cards, got {got} events
 ")),
+                        Err(e) if e.message() == crate::sync::HELD => {
+                            out(&format!("{b}: {}\n", crate::sync::HELD));
+                            failed = Some(e);
+                        }
                         Err(e) => {
                             out(&format!("{b}: offline, kept for the next sync ({})
 ", e.render().trim()));
@@ -1702,6 +1710,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                         }
                     }
                 }
+                asked = false;
                 match (every, failed) {
                     (Some(n), _) => std::thread::sleep(std::time::Duration::from_secs(n.max(1))),
                     (None, Some(e)) => return Err(e),
