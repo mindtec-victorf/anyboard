@@ -1704,7 +1704,8 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                             failed = Some(e);
                         }
                         Err(e) => {
-                            out(&format!("{b}: offline, kept for the next sync ({})
+                            let what = if crate::sync::why(&e) == "offline" { "offline, kept for the next sync" } else { "not synced" };
+                            out(&format!("{b}: {what} ({})
 ", e.render().trim()));
                             failed = Some(e);
                         }

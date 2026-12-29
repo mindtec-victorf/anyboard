@@ -48,6 +48,24 @@ fn configure(conn: &Connection, busy: Duration) -> Result<()> {
     Ok(())
 }
 
+/// Rebuilds table `meta` when it has two rows with the same key or its index does not list every row, which SQLite calls a malformed database and refuses to write; of repeated rows the last one written stays. Returns whether it rebuilt; `open_rw` goes on when it fails, and the first write that needs the table tells why. A healthy table is only read.
+fn heal_meta(conn: &Connection) -> rusqlite::Result<bool> {
+    let broken = |c: &Connection| c.query_row(
+        "SELECT (SELECT COUNT(*) FROM meta NOT INDEXED) != (SELECT COUNT(*) FROM meta INDEXED BY sqlite_autoindex_meta_1) OR EXISTS (SELECT 1 FROM meta NOT INDEXED GROUP BY +key HAVING COUNT(*) > 1)",
+        [],
+        |r| r.get::<_, bool>(0),
+    );
+    if !broken(conn)? {
+        return Ok(false);
+    }
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    if broken(&tx)? {
+        tx.execute_batch("CREATE TABLE meta_healed (key TEXT PRIMARY KEY, value TEXT); INSERT OR REPLACE INTO meta_healed SELECT key, value FROM meta NOT INDEXED ORDER BY rowid; DROP TABLE meta; ALTER TABLE meta_healed RENAME TO meta;")?;
+    }
+    tx.commit()?;
+    Ok(true)
+}
+
 /// Adds the `session`, `host` and `list` columns to a `claims` table made before schema 4; does nothing when the table is missing or already has them.
 fn add_claim_columns(conn: &Connection) -> Result<()> {
     let cols: Vec<String> = conn
@@ -83,6 +101,7 @@ impl Db {
             conn.execute_batch(schema::SQL).map_err(sql_err)?;
             conn.pragma_update(None, "user_version", schema::VERSION).map_err(sql_err)?;
         }
+        let _ = heal_meta(&conn);
         crate::store::claims::make_view(&conn)?;
         crate::store::owner::make_view(&conn)?;
         Ok(Db { conn, home: home.to_path_buf(), shared, person: false, warnings: Vec::new(), only: None })
@@ -196,5 +215,25 @@ mod claim_columns_tests {
         assert_eq!(n, 1, "old claims stay");
         drop(db);
         Db::open_rw(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn repeated_rows_of_meta_are_merged_when_the_database_opens() {
+        for part in ["", " WHERE value != 'new'"] {
+            let dir = tempfile::tempdir().unwrap();
+            drop(Db::open_rw(dir.path()).unwrap());
+            {
+                let conn = Connection::open(db_path(dir.path())).unwrap();
+                conn.execute_batch(&format!("DROP TABLE meta; CREATE TABLE meta (key TEXT, value TEXT); INSERT INTO meta VALUES ('a', 'old'), ('b', '1'), ('a', 'new'); CREATE INDEX x ON meta (key){part}; PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = 'CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)' WHERE name = 'meta'; UPDATE sqlite_schema SET name = 'sqlite_autoindex_meta_1', sql = NULL WHERE name = 'x';")).unwrap();
+            }
+            let bad = |c: &Connection| c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap();
+            assert_ne!(bad(&Connection::open(db_path(dir.path())).unwrap()), "ok");
+            let mut db = Db::open_rw(dir.path()).unwrap();
+            assert_eq!(bad(&db.conn), "ok");
+            let rows: Vec<(String, String)> = db.conn.prepare("SELECT key, value FROM meta ORDER BY key").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect();
+            assert_eq!(rows, [("a".into(), "new".into()), ("b".into(), "1".into())]);
+            db.write(|ctx| ctx.tx.execute("INSERT OR REPLACE INTO meta VALUES ('a', 'x')", []).map(|_| ()).map_err(sql_err)).unwrap();
+            assert!(!heal_meta(&db.conn).unwrap());
+        }
     }
 }
