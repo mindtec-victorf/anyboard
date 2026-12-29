@@ -1996,15 +1996,13 @@ fn a_reader_of_a_cloud_restored_from_a_backup_keeps_what_waits() {
         db.execute("DELETE FROM events WHERE seq > ?1", [backup]).unwrap();
         db.execute("UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'events'", [backup]).unwrap();
         bare(&cloud, &["note", "1", "depois da volta", "--board", "s"]);
-        let before = asked();
-        for turn in [2, 1, 1] {
+        for turn in [if by_hand { 2 } else { 3 }, 1, 1] {
             let start = asked();
             sync();
-            assert_eq!(asked() - start, turn, "by hand {by_hand}: one read, and one more only to start over");
+            assert_eq!(asked() - start, turn, "by hand {by_hand}: one read, one more only to start over and, in the automatic sync, one after a round that brought something");
             assert_eq!(events_with(&a, "depois da volta"), 1);
             assert_eq!(pending(&a), mine + 6, "by hand {by_hand}: what the reader wrote and what the Cloud lost wait");
         }
-        assert_eq!(asked() - before, 4);
 
         reads.store(false, std::sync::atomic::Ordering::SeqCst);
         sync();
