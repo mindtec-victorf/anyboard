@@ -1660,3 +1660,182 @@ fn a_cloud_restored_from_a_backup_gets_back_what_it_lost() {
         assert_eq!(bare(&a, &["show", "1", "--board", "s", "--events", "0"]).matches("depois da volta").count(), 1);
     }
 }
+
+/// Returns the metadata of board s on data root `home`.
+fn settings_of(home: &Path) -> serde_json::Value {
+    let db = devboard::store::db::Db::open_ro(home).unwrap().unwrap();
+    let text: String = db.conn.query_row("SELECT meta_json FROM boards WHERE id = 's'", [], |r| r.get(0)).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Returns the `fields` of every `conflict` event of board s itself on data root `home`.
+fn board_conflicts(home: &Path) -> Vec<serde_json::Value> {
+    let db = devboard::store::db::Db::open_ro(home).unwrap().unwrap();
+    let mut st = db.conn.prepare("SELECT line FROM events WHERE board = 's' AND card = '' AND kind = 'conflict'").unwrap();
+    let rows = st.query_map([], |r| r.get::<_, String>(0)).unwrap();
+    rows.map(|r| serde_json::from_str::<serde_json::Value>(&r.unwrap()).unwrap()["fields"].clone()).collect()
+}
+
+#[test]
+fn board_settings_changed_on_two_machines_all_stay() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    two_boards(&a);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    at(&a, &url, "2026-01-01T12:00:00+00:00", &["column", "review", "--status", "doing", "--board", "s"]);
+    at(&a, &url, "2026-01-01T12:00:00+00:00", &["link-card", "t/1", "--board", "s"]);
+    at(&b, &url, "2026-01-01T11:00:00+00:00", &["brief", "--set", "Leia antes", "--board", "s"]);
+    at(&b, &url, "2026-01-01T13:00:00+00:00", &["tag", "bug", "--color", "#7b61ff", "--board", "s"]);
+    for h in [&b, &a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for (name, h) in [("a", &a), ("b", &b), ("cloud", &cloud)] {
+        let m = settings_of(h);
+        assert!(m["lanes"].to_string().contains("\"review\""), "{name}: {m}");
+        assert_eq!((&m["brief"], &m["tag_colors"]["bug"], &m["links"]), (&serde_json::json!("Leia antes"), &serde_json::json!("#7b61ff"), &serde_json::json!(["t:1"])), "{name}");
+        assert!(board_conflicts(h).is_empty(), "{name}: {:?}", board_conflicts(h));
+    }
+}
+
+#[test]
+fn a_board_setting_both_sides_changed_keeps_the_one_that_lost() {
+    for (when_a, when_b, kept) in [("11", "12", "from b"), ("12", "11", "from a"), ("11", "11", "from a")] {
+        let t = tempfile::tempdir().unwrap();
+        let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+        let (_srv, url) = serve(&cloud);
+        ok(&a, &url, &["init", "s", "--title", "Site"]);
+        for h in [&a, &b] {
+            ok(h, &url, &["sync", "--board", "s"]);
+        }
+        at(&a, &url, &format!("2026-01-01T{when_a}:00:00+00:00"), &["brief", "--set", "from a", "--by", "ana", "--board", "s"]);
+        at(&b, &url, &format!("2026-01-01T{when_b}:00:00+00:00"), &["brief", "--set", "from b", "--by", "bia", "--board", "s"]);
+        for h in [&a, &b, &a] {
+            ok(h, &url, &["sync", "--board", "s"]);
+        }
+        let (lost, by) = if kept == "from a" { ("from b", "bia") } else { ("from a", "ana") };
+        for (name, h) in [("a", &a), ("b", &b), ("cloud", &cloud)] {
+            assert_eq!(settings_of(h)["brief"], kept, "{name} {when_a} {when_b}");
+            let logged = board_conflicts(h);
+            assert_eq!(logged.len(), 1, "{name} {when_a} {when_b}: {logged:?}");
+            assert_eq!((&logged[0]["brief"]["lost"], &logged[0]["brief"]["by"]), (&serde_json::json!(lost), &serde_json::json!(by)), "{name}");
+        }
+    }
+}
+
+/// Runs the devboard CLI on data root `home` with no Cloud and the clock at `when`, failing the test when the command fails.
+fn bare_at(home: &Path, when: &str, args: &[&str]) {
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(args)
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env_remove("DEVBOARD_CLOUD_URL")
+        .env_remove("DEVBOARD_CLOUD_KEY")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_NOW", when)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
+fn board_settings_of_both_sides_stay_when_the_board_goes_to_another_account() {
+    let t = tempfile::tempdir().unwrap();
+    let (ana, bia, a) = (t.path().join("ana"), t.path().join("bia"), t.path().join("a"));
+    let ((_srv, first), (_other, second)) = (serve(&ana), serve(&bia));
+    let url = door(&[("ab_live_ana", &first, 1), ("ab_live_bia", &second, 2)]);
+    let sync = |key: &str| bare(&a, &["sync", "--board", "s", "--cloud", &url, "--key", key]);
+    two_boards(&a);
+    bare_at(&a, "2026-01-01T09:00:00+00:00", &["column", "review", "--status", "doing", "--board", "s"]);
+    sync("ab_live_ana");
+    bare_at(&a, "2026-01-01T12:00:00+00:00", &["brief", "--set", "Da maquina", "--board", "s"]);
+    bare(&bia, &["init", "s", "--title", "Outro"]);
+    bare_at(&bia, "2026-01-01T11:00:00+00:00", &["tag", "bug", "--color", "#7b61ff", "--board", "s"]);
+    bare_at(&bia, "2026-01-01T13:00:00+00:00", &["brief", "--set", "Da outra conta", "--board", "s"]);
+    for key in ["ab_live_bia", "ab_live_bia", "ab_live_ana", "ab_live_bia"] {
+        sync(key);
+    }
+    for (name, h) in [("a", &a), ("bia", &bia), ("ana", &ana)] {
+        let m = settings_of(h);
+        assert!(m["lanes"].to_string().contains("\"review\""), "{name}: {m}");
+        assert_eq!((&m["brief"], &m["tag_colors"]["bug"]), (&serde_json::json!("Da outra conta"), &serde_json::json!("#7b61ff")), "{name}");
+        let lost = board_conflicts(h);
+        assert_eq!(lost.len(), 1, "{name}: {lost:?}");
+        assert_eq!(lost[0].as_object().unwrap().keys().collect::<Vec<_>>(), ["brief"], "{name}");
+        assert_eq!(lost[0]["brief"]["lost"], "Da maquina", "{name}");
+    }
+}
+
+#[test]
+fn board_settings_of_both_sides_stay_when_the_cloud_comes_back_from_a_backup() {
+    for (by_hand, late) in [(true, true), (true, false), (false, true), (false, false)] {
+        let t = tempfile::tempdir().unwrap();
+        let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+        let (_srv, url) = serve(&cloud);
+        let sync = || if by_hand { ok(&a, &url, &["sync", "--board", "s"]); } else { round_on(&a, &url, "s") };
+        two_boards(&a);
+        bare_at(&a, "2026-01-01T09:00:00+00:00", &["tag", "bug", "--color", "#111111", "--board", "s"]);
+        bare_at(&a, "2026-01-01T09:00:00+00:00", &["brief", "--set", "Primeiro", "--board", "s"]);
+        sync();
+        let db = rusqlite::Connection::open(cloud.join("devboard.db")).unwrap();
+        let backup: i64 = db.query_row("SELECT max(seq) FROM events", [], |r| r.get(0)).unwrap();
+        let saved = settings_of(&cloud).to_string();
+        bare_at(&a, "2026-01-01T10:00:00+00:00", &["brief", "--set", "Segundo", "--board", "s"]);
+        bare_at(&a, "2026-01-01T10:00:00+00:00", &["column", "review", "--status", "doing", "--board", "s"]);
+        for n in 0..6 {
+            bare(&a, &["note", "1", &format!("antes da volta {n}"), "--board", "s"]);
+        }
+        sync();
+        db.execute("DELETE FROM events WHERE seq > ?1", [backup]).unwrap();
+        db.execute("UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'events'", [backup]).unwrap();
+        db.execute("UPDATE boards SET meta_json = ?1 WHERE id = 's'", [&saved]).unwrap();
+        bare_at(&cloud, "2026-01-01T11:00:00+00:00", &["brief", "--set", "Do Cloud", "--board", "s"]);
+        bare_at(&cloud, "2026-01-01T12:00:00+00:00", &["tag", "bug", "--color", "#222222", "--board", "s"]);
+        bare_at(&a, if late { "2026-01-01T13:00:00+00:00" } else { "2026-01-01T10:30:00+00:00" }, &["brief", "--set", "Terceiro", "--board", "s"]);
+        sync();
+        sync();
+        let (stays, goes) = if late { ("Terceiro", "Do Cloud") } else { ("Do Cloud", "Terceiro") };
+        for (name, h) in [("a", &a), ("cloud", &cloud)] {
+            let at = format!("{name}, by hand {by_hand}, late {late}");
+            let m = settings_of(h);
+            assert!(m["lanes"].to_string().contains("\"review\""), "{at}: {m}");
+            assert_eq!((&m["brief"], &m["tag_colors"]["bug"]), (&serde_json::json!(stays), &serde_json::json!("#222222")), "{at}");
+            let lost = board_conflicts(h);
+            assert_eq!(lost.len(), 1, "{at}: only what both sides changed is a conflict: {lost:?}");
+            assert_eq!(lost[0].as_object().unwrap().keys().collect::<Vec<_>>(), ["brief"], "{at}");
+            assert_eq!(lost[0]["brief"]["lost"], goes, "{at}");
+        }
+    }
+}
+
+#[test]
+fn a_whole_history_in_many_parts_makes_no_conflict_of_a_setting_only_one_side_changed() {
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = (t.path().join("a"), t.path().join("b"));
+    let open = |home: &Path| devboard::store::db::Db::open_rw(home).unwrap();
+    two_boards(&a);
+    bare_at(&a, "2026-01-01T09:00:00+00:00", &["brief", "--set", "Primeiro", "--board", "s"]);
+    let known = devboard::sync::changes(&open(&a), "s", 0, &mut { devboard::sync::ROOM }).unwrap();
+    devboard::sync::merge(&mut open(&b), "s", &known, 0).unwrap();
+    for n in 0..3 {
+        bare(&a, &["note", "1", &format!("nota {n}"), "--board", "s"]);
+    }
+    bare_at(&a, "2026-01-01T10:00:00+00:00", &["brief", "--set", "Segundo", "--board", "s"]);
+    bare(&a, &["note", "1", "ultima nota", "--board", "s"]);
+    let (mut since, mut parts) = (0, 0);
+    loop {
+        let part = devboard::sync::changes(&open(&a), "s", since, &mut 1).unwrap();
+        devboard::sync::merge(&mut open(&b), "s", &part, 0).unwrap();
+        (since, parts) = (part["seq"].as_i64().unwrap(), parts + 1);
+        if part["more"] != true {
+            break;
+        }
+    }
+    assert!(parts > 3, "{parts}");
+    assert_eq!(settings_of(&b)["brief"], "Segundo");
+    assert!(board_conflicts(&b).is_empty(), "{:?}", board_conflicts(&b));
+    assert!(bare(&b, &["show", "1", "--board", "s", "--events", "0"]).contains("ultima nota"));
+}

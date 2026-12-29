@@ -1474,7 +1474,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let bid = board_of(&ctx, Some(&db), &c)?.id();
             let mut n = 0;
             for r in &refs {
-                n = crate::special::link(&mut db, &bid, r)?;
+                n = crate::special::link(&mut db, &bid, r, &by_of(&c))?;
             }
             out(&format!("board {bid}: {n} linked card(s); a write on one goes to its source board\n"));
         }
@@ -1483,7 +1483,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let bid = board_of(&ctx, Some(&db), &c)?.id();
             let mut n = 0;
             for r in &refs {
-                n = crate::special::unlink(&mut db, &bid, r)?;
+                n = crate::special::unlink(&mut db, &bid, r, &by_of(&c))?;
             }
             out(&format!("board {bid}: {n} linked card(s)\n"));
         }
