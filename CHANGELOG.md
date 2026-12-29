@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.22.1
+- **Board settings changed on two machines all stay.** Columns, brief, tag colors, links and background now merge one by one, instead of one side replacing the other. When both sides change the same setting, the newer one stays and the other is kept in a `conflict` event of the board.
+- **Another account or another Cloud gets a board only when you ask for it.** A board last synced with another account waits, shown as pending with the reason, until `devboard sync --board <board>` or its switch in the page; then all of it goes. Signing in again to the same account goes on from where it was. A data folder from an earlier version takes the account connected at its first sync.
+- **A Cloud restored from a backup gets back what it lost.** When it answers from before the last sync, the whole history goes and comes again, with nothing repeated.
+- **What a reader writes is no longer lost.** Changes made with view-only access stay pending on this computer and go up once the account can edit the board.
+- **"Sync everything" turns on only when the Cloud says which account it is;** otherwise it says so and changes nothing.
+- **If you run your own AnyBoard Cloud, update it to this version too:** the fixes for board settings and for a restored Cloud only hold there after that.
+
 ## 1.22.0
 - **A card that got too large says so.** Past 30,000 characters, who writes on it is told once, in each session, its size, its largest section and the command that takes it out: `text <card> --section "<name>" --move-to <card>`. The section goes to an
   archived card, created when missing, and a link stays in its place.
