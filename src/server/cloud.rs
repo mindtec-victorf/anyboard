@@ -28,7 +28,7 @@ fn set_login(v: Value) {
     }
 }
 
-/// Returns the Cloud of `home` for the page, without any token: {cloud: the address of the login, else of `DEVBOARD_CLOUD_URL`, else the default Cloud; signed: whether this machine is signed in; connecting, start, opens (whether the server opens the browser itself, see `embedded`) and error of a sign-in started here; failed: when the last sync round failed (epoch seconds, 0 for never); key: the agent key of `DEVBOARD_CLOUD_KEY` masked (see `mask`), "" without one; account: who the Cloud sees for this machine, see `account`; links: the Cloud addresses of the avatar menu, see `links`; boards: [{id, title, on: whether it syncs on its own, pending: events still to send, at: when it last synced (epoch seconds, 0 for never), error: why its last sync failed in one word (see `sync::error`), null once it syncs}] for every board of the data root but the archived ones that never synced (see `sync::held_back`)}.
+/// Returns the Cloud of `home` for the page, without any token: {cloud: the address of the login, else of `DEVBOARD_CLOUD_URL`, else the default Cloud; signed: whether this machine is signed in; connecting, start, opens (whether the server opens the browser itself, see `embedded`) and error of a sign-in started here; failed: when the last sync round failed (epoch seconds, 0 for never); key: the agent key of `DEVBOARD_CLOUD_KEY` masked (see `mask`), "" without one; account: who the Cloud sees for this machine, see `account`; links: the Cloud addresses of the avatar menu, see `links`; boards: [{id, title, on: whether it syncs on its own, pending: events still to send, at: when it last synced (epoch seconds, 0 for never), error: why its last sync failed in one word (see `sync::error`), null once it syncs; a board that waits because it last synced with another account or another Cloud has `access` and `held`: true}] for every board of the data root but the archived ones that never synced (see `sync::held_back`)}.
 pub fn status(home: &Path) -> Result<(u16, Value)> {
     let login = crate::login::saved(home)?;
     let env = std::env::var("DEVBOARD_CLOUD_URL").ok().map(|v| v.trim().trim_end_matches('/').to_string()).filter(|v| !v.is_empty());
@@ -45,7 +45,13 @@ pub fn status(home: &Path) -> Result<(u16, Value)> {
             let meta: Value = serde_json::from_str(&meta).unwrap_or_default();
             let (pending, _, _) = crate::sync::status(&db, &id)?;
             let at = crate::sync::cursor(&db, &format!("sync.{id}.at"))?;
-            boards.push(json!({"id": id, "title": meta["title"].as_str().unwrap_or(&id), "on": on.contains(&id), "pending": pending, "at": at, "error": crate::sync::error(&db, &id)?}));
+            let error = crate::sync::error(&db, &id)?;
+            let held = error.as_deref() == Some("account");
+            let mut b = json!({"id": id, "title": meta["title"].as_str().unwrap_or(&id), "on": on.contains(&id), "pending": pending, "at": at, "error": if held { Some("access".to_string()) } else { error }});
+            if held {
+                b["held"] = json!(true);
+            }
+            boards.push(b);
         }
     }
     let l = login_state();
@@ -225,7 +231,8 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
             if !on {
                 leave(&home, None)?;
             }
-            crate::sync::set_all(&home, &url, on)?;
+            let key = std::env::var("DEVBOARD_CLOUD_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+            crate::sync::set_all(&home, &url, key.as_deref(), on)?;
             if on {
                 crate::sync::round(&home, true);
             }
@@ -235,7 +242,7 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
                 crate::sync::allow(&home, bid)?;
                 let url = status(&home)?.1["cloud"].as_str().unwrap_or_default().to_string();
                 let key = std::env::var("DEVBOARD_CLOUD_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-                crate::sync::run(&home, bid, &url, key.as_deref())?;
+                crate::sync::run(&home, bid, &url, key.as_deref(), true)?;
             }
             Some(false) => {
                 leave(&home, Some(bid))?;
