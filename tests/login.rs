@@ -19,6 +19,7 @@ struct Fake {
     refreshes: u32,
     answer: &'static str,
     reject_access: bool,
+    drop_answer: bool,
     seen: Vec<String>,
 }
 
@@ -156,6 +157,9 @@ fn fake() -> Arc<Mutex<Fake>> {
             let mut s = s.unwrap();
             let (m, t, auth, body) = read_req(&mut s);
             let (code, location, v) = answer(&mut g.lock().unwrap(), &m, &t, &auth, &body);
+            if t == "/oauth/token" && std::mem::take(&mut g.lock().unwrap().drop_answer) {
+                continue;
+            }
             let b = v.to_string();
             let loc = if location.is_empty() { String::new() } else { format!("Location: {location}\r\n") };
             let _ = write!(s, "HTTP/1.1 {code} X\r\n{loc}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len());
@@ -294,6 +298,39 @@ fn expired_access_is_renewed_once_and_the_rotated_refresh_is_kept() {
     assert_eq!(devboard::login::access(t.path(), &url, false).unwrap(), "ab_oat_2");
     assert_eq!(saved(t.path())["refresh_token"], "ab_ort_2");
     assert_eq!(devboard::login::access(t.path(), &url, false).unwrap(), "ab_oat_2");
+    assert_eq!(f.lock().unwrap().refreshes, 1);
+}
+
+#[test]
+fn an_answer_lost_on_the_way_keeps_the_login_for_the_next_try() {
+    let t = tempfile::tempdir().unwrap();
+    let f = fake();
+    login(t.path(), &f).unwrap();
+    let url = f.lock().unwrap().base.clone();
+    expire(t.path());
+    f.lock().unwrap().drop_answer = true;
+    let e = devboard::login::access(t.path(), &url, false).unwrap_err().message();
+    assert!(e.starts_with("cloud: ") && !e.contains("devboard login"), "{e}");
+    assert_eq!(saved(t.path())["refresh_token"], "ab_ort_1");
+    f.lock().unwrap().refresh = "ab_ort_1".into();
+    assert_eq!(devboard::login::access(t.path(), &url, false).unwrap(), "ab_oat_3");
+}
+
+#[test]
+fn two_processes_renew_the_login_once() {
+    let t = tempfile::tempdir().unwrap();
+    let f = fake();
+    login(t.path(), &f).unwrap();
+    let url = f.lock().unwrap().base.clone();
+    assert!(dev(t.path(), &url, &["init", "s", "--title", "Site"]).status.success());
+    expire(t.path());
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..4).map(|_| s.spawn(|| dev(t.path(), &url, &["sync", "--board", "s"]))).collect();
+        for o in all {
+            let o = o.join().unwrap();
+            assert!(o.status.success(), "{}", text(&o));
+        }
+    });
     assert_eq!(f.lock().unwrap().refreshes, 1);
 }
 
