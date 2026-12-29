@@ -21,7 +21,7 @@ fn other(x: &Value, me: Option<&str>) -> Option<String> {
     }
 }
 
-/// Returns the settings of board `bid`, whose metadata is `meta`, where the person of this data root lost to a newer change made elsewhere at the same time, settled by a sync in the last seven days, newest first: [{seq, field: the metadata key, kept, lost: both values, null when absent, kept_by: who wrote the one that stayed, null for this same person, kept_at, lost_at: when each was written, epoch seconds, 0 when unknown}]. Leaves out the ones the person already looked at (see `settle`) and those whose setting changed again since.
+/// Returns the settings of board `bid`, whose metadata is `meta`, where the person of this data root lost to a newer change made elsewhere at the same time, settled by a sync in the last seven days, newest first: [{seq, field: the metadata key, kept, lost: both values, null when absent, kept_by: who wrote the one that stayed, null for this same person, kept_at, lost_at: when each was written, epoch seconds, 0 when unknown}]. Leaves out the ones that do not name the person who lost, the ones the person already looked at (see `settle`) and those whose setting changed again since.
 pub fn open(db: &Db, bid: &str, meta: &Value) -> Result<Vec<Value>> {
     let me = owner::me(&db.conn);
     let at = |v: &Value| v.as_str().and_then(crate::model::time::parse_ts).unwrap_or(0.0);
@@ -36,7 +36,7 @@ pub fn open(db: &Db, bid: &str, meta: &Value) -> Result<Vec<Value>> {
         }
         for (field, x) in ev["fields"].as_object().into_iter().flatten() {
             let seen = db.conn.query_row("SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)", [seen_key(bid, seq, field)], |r| r.get::<_, bool>(0)).map_err(sql_err)?;
-            if !seen && meta[field.as_str()] == x["kept"] && other(x, me.as_deref()).is_none() {
+            if !seen && meta[field.as_str()] == x["kept"] && x["owner"].is_string() && other(x, me.as_deref()).is_none() {
                 out.push(json!({"seq": seq, "field": field, "kept": x["kept"], "lost": x["lost"], "kept_by": other(&x["now"], me.as_deref()), "kept_at": at(&x["now"]["ts"]), "lost_at": at(&x["ts"])}));
             }
         }
@@ -61,13 +61,21 @@ fn event_of(field: &str, value: &Value) -> Option<(&'static str, Map<String, Val
     })
 }
 
-/// Closes what `field` lost in conflict `seq` of board `bid`, so `open` no longer lists it. With `back`, the lost value becomes the setting again, signed by `by`, with its board event, which the next sync takes to the other machines. Fails with `NotFound` when `open` does not list it.
+/// Returns columns `lost` followed by the ones of `kept` that it does not have, so taking a list of columns back never drops a column, with its cards, that someone else added.
+fn with_columns_of(lost: Value, kept: &Value) -> Value {
+    let Value::Array(mut out) = lost else { return lost };
+    let extra: Vec<Value> = kept.as_array().into_iter().flatten().filter(|k| !out.iter().any(|l| l["key"] == k["key"])).cloned().collect();
+    out.extend(extra);
+    Value::Array(out)
+}
+
+/// Closes what `field` lost in conflict `seq` of board `bid`, so `open` no longer lists it. With `back`, the lost value becomes the setting again (columns keep the ones added since, see `with_columns_of`), signed by `by`, with its board event, which the next sync takes to the other machines. Fails with `NotFound` when `open` does not list it.
 pub fn settle(db: &mut Db, bid: &str, seq: i64, field: &str, back: bool, by: &str) -> Result<()> {
     let b = Board::open(&db.conn, &db.home, bid)?;
     let mut meta = b.meta().clone();
     let gone = || BoardError::NotFound("this change was already settled".into());
     let found = open(db, bid, &Value::Object(meta.clone()))?.into_iter().find(|c| c["seq"] == json!(seq) && c["field"] == json!(field)).ok_or_else(gone)?;
-    let lost = found["lost"].clone();
+    let lost = if field == "lanes" { with_columns_of(found["lost"].clone(), &found["kept"]) } else { found["lost"].clone() };
     let (kind, payload) = event_of(field, &lost).ok_or_else(gone)?;
     match lost {
         Value::Null => meta.remove(field),
@@ -94,6 +102,13 @@ mod tests {
         assert_eq!(other(&json!({"by": "human"}), Some("Ana")), None);
         assert_eq!(other(&json!({"by": "igor"}), None).as_deref(), Some("igor"));
         assert_eq!(other(&Value::Null, None), None);
+    }
+
+    #[test]
+    fn columns_taken_back_keep_the_ones_someone_else_added() {
+        let (lost, kept) = (json!([{"key": "todo", "title": "Meu"}]), json!([{"key": "todo", "title": "Dele"}, {"key": "nova"}]));
+        assert_eq!(with_columns_of(lost, &kept), json!([{"key": "todo", "title": "Meu"}, {"key": "nova"}]));
+        assert_eq!(with_columns_of(Value::Null, &kept), Value::Null);
     }
 
     #[test]
