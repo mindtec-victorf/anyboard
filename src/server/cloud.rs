@@ -1,6 +1,7 @@
 use crate::error::{BoardError, Result};
 use crate::store::db::{sql_err, Db};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -8,8 +9,9 @@ use std::time::{Duration, Instant};
 
 static LOGIN: Mutex<Value> = Mutex::new(Value::Null);
 static ATTEMPT: AtomicU64 = AtomicU64::new(0);
-static ACCOUNT: Mutex<Option<(Instant, String, Value)>> = Mutex::new(None);
+static SEEN: Mutex<BTreeMap<String, (Instant, Value)>> = Mutex::new(BTreeMap::new());
 const ACCOUNT_TTL: Duration = Duration::from_secs(60);
+const LIST_TTL: Duration = Duration::from_secs(600);
 
 /// Returns whether this server is the one of the desktop app (`DEVBOARD_EMBEDDED=1`), which opens the browser itself on a sign-in; any other server leaves that to the page.
 fn embedded() -> bool {
@@ -28,7 +30,7 @@ fn set_login(v: Value) {
     }
 }
 
-/// Returns the Cloud of `home` for the page, without any token: {cloud: the address of the login, else of `DEVBOARD_CLOUD_URL`, else the default Cloud; signed: whether this machine is signed in; connecting, start, opens (whether the server opens the browser itself, see `embedded`) and error of a sign-in started here; failed: when the last sync round failed (epoch seconds, 0 for never); key: the agent key of `DEVBOARD_CLOUD_KEY` masked (see `mask`), "" without one; account: who the Cloud sees for this machine, see `account`; links: the Cloud addresses of the avatar menu, see `links`; boards: [{id, title, on: whether it syncs on its own, pending: events still to send, at: when it last synced (epoch seconds, 0 for never), error: why its last sync failed in one word (see `sync::error`), null once it syncs; a board that waits because it last synced with another account or another Cloud has `access` and `held`: true}] for every board of the data root but the archived ones that never synced (see `sync::held_back`)}.
+/// Returns the Cloud of `home` for the page, without any token: {cloud: the address of the login, else of `DEVBOARD_CLOUD_URL`, else the default Cloud; signed: whether this machine is signed in; connecting, start, opens (whether the server opens the browser itself, see `embedded`) and error of a sign-in started here; failed: when the last sync round failed (epoch seconds, 0 for never); key: the agent key of `DEVBOARD_CLOUD_KEY` masked (see `mask`), "" without one; account: who the Cloud sees for this machine, see `account_of`; links: the Cloud addresses of the avatar menu, see `links`; boards: [{id, title, on: whether it syncs on its own, pending: events still to send, at: when it last synced (epoch seconds, 0 for never), error: why its last sync failed in one word (see `sync::error`), null once it syncs; a board that waits because it last synced with another account or another Cloud has `access` and `held`: true}] for every board of the data root but the archived ones that never synced (see `sync::held_back`); remote: [{id, title, cards}] of the boards of the account that are only in the Cloud, read at most every ten minutes; conflicts: what `conflicts::open` lists of every board, each with its board id and title}.
 pub fn status(home: &Path) -> Result<(u16, Value)> {
     let login = crate::login::saved(home)?;
     let env = std::env::var("DEVBOARD_CLOUD_URL").ok().map(|v| v.trim().trim_end_matches('/').to_string()).filter(|v| !v.is_empty());
@@ -36,13 +38,20 @@ pub fn status(home: &Path) -> Result<(u16, Value)> {
     let on = crate::sync::settings(home).map(|s| s.2).unwrap_or_default();
     let mut boards = Vec::new();
     let mut failed = 0;
+    let (mut here, mut conflicts) = (std::collections::HashSet::new(), Vec::new());
     if let Some(db) = Db::open_ro(home)? {
         failed = crate::sync::cursor(&db, crate::sync::FAILED)?;
         let mut st = db.conn.prepare("SELECT id, meta_json FROM boards WHERE id != ?1 ORDER BY id").map_err(sql_err)?;
         let rows: Vec<(String, String)> = st.query_map([crate::store::board::USER_BOARD], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.collect::<rusqlite::Result<_>>().map_err(sql_err)?;
         let held = crate::sync::held_back(&db)?;
+        here.extend(rows.iter().map(|(id, _)| id.clone()));
         for (id, meta) in rows.into_iter().filter(|(id, _)| !held.contains(id)) {
             let meta: Value = serde_json::from_str(&meta).unwrap_or_default();
+            for mut c in crate::store::conflicts::open(&db, &id, &meta)? {
+                c["board"] = json!(id);
+                c["title"] = json!(meta["title"].as_str().unwrap_or(&id));
+                conflicts.push(c);
+            }
             let (pending, _, _) = crate::sync::status(&db, &id)?;
             let at = crate::sync::cursor(&db, &format!("sync.{id}.at"))?;
             let error = crate::sync::error(&db, &id)?;
@@ -56,36 +65,54 @@ pub fn status(home: &Path) -> Result<(u16, Value)> {
     }
     let l = login_state();
     let key = std::env::var("DEVBOARD_CLOUD_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-    let account = account(home, &cloud, key.as_deref(), login.is_some());
+    let account = ask(home, &cloud, "/api/me", key.as_deref(), login.is_some(), ACCOUNT_TTL, account_of);
+    let there = ask(home, &cloud, "/api/sync", key.as_deref(), login.is_some(), LIST_TTL, listed);
+    let remote: Vec<&Value> = there.as_array().into_iter().flatten().filter(|b| b["id"].as_str().is_some_and(|i| !here.contains(i))).collect();
     Ok((200, json!({
         "cloud": cloud, "signed": login.is_some(), "connecting": l["connecting"] == true, "start": l["start"], "opens": embedded(), "error": l["error"],
-        "failed": failed, "key": key.as_deref().map(mask).unwrap_or_default(), "links": links(&cloud, &account), "account": account, "boards": boards,
+        "failed": failed, "key": key.as_deref().map(mask).unwrap_or_default(), "links": links(&cloud, &account), "account": account, "boards": boards, "remote": remote, "conflicts": conflicts,
     })))
 }
 
-/// Returns the account the Cloud at `url` sees for this machine, read from its `GET /api/me` with agent key `key`, else with the login when `signed` (see `sync::signed`), as `account_of` keeps it; null without a key or a login, and when the Cloud cannot be reached or refuses. The answer, failures included, is kept in memory for a minute per Cloud and credential, so the page polling `status` reaches the Cloud at most once a minute; `post` forgets it on logout.
-fn account(home: &Path, url: &str, key: Option<&str>, signed: bool) -> Value {
+/// Forgets the answers of the Cloud kept in memory (see `ask`), so the next `status` reads them again.
+fn forget() {
+    if let Ok(mut a) = SEEN.lock() {
+        a.clear();
+    }
+}
+
+/// Returns the answer of the Cloud at `url` to `GET <path>`, asked with agent key `key`, else with the login when `signed` (see `sync::signed`), as `keep` keeps it; null without a key or a login, and when the Cloud cannot be reached or refuses. The answer, failures included, stays in memory for `ttl` per address and credential, so the page polling `status` does not reach the Cloud each time; `forget` drops it.
+fn ask(home: &Path, url: &str, path: &str, key: Option<&str>, signed: bool, ttl: Duration, keep: impl Fn(&Value) -> Value) -> Value {
     if key.is_none() && !signed {
         return Value::Null;
     }
-    let id = format!("{url}\n{}", key.unwrap_or("login"));
-    if let Some((_, _, v)) = ACCOUNT.lock().ok().and_then(|a| a.clone()).filter(|(at, i, _)| *i == id && at.elapsed() < ACCOUNT_TTL) {
+    let at = format!("{}{path}", url.trim_end_matches('/'));
+    let id = format!("{at}\n{}", key.unwrap_or("login"));
+    if let Some((_, v)) = SEEN.lock().ok().and_then(|a| a.get(&id).cloned()).filter(|(when, _)| when.elapsed() < ttl) {
         return v;
     }
-    let me = format!("{}/api/me", url.trim_end_matches('/'));
     let http: ureq::Agent = crate::login::client().timeout_connect(Some(Duration::from_secs(5))).timeout_global(Some(Duration::from_secs(10))).build().into();
     let read = |tok: &str| -> Result<Value> {
-        let mut r = http.get(&me).header("Authorization", &format!("Bearer {tok}")).call().map_err(|e| match e {
+        let mut r = http.get(&at).header("Authorization", &format!("Bearer {tok}")).call().map_err(|e| match e {
             ureq::Error::StatusCode(401) => BoardError::Io(crate::sync::REFUSED.into()),
             e => BoardError::Io(format!("cloud: {e}")),
         })?;
         r.body_mut().with_config().limit(4 << 20).read_json().map_err(|e| BoardError::Io(format!("cloud: {e}")))
     };
-    let v = crate::sync::signed(home, url, key, read).map(|v| account_of(&v)).unwrap_or(Value::Null);
-    if let Ok(mut a) = ACCOUNT.lock() {
-        *a = Some((Instant::now(), id, v.clone()));
+    let v = crate::sync::signed(home, url, key, read).map(|v| keep(&v)).unwrap_or(Value::Null);
+    if let Ok(mut a) = SEEN.lock() {
+        a.insert(id, (Instant::now(), v.clone()));
     }
     v
+}
+
+/// Returns the boards of a Cloud `GET /api/sync` answer `v` as [{id, title, cards: how many it has, null when the Cloud does not say}], without the archived ones and those whose id is not a board id.
+fn listed(v: &Value) -> Value {
+    let one = |b: &Value| {
+        let id = b["id"].as_str().filter(|i| b["archived"] != true && crate::model::ids::check_id("board", i).is_ok())?;
+        Some(json!({"id": id, "title": b["title"].as_str().unwrap_or(id), "cards": b["cards"].as_u64()}))
+    };
+    v["boards"].as_array().into_iter().flatten().filter_map(one).collect()
 }
 
 /// Returns the account of a Cloud `/api/me` answer `v` as the page may show it: {name, email: strings or null, photo: a `data:` URI of a PNG, JPEG, GIF or WebP image in base64, else null, and, only when the Cloud said them, space: the name of the person's space, role: `owner`, `admin`, `member` or `guest` in it, agents: how many agents the person has connected}; anything else of the answer is left out, and an answer without a name or an e-mail gives null.
@@ -103,6 +130,10 @@ fn account_of(v: &Value) -> Value {
     if !platforms.is_empty() {
         a["platforms"] = json!(platforms);
     }
+    let offers: Vec<Value> = v["offers"].as_array().into_iter().flatten().filter_map(offer).collect();
+    if !offers.is_empty() {
+        a["offers"] = json!(offers);
+    }
     for (k, x) in [("space", space), ("role", role), ("agents", v["agents"].as_u64().map(Value::from))] {
         if let Some(x) = x {
             a[k] = x;
@@ -116,6 +147,12 @@ fn platform(p: &Value) -> Option<Value> {
     let sync = p["sync"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://"))?;
     let boards: Vec<&str> = p["boards"].as_array()?.iter().filter_map(Value::as_str).collect();
     Some(json!({"id": p["id"].as_i64()?, "name": p["name"].as_str()?, "sync": sync, "at": p["at"].as_i64()? / 1000, "boards": boards}))
+}
+
+/// Returns a platform the account may connect and did not yet, from a Cloud `/api/me` answer, as the page may show it: {name, link: the http or https page where it connects}; None when one is missing or `link` is another kind of address.
+fn offer(p: &Value) -> Option<Value> {
+    let link = p["link"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://"))?;
+    Some(json!({"name": p["name"].as_str().map(str::trim).filter(|n| !n.is_empty())?, "link": link}))
 }
 
 /// Connects board `bid` to platform `id` of the account at the Cloud of `status`, or disconnects it with `on` false, which deletes nothing on either side; the next `status` reads the account again.
@@ -132,9 +169,7 @@ fn choose(home: &Path, id: &str, bid: &str, on: bool) -> Result<()> {
             e => BoardError::Io(format!("cloud: {e}")),
         })
     })?;
-    if let Ok(mut a) = ACCOUNT.lock() {
-        *a = None;
-    }
+    forget();
     Ok(())
 }
 
@@ -195,6 +230,7 @@ fn connect(home: PathBuf) -> Result<(u16, Value)> {
             }
             set_login(json!({"error": r.as_ref().err().map(|e| e.message())}));
             if r.is_ok() {
+                forget();
                 crate::sync::round(&h, true);
             }
         });
@@ -202,7 +238,7 @@ fn connect(home: PathBuf) -> Result<(u16, Value)> {
     status(&home).map(|(_, v)| (202, v))
 }
 
-/// Serves the POST routes under `/api/cloud` for the page of this machine (never behind AnyBoard Cloud): `login` starts the sign-in (see `connect`), `cancel` stops the one waiting for the browser (nothing is saved and no error is shown), `logout` forgets the login (see `login::logout`), `sync` runs a round that sends and asks (see `sync::round`), `all` with {on} puts every board, the ones created later too, in the automatic sync and sends them now (on; see `sync::set_all`), or takes every board out (off), and `boards/<id>` with {on} syncs a board now and keeps it in the automatic sync (on), or takes it out (off), which with `all` on keeps it out while the others stay in. Each answers with `status`; a board that cannot sync fails with `cloud: …` (500) or a usage error (400) when not signed in.
+/// Serves the POST routes under `/api/cloud` for the page of this machine (never behind AnyBoard Cloud): `login` starts the sign-in (see `connect`), `cancel` stops the one waiting for the browser (nothing is saved and no error is shown), `logout` forgets the login (see `login::logout`), `sync` runs a round that sends and asks (see `sync::round`), `all` with {on} puts every board, the ones created later too, in the automatic sync and sends them now (on; see `sync::set_all`), or takes every board out (off), and `boards/<id>` with {on} syncs a board now and keeps it in the automatic sync (on), or takes it out (off), which with `all` on keeps it out while the others stay in. `conflicts/<board>/<seq>/<field>` with {back} closes a setting two machines changed at once, taking the lost value back when `back` is true (see `conflicts::settle`). Each answers with `status`; a board that cannot sync fails with `cloud: …` (500) or a usage error (400) when not signed in.
 pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<(u16, Value)> {
     let r: Vec<&str> = rest.iter().map(String::as_str).collect();
     match r.as_slice() {
@@ -214,11 +250,10 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
         ["logout"] => {
             crate::login::logout(&home)?;
             set_login(Value::Null);
-            if let Ok(mut a) = ACCOUNT.lock() {
-                *a = None;
-            }
+            forget();
         }
         ["sync"] => {
+            forget();
             crate::sync::round(&home, true);
         }
         ["all"] => {
@@ -257,6 +292,11 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
                 return Err(BoardError::Usage("turn the Cloud on for this board first".into()));
             }
             choose(&home, id, bid, on)?;
+        }
+        ["conflicts", bid, seq, field] => {
+            let back = body.get("back").and_then(Value::as_bool).ok_or_else(|| BoardError::Usage("back must be true/false".into()))?;
+            let seq = seq.parse().map_err(|_| BoardError::NotFound("not found".into()))?;
+            crate::store::conflicts::settle(&mut Db::open_rw(&home)?, bid, seq, field, back, "human")?;
         }
         _ => return Err(BoardError::NotFound("not found".into())),
     }

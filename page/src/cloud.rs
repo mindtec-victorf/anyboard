@@ -30,10 +30,33 @@ fn open_now() -> &'static str {
     OPEN.with(|o| *o.borrow())
 }
 
-/// Returns epoch seconds `at` as the local time `HH:MM`.
-fn hhmm(at: f64) -> String {
+/// Returns the local day (as the language writes day and month) and the time `HH:MM` of epoch seconds `at`.
+fn day_time(at: f64) -> (String, String) {
     let d = js_sys::Date::new(&(at * 1000.0).into());
-    format!("{:02}:{:02}", d.get_hours(), d.get_minutes())
+    let day = tf("cloud.day", &[("d", &format!("{:02}", d.get_date())), ("m", &format!("{:02}", d.get_month() + 1))]);
+    (day, format!("{:02}:{:02}", d.get_hours(), d.get_minutes()))
+}
+
+/// Returns epoch seconds `at` as the local time `HH:MM`, with the day when it is not today.
+fn hhmm(at: f64) -> String {
+    let (day, time) = day_time(at);
+    if day == day_time(js_sys::Date::now() / 1000.0).0 { time } else { tf("cloud.time_day", &[("time", &time), ("day", &day)]) }
+}
+
+/// Returns when the sync of status `c` stopped because the Cloud no longer takes the login of this machine: epoch seconds of the last sync, 0 when none ever ended; None while the login holds.
+fn stopped(c: &Value) -> Option<f64> {
+    failing(c).iter().any(|b| s(b, "error") == "login").then(|| state(c).map_or(0.0, |x| x.2))
+}
+
+/// Returns the button that signs in again after `stopped`; it says it waits for the browser while a sign-in runs.
+fn reconnect(c: &Value) -> El {
+    let waiting = has(c, "connecting");
+    el("button.btn").flag("disabled", waiting).on("click", |_| act("login".into(), json!({}))).c(icon("cloud")).c(if waiting { t("cloud.connecting") } else { t("cloud.reconnect") })
+}
+
+/// Returns button `b` with glyph `name` and `label`, which narrow screens show as the glyph alone.
+fn short(b: El, name: &str, label: String) -> El {
+    b.a("aria-label", label.clone()).a("title", label.clone()).c(icon(name)).c(el("span.lb").c(label))
 }
 
 /// Returns the sync state of status `c` for the indicator: None when not signed in or no board syncs, else (class `ok`, `ing`, `off` or `err`, events waiting on the synced boards, the last time one synced, 0 for never). `off` means the Cloud was not reached for any of them, `err` that some board fails (see `failing`). A status without `error` on its boards, from an older server, is `off` when the last round failed after the last sync.
@@ -263,7 +286,7 @@ fn host(url: &str) -> String {
     url.split("://").nth(1).unwrap_or(url).trim_end_matches('/').to_string()
 }
 
-/// Returns the top-bar indicator of the sync, None when nothing syncs: Synced, Syncing, Offline with how many changes wait, or Sync failed with how many boards fail; a click opens its dropdown (see `pop`).
+/// Returns the top-bar indicator of the sync, None when nothing syncs: Synced, Syncing, Offline with how many changes wait, since which day it is stopped (see `stopped`), or Sync failed with how many boards fail; a click opens its dropdown (see `pop`).
 pub fn indicator() -> Option<El> {
     let (cls, waiting, _) = state(&status())?;
     let (ic, label) = match cls {
@@ -272,7 +295,13 @@ pub fn indicator() -> Option<El> {
         "err" => ("cloud-off", t("cloud.err")),
         _ => ("cloud-off", t("cloud.off")),
     };
+    let label = match stopped(&status()) {
+        Some(at) if at > 0.0 => tf("cloud.stopped_pill", &[("day", &day_time(at).0)]),
+        Some(_) => t("cloud.stopped"),
+        None => label,
+    };
     let count = match cls {
+        "err" if stopped(&status()).is_some() => 0,
         "err" => failing(&status()).len() as i64,
         "off" => waiting,
         _ => 0,
@@ -414,14 +443,15 @@ pub(crate) fn open_settings(tab: &'static str) {
     }
 }
 
-/// Draws the open Settings side panel: the bar with its title, the tabs General, Appearance, Cloud, the connected platforms by name (absent without one; Cloud shows in its place) and Agents, and the body of the tab chosen.
+/// Draws the open Settings side panel: the bar with its title, the tabs General, Appearance, Cloud, the connected platforms by name, or the one the account may connect (absent without either; Cloud shows in its place) and Agents, and the body of the tab chosen.
 fn paint_settings() {
     let Some(p) = by_id("settings").filter(|p| p.class_list().contains("on")) else { return };
     let c = status();
     let linked = arr(&c["account"], "platforms");
+    let offers: &[Value] = if linked.is_empty() { arr(&c["account"], "offers") } else { &[] };
     let tab = TAB.with(|t| *t.borrow());
-    let tab = if tab == "platforms" && linked.is_empty() { "cloud" } else { tab };
-    let names = linked.iter().map(|p| s(p, "name")).collect::<Vec<_>>().join(" · ");
+    let tab = if tab == "platforms" && linked.is_empty() && offers.is_empty() { "cloud" } else { tab };
+    let names = linked.iter().chain(offers).map(|p| s(p, "name")).collect::<Vec<_>>().join(" · ");
     let head = panel::bar(Head { icon: None, title: t("cloud.settings"), back: None, actions: vec![], on_close: Rc::new(|| panel::close("settings")) });
     let list = [("general", t("ajustes.general")), ("look", t("ajustes.look")), ("cloud", t("ajustes.cloud")), ("platforms", names), ("agents", t("ajustes.agents"))].into_iter().filter(|(_, label)| !label.is_empty()).map(|(key, label)| Tab { key, label, count: 0 }).collect();
     let tabs = panel::tabs(list, tab, Rc::new(|k| {
@@ -432,7 +462,7 @@ fn paint_settings() {
         "general" => general(),
         "look" => look(),
         "agents" => agents(),
-        "platforms" => linked.iter().flat_map(|p| platform(p, &arr(&c, "boards"))).collect(),
+        "platforms" => linked.iter().flat_map(|p| platform(p, &arr(&c, "boards"))).chain(offers.iter().flat_map(offer)).collect(),
         _ => settings(&c),
     };
     panel::fill(&p, el("div").c(head).c(tabs), el("div.sets").c(body), None);
@@ -517,7 +547,8 @@ fn paint() {
         return;
     };
     let r = tr.get_bounding_client_rect();
-    let _ = panel.set_attribute("style", &format!("top:{}px;left:{}px;right:auto", r.bottom() + 8.0, r.left().max(8.0)));
+    let wide = window().inner_width().ok().and_then(|w| w.as_f64()).unwrap_or(0.0);
+    let _ = panel.set_attribute("style", &format!("top:{}px;left:{}px;right:auto", r.bottom() + 8.0, r.left().min(wide - 428.0).max(8.0)));
     panel.replace_children_with_node_0();
     crate::dom::add(&panel, pop(&status()).into());
     let _ = panel.class_list().add_1("on");
@@ -527,6 +558,10 @@ fn paint() {
 fn headline(c: &Value) -> (String, String) {
     let Some((cls, waiting, last)) = state(c) else { return (String::new(), String::new()) };
     let when = if last > 0.0 { hhmm(last) } else { String::new() };
+    if let Some(at) = stopped(c) {
+        let (day, time) = day_time(at);
+        return (if at > 0.0 { tf("cloud.stopped_since", &[("day", &day), ("time", &time)]) } else { t("cloud.stopped") }, t("cloud.stopped_why"));
+    }
     match cls {
         "err" => match failing(c).as_slice() {
             [one] => (tf("cloud.err_one", &[("board", &s(one, "title"))]), tf("cloud.err_why", &[("why", &t(why(one)))])),
@@ -538,12 +573,12 @@ fn headline(c: &Value) -> (String, String) {
     }
 }
 
-/// Returns the line under a board: why its last sync failed, how many changes wait, when it last synced, or that it stays on this computer.
+/// Returns the line under a board: why its last sync failed (how many changes wait instead, when what failed is the login of the machine), how many changes wait, when it last synced, or that it stays on this computer.
 fn board_line(b: &Value) -> String {
-    if has(b, "on") && !s(b, "error").is_empty() {
+    let waiting = n(b, "pending").unwrap_or(0.0) as i64;
+    if has(b, "on") && !s(b, "error").is_empty() && (s(b, "error") != "login" || waiting == 0) {
         return t(why(b));
     }
-    let waiting = n(b, "pending").unwrap_or(0.0) as i64;
     match (has(b, "on"), waiting, n(b, "at").unwrap_or(0.0)) {
         (false, _, _) => t("cloud.board_local"),
         (true, w, _) if w > 0 => tf("cloud.board_waiting", &[("n", &w)]),
@@ -557,12 +592,19 @@ fn head_icon(name: &str, color: &str) -> El {
     el("span.sec-i").style(format!("background:{color};color:#fff")).c(icon(name))
 }
 
-/// Returns the dropdown of the indicator: the sync state (offline, only how many changes wait), each synced board with its changes waiting, "Try now" and the way to the Cloud settings.
+/// Returns the dropdown of the indicator: the sync state (offline, only how many changes wait), each synced board with its changes waiting, "Try now", or "Connect again" when `stopped`, and the way to the Cloud settings.
 fn pop(c: &Value) -> Vec<El> {
     let (title, sub) = headline(c);
     let title = match state(c) {
         Some(("off", waiting, _)) => tf("cloud.waiting", &[("n", &waiting)]),
         _ => title,
+    };
+    let (title, sub, go) = match stopped(c) {
+        Some(at) => {
+            let (day, time) = day_time(at);
+            (t("cloud.stopped"), if at > 0.0 { tf("cloud.stopped_line", &[("day", &day), ("time", &time)]) } else { t("cloud.stopped_never") }, reconnect(c))
+        }
+        None => (title, sub, el("button.btn").on("click", |_| act("sync".into(), json!({}))).c(icon("sync")).c(t("cloud.retry"))),
     };
     let color = match state(c).map(|s| s.0) {
         Some("off" | "err") => "#e0a526",
@@ -575,7 +617,7 @@ fn pop(c: &Value) -> Vec<El> {
         el("hr"),
         el("div.its").c(rows),
         el("div.ac")
-            .c(el("button.btn").on("click", |_| act("sync".into(), json!({}))).c(icon("sync")).c(t("cloud.retry")))
+            .c(go)
             .c(el("button.cl-lk").on("click", |e| {
                 e.stop_propagation();
                 open_settings("cloud");
@@ -589,9 +631,9 @@ fn platform(p: &Value, boards: &[Value]) -> Vec<El> {
     let of = |k: &str| tf(k, &[("name", &name)]);
     let mut out = vec![
         el("div.stt.ok").c(head_icon("sync", "#16a34a")).c(el("div").c(el("b").c(of("cloud.platform"))).c(el("small").c(tf("cloud.platform_at", &[("time", &hhmm(at))]))))
-            .c(el("button.btn").on("click", move |_| {
+            .c(short(el("button.btn").on("click", move |_| {
                 let _ = window().open_with_url_and_target_and_features(&sync, "_blank", "noopener");
-            }).c(icon("sync")).c(t("cloud.platform_sync"))),
+            }), "sync", t("cloud.platform_sync"))),
         el("div.hd").c(of("cloud.platform_boards")),
     ];
     let gets: Vec<String> = arr(p, "boards").iter().filter_map(|b| b.as_str().map(str::to_string)).collect();
@@ -611,7 +653,94 @@ fn platform(p: &Value, boards: &[Value]) -> Vec<El> {
     out
 }
 
-/// Returns the Cloud tab of the settings: behind AnyBoard Cloud, where nothing syncs, only that the page is connected to the Cloud it is served from and "Disconnect", which signs out; signed out, "Connect to the Cloud" (the button says it waits for the browser while a sign-in runs, with the last error under it) and Advanced, closed unless it was open in the panel being redrawn, with the Cloud address; signed in, the sync state with "Try now", the boards (Sync everything, a switch that is on when every board syncs and puts all of them in the automatic sync or takes all out, then a switch per board with its glyph in a box colored by its position from the column palette) and Advanced with the address, the key in use (masked, or that the browser login signs) and "Disconnect". The account is not here: the avatar menu shows it.
+/// Returns the tab of platform `p` ({name, link}) that the account may connect and did not yet: what connecting does, and the button that opens the page of the platform where it connects.
+fn offer(p: &Value) -> Vec<El> {
+    let (name, link) = (s(p, "name"), s(p, "link"));
+    let of = |k: &str| tf(k, &[("name", &name)]);
+    vec![
+        el("div.stt.in").c(head_icon("chain", "#2563eb")).c(el("div").c(el("b").c(of("cloud.offer_title"))).c(el("small").c(t("cloud.offer_sub")))),
+        el("div.go").c(el("button.btn").on("click", move |_| {
+            let _ = window().open_with_url_and_target_and_features(&link, "_blank", "noopener");
+        }).c(icon("chain")).c(of("cloud.offer_go"))),
+        el("p.hint").c(of("cloud.offer_hint")),
+    ]
+}
+
+/// Changes the Cloud status shown with `f` and redraws the panel, before the server answers; a failed action reads the real one again (see `act`).
+fn foresee(f: impl FnOnce(&mut Value)) {
+    CLOUD.with(|c| f(&mut c.borrow_mut()));
+    paint();
+}
+
+/// Returns setting value `v` in words, only what is not also in `than` when both are lists: the text itself up to 140 characters, the title, name, id or address of each entry, the names of a map, or that there is nothing.
+fn said(v: &Value, than: &Value) -> String {
+    let one = |x: &Value| match x {
+        Value::Object(m) => ["title", "name", "id", "url", "key"].iter().find_map(|k| m.get(*k)?.as_str()).unwrap_or_default().to_string(),
+        Value::String(x) => x.clone(),
+        x => x.to_string(),
+    };
+    let text = match v {
+        Value::Array(l) => {
+            let other: Vec<String> = than.as_array().into_iter().flatten().map(one).collect();
+            let all: Vec<String> = l.iter().map(one).collect();
+            let own: Vec<String> = all.iter().filter(|x| !other.contains(x)).cloned().collect();
+            if own.is_empty() { all } else { own }.join(", ")
+        }
+        Value::Object(m) if m.get("id").is_none() => m.iter().map(|(k, x)| x.as_str().map_or_else(|| k.clone(), |x| format!("{k} {x}"))).collect::<Vec<_>>().join(", "),
+        Value::Null => String::new(),
+        v => one(v),
+    };
+    if text.is_empty() {
+        return t("cloud.swap_none");
+    }
+    if text.chars().count() > 140 { text.chars().take(140).chain(['…']).collect() } else { text }
+}
+
+/// Returns one setting two machines changed at once (see `conflicts` in the status): the board and the setting, both values with who wrote each and when, "Back to mine", which takes the lost value back, and "Fine as it is"; either takes it out of the list at once.
+fn swap(x: &Value) -> El {
+    let field = s(x, "field");
+    let (board, seq, by) = (s(x, "board"), n(x, "seq").unwrap_or(0.0) as i64, s(x, "kept_by"));
+    let line = |v: String, who: String, at: f64| el("dd").c(if at > 0.0 { format!("{v} · {who}, {}", hhmm(at)) } else { v });
+    let known = ["lanes", "approval_columns", "column_templates", "bookmarks", "tag_colors", "background", "home_group", "brief", "links"].contains(&field.as_str());
+    let path = format!("conflicts/{}/{seq}/{field}", crate::dom::enc(&board));
+    let button = |b: El, back: bool, label: &str| {
+        let (path, me) = (path.clone(), x.clone());
+        b.a("type", "button").on("click", move |_| {
+            foresee(|c| {
+                if let Some(l) = c["conflicts"].as_array_mut() {
+                    l.retain(|y| *y != me);
+                }
+            });
+            act(path.clone(), json!({"back": back}));
+        }).c(t(label))
+    };
+    el("div.trade")
+        .c(el("b").c(format!("{} · {}", s(x, "title"), if known { t(&format!("cloud.set_{field}")) } else { field.clone() })))
+        .c(el("small").c(if by.is_empty() { t("cloud.swap_self") } else { tf("cloud.swap_why", &[("name", &by)]) }))
+        .c(el("dl")
+            .c(el("dt").c(t("cloud.swap_kept"))).c(line(said(&x["kept"], &x["lost"]), if by.is_empty() { t("cloud.you") } else { by.clone() }, n(x, "kept_at").unwrap_or(0.0)))
+            .c(el("dt").c(t("cloud.swap_lost"))).c(line(said(&x["lost"], &x["kept"]), t("cloud.you"), n(x, "lost_at").unwrap_or(0.0))))
+        .c(el("div.ac").c(button(el("button.btn"), true, "cloud.swap_back")).c(button(el("button.cl-lk"), false, "cloud.swap_ok")))
+}
+
+/// Returns the row of board `b` ({id, title, cards}) that is only in the Cloud, with the `i`-th color: Download brings it to this machine and turns its sync on; meanwhile (`coming`) the button waits.
+fn far(b: &Value, i: usize) -> El {
+    let id = s(b, "id");
+    let coming = has(b, "coming");
+    let line = n(b, "cards").map_or_else(|| t("cloud.far"), |k| if k == 1.0 { t("cloud.far_card") } else { tf("cloud.far_cards", &[("n", &(k as i64))]) });
+    let path = format!("boards/{}", crate::dom::enc(&id));
+    el("div.bd.sub").c(head_icon("board", crate::board::SWATCHES[i % crate::board::SWATCHES.len()])).c(el("span").c(s(b, "title")).c(el("small").c(line)))
+        .c(el("button.btn").flag("disabled", coming).a("aria-label", format!("{}: {}", t("cloud.download"), s(b, "title"))).on("click", move |_| {
+            foresee(|c| {
+                for b in c["remote"].as_array_mut().into_iter().flatten().filter(|b| b["id"] == json!(id)) {
+                    b["coming"] = json!(true);
+                }
+            });
+            act(path.clone(), json!({"on": true}));
+        }).c(icon("import")).c(if coming { t("cloud.downloading") } else { t("cloud.download") }))
+}
+
+/// Returns the Cloud tab of the settings: behind AnyBoard Cloud, where nothing syncs, only that the page is connected to the Cloud it is served from and "Disconnect", which signs out; signed out, "Connect to the Cloud" (the button says it waits for the browser while a sign-in runs, with the last error under it) and Advanced, closed unless it was open in the panel being redrawn, with the Cloud address; signed in, the sync state with "Try now", or "Connect again" when `stopped`, the settings two machines changed at once (see `swap`), the boards that are only in the Cloud (see `far`), the boards (Sync everything, a switch that is on when every board syncs and puts all of them in the automatic sync or takes all out, then a switch per board with its glyph in a box colored by its position from the column palette) and Advanced with the address, the key in use (masked, or that the browser login signs) and "Disconnect". The account is not here: the avatar menu shows it.
 fn settings(c: &Value) -> Vec<El> {
     if crate::behind() {
         let here = window().location().host().unwrap_or_default();
@@ -637,15 +766,33 @@ fn settings(c: &Value) -> Vec<El> {
         return out;
     }
     let (title, sub) = headline(c);
-    if let Some((cls, _, last)) = state(c) {
+    if let Some((cls, waiting, last)) = state(c) {
         let color = match cls {
             "off" | "err" => "#e0a526",
             "ing" => "#2563eb",
             _ => "#16a34a",
         };
         let sub = if cls == "off" && last > 0.0 { tf("cloud.last", &[("time", &hhmm(last))]) } else { sub };
-        out.push(el("div.stt").cls(if cls == "err" { "off" } else { cls }).c(head_icon(if color == "#e0a526" { "cloud-off" } else { "cloud" }, color)).c(el("div").c(el("b").c(title)).c(el("small").c(sub)))
-            .c(el("button.btn").on("click", |_| act("sync".into(), json!({}))).c(icon("sync")).c(t("cloud.retry"))));
+        let halt = stopped(c).is_some();
+        let go = if halt { reconnect(c) } else { short(el("button.btn").on("click", |_| act("sync".into(), json!({}))), "sync", t("cloud.retry")) };
+        out.push(el("div.stt").cls(if cls == "err" { "off" } else { cls }).cls(if halt { "halt" } else { "" }).c(head_icon(if color == "#e0a526" { "cloud-off" } else { "cloud" }, color)).c(el("div").c(el("b").c(title)).c(el("small").c(sub))).c(go));
+        if halt {
+            out.push(el("p.hint").c(if waiting > 0 { tf("cloud.stopped_hint", &[("n", &waiting)]) } else { t("cloud.stopped_hint_none") }));
+            if !s(c, "error").is_empty() {
+                out.push(el("p.hint.err").a("role", "alert").c(tf("cloud.failed", &[("err", &s(c, "error"))])));
+            }
+        }
+    }
+    let swaps = arr(c, "conflicts");
+    if !swaps.is_empty() {
+        out.push(el("div.hd").c(t("cloud.swaps")));
+        out.extend(swaps.iter().map(swap));
+    }
+    let away = arr(c, "remote");
+    if !away.is_empty() {
+        out.push(el("div.hd").c(t("cloud.remote")));
+        out.extend(away.iter().enumerate().map(|(i, b)| far(b, i)));
+        out.push(el("p.hint").c(t("cloud.remote_hint")));
     }
     let connected = tf("cloud.connected", &[("cloud", &host(&cloud))]);
     out.push(el("div.hd").c(t("cloud.boards")));
@@ -713,6 +860,25 @@ mod tests {
         assert_eq!(why(&json!({"error": "novidade"})), "cloud.why_server");
         let off = json!({"signed": true, "boards": [{"on": true, "at": 100, "error": null}, {"on": false, "at": 0, "error": "access"}]});
         assert_eq!(cls(off), "ok");
+    }
+
+    #[test]
+    fn a_refused_login_stops_the_sync_since_the_last_one() {
+        let c = |a: Value, b: Value| json!({"signed": true, "boards": [{"id": "a", "on": true, "at": 100, "error": a}, {"id": "b", "on": true, "at": 200, "error": b}]});
+        assert_eq!(stopped(&c(json!("login"), json!("login"))), Some(200.0));
+        assert_eq!(stopped(&c(json!("offline"), json!("access"))), None);
+        assert_eq!(stopped(&json!({"signed": true, "boards": [{"on": false, "at": 100, "error": "login"}]})), None);
+        assert_eq!(stopped(&json!({"signed": true, "boards": [{"on": true, "at": 0, "error": "login"}]})), Some(0.0));
+    }
+
+    #[test]
+    fn a_swapped_list_says_only_what_differs() {
+        let (a, b) = (json!([{"key": "todo", "title": "A fazer"}, {"key": "r", "title": "Revisando"}]), json!([{"key": "todo", "title": "A fazer"}, {"key": "r", "title": "Em revisão"}]));
+        assert_eq!(said(&a, &b), "Revisando");
+        assert_eq!(said(&b, &a), "Em revisão");
+        assert_eq!(said(&json!("Meta nova"), &json!("Meta")), "Meta nova");
+        assert_eq!(said(&json!({"kind": "photo", "id": "lago"}), &Value::Null), "lago");
+        assert_eq!(said(&json!("a".repeat(200)), &Value::Null).chars().count(), 141);
     }
 
     #[test]

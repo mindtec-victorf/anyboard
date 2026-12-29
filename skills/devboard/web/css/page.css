@@ -584,6 +584,7 @@ tr.r.sel td{box-shadow:inset 0 0 0 9999px rgba(37,99,235,.08)}
 .pill.sy.ok{color:#16a34a}
 .pill.sy.ing{color:#2563eb}
 .pill.sy.off{color:#b45309;box-shadow:inset 0 0 0 2px #e0a526,var(--sh)}
+[data-theme=dark] .pill.sy.off{color:#f5b942}
 .pill.sy .n{background:#e0a526;color:#fff;border-radius:999px;padding:0 7px;font-size:12px;line-height:18px}
 .cloudp{position:fixed;width:420px;max-width:calc(100vw - 16px);max-height:calc(100vh - 80px);overflow:auto;background:var(--drawer);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.18);padding:14px;z-index:15;font-size:13px;opacity:0;transform:translateY(-6px);pointer-events:none;visibility:hidden;transition:opacity var(--open) ease,transform var(--open) var(--ease),visibility 0s var(--open)}
 .cloudp.on{opacity:1;transform:none;pointer-events:auto;visibility:visible;transition:opacity var(--open) ease,transform var(--open) var(--ease)}
@@ -898,6 +899,14 @@ body>.fly>.c.cdiv{background:var(--card);padding:8px 10px}
 .sec-i svg{width:16px;height:16px;stroke-width:2}
 #settings small{display:block;color:var(--muted);font-size:12px;font-weight:400}
 #settings .stt b{display:block}
+#settings .trade{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:0 0 10px}
+#settings .trade b{display:block}
+#settings .trade dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:10px 0 12px;font-size:13px}
+#settings .trade dt{color:var(--muted)}
+#settings .trade dd{margin:0;min-width:0;overflow-wrap:anywhere}
+#settings .trade .ac{display:flex;flex-wrap:wrap;align-items:center;gap:8px 22px}
+#settings .bd .btn{flex:none;white-space:nowrap}
+@media (max-width:600px){#settings .bd.sub:has(.btn){padding-left:16px}#settings .stt .btn:has(.lb){padding:0;width:40px;height:40px;justify-content:center;flex:none}#settings .stt .btn .lb{display:none}#settings .stt.halt{flex-wrap:wrap}#settings .stt.halt>div{flex:1;min-width:0}#settings .stt.halt .btn{width:100%;margin:0;min-height:40px;justify-content:center}}
 #settings .fld .v.none{font-family:inherit;color:var(--muted)}
 #settings .acct{display:flex;align-items:center;gap:12px;margin:8px 0 0 36px}
 #settings .acct .who{flex:none;margin:0}

@@ -1799,6 +1799,38 @@ fn a_board_setting_both_sides_changed_keeps_the_one_that_lost() {
     }
 }
 
+#[test]
+fn the_one_who_lost_a_board_setting_takes_it_back_and_the_others_get_it() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    for (h, name) in [(&a, "Ana"), (&b, "Igor")] {
+        ok(h, &url, &["me", name]);
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    ok(&a, &url, &["brief", "--set", "meu", "--by", "human", "--board", "s"]);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    ok(&b, &url, &["brief", "--set", "do igor", "--by", "human", "--board", "s"]);
+    for h in [&a, &b, &a] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    let (_other, igor) = serve_signed(&b, &url);
+    assert_eq!(post_cloud(&igor, "/api/cloud/sync", serde_json::json!({})).1["conflicts"], serde_json::json!([]));
+    let (_page, page) = serve_signed(&a, &url);
+    let (_, status) = post_cloud(&page, "/api/cloud/sync", serde_json::json!({}));
+    let c = &status["conflicts"][0];
+    assert_eq!((c["field"].as_str(), c["kept"].as_str(), c["lost"].as_str(), c["kept_by"].as_str()), (Some("brief"), Some("do igor"), Some("meu"), Some("Igor")), "{status}");
+    let path = format!("/api/cloud/conflicts/s/{}/brief", c["seq"]);
+    let (code, status) = post_cloud(&page, &path, serde_json::json!({"back": true}));
+    assert_eq!((code, status["conflicts"].as_array().map(Vec::len)), (200, Some(0)), "{status}");
+    assert_eq!(post_cloud(&page, &path, serde_json::json!({"back": true})).0, 404);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+        assert_eq!(settings_of(h)["brief"], "meu");
+    }
+}
+
 /// Runs the devboard CLI on data root `home` with no Cloud and the clock at `when`, failing the test when the command fails.
 fn bare_at(home: &Path, when: &str, args: &[&str]) {
     let o = Command::new(env!("CARGO_BIN_EXE_devboard"))

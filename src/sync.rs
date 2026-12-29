@@ -101,14 +101,17 @@ fn shown(line: &str, only: Option<&[String]>) -> bool {
     ev["kind"] != "conflict" || (open(&links["kept"]) && open(&links["lost"]))
 }
 
-/// Returns the boards a connection may sync: {contract, boards: [{id, title, archived}]} in name order, without For you.
+/// Returns the boards a connection may sync: {contract, boards: [{id, title, archived, cards: how many it has}]} in name order, without For you.
 pub fn list(db: &Db) -> Result<Value> {
     let archived = crate::store::home::archived(Some(db))?;
     let boards: Vec<Value> = crate::store::home::list_boards(Some(db))?
         .into_iter()
         .map(|(id, _)| id)
         .filter(|id| id != crate::store::board::USER_BOARD && db.only.as_ref().is_none_or(|o| o.contains(id)))
-        .filter_map(|id| Board::open(&db.conn, &db.home, &id).ok().map(|b| json!({"id": id, "title": b.meta.get("title"), "archived": archived.contains(&id)})))
+        .filter_map(|id| {
+            let cards = db.conn.query_row("SELECT COUNT(*) FROM cards WHERE board = ?1", [&id], |r| r.get::<_, i64>(0)).ok()?;
+            Board::open(&db.conn, &db.home, &id).ok().map(|b| json!({"id": id, "title": b.meta.get("title"), "archived": archived.contains(&id), "cards": cards}))
+        })
         .collect();
     Ok(json!({"contract": CONTRACT, "boards": boards}))
 }
@@ -199,7 +202,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                     logged.extend(ev["fields"].as_object().into_iter().flat_map(|m| m.keys().cloned()));
                 }
                 for k in touched(&ev) {
-                    their_last.insert(k, json!({"by": ev["by"], "ts": ev["ts"]}));
+                    their_last.insert(k, author(&ev));
                 }
             }
         }
@@ -212,8 +215,8 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                 let both = mine_keys.contains(k);
                 let stays = both && (at(&my_last[k]) > at(their) || (at(&my_last[k]) == at(their) && !logged.contains(k)));
                 if both && !logged.contains(k) && !same_value(mine.get(k), theirs.get(k)) {
-                    let (kept, gone, last) = if stays { (mine.get(k), theirs.get(k), their) } else { (theirs.get(k), mine.get(k), &my_last[k]) };
-                    lost.insert(k.clone(), json!({"kept": kept, "lost": gone, "by": last["by"], "ts": last["ts"]}));
+                    let (kept, gone, last, now) = if stays { (mine.get(k), theirs.get(k), their, &my_last[k]) } else { (theirs.get(k), mine.get(k), &my_last[k], their) };
+                    lost.insert(k.clone(), json!({"kept": kept, "lost": gone, "by": last["by"], "owner": last["owner"], "ts": last["ts"], "now": now}));
                 }
                 if !stays {
                     match theirs.get(k) {
@@ -244,7 +247,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                     logged |= ev["kind"] == "conflict";
                     talk |= matches!(ev["kind"].as_str(), Some("message" | "reply" | "unsay" | "resay" | "renumber"));
                     for k in touched(&ev) {
-                        their_last.insert(k.clone(), json!({"by": ev["by"], "ts": ev["ts"]}));
+                        their_last.insert(k.clone(), author(&ev));
                         their_keys.insert(k);
                     }
                 }
@@ -303,8 +306,13 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
     })
 }
 
+/// Returns who wrote event `ev` and when: {by, owner: the person, null when the event does not say, ts}.
+fn author(ev: &Value) -> Value {
+    json!({"by": ev["by"], "owner": ev["owner"], "ts": ev["ts"]})
+}
+
 /// Returns the key of the board metadata that board event `ev` changed, None for an event that changes none (an archiving, a conflict).
-fn board_key(ev: &Value) -> Option<&'static str> {
+pub(crate) fn board_key(ev: &Value) -> Option<&'static str> {
     Some(match ev["kind"].as_str()? {
         "columns" if ev.get("approval_columns").is_some() => "approval_columns",
         "columns" if ev.get("template").is_some() => "column_templates",
@@ -329,7 +337,7 @@ fn touched(ev: &Value) -> Vec<String> {
     keys
 }
 
-/// Returns what the events of card `cid` (`""` for the board) after event `since`, and the ones before it still to send (see `pending`), changed (see `touched`), leaving out the lines in `skip`, and {by, ts} of the last event that changed each.
+/// Returns what the events of card `cid` (`""` for the board) after event `since`, and the ones before it still to send (see `pending`), changed (see `touched`), leaving out the lines in `skip`, and the `author` of the last event that changed each.
 fn local_changes(conn: &rusqlite::Connection, bid: &str, cid: &str, since: i64, skip: &[&str]) -> Result<(BTreeSet<String>, Map<String, Value>)> {
     let mut st = conn.prepare(&format!("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND (seq > ?3 OR {UNSENT}) ORDER BY seq")).map_err(sql_err)?;
     let (mut keys, mut last) = (BTreeSet::new(), Map::new());
@@ -338,7 +346,7 @@ fn local_changes(conn: &rusqlite::Connection, bid: &str, cid: &str, since: i64, 
         if !skip.contains(&line.as_str()) {
             let ev: Value = serde_json::from_str(&line).unwrap_or_default();
             for k in touched(&ev) {
-                last.insert(k.clone(), json!({"by": ev["by"], "ts": ev["ts"]}));
+                last.insert(k.clone(), author(&ev));
                 keys.insert(k);
             }
         }

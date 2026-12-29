@@ -5,6 +5,7 @@ pub mod owner;
 pub mod board;
 pub mod bookmarks;
 pub mod claims;
+pub mod conflicts;
 pub mod db;
 pub mod home;
 pub mod lock;

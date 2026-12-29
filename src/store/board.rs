@@ -1047,13 +1047,16 @@ pub fn etag_of(json: &[u8], md: &[u8]) -> String {
     hex[..12].to_string()
 }
 
-/// Appends a board-level event (card `''`) with keys ts, by, kind and then `payload`, in the open transaction; card readers, history and export skip these events. Returns the new `seq`.
+/// Appends a board-level event (card `''`) with keys ts, by, kind, then `payload` and `owner`, the person this data root writes as (absent when unknown and on the events of the sync itself), in the open transaction; card readers, history and export skip these events. Returns the new `seq`.
 pub fn append_board_event(ctx: &WriteCtx, board: &str, kind: &str, payload: Map<String, Value>, by: &str) -> Result<i64> {
     let mut ev = Map::new();
     ev.insert("ts".into(), json!(now()));
     ev.insert("by".into(), json!(by));
     ev.insert("kind".into(), json!(kind));
     ev.extend(payload);
+    if let Some(o) = crate::store::owner::me(&ctx.tx).filter(|_| by != "sync") {
+        ev.insert("owner".into(), json!(o));
+    }
     insert_event(&ctx.tx, board, "", &ev, None)?;
     Ok(ctx.tx.last_insert_rowid())
 }
