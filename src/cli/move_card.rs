@@ -86,6 +86,27 @@ pub fn move_cards(db: &mut Db, from: &Board, cards: &[String], to: &str, by: &st
     Ok(moved)
 }
 
+/// Gives card `cid` of `board` the next number above every one the board has or had and above `over`, and returns it: the card moves whole (fields, text, history, attachments, messages and claims), its number is free again, and its subcards and every card and board that names it follow.
+pub fn renumber(db: &mut Db, board: &Board, cid: &str, over: i64, by: &str) -> Result<String> {
+    let most = db.conn.query_row("SELECT max(CAST(id AS INTEGER)) FROM (SELECT id FROM cards WHERE board = ?1 UNION SELECT card FROM events WHERE board = ?1)", [&board.id], |r| r.get::<_, Option<i64>>(0)).map_err(sql_err)?;
+    let nid = (most.unwrap_or(0).max(over).max(0) + 1).to_string();
+    copy(db, board, board, cid, &nid, &|id| Some(if id == cid { nid.clone() } else { id.to_string() }), by)?;
+    db.write(|ctx| {
+        for (table, column) in [("cards", "id"), ("events", "card"), ("messages", "card"), ("claims", "card"), ("files", "card"), ("md_cache", "card")] {
+            ctx.tx.execute(&format!("DELETE FROM {table} WHERE board = ?1 AND {column} = ?2"), [&board.id, cid]).map_err(sql_err)?;
+        }
+        Ok(())
+    })?;
+    let _ = std::fs::remove_file(board.md_path(cid));
+    let _ = std::fs::remove_dir_all(board.files_dir(cid));
+    let _ = std::fs::remove_dir_all(board.archived_dir(cid));
+    for kid in board.children_ids(&db.conn, cid)? {
+        board.set(db, &kid, Map::from_iter([("parent".to_string(), json!(nid))]), None, by, None, None)?;
+    }
+    repoint(db, &format!("{}:{cid}", board.id), &format!("{}:{nid}", board.id), by)?;
+    Ok(nid)
+}
+
 /// Writes card `cid` of `from` as card `nid` of `dest` (see `move_cards`); `here` gives the new id of a card that moves too.
 fn copy(db: &mut Db, from: &Board, dest: &Board, cid: &str, nid: &str, here: &dyn Fn(&str) -> Option<String>, by: &str) -> Result<()> {
     let (was, md, _) = from.read_card(&db.conn, cid)?;

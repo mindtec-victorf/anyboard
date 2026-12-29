@@ -33,7 +33,7 @@ pub(crate) const FAILED: &str = "sync.failed";
 pub const REFUSED: &str = "cloud: the Cloud refused the key (401)";
 pub const HELD: &str = "syncs with another account or another Cloud, so nothing goes on its own; devboard sync --board <board> sends all of it to this one";
 
-/// Returns what changed on board `bid` after event `since`: {contract: `CONTRACT`, seq: the newest event number of the data root, board: the board metadata (with `db.only`, its links to other boards left out), board_events: the lines of its board-level events this reader may see (see `shown`), cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. Lines go in order until they pass `room` bytes, always at least one, and `room` is left with what remains of it; the lines of the board itself all go, even past `room`, so the other side can tell which of its settings changed only there; when some stay out, `more` is true and `seq` is the number of the last one in, so asking again from it gives the rest. A connection that acts as a person (see `owner::admit`) also gets `account`, that person, and `from` in each card and `board_from`: beside each line, the person it came in through (see `owner::sent`) or null.
+/// Returns what changed on board `bid` after event `since`: {contract: `CONTRACT`, seq: the newest event number of the data root, board: the board metadata (with `db.only`, its links to other boards left out), board_events: the lines of its board-level events this reader may see (see `shown`), cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. Lines go in order until they pass `room` bytes, always at least one, and `room` is left with what remains of it; the lines of the board itself all go, even past `room`, so the other side can tell which of its settings changed only there; when some stay out, `more` is true and `seq` is the number of the last one in, so asking again from it gives the rest. A connection that acts as a person (see `owner::admit`) also gets `account`, that person, and `from` in each card and `board_from`: beside each line, the person it came in through (see `owner::sent`) or null. Each card also has `born` (see the function of that name), which tells apart two cards made on two machines with the same number.
 pub fn changes(db: &Db, bid: &str, since: i64, room: &mut usize) -> Result<Value> {
     let mut seq = max_seq(&db.conn)?;
     let meta: Option<String> = db.conn.query_row("SELECT meta_json FROM boards WHERE id = ?1", [bid], |r| r.get(0)).optional().map_err(sql_err)?;
@@ -67,7 +67,7 @@ pub fn changes(db: &Db, bid: &str, since: i64, room: &mut usize) -> Result<Value
     let (board_events, board_from) = lines.remove("").unwrap_or_default();
     let mut cards = Vec::new();
     for (id, (events, from)) in lines {
-        let mut c = json!({"id": id, "events": events});
+        let mut c = json!({"id": id, "events": events, "born": born(&db.conn, bid, &id)?});
         if guest {
             c["from"] = json!(from);
         }
@@ -128,6 +128,42 @@ fn insert_new(conn: &rusqlite::Connection, bid: &str, cid: &str, line: &str) -> 
     Ok(true)
 }
 
+/// Returns the titles card `cid` of board `bid` was created with, one for each time its history has it created; empty for a card without that event.
+fn born(conn: &rusqlite::Connection, bid: &str, cid: &str) -> Result<Vec<String>> {
+    let mut st = conn.prepare_cached("SELECT DISTINCT trim(json_extract(line, '$.changes.title[1]')) AS t FROM events WHERE board = ?1 AND card = ?2 AND kind = 'create' AND t != ''").map_err(sql_err)?;
+    let rows = st.query_map(params![bid, cid], |r| r.get(0)).map_err(sql_err)?;
+    rows.map(|r| r.map_err(sql_err)).collect()
+}
+
+/// Returns whether card `c` of a push or an answer (see `changes`) is another card than the one with its number on board `bid` here: both say with which title they were created, and no title is the same.
+fn another(conn: &rusqlite::Connection, bid: &str, c: &Value) -> Result<bool> {
+    let theirs: Vec<&str> = c["born"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let mine = if theirs.is_empty() { Vec::new() } else { born(conn, bid, c["id"].as_str().unwrap_or_default())? };
+    Ok(!mine.is_empty() && !mine.iter().any(|t| theirs.contains(&t.as_str())))
+}
+
+/// Gives a new number to each card of board `bid` that answer `back` of the Cloud has as another card (see `another`), so that both stay: the one here moves whole (see `move_card::renumber`), to a number neither side uses, and goes to the Cloud from there. Returns whether any moved.
+fn step_aside(db: &mut Db, bid: &str, back: &Value) -> Result<bool> {
+    let empty = Vec::new();
+    let cards = back["cards"].as_array().unwrap_or(&empty);
+    let mut both = Vec::new();
+    for c in cards {
+        if another(&db.conn, bid, c)? {
+            both.extend(c["id"].as_str().map(str::to_string));
+        }
+    }
+    if both.is_empty() {
+        return Ok(false);
+    }
+    outside::record_board(db, bid)?;
+    let board = Board::open(&db.conn, &db.home, bid)?;
+    let there = cards.iter().filter_map(|c| c["id"].as_str()?.parse::<i64>().ok()).max().unwrap_or(0);
+    for cid in both {
+        crate::cli::move_card::renumber(db, &board, &cid, there, "sync")?;
+    }
+    Ok(true)
+}
+
 /// Returns whether `url` may be opened as the address of a file that lives on a platform: https, or http on `localhost` with a port, for a platform that runs on this machine; ASCII only.
 pub fn opens(url: &str) -> bool {
     let local = url.strip_prefix("http://localhost:").and_then(|r| r.split_once('/')).is_some_and(|(port, _)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
@@ -162,7 +198,7 @@ fn updated(card: &Map<String, Value>) -> f64 {
     card.get("updated").and_then(Value::as_str).and_then(crate::model::time::parse_ts).unwrap_or(0.0)
 }
 
-/// Merges changes from another copy of board `bid` (in the shape `changes` returns), after recording the card texts edited here without devboard (see `outside::record_board`), in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), merges the board metadata key by key (a key only the other side changed, see `board_key`, comes from it; one both sides changed keeps the value of the newer event, the local one on a tie unless the other side already logged the conflict, and the value left out is logged as a `conflict` board event by `sync` with {key: {kept, lost, by, ts}}, that of `links` in an event of its own, see `shown`; every other key stays), archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: the copy with the newer `updated` wins, the local copy on a tie; a field only the older copy changed (see `touched`, over its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change; the card text (with its checklist) comes whole from the winner, or from the older copy when only that one touched it, with its heading following the merged title (see `derive::retitle`); a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing, and neither does one with `again` whose `since` is after the newest event here: this copy lost events (it was restored from a backup), and the sender starts over with all of its history, which tells apart what changed here since. Returns (how many events were new, the newest event number before the merge, the newest after it).
+/// Merges changes from another copy of board `bid` (in the shape `changes` returns), after recording the card texts edited here without devboard (see `outside::record_board`), in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), merges the board metadata key by key (a key only the other side changed, see `board_key`, comes from it; one both sides changed keeps the value of the newer event, the local one on a tie unless the other side already logged the conflict, and the value left out is logged as a `conflict` board event by `sync` with {key: {kept, lost, by, ts}}, that of `links` in an event of its own, see `shown`; every other key stays), archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: the copy with the newer `updated` wins, the local copy on a tie; a field only the older copy changed (see `touched`, over its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change; the card text (with its checklist) comes whole from the winner, or from the older copy when only that one touched it, with its heading following the merged title (see `derive::retitle`); a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing, and neither does one with `again` whose `since` is after the newest event here: this copy lost events (it was restored from a backup), and the sender starts over with all of its history, which tells apart what changed here since. Returns (how many events were new, the newest event number before the merge, the newest after it). A card that is another one than the card with its number here (see `another`) is left out whole. Of two versions of a card written in the same second the one here stays, unless a conflict comes logged: then the other side already chose its own.
 pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i64, i64)> {
     crate::model::ids::check_id("board", bid)?;
     if p.get("contract").is_some_and(|c| *c != json!(CONTRACT)) {
@@ -236,6 +272,9 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
         for c in list(p.get("cards")) {
             let cid = c.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
             crate::model::ids::check_id("card", &cid)?;
+            if another(&ctx.tx, bid, &c)? {
+                continue;
+            }
             let lines = list(c.get("events"));
             let incoming: Vec<&str> = lines.iter().filter_map(Value::as_str).filter(portable).collect();
             let (mine_keys, my_last) = local_changes(&ctx.tx, bid, &cid, since, &incoming)?;
@@ -268,7 +307,8 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                 board.write_card_md(ctx, &cid, md)?;
                 continue;
             };
-            let theirs_win = updated(&mine) < updated(&fields);
+            let (here, there) = (updated(&mine), updated(&fields));
+            let theirs_win = here < there || (here == there && logged);
             let (win, lose, win_keys, lose_keys) = if theirs_win { (&fields, &mine, &their_keys, &mine_keys) } else { (&mine, &fields, &mine_keys, &their_keys) };
             let mut out = win.clone();
             let lose_last = if theirs_win { &my_last } else { &their_last };
@@ -537,8 +577,9 @@ fn outgoing(db: &mut Db, bid: &str, url: &str, who: &Peer, asked: bool, room: &m
     Ok((push, out))
 }
 
-/// Merges answer `back` of the Cloud at `url` to `push` of board `bid` (see `merge`, with the local position of the push) and remembers the address, the time (`sync.<board>.at`, epoch seconds), whom it synced with and both positions, and clears the failure on record (see `record`). `expect` is the newest event number this sync knows of: while the number before the merge is still `expect`, the local position moves past the merged events and `expect` becomes the number after them; otherwise something else was written meanwhile, the local position moves only to the end of the push so those writes go out next time, and `expect` becomes None. An answer that ends before the Cloud position synced up to comes from a Cloud that lost events (one restored from a backup): both positions go back to the beginning, so all of the history goes and comes again. With another Cloud or account, and after such a restore, attachments and the background are looked at again too. An answer with `read` true means the Cloud took nothing, because the account may only read the board: the local position still moves past the merged events, and what this machine has and the Cloud did not bring stays to be sent (see `pending`). The first push the Cloud takes after that also makes `upload` and `backdrop` look at every file again. Returns how many events were new and whether there is more to sync.
+/// Merges answer `back` of the Cloud at `url` to `push` of board `bid` (see `merge`, with the local position of the push) and remembers the address, the time (`sync.<board>.at`, epoch seconds), whom it synced with and both positions, and clears the failure on record (see `record`). `expect` is the newest event number this sync knows of: while the number before the merge is still `expect`, the local position moves past the merged events and `expect` becomes the number after them; otherwise something else was written meanwhile, the local position moves only to the end of the push so those writes go out next time, and `expect` becomes None. An answer that ends before the Cloud position synced up to comes from a Cloud that lost events (one restored from a backup): both positions go back to the beginning, so all of the history goes and comes again. With another Cloud or account, and after such a restore, attachments and the background are looked at again too. An answer with `read` true means the Cloud took nothing, because the account may only read the board: the local position still moves past the merged events, and what this machine has and the Cloud did not bring stays to be sent (see `pending`). The first push the Cloud takes after that also makes `upload` and `backdrop` look at every file again. Returns how many events were new and whether there is more to sync. First, the cards here whose number the answer uses for other cards get a new one (see `step_aside`).
 fn settle(db: &mut Db, bid: &str, url: &str, push: &Push, back: &Value, expect: &mut Option<i64>) -> Result<(usize, bool)> {
+    let moved = step_aside(db, bid, back)?;
     let (got, before, after) = merge(db, bid, back, push.since)?;
     let read = back["read"] == json!(true);
     let local = if read || *expect == Some(before) { after } else { push.local.max(push.since) };
@@ -574,10 +615,10 @@ fn settle(db: &mut Db, bid: &str, url: &str, push: &Push, back: &Value, expect: 
         }
         Ok(())
     })?;
-    Ok((got, lost || (!read && push.rest) || more(back)))
+    Ok((got, lost || (!read && moved) || (!read && push.rest) || more(back)))
 }
 
-/// Runs one exchange of board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request to `/api/sync/<board>`: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it and remembers where both sides are (see `settle`). A key that may only read the board gets the changes without sending its own, which stay to be sent. Returns (cards sent, events received, whether there is more to sync). Fails with `HELD` for a board of another account that nobody `asked` to sync (see `outgoing`), and with `cloud: …` when the Cloud cannot be reached or refuses (a refused key, HTTP 401, gives exactly `REFUSED`), leaving everything to send for the next try.
+/// Runs one exchange of board `bid` of `home` with AnyBoard Cloud at `url` using agent key `key`, in one request to `/api/sync/<board>`: sends what changed here since the last sync and gets back what changed there since the last answer, then merges it and remembers where both sides are (see `settle`). A key that may only read the board gets the changes without sending its own, which stay to be sent. Returns (cards sent, events received, whether there is more to sync). Fails with `HELD` for a board of another account that nobody `asked` to sync (see `outgoing`), and with `cloud: …` when the Cloud cannot be reached or refuses (a refused key, HTTP 401, gives exactly `REFUSED`), leaving everything to send for the next try. A board this data root does not have is only asked for, never sent, and fails with `NotFound` when the Cloud has none either.
 fn once(home: &Path, bid: &str, url: &str, key: &str, asked: bool) -> Result<(usize, usize, bool)> {
     let mut db = Db::open_rw(home)?;
     let (push, out) = outgoing(&mut db, bid, url, &peer(home, url, key)?, asked, &mut { ROOM })?;
@@ -585,9 +626,12 @@ fn once(home: &Path, bid: &str, url: &str, key: &str, asked: bool) -> Result<(us
     let at = format!("{}/api/sync/{bid}", url.trim_end_matches('/'));
     let auth = format!("Bearer {key}");
     let http = http();
-    let sent = http.post(&at).header("Authorization", &auth).header("X-Board", "1").send_json(&out);
-    let read = matches!(sent, Err(ureq::Error::StatusCode(403)));
+    let new = out.get("board").is_none();
+    let nowhere = || BoardError::NotFound(format!("board {bid} is not on this computer, and the Cloud has none with this id that this account opens"));
+    let sent = if new { http.get(&at).header("Authorization", &auth).call() } else { http.post(&at).header("Authorization", &auth).header("X-Board", "1").send_json(&out) };
+    let read = !new && matches!(sent, Err(ureq::Error::StatusCode(403)));
     let mut resp = match sent {
+        Err(ureq::Error::StatusCode(403 | 404)) if new => return Err(nowhere()),
         Err(ureq::Error::StatusCode(403)) => http.get(&format!("{at}?since={}", out["since"])).header("Authorization", &auth).call(),
         r => r,
     }
@@ -596,6 +640,9 @@ fn once(home: &Path, bid: &str, url: &str, key: &str, asked: bool) -> Result<(us
         e => fail(e.to_string()),
     })?;
     let mut back: Value = resp.body_mut().with_config().limit(LIMIT).read_json().map_err(|e| fail(e.to_string()))?;
+    if new && back.get("board").is_none() {
+        return Err(nowhere());
+    }
     if read {
         back["read"] = json!(true);
     }
@@ -635,7 +682,7 @@ fn post_batch(home: &Path, boards: &[&String], url: &str, key: &str) -> Result<O
     Ok(Some(done.collect()))
 }
 
-/// Syncs the boards of `boards` that have events waiting to go out, and every one of them when `pull` is set, with the Cloud at `url`, signed as `signed` does: in one request to `/api/sync` (see `post_batch`). When the Cloud answers that route with 403, 404 or 405, it is remembered until the process ends, and these and later boards go one request each to `/api/sync/<board>` (see `run`). Returns one result per board synced: (cards sent, events received), or its error; when the request fails as a whole, every board gets that error's message as `BoardError::Io`. Each failure is recorded on its board (see `record`). A board of another account or another Cloud (see `held`) neither goes nor comes: it gets no result, and its reason is recorded.
+/// Syncs the boards of `boards` that have events waiting to go out, and every one of them when `pull` is set, with the Cloud at `url`, signed as `signed` does: in one request to `/api/sync` (see `post_batch`). When the Cloud answers that route with 403, 404 or 405, it is remembered until the process ends, and these and later boards go one request each to `/api/sync/<board>` (see `run`). Returns one result per board synced: (cards sent, events received), or its error; when the request fails as a whole, every board gets that error's message as `BoardError::Io`. Each failure is recorded on its board (see `record`). A board of another account or another Cloud (see `held`) neither goes nor comes: it gets no result, and its reason is recorded. A board this data root does not have yet is fetched on its own (see `once`).
 pub fn batch(home: &Path, boards: &[String], url: &str, key: Option<&str>, pull: bool) -> Vec<(String, Result<(usize, usize)>)> {
     let waiting = |b: &str| matches!(Db::open_ro(home), Ok(Some(db)) if status(&db, b).is_ok_and(|s| s.0 > 0));
     let mut boards: Vec<&String> = boards.iter().filter(|b| pull || waiting(b)).collect();
@@ -654,6 +701,14 @@ pub fn batch(home: &Path, boards: &[String], url: &str, key: Option<&str>, pull:
             Err(e) => return unsent(home, &boards, url, &e),
         }
     }
+    let here = |b: &String| Db::open_ro(home).ok().flatten().is_some_and(|db| Board::open(&db.conn, home, b).is_ok());
+    let (here, away): (Vec<&String>, Vec<&String>) = boards.into_iter().partition(|b| here(b));
+    if !away.is_empty() {
+        let mut done = if here.is_empty() { Vec::new() } else { batch(home, &here.into_iter().cloned().collect::<Vec<_>>(), url, key, pull) };
+        done.extend(away.into_iter().map(|b| (b.clone(), run(home, b, url, key, false))));
+        return done;
+    }
+    let boards = here;
     let base = url.trim_end_matches('/').to_string();
     let old = OLD.lock().is_ok_and(|o| o.contains(&base));
     if !boards.is_empty() && !old {
@@ -855,7 +910,7 @@ fn backdrop(home: &Path, bid: &str, url: &str, key: &str) -> Result<()> {
 }
 
 /// Returns why a sync failed with `e` as one word the page can explain, never the message itself, which may name an address: `login` (the key or the login was refused, or there is none), `account` (see `HELD`), `access` (the Cloud does not let this account open the board), `certificate` (the server's certificate was refused), `offline` (the Cloud was not reached), `server` (it answered with an error or something unreadable) or `local` (this computer could not read or write the board).
-fn why(e: &BoardError) -> &'static str {
+pub(crate) fn why(e: &BoardError) -> &'static str {
     let m = e.message();
     if m == HELD {
         return "account";

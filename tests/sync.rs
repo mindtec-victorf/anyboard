@@ -2116,3 +2116,102 @@ fn what_a_reader_wrote_goes_up_whole_in_many_parts() {
         assert!(shows_on(home, "s", "Rodape"));
     }
 }
+
+/// Runs one command on each of two data roots (see `at`), with the clock at `when` on both.
+fn both_at(homes: [&Path; 2], url: &str, when: &str, args: [&[&str]; 2]) {
+    for (h, a) in homes.into_iter().zip(args) {
+        at(h, url, when, a);
+    }
+}
+
+#[test]
+fn changes_of_the_same_second_end_the_same_everywhere() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b, c) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"), t.path().join("c"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--board", "s"]);
+    for h in [&a, &b, &c] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    let when = "2026-01-01T11:00:00+00:00";
+    both_at([&a, &b], &url, when, [&["set", "1", "--priority", "1", "--title", "Hero de A", "--tag", "a", "--board", "s"], &["set", "1", "--priority", "2", "--title", "Hero de B", "--for", "user", "--board", "s"]]);
+    both_at([&a, &b], &url, when, [&["text", "1", "--section", "Nota", "--set", "texto de A", "--board", "s"], &["text", "1", "--section", "Nota", "--set", "texto de B", "--board", "s"]]);
+    both_at([&a, &b], &url, when, [&["column", "review", "--title", "De A", "--status", "doing", "--board", "s"], &["column", "review", "--title", "De B", "--status", "doing", "--board", "s"]]);
+    for h in [&a, &b, &a, &c, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    let of = |h: &Path| {
+        let mut v: serde_json::Value = serde_json::from_str(&bare(h, &["show", "1", "--board", "s", "--json"])).unwrap();
+        let card = v.get_mut("card").map(serde_json::Value::take).unwrap_or(v);
+        let picked: Vec<_> = ["title", "priority", "assignee", "tags", "updated"].iter().map(|k| card[k].clone()).collect();
+        (picked, std::fs::read_to_string(h.join("s/cards/1.md")).unwrap(), settings_of(h)["lanes"].clone())
+    };
+    let all = of(&cloud);
+    for h in [&a, &b, &c] {
+        assert_eq!(of(h), all);
+    }
+    assert_eq!((&all.0[2], &all.0[3]), (&serde_json::json!("user"), &serde_json::json!(["a"])), "what only one side changed stays");
+    assert_eq!(all.1.matches("texto de").count(), 1);
+}
+
+#[test]
+fn a_board_that_exists_nowhere_is_an_error_and_makes_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let (url, seen) = fake(&real, None, None);
+    two_boards(&a);
+    let o = dev(&a, &url, &["sync", "--board", "nada"]);
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(!o.status.success() && said.contains("board nada is not on this computer") && !said.contains("offline"), "{said}");
+    round_on(&a, &url, "s,nada");
+    let sent = seen.lock().unwrap().iter().filter(|(at, body)| at.starts_with("POST") && format!("{at}{body}").contains("nada")).count();
+    assert_eq!(sent, 0, "a board that does not exist is never sent");
+    assert!(shows_on(&cloud, "s", "Hero"), "the others go on");
+    for h in [&a, &cloud] {
+        assert!(!bare(h, &["boards", "--all"]).contains("nada"));
+    }
+}
+
+#[test]
+fn two_cards_with_the_same_number_both_stay_whole() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Primeiro", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    let f = t.path().join("nota.txt");
+    for (h, name) in [(&a, "A"), (&b, "B")] {
+        std::fs::write(&f, format!("arquivo de {name}")).unwrap();
+        bare(h, &["add", "2", "--title", &format!("Card de {name}"), "--board", "s"]);
+        bare(h, &["note", "2", &format!("nota de {name}"), "--board", "s"]);
+        bare(h, &["text", "2", "--section", "Nota", "--set", &format!("texto de {name}"), "--board", "s"]);
+        bare(h, &["attach", "2", f.to_str().unwrap(), "--board", "s"]);
+        bare(h, &["add", if name == "A" { "3" } else { "9" }, "--title", &format!("Filho de {name}"), "--parent", "2", "--board", "s"]);
+    }
+    bare(&b, &["relate", "1", "s/2", "--board", "s"]);
+    for h in [&a, &b, &a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for h in [&cloud, &a, &b] {
+        let show = |c: &str| bare(h, &["show", c, "--board", "s", "--events", "0", "--json"]);
+        for (card, name, other, kid) in [("2", "A", "B", "3"), ("10", "B", "A", "9")] {
+            let all = show(card);
+            for what in ["Card de", "nota de"] {
+                assert!(all.contains(&format!("{what} {name}")) && !all.contains(&format!("{what} {other}")), "{all}");
+            }
+            let md = std::fs::read_to_string(h.join(format!("s/cards/{card}.md"))).unwrap();
+            assert!(md.contains(&format!("texto de {name}")) && !md.contains(&format!("texto de {other}")), "{md}");
+            let v: serde_json::Value = serde_json::from_str(&show(kid)).unwrap();
+            assert_eq!(v.get("card").unwrap_or(&v)["parent"], card);
+        }
+        assert!(show("1").contains("s:10"));
+        assert_eq!(bare(h, &["summary", "--all", "--board", "s"]).matches("Card de").count(), 2);
+    }
+    assert_eq!(std::fs::read_to_string(cloud.join("s/files/10/nota.txt")).unwrap(), "arquivo de B");
+    assert_eq!(std::fs::read_to_string(cloud.join("s/files/2/nota.txt")).unwrap(), "arquivo de A");
+    assert!(ok(&b, &url, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
+}
