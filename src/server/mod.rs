@@ -944,7 +944,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
     blocking(move || write(&home, &bid, &rest, body, &by, who.as_ref().map(|g| g.caller()).as_ref()), true).await
 }
 
-/// Answers `POST /api/sync` with `boards` = {<board>: a push of `/api/sync/<board>`}: each board is merged in its own transaction and answered like that route, under `boards` of the answer {seq: the newest event number after all of them, boards}. With a guest (`who`), each board goes through the checks of that route: a board it may not open is {error, status: 404} and For you (`user`) is {error, status: 403}; a viewer or commenter gets the board's changes without its push merged, as a read of the route would give; the push's links to boards it may not open are dropped. A board that fails is {error, status} with the status its own route would answer, and the others go on.
+/// Answers `POST /api/sync` with `boards` = {<board>: a push of `/api/sync/<board>`}: each board is merged in its own transaction and answered like that route, under `boards` of the answer {seq: the newest event number after all of them, boards}. With a guest (`who`), each board goes through the checks of that route: a board it may not open is {error, status: 404} and For you (`user`) is {error, status: 403}; a viewer or commenter gets the board's changes without its push merged, as a read of the route would give, with `read`: true; the push's links to boards it may not open are dropped. A board that fails is {error, status} with the status its own route would answer, and the others go on.
 fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&Guest>) -> Result<(u16, Value)> {
     let mut db = Db::open_rw(home)?;
     admit(&mut db, who.map(Guest::caller).as_ref())?;
@@ -966,7 +966,7 @@ fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&G
         let since = push.get("since").and_then(Value::as_i64).unwrap_or(0);
         let writes = who.is_none_or(|g| g.role == Role::Editor);
         let done = if writes { crate::sync::merge(&mut db, &bid, &push, since).map(|_| ()) } else { Ok(()) };
-        let answer = done.and_then(|_| crate::sync::changes(&db, &bid, since, &mut room)).unwrap_or_else(|e| {
+        let mut answer = done.and_then(|_| crate::sync::changes(&db, &bid, since, &mut room)).unwrap_or_else(|e| {
             let status = match e {
                 BoardError::NotFound(_) => 404,
                 BoardError::ReadOnly(_) => 405,
@@ -976,6 +976,9 @@ fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&G
             };
             json!({"error": e.message(), "status": status})
         });
+        if !writes && answer.get("error").is_none() {
+            answer["read"] = json!(true);
+        }
         out.insert(bid, answer);
     }
     Ok((200, json!({"seq": crate::sync::max_seq(&db.conn)?, "boards": out})))

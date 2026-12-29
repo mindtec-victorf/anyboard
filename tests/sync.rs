@@ -683,6 +683,79 @@ fn a_repeated_event_in_the_same_second_survives_the_sync() {
     }
 }
 
+/// Starts a fake Cloud in front of the real one at `real` and returns its address and the switch of the account's role: while it is true the account may only read, so every POST is answered 403; every other request goes to the real Cloud.
+fn reader(real: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (real, on) = (real.trim_start_matches("http://").to_string(), reads.clone());
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let (first, headers, body) = read_message(&mut BufReader::new(conn.try_clone().unwrap()));
+            if first.starts_with("POST ") && on.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = write!(conn, "HTTP/1.1 403 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            }
+            let mut up = std::net::TcpStream::connect(&real).unwrap();
+            write!(up, "{first}\r\nHost: {real}\r\nConnection: close\r\nX-Board: 1\r\n").unwrap();
+            for (k, v) in headers.iter().filter(|(k, _)| matches!(k.as_str(), "authorization" | "content-type" | "x-filename" | "range")) {
+                write!(up, "{k}: {v}\r\n").unwrap();
+            }
+            write!(up, "Content-Length: {}\r\n\r\n", body.len()).unwrap();
+            up.write_all(&body).unwrap();
+            let (status, _, back) = read_message(&mut BufReader::new(up));
+            let _ = write!(conn, "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", back.len());
+            let _ = conn.write_all(&back);
+        }
+    });
+    (addr, reads)
+}
+
+#[test]
+fn what_a_reader_wrote_goes_up_once_they_may_edit() {
+    for by_hand in [true, false] {
+        let t = tempfile::tempdir().unwrap();
+        let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+        let (_srv, real) = serve(&cloud);
+        let (url, reads) = reader(&real);
+        let sync = || if by_hand { ok(&a, &url, &["sync", "--board", "s"]); } else { round_on(&a, &url, "s") };
+        let waiting = || bare(&a, &["sync", "--board", "s", "--status"]).split(" events pending").next().unwrap().to_string();
+        let card = |home: &Path| bare(home, &["show", "1", "--board", "s", "--events", "0"]);
+        two_boards(&cloud);
+        ok(&a, &url, &["sync", "--board", "s"]);
+        assert!(card(&a).contains("Hero"));
+        assert_eq!(waiting(), "s: 0");
+
+        bare(&a, &["note", "1", "nota do leitor", "--board", "s"]);
+        bare(&a, &["add", "2", "--title", "Card do leitor", "--board", "s"]);
+        let f = t.path().join("nota.txt");
+        std::fs::write(&f, "conteudo").unwrap();
+        bare(&a, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+        let mine = waiting();
+        assert_ne!(mine, "s: 0");
+        for n in ["primeira", "segunda"] {
+            bare(&cloud, &["note", "1", &format!("nota {n} do Cloud"), "--board", "s"]);
+            sync();
+            assert!(card(&a).contains(&format!("nota {n} do Cloud")), "by hand {by_hand}: a reader still receives");
+            assert_eq!(waiting(), mine, "by hand {by_hand}: what the reader wrote waits, and what came does not");
+        }
+        assert!(!card(&cloud).contains("nota do leitor"));
+
+        reads.store(false, std::sync::atomic::Ordering::SeqCst);
+        sync();
+        assert_eq!(waiting(), "s: 0");
+        for home in [&cloud, &a] {
+            let one = card(home);
+            assert_eq!((one.matches("nota do leitor").count(), one.matches("nota segunda do Cloud").count()), (1, 1), "by hand {by_hand}: {one}");
+            assert!(bare(home, &["summary", "--all", "--board", "s"]).contains("Card do leitor"));
+            assert!(!bare(home, &["show", "1", "--board", "s", "--events", "0", "--json"]).contains("\"conflict\""), "by hand {by_hand}: nothing was in dispute");
+        }
+        assert_eq!(std::fs::read_to_string(cloud.join("s/files/1/nota.txt")).unwrap(), "conteudo");
+        assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
+    }
+}
+
 #[test]
 fn the_batch_route_checks_each_board_of_a_guest() {
     let t = tempfile::tempdir().unwrap();
@@ -718,6 +791,7 @@ fn the_batch_route_checks_each_board_of_a_guest() {
         assert!(status.contains(" 200 "), "{role}: {status}");
         let back: serde_json::Value = serde_json::from_slice(&back).unwrap();
         assert!(back["boards"]["p"]["cards"].is_array(), "{role}: a reader still gets the changes: {back}");
+        assert_eq!(back["boards"]["p"]["read"], true, "{role}: the answer says nothing was taken: {back}");
     }
     for b in ["p", "q"] {
         assert!(!bare(&home, &["show", "1", "--board", b, "--events", "0"]).contains("lote do leitor"), "a reader writes nothing through the batch");
@@ -1838,4 +1912,175 @@ fn a_whole_history_in_many_parts_makes_no_conflict_of_a_setting_only_one_side_ch
     assert_eq!(settings_of(&b)["brief"], "Segundo");
     assert!(board_conflicts(&b).is_empty(), "{:?}", board_conflicts(&b));
     assert!(bare(&b, &["show", "1", "--board", "s", "--events", "0"]).contains("ultima nota"));
+}
+
+/// Returns how many events of board s on data root `home` wait to go out, as `sync --status` says.
+fn pending(home: &Path) -> i64 {
+    let said = bare(home, &["sync", "--board", "s", "--status"]);
+    said.trim_start_matches("s: ").split(' ').next().unwrap().parse().unwrap()
+}
+
+/// Returns how many events of board s on data root `home` have `text` in their line.
+fn events_with(home: &Path, text: &str) -> i64 {
+    let db = devboard::store::db::Db::open_ro(home).unwrap().unwrap();
+    db.conn.query_row("SELECT count(*) FROM events WHERE board = 's' AND instr(line, ?1) > 0", [text], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn what_a_reader_wrote_waits_for_its_own_account() {
+    for to_other in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        let (ana, bia, a) = (t.path().join("ana"), t.path().join("bia"), t.path().join("a"));
+        let ((_srv, first), (_other, second)) = (serve(&ana), serve(&bia));
+        let (url, reads) = reader(&door(&[("ab_live_ana", &first, 1), ("ab_live_bia", &second, 2)]));
+        two_boards(&ana);
+        bare(&bia, &["init", "s", "--title", "Outro"]);
+        bare(&bia, &["add", "9", "--title", "Da outra conta", "--board", "s"]);
+        let ask = |key: &str| bare(&a, &["sync", "--board", "s", "--cloud", &url, "--key", key]);
+        ask("ab_live_ana");
+        bare(&a, &["note", "1", "nota do leitor", "--board", "s"]);
+        bare(&a, &["add", "2", "--title", "Card do leitor", "--board", "s"]);
+        round_as(&a, &url, "ab_live_ana", "s");
+        let mine = pending(&a);
+        assert!(mine > 0);
+
+        reads.store(false, std::sync::atomic::Ordering::SeqCst);
+        round_as(&a, &url, "ab_live_bia", "s");
+        assert!(!shows_on(&bia, "s", "Card do leitor") && !shows_on(&a, "s", "Da outra conta"), "nothing goes or comes on its own");
+        assert!(pending(&a) >= mine, "what the reader wrote still waits");
+        reads.store(true, std::sync::atomic::Ordering::SeqCst);
+        if to_other {
+            ask("ab_live_bia");
+            assert!(shows_on(&a, "s", "Da outra conta") && !shows_on(&bia, "s", "Card do leitor"));
+            let waits = pending(&a);
+            assert!(waits >= mine, "{waits}");
+            ask("ab_live_bia");
+            assert_eq!(pending(&a), waits);
+        } else {
+            round_as(&a, &url, "ab_live_ana", "s");
+            assert_eq!(pending(&a), mine, "back on the first account, the same events wait");
+        }
+
+        reads.store(false, std::sync::atomic::Ordering::SeqCst);
+        let (key, there) = if to_other { ("ab_live_bia", &bia) } else { ("ab_live_ana", &ana) };
+        round_as(&a, &url, key, "s");
+        assert_eq!(pending(&a), 0);
+        assert!(shows_on(there, "s", "Card do leitor") && shows_on(there, "s", "Hero"), "to other {to_other}");
+        assert_eq!((events_with(there, "nota do leitor"), events_with(&a, "nota do leitor")), (1, 1));
+    }
+}
+
+#[test]
+fn a_reader_of_a_cloud_restored_from_a_backup_keeps_what_waits() {
+    for by_hand in [true, false] {
+        let t = tempfile::tempdir().unwrap();
+        let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+        let (_srv, real) = serve(&cloud);
+        let (log, seen) = fake(&real, None, None);
+        let (url, reads) = reader(&log);
+        let sync = || if by_hand { ok(&a, &url, &["sync", "--board", "s"]); } else { round_on(&a, &url, "s") };
+        let asked = || seen.lock().unwrap().iter().filter(|(p, _)| p.starts_with("GET /api/sync/s?")).count();
+        two_boards(&cloud);
+        let db = rusqlite::Connection::open(cloud.join("devboard.db")).unwrap();
+        let backup: i64 = db.query_row("SELECT max(seq) FROM events", [], |r| r.get(0)).unwrap();
+        for n in 0..6 {
+            bare(&cloud, &["note", "1", &format!("perdida {n}"), "--board", "s"]);
+        }
+        ok(&a, &url, &["sync", "--board", "s"]);
+        bare(&a, &["note", "1", "nota do leitor", "--board", "s"]);
+        bare(&a, &["add", "2", "--title", "Card do leitor", "--board", "s"]);
+        sync();
+        let mine = pending(&a);
+        assert!(mine > 0);
+
+        db.execute("DELETE FROM events WHERE seq > ?1", [backup]).unwrap();
+        db.execute("UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'events'", [backup]).unwrap();
+        bare(&cloud, &["note", "1", "depois da volta", "--board", "s"]);
+        for turn in [if by_hand { 2 } else { 3 }, 1, 1] {
+            let start = asked();
+            sync();
+            assert_eq!(asked() - start, turn, "by hand {by_hand}: one read, one more only to start over and, in the automatic sync, one after a round that brought something");
+            assert_eq!(events_with(&a, "depois da volta"), 1);
+            assert_eq!(pending(&a), mine + 6, "by hand {by_hand}: what the reader wrote and what the Cloud lost wait");
+        }
+
+        reads.store(false, std::sync::atomic::Ordering::SeqCst);
+        sync();
+        assert_eq!(pending(&a), 0);
+        for home in [&cloud, &a] {
+            assert_eq!((events_with(home, "nota do leitor"), events_with(home, "perdida"), events_with(home, "depois da volta")), (1, 6, 1), "by hand {by_hand}");
+            assert!(shows_on(home, "s", "Card do leitor"));
+        }
+    }
+}
+
+#[test]
+fn a_setting_a_reader_and_the_cloud_changed_makes_one_conflict() {
+    for (late, read_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let t = tempfile::tempdir().unwrap();
+        let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+        let (_srv, real) = serve(&cloud);
+        let (url, reads) = reader(&real);
+        two_boards(&cloud);
+        ok(&a, &url, &["sync", "--board", "s"]);
+        bare_at(&a, "2026-01-01T09:00:00+00:00", &["column", "review", "--status", "doing", "--board", "s"]);
+        bare_at(&a, if late { "2026-01-01T12:00:00+00:00" } else { "2026-01-01T10:00:00+00:00" }, &["brief", "--set", "Do leitor", "--board", "s"]);
+        ok(&a, &url, &["sync", "--board", "s"]);
+        bare_at(&cloud, "2026-01-01T11:00:00+00:00", &["brief", "--set", "Do Cloud", "--board", "s"]);
+        bare_at(&cloud, "2026-01-01T11:00:00+00:00", &["tag", "bug", "--color", "#7b61ff", "--board", "s"]);
+        if read_first {
+            ok(&a, &url, &["sync", "--board", "s"]);
+            assert!(pending(&a) > 0);
+        }
+        reads.store(false, std::sync::atomic::Ordering::SeqCst);
+        ok(&a, &url, &["sync", "--board", "s"]);
+        ok(&a, &url, &["sync", "--board", "s"]);
+        assert_eq!(pending(&a), 0);
+        let (stays, goes) = if late { ("Do leitor", "Do Cloud") } else { ("Do Cloud", "Do leitor") };
+        for (name, h) in [("a", &a), ("cloud", &cloud)] {
+            let at = format!("{name}, late {late}, read first {read_first}");
+            let m = settings_of(h);
+            assert!(m["lanes"].to_string().contains("\"review\""), "{at}: {m}");
+            assert_eq!((&m["brief"], &m["tag_colors"]["bug"]), (&serde_json::json!(stays), &serde_json::json!("#7b61ff")), "{at}");
+            let lost = board_conflicts(h);
+            assert_eq!(lost.len(), 1, "{at}: {lost:?}");
+            assert_eq!(lost[0].as_object().unwrap().keys().collect::<Vec<_>>(), ["brief"], "{at}");
+            assert_eq!(lost[0]["brief"]["lost"], goes, "{at}");
+        }
+    }
+}
+
+#[test]
+fn what_a_reader_wrote_goes_up_whole_in_many_parts() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let (log, seen) = fake(&real, None, None);
+    let (url, reads) = reader(&log);
+    two_boards(&cloud);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    {
+        let db = devboard::store::db::Db::open_rw(&a).unwrap();
+        for n in 0..30 {
+            let ev = serde_json::json!({"ts": format!("2026-01-01T10:00:{n:02}+00:00"), "by": "claude-1", "kind": "note", "note": format!("part {n} {}", "x".repeat(400_000))});
+            devboard::store::board::insert_event(&db.conn, "s", "1", ev.as_object().unwrap(), None).unwrap();
+        }
+    }
+    bare(&a, &["add", "2", "--title", "Rodape", "--board", "s"]);
+    let mine = pending(&a);
+    assert!(mine > 30);
+    for n in ["primeira", "segunda"] {
+        bare(&cloud, &["note", "1", &format!("nota {n} do Cloud"), "--board", "s"]);
+        ok(&a, &url, &["sync", "--board", "s"]);
+        assert_eq!(pending(&a), mine, "a push cut by its size leaves nothing out of what waits");
+    }
+    reads.store(false, std::sync::atomic::Ordering::SeqCst);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    let sizes: Vec<usize> = requests(&seen, "POST /api/sync/s").iter().map(|r| r.to_string().len()).collect();
+    assert!(sizes.len() > 2 && sizes.iter().all(|n| *n < 5 << 20), "{sizes:?}");
+    assert_eq!(pending(&a), 0);
+    for home in [&cloud, &a] {
+        assert_eq!((events_with(home, "xxxxxxxx"), events_with(home, "nota segunda do Cloud")), (30, 1));
+        assert!(shows_on(home, "s", "Rodape"));
+    }
 }
