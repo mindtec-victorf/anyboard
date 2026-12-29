@@ -161,7 +161,7 @@ fn repoint(db: &mut Db, old: &str, new: &str, by: &str) -> Result<()> {
             Board::open(&db.conn, &db.home, &bid)?.set(db, &cid, changes, None, by, None, None)?;
         }
     }
-    crate::special::relink(db, old, new)
+    crate::special::relink(db, old, new, by)
 }
 
 #[cfg(test)]
@@ -187,7 +187,7 @@ mod tests {
         add(&mut db, &a, "old", json!({"parent": "1", "archived": true}));
         add(&mut db, &b, "1", json!({}));
         add(&mut db, &c, "x", json!({"related": ["a:kid"]}));
-        crate::special::link(&mut db, "c", "a:1").unwrap();
+        crate::special::link(&mut db, "c", "a:1", "ana").unwrap();
         let want = [("1", "2"), ("kid", "kid"), ("deep", "deep")].map(|(x, y)| (x.to_string(), y.to_string()));
         assert_eq!(plan(&db, &a, &["kid".into(), "1".into()], "b").unwrap(), want);
         assert_eq!(card(&db, &a, "1")["archived"], Value::Null, "a rehearsal writes nothing");

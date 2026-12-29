@@ -1,7 +1,7 @@
 use crate::error::{BoardError, Result};
 use crate::model::card::canonical;
 use crate::model::derive::retitle;
-use crate::store::board::{insert_event, retell, same_value, Board};
+use crate::store::board::{append_board_event, insert_event, retell, same_value, Board};
 use crate::store::db::{sql_err, Db};
 use crate::store::outside;
 use crate::store::read::same_number;
@@ -32,7 +32,7 @@ pub const ROOM: usize = 4 << 20;
 pub(crate) const FAILED: &str = "sync.failed";
 pub const REFUSED: &str = "cloud: the Cloud refused the key (401)";
 
-/// Returns what changed on board `bid` after event `since`: {contract: `CONTRACT`, seq: the newest event number of the data root, board: the board metadata (with `db.only`, its links to other boards left out), board_events: the lines of its board-level events, cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. Lines go in order until they pass `room` bytes, always at least one, and `room` is left with what remains of it; when some stay out, `more` is true and `seq` is the number of the last one in, so asking again from it gives the rest. A connection that acts as a person (see `owner::admit`) also gets `account`, that person, and `from` in each card and `board_from`: beside each line, the person it came in through (see `owner::sent`) or null.
+/// Returns what changed on board `bid` after event `since`: {contract: `CONTRACT`, seq: the newest event number of the data root, board: the board metadata (with `db.only`, its links to other boards left out), board_events: the lines of its board-level events this reader may see (see `shown`), cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. Lines go in order until they pass `room` bytes, always at least one, and `room` is left with what remains of it; when some stay out, `more` is true and `seq` is the number of the last one in, so asking again from it gives the rest. A connection that acts as a person (see `owner::admit`) also gets `account`, that person, and `from` in each card and `board_from`: beside each line, the person it came in through (see `owner::sent`) or null.
 pub fn changes(db: &Db, bid: &str, since: i64, room: &mut usize) -> Result<Value> {
     let mut seq = max_seq(&db.conn)?;
     let meta: Option<String> = db.conn.query_row("SELECT meta_json FROM boards WHERE id = ?1", [bid], |r| r.get(0)).optional().map_err(sql_err)?;
@@ -44,6 +44,9 @@ pub fn changes(db: &Db, bid: &str, since: i64, room: &mut usize) -> Result<Value
     let (mut last, mut more) = (None, false);
     for row in st.query_map(params![bid, since, seq], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))).map_err(sql_err)? {
         let (card, line, n) = row.map_err(sql_err)?;
+        if card.is_empty() && !shown(&line, db.only.as_deref()) {
+            continue;
+        }
         if let Some(last) = last.filter(|_| line.len() > *room) {
             (seq, more) = (last, true);
             break;
@@ -80,6 +83,15 @@ pub fn changes(db: &Db, bid: &str, since: i64, room: &mut usize) -> Result<Value
         out["board_from"] = json!(board_from);
     }
     Ok(out)
+}
+
+/// Returns whether board event `line` may go to a reader limited to boards `only` (None for the owner of the data root): false for a `conflict` whose `links` name a card of any other board. The line is left out whole, never rewritten, as a history line is known by its exact text.
+fn shown(line: &str, only: Option<&[String]>) -> bool {
+    let Some(only) = only else { return true };
+    let ev: Value = serde_json::from_str(line).unwrap_or_default();
+    let open = |v: &Value| v.is_null() || v.as_array().is_some_and(|l| l.iter().all(|r| r.as_str().and_then(|r| r.split_once(':')).is_some_and(|(b, _)| only.iter().any(|x| x == b))));
+    let links = &ev["fields"]["links"];
+    ev["kind"] != "conflict" || (open(&links["kept"]) && open(&links["lost"]))
 }
 
 /// Returns the boards a connection may sync: {contract, boards: [{id, title, archived}]} in name order, without For you.
@@ -140,7 +152,7 @@ fn updated(card: &Map<String, Value>) -> f64 {
     card.get("updated").and_then(Value::as_str).and_then(crate::model::time::parse_ts).unwrap_or(0.0)
 }
 
-/// Merges changes from another copy of board `bid` (in the shape `changes` returns), after recording the card texts edited here without devboard (see `outside::record_board`), in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), takes the board metadata when a new board event came with it, archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: the copy with the newer `updated` wins, the local copy on a tie; a field only the older copy changed (see `touched`, over its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change; the card text (with its checklist) comes whole from the winner, or from the older copy when only that one touched it, with its heading following the merged title (see `derive::retitle`); a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
+/// Merges changes from another copy of board `bid` (in the shape `changes` returns), after recording the card texts edited here without devboard (see `outside::record_board`), in one transaction: creates the board from its metadata when it is missing, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), merges the board metadata key by key (a key only the other side changed, see `board_key`, comes from it; one both sides changed keeps the value of the newer event, the local one on a tie unless the other side already logged the conflict, and the value left out is logged as a `conflict` board event by `sync` with {key: {kept, lost, by, ts}}, that of `links` in an event of its own, see `shown`; every other key stays), archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: the copy with the newer `updated` wins, the local copy on a tie; a field only the older copy changed (see `touched`, over its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change; the card text (with its checklist) comes whole from the winner, or from the older copy when only that one touched it, with its heading following the merged title (see `derive::retitle`); a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing. Returns (how many events were new, the newest event number before the merge, the newest after it).
 pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i64, i64)> {
     crate::model::ids::check_id("board", bid)?;
     if p.get("contract").is_some_and(|c| *c != json!(CONTRACT)) {
@@ -168,17 +180,45 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             std::fs::create_dir_all(home.join(bid).join("cards"))?;
         }
         let mut added = 0;
-        let mut board_new = false;
-        for line in list(p.get("board_events")).iter().filter_map(Value::as_str).filter(portable) {
+        let lines = list(p.get("board_events"));
+        let incoming: Vec<&str> = lines.iter().filter_map(Value::as_str).filter(portable).collect();
+        let (mine_keys, my_last) = local_changes(&ctx.tx, bid, "", since, &incoming)?;
+        let (mut their_last, mut logged) = (Map::new(), BTreeSet::new());
+        for line in &incoming {
             if insert_new(&ctx.tx, bid, "", line)? {
                 added += 1;
-                board_new = true;
+                let ev: Value = serde_json::from_str(line).unwrap_or_default();
+                if ev["kind"] == "conflict" {
+                    logged.extend(ev["fields"].as_object().into_iter().flat_map(|m| m.keys().cloned()));
+                }
+                for k in touched(&ev) {
+                    their_last.insert(k, json!({"by": ev["by"], "ts": ev["ts"]}));
+                }
             }
         }
-        if board_new && exists {
-            if let Some(m) = &meta {
-                let m = keep_hidden_links(&ctx.tx, bid, m, only.as_deref())?;
-                ctx.tx.execute("UPDATE boards SET meta_json = ?2 WHERE id = ?1", params![bid, m]).map_err(sql_err)?;
+        if let Some(m) = meta.as_ref().filter(|_| exists && !their_last.is_empty()) {
+            let theirs: Map<String, Value> = serde_json::from_str(&keep_hidden_links(&ctx.tx, bid, m, only.as_deref())?).unwrap_or_default();
+            let mut mine = Board::open(&ctx.tx, &home, bid)?.meta;
+            let at = |last: &Value| last["ts"].as_str().and_then(crate::model::time::parse_ts).unwrap_or(0.0);
+            let mut lost = Map::new();
+            for (k, their) in &their_last {
+                let both = mine_keys.contains(k);
+                let stays = both && (at(&my_last[k]) > at(their) || (at(&my_last[k]) == at(their) && !logged.contains(k)));
+                if both && !logged.contains(k) && !same_value(mine.get(k), theirs.get(k)) {
+                    let (kept, gone, last) = if stays { (mine.get(k), theirs.get(k), their) } else { (theirs.get(k), mine.get(k), &my_last[k]) };
+                    lost.insert(k.clone(), json!({"kept": kept, "lost": gone, "by": last["by"], "ts": last["ts"]}));
+                }
+                if !stays {
+                    match theirs.get(k) {
+                        Some(v) => mine.insert(k.clone(), v.clone()),
+                        None => mine.remove(k),
+                    };
+                }
+            }
+            ctx.tx.execute("UPDATE boards SET meta_json = ?2 WHERE id = ?1", params![bid, Value::Object(mine).to_string()]).map_err(sql_err)?;
+            let links: Map<String, Value> = lost.remove("links").map(|v| ("links".to_string(), v)).into_iter().collect();
+            for fields in [lost, links].into_iter().filter(|f| !f.is_empty()) {
+                append_board_event(ctx, bid, "conflict", Map::from_iter([("fields".to_string(), Value::Object(fields))]), "sync")?;
             }
         }
         crate::store::home::settle_archive(ctx, bid)?;
@@ -256,16 +296,33 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
     })
 }
 
-/// Returns what event `ev` changed on its card: the fields named in its `changes`, plus `TEXT` for the kinds that write the card text (create, check, items, text). A title change is not one of them: the heading follows the title in the merge.
+/// Returns the key of the board metadata that board event `ev` changed, None for an event that changes none (an archiving, a conflict).
+fn board_key(ev: &Value) -> Option<&'static str> {
+    Some(match ev["kind"].as_str()? {
+        "columns" if ev.get("approval_columns").is_some() => "approval_columns",
+        "columns" if ev.get("template").is_some() => "column_templates",
+        "columns" => "lanes",
+        "bookmark" | "unbookmark" => "bookmarks",
+        "tag_color" => "tag_colors",
+        "background" => "background",
+        "home_group" => "home_group",
+        "brief" => "brief",
+        "links" => "links",
+        _ => return None,
+    })
+}
+
+/// Returns what event `ev` changed: on a board, the metadata key of `board_key`; on a card, the fields named in its `changes`, plus `TEXT` for the kinds that write the card text (create, check, items, text). A title change is not one of them: the heading follows the title in the merge.
 fn touched(ev: &Value) -> Vec<String> {
     let mut keys: Vec<String> = ev["changes"].as_object().into_iter().flat_map(|m| m.keys().cloned()).collect();
     if matches!(ev["kind"].as_str(), Some("create" | "check" | "items" | "text")) {
         keys.push(TEXT.into());
     }
+    keys.extend(board_key(ev).map(str::to_string));
     keys
 }
 
-/// Returns what card `cid`'s events after event `since` changed (see `touched`), leaving out the lines in `skip`, and {by, ts} of the last event that changed each.
+/// Returns what the events of card `cid` (`""` for the board) after event `since` changed (see `touched`), leaving out the lines in `skip`, and {by, ts} of the last event that changed each.
 fn local_changes(conn: &rusqlite::Connection, bid: &str, cid: &str, since: i64, skip: &[&str]) -> Result<(BTreeSet<String>, Map<String, Value>)> {
     let mut st = conn.prepare("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND seq > ?3").map_err(sql_err)?;
     let (mut keys, mut last) = (BTreeSet::new(), Map::new());
@@ -308,11 +365,14 @@ fn http() -> ureq::Agent {
     crate::login::client().timeout_connect(Some(std::time::Duration::from_secs(5))).timeout_global(Some(std::time::Duration::from_secs(60))).build().into()
 }
 
-/// Returns (the local position board `bid` synced up to, the number of the last event in the push, the push for the Cloud: what changed here since that position, in the shape `changes` returns and within `room`, with `since` set to the Cloud position synced up to).
+/// Returns (the local position board `bid` synced up to, the number of the last event in the push, the push for the Cloud: what changed here since that position, in the shape `changes` returns and within `room`, with `since` set to the Cloud position synced up to, without the conflicts over `links` logged here, which may name a board of this machine only).
 fn outgoing(db: &Db, bid: &str, room: &mut usize) -> Result<(i64, i64, Value)> {
     let since = cursor(db, &format!("sync.{bid}.local"))?;
     let mut out = changes(db, bid, since, room)?;
     out["since"] = json!(cursor(db, &format!("sync.{bid}.remote"))?);
+    if let Some(lines) = out.get_mut("board_events").and_then(Value::as_array_mut) {
+        lines.retain(|l| l.as_str().is_some_and(|l| shown(l, Some(&[]))));
+    }
     Ok((since, out["seq"].as_i64().unwrap_or(0), out))
 }
 
