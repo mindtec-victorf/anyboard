@@ -79,6 +79,13 @@ fn open_quiet(home: &Path) -> crate::error::Result<Option<Db>> {
     Ok(None)
 }
 
+/// Returns whether card `c` is for agent `agent` working in `cwd` (see `assignee_for`), a card for any agent that others hold and `agent` does not being theirs while they hold it.
+fn for_me(c: &Map<String, Value>, cwd: &Path, agent: Option<&str>) -> bool {
+    let who = c.get("assignee").and_then(Value::as_str);
+    let on = crate::store::read::agents_on(c);
+    assignee_for(who, cwd, agent) && (who.is_some_and(|w| w.starts_with("agent:")) || on.is_empty() || agent.is_some_and(|a| on.contains(&a)))
+}
+
 /// Returns the one-line board summary of the hint and of SessionStart: `Board <id>: <N> cards (<doing+final> in progress, <blocked> blocked)` plus, when non-zero, messages for the agent, cards assigned to agents here, cards waiting for the user, with one of them (see `asked_first`), and cards claimed by agents, then the commands to start with: `where`, `today` and `search`.
 pub fn hint_line(db: &Db, b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> String {
     let bid = &b.id;
@@ -88,7 +95,7 @@ pub fn hint_line(db: &Db, b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> S
     let waiting: i64 = cs.iter().filter_map(|c| c.get("messages_open").and_then(Value::as_i64)).sum();
     let claimed = cs.iter().filter(|c| c.get("claimed_by").is_some_and(|v| !v.is_null())).count();
     let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty());
-    let mine = cs.iter().filter(|c| col(c) != "done" && assignee_for(c.get("assignee").and_then(Value::as_str), cwd, agent.as_deref())).count();
+    let mine = cs.iter().filter(|c| col(c) != "done" && for_me(c, cwd, agent.as_deref())).count();
     let mut s = format!("Board {bid}: {} cards ({doing} in progress{late}, {blocked} blocked)", cs.len());
     if waiting > 0 {
         s.push_str(&format!(" · {waiting} messages for the agent (devboard inbox; answer them before moving on)"));
@@ -157,7 +164,7 @@ fn news(db: &Db, b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> crate::err
         let id = c.get("id").and_then(Value::as_str).unwrap_or("");
         let assignee = c.get("assignee").and_then(Value::as_str);
         let title = c.get("title").map(crate::cli::fmt::plain).unwrap_or_default();
-        if crate::store::read::state_of(c) != Some("done") && assignee_for(assignee, cwd, agent.as_deref()) {
+        if crate::store::read::state_of(c) != Some("done") && for_me(c, cwd, agent.as_deref()) {
             let a = assignee.unwrap_or("");
             out.push((format!("a:{id}:{a}"), format!("card {id} is assigned to {a}: {}", context::clip(&title, 120))));
         }
@@ -426,7 +433,7 @@ pub fn several(db: &Db, bid: &str) -> crate::error::Result<Option<String>> {
 fn waits_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> Option<String> {
     let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty());
     let messages: i64 = cs.iter().filter_map(|c| c.get("messages_open").and_then(Value::as_i64)).sum();
-    let mine = cs.iter().filter(|c| crate::store::read::state_of(c) != Some("done") && assignee_for(c.get("assignee").and_then(Value::as_str), cwd, agent.as_deref())).count() as i64;
+    let mine = cs.iter().filter(|c| crate::store::read::state_of(c) != Some("done") && for_me(c, cwd, agent.as_deref())).count() as i64;
     let parts: Vec<String> = [(messages, "message(s) for the agent"), (mine, "card(s) assigned here")].into_iter().filter(|p| p.0 > 0).map(|(n, what)| format!("{n} {what}")).collect();
     let line = format!("Board {}: {}", b.id, parts.join(", "));
     let whole = format!("{line} — devboard today --board {}", b.id);

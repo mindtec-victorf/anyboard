@@ -159,8 +159,9 @@ notes on it are the history. `claim`, `where` and the start of the session say w
    (or `--block "..."` for an internal blocker). Then release with a note so nobody waits on you.
    **Blocked on the person** (a decision, a credential, a panel only they can open, a manual test, money)?
    Ask on the card instead: `devboard ask <card> "Which domain for the passkey?"`. The card becomes
-   **for the user**, lands on their **For you** board and pops a desktop notice. Their answer hands the card
-   back to you, and you hear it on your next prompt. Never put a secret in the question or expect one in the answer.
+   **for the user**, lands on their **For you** board and pops a desktop notice. Their answer reaches you on
+   your next prompt, and the card goes back to its agent or, without one, to whoever takes it once you leave
+   it. Never put a secret in the question or expect one in the answer.
    **A question only on the card is forbidden:** the person reads the chat, not the board. `ask` and `diverge` end
    with `Repita no chat: <question>`; end your chat answer with that question. In Claude Code the hook reminds you,
    on your next prompt, of each question you asked that is still open.

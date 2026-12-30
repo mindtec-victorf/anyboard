@@ -974,6 +974,28 @@ fn who_edits_without_a_card_hears_once_about_the_one_left_there() {
 }
 
 #[test]
+fn a_card_answered_after_its_session_ended_opens_the_next_one() {
+    let (_t, home, repo) = board("x", &[]);
+    let next = [("DEVBOARD_SESSION", "s2"), ("DEVBOARD_AGENT", "claude-s2")];
+    let ok = |args: &[&str], env: &[(&str, &str)]| {
+        let (out, err, code, _) = run(&home, &repo, args, env, "");
+        assert_eq!(code, 0, "{args:?} {err}");
+        out
+    };
+    let opened = || run(&home, &repo, &["hook"], &next, &serde_json::json!({"session_id": "s2", "hook_event_name": "SessionStart", "cwd": repo}).to_string()).0;
+    ok(&["move", "1", "done"], &[]);
+    ok(&["add", "2", "--title", "Paint"], &[]);
+    ok(&["set", "2", "--item", "a", "--start"], &[]);
+    ok(&["claim", "2"], &SESSION);
+    ok(&["ask", "2", "Which color?"], &SESSION);
+    ok(&["reply", "2", "1", "blue", "--by", "human"], &[]);
+    assert_eq!(opened(), "", "who asked still holds it");
+    ok(&["finish", "2"], &SESSION);
+    assert!(opened().contains("Started, and nobody is on it: p:2 "), "{}", opened());
+    assert!(ok(&["next"], &next).starts_with("started, and nobody is on it: 2 "));
+}
+
+#[test]
 fn a_session_opens_with_the_card_next_gives_and_names_the_one_left_started() {
     let (_t, home, repo) = board("x", &[]);
     let ok = |args: &[&str]| {

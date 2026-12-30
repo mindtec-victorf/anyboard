@@ -358,7 +358,7 @@ fn claims_requests_reply_rank_and_user_board() {
     let r = req(&s, "POST", "/api/b/p/cards/1/reply", Some(json!({"n": 1, "text": "app.example.com"})), true);
     assert_eq!((r.status, r.json()["open"].as_bool()), (200, Some(false)));
     let c = req(&s, "GET", "/api/b/p/cards/1", None, false).json();
-    assert_eq!(c["assignee"], "agent:codex");
+    assert_eq!(c["assignee"], "agent");
     let r = req(&s, "POST", "/api/b/p/cards/1/move", Some(json!({"etag": c["etag"], "status": c["column"], "rank": -2})), true);
     assert_eq!((r.status, r.json()["rank"].as_i64(), r.json().get("status").cloned()), (200, Some(-2), None));
 }
