@@ -1076,7 +1076,10 @@ fn palette() {
             spawn(async {
                 let b = board();
                 go("#/");
-                write_now(b, vec![json!({"op": "archive"})], t("toast.archived")).await;
+                toast(&match api::archive_board(&b, true).await {
+                    Ok(_) => t("toast.archived"),
+                    Err(e) => tf("toast.fail", &[("err", &e.msg())]),
+                });
             })
         })) });
     }

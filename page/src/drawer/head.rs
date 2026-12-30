@@ -264,8 +264,7 @@ pub(super) fn dress_bar(bar: El, board: &str, d: &Value) -> El {
         Some(name) => bar.cls("cov").style(format!("--cover:url(\"{}\")", crate::card::file_url(&b, &c, &name))),
         None => bar,
     };
-    let color = s(d, "color");
-    bar.c((!color.is_empty()).then(|| el("span.cbar").style(format!("background:{color}"))))
+    bar.c(hex(d, "color").map(|color| el("span.cbar").style(format!("background:{color}"))))
 }
 
 /// Returns the cover choices: one entry per image attached to the open card (a pick makes it the cover) and "Upload image…", which opens the file picker, attaches the picked image and makes it the cover.

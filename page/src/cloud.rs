@@ -632,7 +632,7 @@ fn platform(p: &Value, boards: &[Value]) -> Vec<El> {
     let mut out = vec![
         el("div.stt.ok").c(head_icon("sync", "#16a34a")).c(el("div").c(el("b").c(of("cloud.platform"))).c(el("small").c(tf("cloud.platform_at", &[("time", &hhmm(at))]))))
             .c(short(el("button.btn").on("click", move |_| {
-                let _ = window().open_with_url_and_target_and_features(&sync, "_blank", "noopener");
+                crate::links::open_web(&sync);
             }), "sync", t("cloud.platform_sync"))),
         el("div.hd").c(of("cloud.platform_boards")),
     ];
@@ -660,7 +660,7 @@ fn offer(p: &Value) -> Vec<El> {
     vec![
         el("div.stt.in").c(head_icon("chain", "#2563eb")).c(el("div").c(el("b").c(of("cloud.offer_title"))).c(el("small").c(t("cloud.offer_sub")))),
         el("div.go").c(el("button.btn").on("click", move |_| {
-            let _ = window().open_with_url_and_target_and_features(&link, "_blank", "noopener");
+            crate::links::open_web(&link);
         }).c(icon("chain")).c(of("cloud.offer_go"))),
         el("p.hint").c(of("cloud.offer_hint")),
     ]

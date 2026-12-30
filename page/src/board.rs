@@ -1,7 +1,7 @@
 use crate::card::{render_card, CardOpts};
 use crate::dom::{css_escape, el, enc, focus, icon, key, listen, prop, q, qsa, set_timeout, window, El};
 use crate::i18n::{t, tf};
-use crate::val::{arr, get, has, n, s};
+use crate::val::{arr, get, has, hex, n, s};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -68,7 +68,7 @@ pub fn lanes_of(data: &Value) -> Vec<Lane> {
             .map(|l| {
                 let k = s(l, "key");
                 let status = if COLUMNS.contains(&k.as_str()) { Some(k.clone()) } else { Some(s(l, "status")).filter(|x| !x.is_empty()) };
-                Lane { key: k, status, title: Some(s(l, "title")).filter(|x| !x.is_empty()), color: Some(s(l, "color")).filter(|x| !x.is_empty()), later: has(l, "later") }
+                Lane { key: k, status, title: Some(s(l, "title")).filter(|x| !x.is_empty()), color: hex(l, "color"), later: has(l, "later") }
             })
             .collect(),
         None => base(),
@@ -194,10 +194,8 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
                     crate::session::open_menu(back.as_ref().unwrap(), &claim);
                 }
                 None => match &url {
-                    Some(u) if u.starts_with('#') => crate::router::go(u),
-                    Some(u) => {
-                        let _ = window().open_with_url_and_target_and_features(u, "_blank", "noopener");
-                    }
+                    Some(u) if u.starts_with("#/") => crate::router::go(u),
+                    Some(u) => crate::links::open_web(u),
                     None => (act.open)(id.clone()),
                 },
             }

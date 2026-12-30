@@ -1,7 +1,7 @@
 use crate::dom::{due_end, due_time, el, brand_icon, icon, now, parse_date, El};
 use crate::i18n::{t, tf};
 use crate::ui::{agent_brand, prio_label, status_of};
-use crate::val::{arr, get, has, n, s, text};
+use crate::val::{arr, get, has, hex, n, s, text};
 use serde_json::{json, Value};
 use wasm_bindgen::JsCast;
 use web_sys::Element;
@@ -24,7 +24,10 @@ fn kind_card(c: &Value, o: &CardOpts) -> Option<Element> {
         _ => return None,
     };
     let b = b.data("id", &id).a("title", if url.is_empty() { title.clone() } else { format!("{title} · {url}") }).a("aria-label", format!("#{id} {title}"));
-    let b = if has(c, "color") { b.style(format!("--ct:{}", s(c, "color"))) } else { b };
+    let b = match hex(c, "color") {
+        Some(color) => b.style(format!("--ct:{color}")),
+        None => b,
+    };
     let b = if o.draggable { b.a("draggable", "true") } else { b };
     Some(if o.selected { b.cls("sel") } else { b }.e())
 }
@@ -84,7 +87,8 @@ pub fn render_card(c: &Value, o: &CardOpts) -> Element {
     if o.selected {
         classes.push("sel");
     }
-    if has(c, "color") {
+    let color = hex(c, "color");
+    if color.is_some() {
         classes.push("tint");
     }
     if cls == "you" {
@@ -98,8 +102,8 @@ pub fn render_card(c: &Value, o: &CardOpts) -> Element {
         b = b.a("draggable", "true");
     }
     let asker = o.request.as_ref().map(|(by, _)| by.as_str());
-    if has(c, "color") {
-        b = b.style(format!("--ct:{}", s(c, "color")));
+    if let Some(color) = color {
+        b = b.style(format!("--ct:{color}"));
     }
     b.a("title", s(c, "title")).a("aria-label", format!("#{id} {} · {st_text}", s(c, "title")))
         .c(cover(c))

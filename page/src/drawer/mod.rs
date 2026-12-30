@@ -7,7 +7,7 @@ use crate::dom::{by_id, el, enc, focus, key, listen, next_frame, parse_date, pro
 use crate::i18n::{t, tf};
 use crate::md::{checklist, render_md};
 use crate::ui::{ago, confirm_dialog, for_label, toast};
-use crate::val::{arr, get as field, has, n, num_text, s, text};
+use crate::val::{arr, get as field, has, hex, n, num_text, s, text};
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
 use std::collections::HashSet;

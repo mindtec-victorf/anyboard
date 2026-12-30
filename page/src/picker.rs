@@ -83,7 +83,7 @@ pub fn background_css(bg: &Value, board: &str, width: Option<u32>) -> String {
             }
         }
         "builtin" if CERNE_PHOTOS.contains(&s(bg, "id").as_str()) => format!("url(\"/backgrounds/{}.webp\"), {under}", s(bg, "id")),
-        "builtin" => format!("url(\"/backgrounds/{}{}.jpg\"), {under}", s(bg, "id"), if width.is_some_and(|w| w <= 600) { "-sm" } else { "" }),
+        "builtin" => format!("url(\"/backgrounds/{}{}.jpg\"), {under}", enc(&s(bg, "id")), if width.is_some_and(|w| w <= 600) { "-sm" } else { "" }),
         "upload" => format!("url(\"/api/b/{}/background?v={}\"), {under}", enc(board), enc(&s(bg, "id"))),
         "gradient" => under.to_string(),
         _ => {

@@ -74,6 +74,7 @@ pub fn settle(db: &mut Db, bid: &str, seq: i64, field: &str, back: bool, by: &st
     let gone = || BoardError::NotFound("this change was already settled".into());
     let found = open(db, bid, &Value::Object(meta))?.into_iter().find(|c| c["seq"] == json!(seq) && c["field"] == json!(field)).ok_or_else(gone)?;
     let lost = if field == "lanes" { with_columns_of(found["lost"].clone(), &found["kept"]) } else { found["lost"].clone() };
+    let lost = crate::store::received::setting(field, &lost).filter(|_| !lost.is_null()).unwrap_or(Value::Null);
     let (kind, payload) = event_of(field, &lost).ok_or_else(gone)?;
     db.write(|ctx| {
         if back {

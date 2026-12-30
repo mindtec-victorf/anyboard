@@ -45,7 +45,7 @@ fn chosen() -> Value {
 
 /// Returns the color of tag `tag` on the board shown: the chosen one, else the automatic one.
 pub fn color(tag: &str) -> String {
-    chosen().get(tag).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| auto(tag).to_string())
+    crate::val::hex(&chosen(), tag).unwrap_or_else(|| auto(tag).to_string())
 }
 
 /// Returns the inline style of a pill of tag `tag`: its color as background and the readable text color on it.

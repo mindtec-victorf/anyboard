@@ -10,6 +10,7 @@ pub mod db;
 pub mod home;
 pub mod lock;
 pub mod read;
+pub mod received;
 pub mod schema;
 pub mod templates;
 pub mod tags;

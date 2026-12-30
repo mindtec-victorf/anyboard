@@ -10,6 +10,12 @@ pub fn s(v: &Value, k: &str) -> String {
     text(get(v, k))
 }
 
+/// Returns field `k` when it is a color `#rrggbb`, the only text the page puts in a style; None for anything else.
+pub fn hex(v: &Value, k: &str) -> Option<String> {
+    let is = |c: &String| c.strip_prefix('#').is_some_and(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    Some(s(v, k)).filter(is)
+}
+
 /// Returns a JSON value as text the way JS `String()` writes it for strings, numbers and booleans; "" for null, arrays and objects.
 pub fn text(v: &Value) -> String {
     match v {
