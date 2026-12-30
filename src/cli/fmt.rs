@@ -1,5 +1,5 @@
 use crate::cli::today::clip;
-use crate::model::text::pretty;
+use crate::model::text::{flat, pretty};
 use crate::model::text::truthy;
 use crate::store::read::state_of;
 use serde_json::{Map, Value};
@@ -47,13 +47,13 @@ pub fn say(text: &str) -> std::io::Result<()> {
 
 pub use crate::model::text::plain;
 
-/// Returns a value as devboard prints it in history and show: `—` for null or an empty list, a list joined with `, `, anything else through `plain`.
+/// Returns a value as devboard prints it in history and show: `—` for null or an empty list, a list joined with `, `, anything else through `flat`.
 pub fn fmt_value(v: &Value) -> String {
     match v {
         Value::Null => "—".into(),
         Value::Array(a) if a.is_empty() => "—".into(),
-        Value::Array(a) => a.iter().map(plain).collect::<Vec<_>>().join(", "),
-        other => plain(other),
+        Value::Array(a) => a.iter().map(flat).collect::<Vec<_>>().join(", "),
+        other => flat(other),
     }
 }
 
@@ -83,7 +83,7 @@ pub fn line(c: &Map<String, Value>) -> String {
         ljust(&plain(get("column")), 7),
         rjust(&pct, 4),
         ljust(&prio, 3),
-        plain(get("title"))
+        flat(get("title"))
     );
     if truthy(c.get("parent")) {
         s.push_str(&format!(" | subtask of: {}", plain(get("parent"))));
@@ -100,7 +100,7 @@ pub fn line(c: &Map<String, Value>) -> String {
     for key in ["assignee", "blocked", "waiting", "next"] {
         if truthy(c.get(key)) && !(key == "next" && state_of(c) == Some("done")) {
             let label = if key == "assignee" { "for" } else { key };
-            s.push_str(&format!(" | {label}: {}", plain(get(key))));
+            s.push_str(&format!(" | {label}: {}", flat(get(key))));
         }
     }
     if truthy(c.get("messages_open")) {
@@ -149,7 +149,7 @@ pub fn told(was: &Map<String, Value>, now: &Map<String, Value>, more: &[String])
     format!("saved · {}", parts.join(" · "))
 }
 
-/// Returns the one-line form of an event: the first 16 characters of its time with `T` as a space, `#<card>` when the event carries a card, who, the kind, the changes as `k: old → new` joined by `; `, the note, with ` (corrects "<old text>")` when it corrects another (see `Board::renote`) and, when it has one, `(back: <way back to the agent session>)`, joined by single spaces.
+/// Returns the one-line form of an event, but for the lines a `text` event lists: the first 16 characters of its time with `T` as a space, `#<card>` when the event carries a card, who, the kind, the changes as `k: old → new` joined by `; `, the note, with ` (corrects "<old text>")` when it corrects another (see `Board::renote`) and, when it has one, `(back: <way back to the agent session>)`, joined by single spaces.
 pub fn ev_line(e: &Map<String, Value>) -> String {
     let changes = match e.get("changes") {
         Some(Value::Object(ch)) => ch
@@ -175,10 +175,10 @@ pub fn ev_line(e: &Map<String, Value>) -> String {
         head.push(changes);
     }
     if let Some(n) = e.get("note").filter(|n| truthy(Some(n))) {
-        head.push(plain(n));
+        head.push(if e.get("kind").is_some_and(|k| k == "text") { plain(n) } else { flat(n) });
     }
     if let Some(was) = e.get("was").filter(|_| e.contains_key("fixes")) {
-        head.push(format!("(corrects \"{}\")", plain(was)));
+        head.push(format!("(corrects \"{}\")", flat(was)));
     }
     if let Some(b) = e.get("back").and_then(Value::as_str) {
         head.push(format!("(back: {b})"));

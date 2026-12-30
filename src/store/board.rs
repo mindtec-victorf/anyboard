@@ -1188,7 +1188,7 @@ pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value
 }
 
 /// Returns whether event `e` of a card put line `l`, without the spaces around it, in its text: a `text` event that has it and did not before, the tick of that item or the event that added it.
-fn brought(e: &Map<String, Value>, l: &str) -> bool {
+pub fn brought(e: &Map<String, Value>, l: &str) -> bool {
     let has = |k: &str| e.get(k).and_then(Value::as_str).is_some_and(|t| t.lines().any(|x| x.trim() == l));
     match e.get("kind").and_then(Value::as_str) {
         Some("text") => has("md") && !has("was"),

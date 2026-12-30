@@ -65,7 +65,7 @@ pub fn foreign(owner: Option<&str>, me: Option<&str>) -> bool {
 
 /// SQL for the owner of event `e` as this connection reads it: the counterpart of `vouched` for a query on `events e`.
 pub const OF: &str = "CASE WHEN lower(e.actor) <> lower(COALESCE((SELECT name FROM temp.me), '')) AND lower(COALESCE(json_extract(e.line, '$.owner'), (SELECT name FROM temp.me), '')) = lower(COALESCE((SELECT name FROM temp.me), '')) \
-     THEN COALESCE(NULLIF(ltrim(e.actor, '@'), ''), '?') ELSE json_extract(e.line, '$.owner') END";
+     THEN CASE lower(ltrim(e.actor, '@')) WHEN '' THEN '?' WHEN lower((SELECT name FROM temp.me)) THEN e.actor ELSE ltrim(e.actor, '@') END ELSE json_extract(e.line, '$.owner') END";
 
 /// Returns how a data root keeps, beside an event, the person `from` it came in through when the Cloud answered account `account`: None for that same account, whose own events they are, else `@` and the name, which no owner can be called, or just `@` when the Cloud does not say.
 pub fn stranger(from: Option<&str>, account: &str) -> Option<String> {
@@ -73,7 +73,7 @@ pub fn stranger(from: Option<&str>, account: &str) -> Option<String> {
     (from.is_empty() || !from.eq_ignore_ascii_case(account)).then(|| format!("@{from}"))
 }
 
-/// Returns event `ev` without a signature nobody vouches for. `actor` is who it came in through (see `sent` and `stranger`), None for one written here. An event that says it is of `me`, or does not say whose it is, but came in through someone else gets that person as its `owner`, `?` when unknown; any other, and the ones the sync itself writes, comes back as it is.
+/// Returns event `ev` without a signature nobody vouches for. `actor` is who it came in through (see `sent` and `stranger`), None for one written here. An event that says it is of `me`, or does not say whose it is, but came in through someone else gets that person as its `owner`, `?` when unknown and with the `@` for an account called like `me`; any other, and the ones the sync itself writes, comes back as it is.
 pub fn vouched(mut ev: Map<String, Value>, actor: Option<&str>, me: Option<&str>) -> Map<String, Value> {
     let Some(from) = actor.filter(|a| foreign(Some(a), me)) else { return ev };
     let owner = ev.get("owner").and_then(Value::as_str);
@@ -81,22 +81,31 @@ pub fn vouched(mut ev: Map<String, Value>, actor: Option<&str>, me: Option<&str>
         return ev;
     }
     let name = from.trim_start_matches('@');
-    ev.insert("owner".into(), json!(if name.is_empty() { "?" } else { name }));
+    ev.insert("owner".into(), json!(if name.is_empty() { "?" } else if foreign(Some(name), me) { name } else { from }));
     ev
 }
 
-/// Returns event `ev` as `me` may see it. One of another owner loses `session` and `host`; what that person wrote is signed `user:<owner>`, and what an agent of theirs wrote gets `theirs: true`. Any other event comes back as it is.
+/// Returns event `ev` as `me` may see it. One of another owner loses `session` and `host`; what that person wrote is signed `user:<owner>`, what an agent of theirs wrote gets `theirs: true`, and the note of an approval of theirs (see `Board::approve`) names them, not the person here. Any other event comes back as it is.
 pub fn seen(mut ev: Map<String, Value>, me: Option<&str>) -> Map<String, Value> {
     let Some(owner) = ev.get("owner").and_then(Value::as_str).filter(|o| foreign(Some(o), me)).map(str::to_string) else { return ev };
     let session = ev.remove("session").is_some();
     ev.remove("host");
     let by = ev.get("by").and_then(Value::as_str).unwrap_or_default();
     if !session && (matches!(by, "human" | "user") || by.eq_ignore_ascii_case(&owner)) {
-        ev.insert("by".into(), json!(format!("user:{owner}")));
+        ev.insert("by".into(), json!(format!("user:{}", owner.trim_start_matches('@'))));
     } else if !by.starts_with("user:") {
         ev.insert("theirs".into(), json!(true));
     }
+    if let Some(note) = ev.get("note").and_then(Value::as_str).filter(|_| me.is_some() && ev.contains_key("approval")) {
+        let note = note.replacen("by the person", &format!("by {owner}"), 1);
+        ev.insert("note".into(), json!(note));
+    }
     ev
+}
+
+/// Returns the name of the person event `ev` (see `vouched`) is of when that is not `me`, on one line; None for an event of `me`, for one that does not say whose it is and with no `me`.
+pub fn other(ev: &Map<String, Value>, me: Option<&str>) -> Option<String> {
+    ev.get("owner").filter(|o| me.is_some() && foreign(o.as_str(), me)).map(crate::model::text::flat)
 }
 
 /// Returns the name in field `key` of `v`, followed by ` (<owner>'s agent)` when `v` is `theirs`; empty when there is no name.
