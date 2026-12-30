@@ -4,6 +4,7 @@ use crate::model::ids::check_by;
 use crate::model::lanes;
 use crate::store::board::{append_board_event, Board};
 use crate::store::db::{sql_err, Db};
+use crate::store::owner::{me, other};
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
@@ -17,12 +18,13 @@ pub struct Approval {
     pub not: String,
     pub withdrawn: bool,
     pub changed: Vec<String>,
+    pub other: Option<String>,
 }
 
 impl Approval {
-    /// Returns whether the person's yes still holds: it was not taken back and what it approved is the same.
+    /// Returns whether the person's yes still holds: it is theirs, not of `other`, it was not taken back and what it approved is the same.
     pub fn holds(&self) -> bool {
-        !self.withdrawn && self.changed.is_empty()
+        self.other.is_none() && !self.withdrawn && self.changed.is_empty()
     }
 }
 
@@ -46,9 +48,10 @@ fn changed(was: &Value, now: &Value) -> Vec<String> {
     out
 }
 
-/// Returns the last word of the person on a card with fields `card`, text `md` and events `evs`: the newest event that carries `approval` (see `Board::approve`), None without one.
-pub fn last(evs: &[Map<String, Value>], card: &Map<String, Value>, md: &str) -> Option<Approval> {
-    let e = evs.iter().rev().find(|e| e.get("approval").is_some_and(Value::is_object))?;
+/// Returns the last word of the person `me` on a card with fields `card`, text `md` and events `evs` (see `Board::events`): the newest event of theirs that carries `approval` (see `Board::approve`); when they have none, the newest of someone else, whose name comes in `other`; None without any. With no `me`, every one is of the person.
+pub fn last(evs: &[Map<String, Value>], card: &Map<String, Value>, md: &str, me: Option<&str>) -> Option<Approval> {
+    let given = || evs.iter().rev().filter(|e| e.get("approval").is_some_and(Value::is_object));
+    let e = given().find(|e| other(e, me).is_none()).or_else(|| given().next())?;
     let a = &e["approval"];
     let s = |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or("").to_string();
     let withdrawn = a["withdrawn"] == json!(true);
@@ -60,6 +63,7 @@ pub fn last(evs: &[Map<String, Value>], card: &Map<String, Value>, md: &str) -> 
         not: s(a.get("not")),
         withdrawn,
         changed: if withdrawn { Vec::new() } else { changed(&a["of"], &basis(card, md)) },
+        other: other(e, me),
     })
 }
 
@@ -123,16 +127,16 @@ impl Board {
     /// Returns the last word of the person on card `cid` (see `last`).
     pub fn approval(&self, conn: &Connection, cid: &str) -> Result<Option<Approval>> {
         let (card, md, _) = self.read_card(conn, cid)?;
-        Ok(last(&self.events(conn, cid)?, &card, &md))
+        Ok(last(&self.events(conn, cid)?, &card, &md, me(conn).as_deref()))
     }
 
-    /// Returns whether an approval that holds covers card `cid`: its own last word or, when it has none, that of the nearest card above it that has one.
+    /// Returns whether an approval that holds covers card `cid`: its own last word or, when it has none of the person, that of the nearest card above it that has one.
     pub fn approved(&self, conn: &Connection, cid: &str) -> Result<bool> {
         let mut at = cid.to_string();
         let mut seen = Vec::new();
         while !seen.contains(&at) {
             let Ok((card, _, _)) = self.read_card(conn, &at) else { return Ok(false) };
-            if let Some(a) = self.approval(conn, &at)? {
+            if let Some(a) = self.approval(conn, &at)?.filter(|a| a.other.is_none()) {
                 return Ok(a.holds());
             }
             seen.push(at);
@@ -154,7 +158,7 @@ impl Board {
         Ok(())
     }
 
-    /// Returns (card id, title, last word) of every card of the board, not archived, on which the person approved something or took it back, the newest first.
+    /// Returns (card id, title, last word, see `last`) of every card of the board, not archived, on which someone approved something or took it back, the newest first.
     pub fn approvals(&self, conn: &Connection) -> Result<Vec<(String, String, Approval)>> {
         let mut st = conn.prepare("SELECT DISTINCT card FROM events WHERE board = ?1 AND kind = 'note' AND json_extract(line, '$.approval') IS NOT NULL").map_err(sql_err)?;
         let ids: Vec<String> = st.query_map([&self.id], |r| r.get(0)).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
@@ -164,7 +168,7 @@ impl Board {
             if card.get("archived") == Some(&json!(true)) {
                 continue;
             }
-            if let Some(a) = last(&self.events(conn, &id)?, &card, &md) {
+            if let Some(a) = last(&self.events(conn, &id)?, &card, &md, me(conn).as_deref()) {
                 out.push((id, card.get("title").and_then(Value::as_str).unwrap_or("").to_string(), a));
             }
         }
@@ -203,5 +207,33 @@ mod tests {
         assert_eq!((ready(&b, &db), b.approvals(&db.conn).unwrap().len()), (0, 1));
         set_gate(&mut db, &mut b, "todo", false, "ana").unwrap();
         assert!(ready(&b, &db) == 1 && !b.meta.contains_key(GATES));
+    }
+
+    #[test]
+    fn only_the_yes_of_the_person_here_opens_the_gate_and_the_one_of_another_member_says_whose_it_is() {
+        let t = tempfile::tempdir().unwrap();
+        let mut db = Db::open_rw(t.path()).unwrap();
+        crate::store::owner::set(&mut db, "Ana").unwrap();
+        let mut b = Board::init(&mut db, "p", "P", &[], None, t.path()).unwrap();
+        for (id, parent) in [("1", Value::Null), ("2", json!("1"))] {
+            b.add(&mut db, id, id, json!({"parent": parent}).as_object().unwrap().clone(), None, "ana", None).unwrap();
+        }
+        set_gate(&mut db, &mut b, "todo", true, "ana").unwrap();
+        let yes = |db: &mut Db, cid: &str, from: Option<&str>, withdrawn: bool| {
+            b.approve(db, cid, "go\n- now", "all", "", withdrawn, "human").unwrap();
+            db.conn.execute("UPDATE events SET actor = ?1 WHERE seq = (SELECT max(seq) FROM events)", [from]).unwrap();
+        };
+        let line = |db: &Db, cid: &str| crate::cli::screen::approval_line(&b.approval(&db.conn, cid).unwrap().unwrap());
+        let open = |db: &Db| b.approved(&db.conn, "2").unwrap();
+        for (from, name) in [("@bia", "bia"), ("@Ana", "@Ana"), ("@", "?")] {
+            yes(&mut db, "2", Some(from), false);
+            assert!(!open(&db) && line(&db, "2").starts_with(&format!("approved by {name}, not by the person here · ")), "{}", line(&db, "2"));
+        }
+        let told = b.events(&db.conn, "2").unwrap();
+        assert!(told[1]["note"].as_str().unwrap().starts_with("Approved by bia: "));
+        yes(&mut db, "1", None, false);
+        assert!(open(&db), "the yes of the person to the package holds under the one of another member");
+        yes(&mut db, "1", Some("@bia"), true);
+        assert!(open(&db) && line(&db, "1").starts_with("approved by the person · ") && line(&db, "1").ends_with("\"go - now\" · covers: all\n"), "nobody takes back the yes of another");
     }
 }

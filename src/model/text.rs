@@ -51,6 +51,11 @@ pub fn plain(v: &Value) -> String {
     }
 }
 
+/// Returns `plain` of a value on one line, whole, for a line of a list: no text of a person or an agent starts a line of its own there.
+pub fn flat(v: &Value) -> String {
+    plain(v).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Returns a JSON value indented by 2 spaces with non-ASCII characters kept, the form of every JSON file devboard writes.
 pub fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()

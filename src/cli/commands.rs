@@ -1110,7 +1110,10 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 list = left;
             }
             if c.json {
-                let rows: Vec<Value> = list.iter().map(|(id, title, a)| json!({"card": id, "title": title, "ts": a.ts, "by": a.by, "quote": a.quote, "covers": a.covers, "not": a.not, "withdrawn": a.withdrawn, "changed": a.changed, "holds": a.holds()})).collect();
+                let mut rows: Vec<Value> = list.iter().map(|(id, title, a)| json!({"card": id, "title": title, "ts": a.ts, "by": a.by, "quote": a.quote, "covers": a.covers, "not": a.not, "withdrawn": a.withdrawn, "changed": a.changed, "holds": a.holds()})).collect();
+                for (row, (_, _, a)) in rows.iter_mut().zip(&list).filter(|(_, r)| r.2.other.is_some()) {
+                    row["other"] = json!(a.other);
+                }
                 out(&json_out(&Value::Array(rows)));
             } else if list.is_empty() {
                 out(if open { "everything the person approved here is delivered\n" } else { "the person approved no card here\n" });

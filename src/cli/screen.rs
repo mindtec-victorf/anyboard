@@ -52,6 +52,7 @@ pub struct Sheet<'a> {
     newer: Option<String>,
     above: Option<(String, Vec<String>)>,
     past: Vec<String>,
+    yes: String,
 }
 
 /// Returns the cards that `text`, written on card `cid` of board `b`, names and that are done, each once as `<board>:<card>`: named as `<board>:<card>` or, on `b`, as `card <card>`. A name that is no card, and `cid` itself, do not count.
@@ -201,7 +202,7 @@ fn commit(text: &str) -> String {
 }
 
 impl<'a> Sheet<'a> {
-    /// Builds the sheet of card `cid` of board `b`, whose detail is `detail`, with the section that leaves its summary behind, if any (see `handoff::newer`), the decisions and limits of its parent card (see `held`), and the done cards its next step names (see `done_in`).
+    /// Builds the sheet of card `cid` of board `b`, whose detail is `detail`, with the section that leaves its summary behind, if any (see `handoff::newer`), the decisions and limits of its parent card (see `held`), the done cards its next step names (see `done_in`) and the approval on it (see `approval_line`).
     pub fn new(db: &Db, b: &Board, cid: &str, detail: &'a Map<String, Value>) -> Sheet<'a> {
         let template = b.render_template(&detail.get("title").map(plain).unwrap_or_default());
         let md = detail.get("md").and_then(Value::as_str).unwrap_or("");
@@ -213,7 +214,10 @@ impl<'a> Sheet<'a> {
             (!rules.is_empty()).then(|| (p.to_string(), rules))
         });
         let past = detail.get("next").and_then(Value::as_str).map(|n| done_in(db, b, cid, n)).unwrap_or_default();
-        Sheet { detail, board: b.id.clone(), card: cid.to_string(), template, md, newer, above, past }
+        let evs: Vec<Map<String, Value>> = detail.get("events").and_then(Value::as_array).into_iter().flatten().filter_map(|e| e.as_object().cloned()).collect();
+        let me = crate::store::owner::me(&db.conn);
+        let yes = crate::store::approvals::last(&evs, detail, md, me.as_deref()).map(|a| approval_line(&a)).unwrap_or_default();
+        Sheet { detail, board: b.id.clone(), card: cid.to_string(), template, md, newer, above, past, yes }
     }
 
     /// Returns the decisions and limits of the parent card, which hold for this one, under a line with its id: all of them when they fit in `room` characters, else only how many there are and the command that reads them; empty without any.
@@ -329,8 +333,7 @@ impl<'a> Sheet<'a> {
     /// Returns the lines nothing shortens, for a reader who has the text of the card already: the person's approval (see `approval_line`), what nobody proved yet, with the numbers `--proves` takes and, when a commit is recorded on the card, the command that gives the last one as proof, and the open questions.
     pub fn pending(&self) -> String {
         let doubts = self.detail.get("unproven").and_then(Value::as_array).cloned().unwrap_or_default();
-        let evs: Vec<Map<String, Value>> = self.detail.get("events").and_then(Value::as_array).into_iter().flatten().filter_map(|e| e.as_object().cloned()).collect();
-        let mut s = crate::store::approvals::last(&evs, self.detail, self.md).map(|a| approval_line(&a)).unwrap_or_default();
+        let mut s = self.yes.clone();
         if !doubts.is_empty() {
             s.push_str("not proven yet:\n");
             s.extend(doubts.iter().enumerate().map(|(i, t)| format!("  {}. {}\n", i + 1, plain(t))));
@@ -513,19 +516,26 @@ impl<'a> Sheet<'a> {
     }
 }
 
-/// Returns the person's last word on a card as one line: whether it is approved, approved before a change (and what changed) or taken back, when, their words, what the yes covers and what it does not.
+/// Returns the person's last word on a card as one line: whether it is approved, approved before a change (and what changed) or taken back, when, their words, what the yes covers and what it does not. One of somebody else names them and says it is not the person's.
 pub fn approval_line(a: &crate::store::approvals::Approval) -> String {
-    let state = if a.withdrawn {
+    let state = if let Some(who) = &a.other {
+        match (a.withdrawn, a.changed.is_empty()) {
+            (true, _) => format!("approval taken back by {who}"),
+            (_, true) => format!("approved by {who}, not by the person here"),
+            _ => format!("approved by {who}, not by the person here, before it changed ({})", a.changed.join(", ")),
+        }
+    } else if a.withdrawn {
         "approval taken back".to_string()
     } else if a.holds() {
         "approved by the person".to_string()
     } else {
         format!("approved before it changed ({}): ask the person again", a.changed.join(", "))
     };
-    let mut s = format!("{state} · {} · \"{}\"", crate::model::time::short_time(&a.ts), a.quote);
+    let one = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut s = format!("{state} · {} · \"{}\"", crate::model::time::short_time(&a.ts), one(&a.quote));
     for (k, v) in [("covers", &a.covers), ("does not cover", &a.not)] {
         if !v.is_empty() {
-            s.push_str(&format!(" · {k}: {v}"));
+            s.push_str(&format!(" · {k}: {}", one(v)));
         }
     }
     s + "\n"
@@ -542,7 +552,7 @@ mod tests {
         detail.insert("md".into(), json!(md));
         detail.extend(more.as_object().cloned().unwrap_or_default());
         let detail: &'a Map<String, Value> = detail;
-        Sheet { detail, board: "p".into(), card: "7".into(), template: String::new(), md: detail["md"].as_str().unwrap(), newer: None, above: None, past: Vec::new() }
+        Sheet { detail, board: "p".into(), card: "7".into(), template: String::new(), md: detail["md"].as_str().unwrap(), newer: None, above: None, past: Vec::new(), yes: String::new() }
     }
 
     #[test]
