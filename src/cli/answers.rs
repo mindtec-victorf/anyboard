@@ -26,7 +26,7 @@ pub fn standing(m: &Value) -> &Value {
 }
 
 /// Returns whether event, message or reply `v` was written by the person: signed `human` and from no agent session.
-fn by_person(v: &Value) -> bool {
+pub(super) fn by_person(v: &Value) -> bool {
     v["by"] == "human" && v["session"].is_null()
 }
 
@@ -39,7 +39,7 @@ pub fn untold(db: &Db, session: &str, seen: &mut Vec<String>) -> Result<(Vec<Str
     let hidden = archived(Some(db))?;
     let mut st = db
         .conn
-        .prepare_cached("SELECT board, card, CASE kind WHEN 'message' THEN CAST(json_extract(line, '$.n') AS INTEGER) END FROM events e WHERE kind IN ('message', 'create') AND instr(line, ?1) > 0 AND (kind = 'create' OR json_extract(line, '$.to') = 'user') AND EXISTS (SELECT 1 FROM events h WHERE h.board = e.board AND h.card = e.card AND (h.by_ = 'human' OR h.kind = 'reply')) ORDER BY seq")
+        .prepare_cached("SELECT board, card, CASE kind WHEN 'message' THEN CAST(json_extract(line, '$.n') AS INTEGER) END FROM events e WHERE kind IN ('message', 'create') AND actor IS NULL AND instr(line, ?1) > 0 AND (kind = 'create' OR json_extract(line, '$.to') = 'user') AND EXISTS (SELECT 1 FROM events h WHERE h.board = e.board AND h.card = e.card AND (h.by_ = 'human' OR h.kind = 'reply')) ORDER BY seq")
         .map_err(sql_err)?;
     let rows: Vec<(String, String, Option<i64>)> = st.query_map(params![session_mark(session)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql_err)?.flatten().collect();
     for (bid, cid, n) in rows.into_iter().filter(|r| !hidden.contains(&r.0)) {

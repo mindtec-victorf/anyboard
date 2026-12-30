@@ -42,7 +42,7 @@ pub fn gather(db: &Db, only: Option<&str>, who: Option<&str>, since: &str) -> Re
     }
     let mut people: BTreeMap<String, (String, i64, Vec<Value>)> = BTreeMap::new();
     let mut unsigned = 0;
-    let mut st = db.conn.prepare("SELECT card, line, ts, actor FROM events WHERE board = ?1 AND by_ IS NOT 'sync' ORDER BY seq DESC").map_err(sql_err)?;
+    let mut st = db.conn.prepare("SELECT card, line, ts, actor FROM events WHERE board = ?1 ORDER BY seq DESC").map_err(sql_err)?;
     for bid in ids {
         let board = Board::open(&db.conn, &db.home, &bid)?;
         let mut here: BTreeMap<String, (String, Vec<Value>)> = BTreeMap::new();
@@ -50,6 +50,9 @@ pub fn gather(db: &Db, only: Option<&str>, who: Option<&str>, since: &str) -> Re
         for (card, line, ts, actor) in rows.flatten() {
             let Some(at) = ts.as_deref().and_then(parse_ts).filter(|t| *t >= from) else { continue };
             let Ok(ev) = serde_json::from_str(&line).map(|e| owner::vouched(e, actor.as_deref(), me.as_deref())) else { continue };
+            if ev.get("by").is_some_and(|b| b == "sync") {
+                continue;
+            }
             let Some(name) = person(&ev).map(str::to_string) else {
                 unsigned += 1;
                 continue;

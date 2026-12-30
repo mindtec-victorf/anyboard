@@ -754,13 +754,13 @@ impl Board {
         })
     }
 
-    /// Returns the numbers of the divergences of card `cid` (its `diverged` events) whose question to the person is still open.
+    /// Returns the numbers of the divergences of card `cid` (its `diverged` events) whose question to the person is still open. One asked here that only other people answered (see `owner::theirs`) is still open.
     fn open_divergences(&self, conn: &Connection, cid: &str) -> Result<Vec<i64>> {
-        let mut st = conn
-            .prepare("SELECT m.n FROM events e JOIN messages m ON m.board = e.board AND m.card = e.card AND m.n = CAST(json_extract(e.line, '$.n') AS INTEGER) WHERE e.board = ?1 AND e.card = ?2 AND e.kind = 'diverged' AND m.open = 1 ORDER BY m.n")
-            .map_err(sql_err)?;
-        let ns = st.query_map(params![self.id, cid], |r| r.get::<_, i64>(0)).map_err(sql_err)?.filter_map(|n| n.ok()).collect();
-        Ok(ns)
+        let evs = self.events(conn, cid)?;
+        let diverged: Vec<i64> = evs.iter().filter(|e| e.get("kind").is_some_and(|k| k == "diverged")).filter_map(|e| e.get("n")?.as_i64()).collect();
+        let mine = |v: &Map<String, Value>| crate::store::owner::theirs(v).is_none();
+        let waits = |m: &Map<String, Value>| (m["open"] == true && m["to"] == "user") || (mine(m) && m["replies"].as_array().is_some_and(|l| !l.is_empty() && !l.iter().filter_map(Value::as_object).any(mine)));
+        Ok(crate::store::read::messages_of(&evs).iter().filter(|m| waits(m)).filter_map(|m| m["n"].as_i64()).filter(|n| diverged.contains(n)).collect())
     }
 
     /// Returns the numbers of the open questions of card `cid` to the person, in order.

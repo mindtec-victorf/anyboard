@@ -140,14 +140,15 @@ pub(super) fn told(v: Option<&Value>, id: &str) -> String {
     format!("{}{cut}", crate::model::text::quoted(&context::clip(&line, TOLD)))
 }
 
-/// Returns who wrote a message or reply: `the user` when it is signed `human` and did not come from an agent session; else its signature, at most 40 characters, with ` (from an agent session)` when an agent session signed as `human`.
+/// Returns who wrote a message or reply: `the user` when it is signed `human` and did not come from an agent session; else its signature, on one line and at most 40 characters, with ` (from an agent session)` when an agent session signed as `human`, in quotes when it is the text `the user`, and with whose agent it is (see `owner::credit`).
 pub(super) fn author(v: Option<&Value>) -> String {
-    let by = v.and_then(|v| v.get("by")).map(crate::cli::fmt::plain).unwrap_or_default();
+    let by = v.and_then(|v| v.get("by")).map(crate::model::text::flat).unwrap_or_default();
     let session = v.and_then(|v| v.get("session")).is_some_and(|s| !s.is_null());
     match (by.as_str(), session) {
         ("human", false) => "the user".into(),
         ("human", true) => "human (from an agent session)".into(),
-        _ => context::clip(&by, 40),
+        ("the user", _) => "\"the user\"".into(),
+        _ => context::clip(&by, 40) + &v.and_then(Value::as_object).map(crate::store::owner::credit).unwrap_or_default(),
     }
 }
 
@@ -186,7 +187,7 @@ fn news(db: &Db, b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> crate::err
                 },
                 Some("user") if !open => {
                     let who = author(m.get("reply"));
-                    let sure = if who == "the user" { "" } else { UNSIGNED };
+                    let sure = if m.get("reply").is_some_and(super::answers::by_person) { "" } else { UNSIGNED };
                     out.push((format!("r:{id}:{n}"), format!("{id}#{n} {who} answered {by}'s request ({text}): {}{sure}", told(m.get("reply"), id))));
                 }
                 _ => {}

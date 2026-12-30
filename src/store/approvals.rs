@@ -234,6 +234,7 @@ mod tests {
         yes(&mut db, "1", None, false);
         assert!(open(&db), "the yes of the person to the package holds under the one of another member");
         yes(&mut db, "1", Some("@bia"), true);
+        db.conn.execute("INSERT INTO events (board, card, ts, by_, kind, line, actor) VALUES ('p', '2', '2099-01-01T00:00:00+00:00', 'sync', 'note', ?1, '@bia')", [json!({"ts": "2099-01-01T00:00:00+00:00", "by": "sync", "kind": "note", "approval": {"quote": "no", "withdrawn": true}}).to_string()]).unwrap();
         assert!(open(&db) && line(&db, "1").starts_with("approved by the person · ") && line(&db, "1").ends_with("\"go - now\" · covers: all\n"), "nobody takes back the yes of another");
     }
 }

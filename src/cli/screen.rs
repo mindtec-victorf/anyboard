@@ -372,7 +372,7 @@ impl<'a> Sheet<'a> {
             .map(|m| (m, answers::standing(m)))
             .filter(|(_, a)| truthy(a.get("text")))
             .map(|(m, a)| {
-                let who = if a["by"] == "human" { String::new() } else { format!(" (recorded by {})", flat(&a["by"])) };
+                let who = if a["by"] == "human" { String::new() } else { format!(" (recorded by {})", a.as_object().map(|a| crate::store::owner::signed(a, "by")).unwrap_or_default()) };
                 format!("  #{} \"{}\": {}{who}", plain(&m["n"]), clip(&plain(&m["text"]), 120), flat(&a["text"]))
             })
             .collect()

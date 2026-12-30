@@ -64,7 +64,7 @@ fn arrival<'a>(evs: &'a [Fields], lanes: &[Lane], me: Option<&str>) -> Option<&'
 fn put_off<'a>(c: &'a Fields, evs: &[Fields], me: Option<&str>) -> Option<&'a str> {
     let due = c.get("due")?.as_str()?;
     let e = evs.iter().rev().find(|e| change(e, "due").is_some())?;
-    is_person(text(e, "by"), me).then_some(due)
+    (crate::store::owner::theirs(e).is_none() && is_person(text(e, "by"), me)).then_some(due)
 }
 
 /// Returns who gets card back from the person, by its events: the agent it was assigned to before `user`, else the last agent that wrote on it (`agent:<name>`), else `agent`.
@@ -354,7 +354,7 @@ pub fn decision(db: &Db, b: &Board, cid: &str, n: i64, me: Option<&str>) -> Resu
     let asked = evs.iter().any(|e| text(e, "kind") == "message" && text(e, "to") == "user" && e.get("n").and_then(Value::as_i64) == Some(n));
     let found = messages_of(&evs).into_iter().find(|m| m.get("n").and_then(Value::as_i64) == Some(n)).filter(|_| asked);
     let m = found.ok_or_else(|| BoardError::NotFound(format!("question {n} not found on card {}", quoted(cid))))?;
-    let said: Vec<Fields> = m.get("replies").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object).filter(|r| is_person(text(r, "by"), me)).cloned().collect();
+    let said: Vec<Fields> = m.get("replies").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object).filter(|r| crate::store::owner::theirs(r).is_none() && is_person(text(r, "by"), me)).cloned().collect();
     let mut out = question(base(db, b, &card), &m, &working(db)?);
     let now = said.last();
     out["now"] = now.map_or(Value::Null, |r| json!({"text": text(r, "text"), "ts": text(r, "ts")}));

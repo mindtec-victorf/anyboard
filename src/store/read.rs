@@ -59,7 +59,7 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                 m.insert("open".into(), json!(true));
                 m.insert("reply".into(), Value::Null);
                 m.insert("replies".into(), json!([]));
-                for k in ["prev_assignee", "session", "host", "options", "suggest", "meanwhile", "for", "for_session", "owner", "theirs"] {
+                for k in ["prev_assignee", "session", "host", "options", "suggest", "meanwhile", "for", "for_session", "owner", "theirs", "unverified"] {
                     if let Some(v) = ev.get(k) {
                         m.insert(k.into(), v.clone());
                     }
@@ -113,7 +113,7 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                 let Some(n) = ev.get("reply_to").and_then(Value::as_i64) else { continue };
                 if let Some((_, m)) = pointed(&out, ev, n).map(|i| &mut out[i]) {
                     let mut r = json!({"ts": ev.get("ts").cloned().unwrap_or(Value::Null), "by": ev.get("by").cloned().unwrap_or(Value::Null), "text": ev.get("note").cloned().unwrap_or(json!(""))});
-                    for k in ["session", "host", "owner", "theirs"] {
+                    for k in ["session", "host", "owner", "theirs", "unverified"] {
                         if let Some(v) = ev.get(k) {
                             r[k] = v.clone();
                         }
@@ -223,11 +223,11 @@ pub fn filed_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map
     (out.into_iter().map(|(_, r)| r).collect(), gone.into_iter().map(|(_, r)| r).collect())
 }
 
-/// Returns the events `evs` with each corrected note in the words of its last correction, at the place and time of the first one, and without the events that only corrected it (see `Board::renote`).
+/// Returns the events `evs` with each corrected note in the words of its last correction, at the place and time of the first one, and without the events that only corrected it (see `Board::renote`). A correction counts only on a note of the same person (see `owner::theirs`); any other stays as a note of its own.
 pub fn with_fixes(evs: Vec<Map<String, Value>>) -> Vec<Map<String, Value>> {
     let mut out: Vec<Map<String, Value>> = Vec::with_capacity(evs.len());
     for e in evs {
-        let old = e.get("fixes").and_then(|ts| out.iter().rposition(|o| o.get("kind") == e.get("kind") && o.get("ts") == Some(ts) && o.get("note") == e.get("was")));
+        let old = e.get("fixes").and_then(|ts| out.iter().rposition(|o| crate::store::owner::theirs(o) == crate::store::owner::theirs(&e) && o.get("kind") == e.get("kind") && o.get("ts") == Some(ts) && o.get("note") == e.get("was")));
         match old {
             Some(i) => {
                 out[i].insert("note".into(), e.get("note").cloned().unwrap_or(Value::Null));

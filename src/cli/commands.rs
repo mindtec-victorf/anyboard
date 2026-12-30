@@ -2002,7 +2002,9 @@ pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
         let state = if m["open"].as_bool().unwrap_or(false) {
             "OPEN".to_string()
         } else {
-            format!("answered: {}", flat(&crate::cli::answers::standing(&m)["text"]))
+            let a = crate::cli::answers::standing(&m);
+            let who = a.as_object().filter(|a| crate::store::owner::theirs(a).is_some()).map(|a| format!(" by {}", crate::store::owner::signed(a, "by"))).unwrap_or_default();
+            format!("answered{who}: {}", flat(&a["text"]))
         };
         let back = m.get("back").and_then(Value::as_str).map(|b| format!(" (back: {b})")).unwrap_or_default();
         s.push_str(&format!("  message #{} {}: {} [{state}]{back}\n", plain(&m["n"]), m.as_object().map(|m| crate::store::owner::signed(m, "by")).unwrap_or_default(), flat(&m["text"])));
