@@ -39,7 +39,7 @@ impl Resp {
 
 /// Runs the devboard CLI against a data root.
 fn dev(home: &Path, args: &[&str]) {
-    let st = Command::new(env!("CARGO_BIN_EXE_devboard")).args(args).env_remove("DEVBOARD_ROLLOUTS").env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").status().unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_devboard")).args(args).env_remove("DEVBOARD_ROLLOUTS").env_remove("DEVBOARD_SESSION").env_remove("CLAUDE_CODE_SESSION_ID").env_remove("CLAUDE_CODE_HOST_SESSION_ID").env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").status().unwrap();
     assert!(st.success(), "{args:?}");
 }
 
@@ -452,4 +452,40 @@ fn every_card_field_has_a_name_in_english_and_portuguese() {
         let missing: Vec<&str> = devboard::model::card::allowed_fields().into_iter().filter(|f| !texts[format!("f.{f}")].is_string()).collect();
         assert!(missing.is_empty(), "{lang}: {missing:?}");
     }
+}
+
+#[test]
+fn a_batch_with_a_refused_op_writes_nothing() {
+    let s = start(|_| {});
+    let before = req(&s, "GET", "/api/b/p/cards/1?events=0", None, false).json();
+    dev(&s.home, &["diverge", "1", "falta algo", "--board", "p"]);
+    std::fs::write(s.home.join("p/x.txt"), "bytes").unwrap();
+    dev(&s.home, &["attach", "1", s.home.join("p/x.txt").to_str().unwrap(), "--board", "p"]);
+    let mine = req(&s, "GET", "/api/b/p/cards/1?events=0", None, false).json();
+    assert_ne!(before["events"], mine["events"]);
+    let ops = json!([{"op": "message", "card": "1", "text": "oi"}, {"op": "text", "card": "1", "md": "outro texto"}, {"op": "detach", "card": "1", "name": "x.txt"}, {"op": "add", "card": "2", "title": "Novo"}, {"op": "move", "card": "1", "status": "done"}]);
+    let r = req(&s, "POST", "/api/ops", Some(json!({"board": "p", "ops": ops})), true);
+    assert_eq!(r.status, 400, "{}", r.json());
+    assert_eq!(req(&s, "GET", "/api/b/p/cards/1?events=0", None, false).json(), mine);
+    assert_eq!(req(&s, "GET", "/api/b/p", None, false).json()["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(std::fs::read_to_string(s.home.join("p/files/1/x.txt")).unwrap(), "bytes");
+}
+
+#[test]
+fn an_upload_that_does_not_say_its_size_is_refused() {
+    let s = start(|_| {});
+    let h = [("Transfer-Encoding", "chunked".to_string()), ("X-Filename", "a.txt".into()), ("X-Board", "1".into())];
+    let r = raw(s.port, "POST", "/api/b/p/cards/1/files", &h, b"3\r\nabc\r\n0\r\n\r\n", None);
+    assert_eq!(r.status, 411);
+    assert!(!s.home.join("p/files/1/a.txt").exists());
+}
+
+#[test]
+fn the_next_number_of_a_board_counts_its_archived_cards() {
+    let s = start(|h| {
+        dev(h, &["add", "2", "--title", "Dois", "--board", "p"]);
+        dev(h, &["archive", "--card", "2", "--board", "p"]);
+    });
+    let b = req(&s, "GET", "/api/b/p", None, false).json();
+    assert_eq!((b["cards"].as_array().unwrap().len(), &b["next_id"]), (1, &json!(3)));
 }

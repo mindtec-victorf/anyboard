@@ -1,11 +1,10 @@
 use crate::cli::apply::{self, OpSet};
 use crate::error::{BoardError, Result};
 use crate::model::lanes::{self, Change};
-use crate::model::text::{pretty, quoted};
+use crate::model::text::quoted;
 use crate::special::AnyBoard;
 use crate::store::board::{append_board_event, Board};
 use crate::store::db::{sql_err, Db};
-use rusqlite::params;
 use serde_json::{json, Map, Value};
 
 const KEY: &str = "column_templates";
@@ -70,14 +69,13 @@ pub fn save(db: &mut Db, b: &AnyBoard, key: &str, name: &str, content: bool, by:
     if let Some(c) = &lane.color {
         t["color"] = json!(c);
     }
-    let mut list: Vec<Value> = kept(&tb.meta).into_iter().filter(|x| x.get("name").and_then(Value::as_str) != Some(name)).collect();
-    list.push(t.clone());
-    let mut meta = tb.meta.clone();
-    meta.insert(KEY.into(), Value::Array(list));
-    let text = pretty(&Value::Object(meta)) + "\n";
     let by = crate::model::ids::check_by(by)?;
     db.write(|ctx| {
-        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", params![text, tb.id]).map_err(sql_err)?;
+        crate::store::board::edit_meta(ctx, &tb.id, |m| {
+            let mut list: Vec<Value> = kept(m).into_iter().filter(|x| x.get("name").and_then(Value::as_str) != Some(name)).collect();
+            list.push(t.clone());
+            Ok(m.insert(KEY.into(), Value::Array(list)))
+        })?;
         let mut payload = Map::new();
         payload.insert("key".into(), json!(key));
         payload.insert("template".into(), json!(name));

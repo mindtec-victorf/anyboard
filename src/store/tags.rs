@@ -1,8 +1,7 @@
 use crate::error::{BoardError, Result};
 use crate::model::ids::check_by;
-use crate::model::text::pretty;
-use crate::store::board::{append_board_event, Board};
-use crate::store::db::{sql_err, Db};
+use crate::store::board::append_board_event;
+use crate::store::db::Db;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -27,28 +26,21 @@ pub fn set_color(db: &mut Db, bid: &str, tag: &str, color: Option<&str>, by: &st
         return Err(BoardError::Usage("tag must be a non-empty text".into()));
     }
     let color = color.map(str::trim).filter(|c| !c.is_empty()).map(|c| crate::model::card::check_color("tag color", c)).transpose()?;
-    let b = Board::open(&db.conn, &db.home, bid)?;
-    let mut meta = b.meta.clone();
-    let mut map = chosen(&meta);
-    match &color {
-        Some(c) => map.insert(tag.into(), json!(c)),
-        None => map.remove(tag),
-    };
-    if map.is_empty() {
-        meta.remove("tag_colors");
-    } else {
-        meta.insert("tag_colors".into(), Value::Object(map));
-    }
-    let text = pretty(&Value::Object(meta.clone())) + "\n";
     db.write(|ctx| {
-        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", rusqlite::params![text, bid]).map_err(sql_err)?;
+        let (meta, _) = crate::store::board::edit_meta(ctx, bid, |m| {
+            let mut map = chosen(m);
+            match &color {
+                Some(c) => map.insert(tag.into(), json!(c)),
+                None => map.remove(tag),
+            };
+            Ok(if map.is_empty() { m.remove("tag_colors") } else { m.insert("tag_colors".into(), Value::Object(map)) })
+        })?;
         let mut payload = Map::new();
         payload.insert("tag".into(), json!(tag));
         payload.insert("color".into(), color.map(Value::String).unwrap_or(Value::Null));
         append_board_event(ctx, bid, "tag_color", payload, &by)?;
-        Ok(())
-    })?;
-    Ok(meta)
+        Ok(meta)
+    })
 }
 
 /// Returns the tags of a board in name order, each as {tag, color, chosen, cards}: the tags its cards carry (archived ones included) plus those with a chosen color, the color being the chosen one or the automatic one.

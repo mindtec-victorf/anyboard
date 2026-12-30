@@ -2,10 +2,9 @@ use crate::error::{BoardError, Result};
 use crate::model::derive::checklist;
 use crate::model::ids::check_by;
 use crate::model::lanes;
-use crate::model::text::pretty;
 use crate::store::board::{append_board_event, Board};
 use crate::store::db::{sql_err, Db};
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
 const GATES: &str = "approval_columns";
@@ -72,33 +71,28 @@ pub fn gates(meta: &Map<String, Value>) -> Vec<String> {
 /// Makes the cards of column `key` of board `b` candidates until the person approves them (`on`), so `next` does not offer them, or clears that; stored in the board metadata beside the columns and logged as a `columns` board event, in one transaction. Writes nothing when it already is that way. Fails with `unknown column <repr>; columns: <keys>`.
 pub fn set_gate(db: &mut Db, b: &mut Board, key: &str, on: bool, by: &str) -> Result<()> {
     let by = check_by(by)?;
-    let ls = b.lanes();
-    lanes::find(&ls, key)?;
-    let mut keys = gates(&b.meta);
-    if keys.iter().any(|k| k == key) == on {
-        return Ok(());
-    }
-    keys.retain(|k| k != key);
-    if on {
-        keys.push(key.to_string());
-    }
-    let mut meta = b.meta.clone();
-    if keys.is_empty() {
-        meta.remove(GATES);
-    } else {
-        meta.insert(GATES.into(), json!(keys));
-    }
-    let stored = pretty(&Value::Object(meta.clone())) + "\n";
+    let home = db.home.clone();
     db.write(|ctx| {
-        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", params![stored, b.id]).map_err(sql_err)?;
+        *b = Board::open(ctx.tx, &home, &b.id)?;
+        let ls = b.lanes();
+        lanes::find(&ls, key)?;
+        let mut keys = gates(&b.meta);
+        if keys.iter().any(|k| k == key) == on {
+            return Ok(());
+        }
+        keys.retain(|k| k != key);
+        if on {
+            keys.push(key.to_string());
+        }
+        let (meta, _) = crate::store::board::edit_meta(ctx, &b.id, |m| Ok(if keys.is_empty() { m.remove(GATES) } else { m.insert(GATES.into(), json!(keys)) }))?;
         let mut payload = Map::new();
         payload.insert("key".into(), json!(key));
         payload.insert("lanes".into(), lanes::to_meta(&ls));
         payload.insert(GATES.into(), json!(keys));
-        append_board_event(ctx, &b.id, "columns", payload, &by)
-    })?;
-    b.meta = meta;
-    Ok(())
+        append_board_event(ctx, &b.id, "columns", payload, &by)?;
+        b.meta = meta;
+        Ok(())
+    })
 }
 
 impl Board {

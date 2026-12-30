@@ -2,7 +2,6 @@ use crate::error::{BoardError, Result};
 use crate::store::board::{append_board_event, Board};
 use crate::store::db::{sql_err, Db};
 use crate::store::owner;
-use rusqlite::params;
 use serde_json::{json, Map, Value};
 
 const DAYS: f64 = 7.0;
@@ -71,19 +70,19 @@ fn with_columns_of(lost: Value, kept: &Value) -> Value {
 
 /// Closes what `field` lost in conflict `seq` of board `bid`, so `open` no longer lists it. With `back`, the lost value becomes the setting again (columns keep the ones added since, see `with_columns_of`), signed by `by`, with its board event, which the next sync takes to the other machines. Fails with `NotFound` when `open` does not list it.
 pub fn settle(db: &mut Db, bid: &str, seq: i64, field: &str, back: bool, by: &str) -> Result<()> {
-    let b = Board::open(&db.conn, &db.home, bid)?;
-    let mut meta = b.meta().clone();
+    let meta = Board::open(&db.conn, &db.home, bid)?.meta;
     let gone = || BoardError::NotFound("this change was already settled".into());
-    let found = open(db, bid, &Value::Object(meta.clone()))?.into_iter().find(|c| c["seq"] == json!(seq) && c["field"] == json!(field)).ok_or_else(gone)?;
+    let found = open(db, bid, &Value::Object(meta))?.into_iter().find(|c| c["seq"] == json!(seq) && c["field"] == json!(field)).ok_or_else(gone)?;
     let lost = if field == "lanes" { with_columns_of(found["lost"].clone(), &found["kept"]) } else { found["lost"].clone() };
     let (kind, payload) = event_of(field, &lost).ok_or_else(gone)?;
-    match lost {
-        Value::Null => meta.remove(field),
-        v => meta.insert(field.to_string(), v),
-    };
     db.write(|ctx| {
         if back {
-            ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", params![Value::Object(meta).to_string(), bid]).map_err(sql_err)?;
+            crate::store::board::edit_meta(ctx, bid, |m| {
+                Ok(match lost {
+                    Value::Null => m.remove(field),
+                    v => m.insert(field.to_string(), v),
+                })
+            })?;
             append_board_event(ctx, bid, kind, payload, by)?;
         }
         ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, '1')", [seen_key(bid, seq, field)]).map_err(sql_err)?;

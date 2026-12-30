@@ -4,7 +4,7 @@ use crate::model::derive::round_half_even;
 use crate::model::ids::{check_by, is_id};
 use crate::model::paths::home_dir;
 use crate::model::text::quoted;
-use crate::model::text::{json_text, pretty};
+use crate::model::text::json_text;
 use crate::model::time::parse_ts;
 use crate::special::AnyBoard;
 use crate::store::board::{same_value, Board};
@@ -44,40 +44,34 @@ pub fn set_archived(db: &mut Db, bid: &str, on: bool, by: &str) -> Result<Map<St
 /// Sets a board's background (`value` = {kind, id}) in its metadata and logs a `background` board event with the value, in one transaction; fails with `NotFound` for an unknown board and with the `by` rule for a blank writer. Returns the new metadata.
 pub fn set_background(db: &mut Db, bid: &str, value: Value, by: &str) -> Result<Map<String, Value>> {
     let by = check_by(by)?;
-    let b = crate::store::board::Board::open(&db.conn, &db.home, bid)?;
-    let mut meta = b.meta.clone();
-    meta.insert("background".into(), value.clone());
-    let text = pretty(&Value::Object(meta.clone())) + "\n";
     db.write(|ctx| {
-        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", rusqlite::params![text, bid]).map_err(sql_err)?;
+        let (meta, ()) = crate::store::board::edit_meta(ctx, bid, |m| {
+            m.insert("background".into(), value.clone());
+            Ok(())
+        })?;
         let mut payload = Map::new();
         payload.insert("background".into(), value);
         crate::store::board::append_board_event(ctx, bid, "background", payload, &by)?;
-        Ok(())
-    })?;
-    Ok(meta)
+        Ok(meta)
+    })
 }
 
 /// Puts a board in the home-screen group `group` (trimmed; empty or None goes back to the automatic group, its first repository folder) by setting or removing `home_group` in its metadata, and logs a `home_group` board event with the value, in one transaction; fails with `NotFound` for an unknown board and with the `by` rule for a blank writer. Returns the new metadata.
 pub fn set_home_group(db: &mut Db, bid: &str, group: Option<&str>, by: &str) -> Result<Map<String, Value>> {
     let by = check_by(by)?;
-    let b = crate::store::board::Board::open(&db.conn, &db.home, bid)?;
-    let mut meta = b.meta.clone();
     let group = group.map(str::trim).filter(|g| !g.is_empty());
-    match group {
-        Some(g) => meta.insert("home_group".into(), json!(g)),
-        None => meta.remove("home_group"),
-    };
-    let text = pretty(&Value::Object(meta.clone())) + "
-";
     db.write(|ctx| {
-        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", rusqlite::params![text, bid]).map_err(sql_err)?;
+        let (meta, _) = crate::store::board::edit_meta(ctx, bid, |m| {
+            Ok(match group {
+                Some(g) => m.insert("home_group".into(), json!(g)),
+                None => m.remove("home_group"),
+            })
+        })?;
         let mut payload = Map::new();
         payload.insert("home_group".into(), group.map(|g| json!(g)).unwrap_or(Value::Null));
         crate::store::board::append_board_event(ctx, bid, "home_group", payload, &by)?;
-        Ok(())
-    })?;
-    Ok(meta)
+        Ok(meta)
+    })
 }
 
 /// Returns the home-screen rows of every board (divider and link cards counted nowhere): id, kind, archived, title, cards, done (cards in the last column), group (first repo), group_name, group_label (first repo with `~`; all three are the board's `home_group` when one is set), counts per column, avg progress (rounded half to even), messages_open, requests_open and updated (newest card update, else the board's creation time); a board that fails to load becomes an error row without group_label and requests_open.
@@ -309,21 +303,12 @@ impl Board {
 /// Sets (or, for blank text, removes) a board's brief, the text agents read with every card of the board, in its metadata and logs a `brief` board event with it, in one transaction; fails with `NotFound` for an unknown board and with the `by` rule for a blank writer. Returns the new metadata.
 pub fn set_board_brief(db: &mut Db, bid: &str, brief: &str, by: &str) -> Result<Map<String, Value>> {
     let by = check_by(by)?;
-    let b = crate::store::board::Board::open(&db.conn, &db.home, bid)?;
-    let mut meta = b.meta.clone();
     let brief = brief.trim();
-    if brief.is_empty() {
-        meta.remove("brief");
-    } else {
-        meta.insert("brief".into(), json!(brief));
-    }
-    let text = pretty(&Value::Object(meta.clone())) + "\n";
     db.write(|ctx| {
-        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", rusqlite::params![text, bid]).map_err(sql_err)?;
+        let (meta, _) = crate::store::board::edit_meta(ctx, bid, |m| Ok(if brief.is_empty() { m.remove("brief") } else { m.insert("brief".into(), json!(brief)) }))?;
         let mut payload = Map::new();
         payload.insert("brief".into(), if brief.is_empty() { Value::Null } else { json!(brief) });
         crate::store::board::append_board_event(ctx, bid, "brief", payload, &by)?;
-        Ok(())
-    })?;
-    Ok(meta)
+        Ok(meta)
+    })
 }

@@ -532,133 +532,137 @@ pub fn plan(db: &Db, board: &AnyBoard, ops: &[Value], set: OpSet) -> Result<Vec<
     Ok(out)
 }
 
-/// Runs validated ops in order through the normal writes (notices, unpinning and hand-back included), every card event carrying `src` when given. Ops on linked ids and on `<board>:<card>` ids of the `user` board write on the source card and drop `rank`; a forced `move` first releases every agent's claim with `forced_from`. Returns how many ran.
+/// Runs validated ops in order through the normal writes (notices, unpinning and hand-back included), every card event carrying `src` when given. Ops on linked ids and on `<board>:<card>` ids of the `user` board write on the source card and drop `rank`; a forced `move` first releases every agent's claim with `forced_from`. All of them go in one transaction: when one is refused, none stays. Returns how many ran.
 pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &str) -> Result<usize> {
     let n = ops.len();
-    for op in ops {
-        let target = match &op {
-            Op::Add { .. } => None,
-            o => o.card().map(|c| locate(db, board, c)).transpose()?,
-        };
-        let own = matches!((board, &target), (AnyBoard::Board(b), Some((tb, _))) if b.id == tb.id);
-        match (op, target) {
-            (Op::Add { card, title, fields, md, no_checklist }, _) => {
-                let started = fields.get("started") == Some(&json!(true));
-                let tb = board.writable()?;
-                tb.add(db, &card, &title, fields, md, by, src)?;
-                if let Some(r) = no_checklist.filter(|_| started) {
-                    tb.log(db, &card, "no_checklist", by, vec![("note", json!(r))])?;
-                }
-            }
-            (Op::Set { changes, note, items, texts, no_checklist, .. }, Some((tb, tc))) => {
-                if !texts.is_empty() {
-                    tb.set_items(db, &tc, &texts, by, src)?;
-                }
-                if let Some(r) = no_checklist.filter(|_| changes.get("started") == Some(&json!(true))) {
-                    tb.log(db, &tc, "no_checklist", by, vec![("note", json!(r))])?;
-                }
-                if !items.is_empty() {
-                    tb.add_items(db, &tc, &items, by, src)?;
-                }
-                if !changes.is_empty() || note.is_some() {
-                    tb.set(db, &tc, changes, note.as_deref(), by, None, src)?;
-                }
-            }
-            (Op::Note { text, .. }, Some((tb, tc))) => {
-                tb.note(db, &tc, &text, by, src)?;
-            }
-            (Op::Ask { text, .. }, Some((tb, tc))) => {
-                tb.ask(db, &tc, &text, vec![], by, src)?;
-            }
-            (Op::Check { item, done, .. }, Some((tb, tc))) => {
-                tb.check(db, &tc, item, done, by, None, src)?;
-            }
-            (Op::Relate { to, on, .. }, Some((tb, tc))) => {
-                tb.relate(db, &tc, &to, on, by, src)?;
-            }
-            (Op::Append { section, text, near, .. }, Some((tb, tc))) => {
-                tb.rewrite_with(db, &tc, by, src, |md| crate::cli::handoff::put(md, section.as_deref(), &text, near.as_ref().map(|n| (n.0, n.1.as_str()))))?;
-            }
-            (Op::Text { md, .. }, Some((tb, tc))) => {
-                tb.rewrite(db, &tc, &md, by, src)?;
-            }
-            (Op::Move { status, rank, force, .. }, Some((tb, tc))) => {
-                if force {
-                    tb.force_release(db, &tc, None, by, src)?;
-                }
-                tb.move_(db, &tc, &status, by, None, src, if own { rank } else { None })?;
-            }
-            (Op::MoveBoard { to, .. }, Some((tb, tc))) => {
-                crate::cli::move_card::move_cards(db, &tb, &[tc], &to, by)?;
-            }
-            (Op::Message { text, .. }, Some((tb, tc))) => {
-                tb.message(db, &tc, &text, by, src)?;
-            }
-            (Op::Reply { n, text, .. }, Some((tb, tc))) => {
-                tb.reply(db, &tc, n, &text, by, src)?;
-            }
-            (Op::TypeTime { id, day, seconds, note, .. }, Some((tb, tc))) => {
-                tb.type_time(db, &tc, id.as_deref(), &day, seconds, note.as_deref(), by, src)?;
-            }
-            (Op::FixTime { source, id, seconds, note, .. }, Some((tb, tc))) => {
-                tb.fix_time(db, &tc, &source, &id, seconds, note.as_deref(), by, src)?;
-            }
-            (Op::UseTime { day, source, .. }, Some((tb, tc))) => {
-                tb.use_time(db, &tc, &day, &source, by, src)?;
-            }
-            (Op::Free { agent, .. }, Some((tb, tc))) => {
-                tb.force_release(db, &tc, Some(&agent), by, src)?;
-            }
-            (Op::Unsay { n, .. }, Some((tb, tc))) => {
-                tb.unsay(db, &tc, n, by, src)?;
-            }
-            (Op::Resay { n, .. }, Some((tb, tc))) => {
-                tb.resay(db, &tc, n, by, src)?;
-            }
-            (Op::React { n, reply, emoji, .. }, Some((tb, tc))) => {
-                tb.react(db, &tc, n, reply.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), &emoji, by, src)?;
-            }
-            (Op::Detach { name, .. }, Some((tb, tc))) => {
-                tb.detach(db, &tc, &name, by, src)?;
-            }
-            (Op::Reattach { name, .. }, Some((tb, tc))) => {
-                tb.reattach(db, &tc, &name, by, src)?;
-            }
-            (Op::Archive { on }, _) => {
-                crate::store::admin::set_archived(db, &board.id(), on, by)?;
-            }
-            (Op::Background { value }, _) => {
-                crate::store::admin::set_background(db, &board.id(), value, by)?;
-            }
-            (Op::Column { key, title, color, archived }, _) => {
-                let mut tb = board.writable()?.clone();
-                crate::model::lanes::find(&tb.lanes(), &key)?;
-                let change = crate::model::lanes::Change { title, status: None, default: None, next: None, when: None, after: None, color, archived, remove: false };
-                tb.set_lane(db, &key, change, by)?;
-            }
-            (Op::TagColor { tag, color }, _) => {
-                crate::store::tags::set_color(db, &board.writable()?.id, &tag, color.as_deref(), by)?;
-            }
-            (Op::UserOrder { cards }, _) => {
-                crate::special::userboard::set_order(db, &cards, by)?;
-            }
-            (Op::Bookmark { url, name, icon, pinned }, _) => {
-                crate::store::bookmarks::put(db, &board.writable()?.id, &url, name.as_deref(), icon.as_deref(), pinned, by)?;
-            }
-            (Op::Unbookmark { url }, _) => {
-                crate::store::bookmarks::remove(db, &board.writable()?.id, &url, by)?;
-            }
-            (Op::NewColumn { title, from }, _) => {
-                crate::cli::column_templates::add_column(db, board, title.as_deref(), from.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), by)?;
-            }
-            (Op::SaveTemplate { key, name, content }, _) => {
-                crate::cli::column_templates::save(db, board, &key, &name, content, by)?;
-            }
-            (Op::SaveBoardTemplate { name, keep, background, auto }, _) => {
-                crate::cli::board_templates::save(db, board, &name, &keep, background, auto.as_deref())?;
-            }
-            _ => return Err(BoardError::Usage("op has no card".into())),
-        }
-    }
+    db.batch(|db| ops.into_iter().try_for_each(|op| step(db, board, op, src, by)))?;
     Ok(n)
+}
+
+/// Runs one validated op of `run`.
+fn step(db: &mut Db, board: &AnyBoard, op: Op, src: Option<&str>, by: &str) -> Result<()> {
+    let target = match &op {
+        Op::Add { .. } => None,
+        o => o.card().map(|c| locate(db, board, c)).transpose()?,
+    };
+    let own = matches!((board, &target), (AnyBoard::Board(b), Some((tb, _))) if b.id == tb.id);
+    match (op, target) {
+        (Op::Add { card, title, fields, md, no_checklist }, _) => {
+            let started = fields.get("started") == Some(&json!(true));
+            let tb = board.writable()?;
+            tb.add(db, &card, &title, fields, md, by, src)?;
+            if let Some(r) = no_checklist.filter(|_| started) {
+                tb.log(db, &card, "no_checklist", by, vec![("note", json!(r))])?;
+            }
+        }
+        (Op::Set { changes, note, items, texts, no_checklist, .. }, Some((tb, tc))) => {
+            if !texts.is_empty() {
+                tb.set_items(db, &tc, &texts, by, src)?;
+            }
+            if let Some(r) = no_checklist.filter(|_| changes.get("started") == Some(&json!(true))) {
+                tb.log(db, &tc, "no_checklist", by, vec![("note", json!(r))])?;
+            }
+            if !items.is_empty() {
+                tb.add_items(db, &tc, &items, by, src)?;
+            }
+            if !changes.is_empty() || note.is_some() {
+                tb.set(db, &tc, changes, note.as_deref(), by, None, src)?;
+            }
+        }
+        (Op::Note { text, .. }, Some((tb, tc))) => {
+            tb.note(db, &tc, &text, by, src)?;
+        }
+        (Op::Ask { text, .. }, Some((tb, tc))) => {
+            tb.ask(db, &tc, &text, vec![], by, src)?;
+        }
+        (Op::Check { item, done, .. }, Some((tb, tc))) => {
+            tb.check(db, &tc, item, done, by, None, src)?;
+        }
+        (Op::Relate { to, on, .. }, Some((tb, tc))) => {
+            tb.relate(db, &tc, &to, on, by, src)?;
+        }
+        (Op::Append { section, text, near, .. }, Some((tb, tc))) => {
+            tb.rewrite_with(db, &tc, by, src, |md| crate::cli::handoff::put(md, section.as_deref(), &text, near.as_ref().map(|n| (n.0, n.1.as_str()))))?;
+        }
+        (Op::Text { md, .. }, Some((tb, tc))) => {
+            tb.rewrite(db, &tc, &md, by, src)?;
+        }
+        (Op::Move { status, rank, force, .. }, Some((tb, tc))) => {
+            if force {
+                tb.force_release(db, &tc, None, by, src)?;
+            }
+            tb.move_(db, &tc, &status, by, None, src, if own { rank } else { None })?;
+        }
+        (Op::MoveBoard { to, .. }, Some((tb, tc))) => {
+            crate::cli::move_card::move_cards(db, &tb, &[tc], &to, by)?;
+        }
+        (Op::Message { text, .. }, Some((tb, tc))) => {
+            tb.message(db, &tc, &text, by, src)?;
+        }
+        (Op::Reply { n, text, .. }, Some((tb, tc))) => {
+            tb.reply(db, &tc, n, &text, by, src)?;
+        }
+        (Op::TypeTime { id, day, seconds, note, .. }, Some((tb, tc))) => {
+            tb.type_time(db, &tc, id.as_deref(), &day, seconds, note.as_deref(), by, src)?;
+        }
+        (Op::FixTime { source, id, seconds, note, .. }, Some((tb, tc))) => {
+            tb.fix_time(db, &tc, &source, &id, seconds, note.as_deref(), by, src)?;
+        }
+        (Op::UseTime { day, source, .. }, Some((tb, tc))) => {
+            tb.use_time(db, &tc, &day, &source, by, src)?;
+        }
+        (Op::Free { agent, .. }, Some((tb, tc))) => {
+            tb.force_release(db, &tc, Some(&agent), by, src)?;
+        }
+        (Op::Unsay { n, .. }, Some((tb, tc))) => {
+            tb.unsay(db, &tc, n, by, src)?;
+        }
+        (Op::Resay { n, .. }, Some((tb, tc))) => {
+            tb.resay(db, &tc, n, by, src)?;
+        }
+        (Op::React { n, reply, emoji, .. }, Some((tb, tc))) => {
+            tb.react(db, &tc, n, reply.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), &emoji, by, src)?;
+        }
+        (Op::Detach { name, .. }, Some((tb, tc))) => {
+            tb.detach(db, &tc, &name, by, src)?;
+        }
+        (Op::Reattach { name, .. }, Some((tb, tc))) => {
+            tb.reattach(db, &tc, &name, by, src)?;
+        }
+        (Op::Archive { on }, _) => {
+            crate::store::admin::set_archived(db, &board.id(), on, by)?;
+        }
+        (Op::Background { value }, _) => {
+            crate::store::admin::set_background(db, &board.id(), value, by)?;
+        }
+        (Op::Column { key, title, color, archived }, _) => {
+            let mut tb = board.writable()?.clone();
+            crate::model::lanes::find(&tb.lanes(), &key)?;
+            let change = crate::model::lanes::Change { title, status: None, default: None, next: None, when: None, after: None, color, archived, remove: false };
+            tb.set_lane(db, &key, change, by)?;
+        }
+        (Op::TagColor { tag, color }, _) => {
+            crate::store::tags::set_color(db, &board.writable()?.id, &tag, color.as_deref(), by)?;
+        }
+        (Op::UserOrder { cards }, _) => {
+            crate::special::userboard::set_order(db, &cards, by)?;
+        }
+        (Op::Bookmark { url, name, icon, pinned }, _) => {
+            crate::store::bookmarks::put(db, &board.writable()?.id, &url, name.as_deref(), icon.as_deref(), pinned, by)?;
+        }
+        (Op::Unbookmark { url }, _) => {
+            crate::store::bookmarks::remove(db, &board.writable()?.id, &url, by)?;
+        }
+        (Op::NewColumn { title, from }, _) => {
+            crate::cli::column_templates::add_column(db, board, title.as_deref(), from.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), by)?;
+        }
+        (Op::SaveTemplate { key, name, content }, _) => {
+            crate::cli::column_templates::save(db, board, &key, &name, content, by)?;
+        }
+        (Op::SaveBoardTemplate { name, keep, background, auto }, _) => {
+            crate::cli::board_templates::save(db, board, &name, &keep, background, auto.as_deref())?;
+        }
+        _ => return Err(BoardError::Usage("op has no card".into())),
+    }
+    Ok(())
 }

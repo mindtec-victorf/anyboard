@@ -320,6 +320,7 @@ impl Board {
                 .ok_or_else(|| BoardError::NotFound(format!("no attachment {} on card {}", quoted(name), quoted(cid))))?;
             if f.get("mode").and_then(Value::as_str) == Some("copy") {
                 self.put_away(cid, name);
+                ctx.moved(self.files_dir(cid).join(name), self.archived_dir(cid).join(name));
             }
             let mut extra = vec![("name", json!(name))];
             extra.extend(f.get("sha1").filter(|s| s.is_string()).map(|s| ("sha1", s.clone())));
@@ -355,7 +356,9 @@ impl Board {
                     return Err(BoardError::NotFound(format!("the kept copy of {} is gone", quoted(name))));
                 }
                 std::fs::create_dir_all(self.files_dir(cid))?;
-                std::fs::rename(kept, self.files_dir(cid).join(name))?;
+                let to = self.files_dir(cid).join(name);
+                std::fs::rename(&kept, &to)?;
+                ctx.moved(kept, to);
             }
             Ok(())
         })?;

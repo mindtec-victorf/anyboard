@@ -81,14 +81,14 @@ fn forget() {
     }
 }
 
-/// Returns the answer of the Cloud at `url` to `GET <path>`, asked with agent key `key`, else with the login when `signed` (see `sync::signed`), as `keep` keeps it; null without a key or a login, and when the Cloud cannot be reached or refuses. The answer, failures included, stays in memory for `ttl` per address and credential, so the page polling `status` does not reach the Cloud each time; `forget` drops it.
+/// Returns the answer of the Cloud at `url` to `GET <path>`, asked with agent key `key`, else with the login when `signed` (see `sync::signed`), as `keep` keeps it; null without a key or a login, and when the Cloud cannot be reached or refuses. The answer stays in memory for `ttl` per address and credential, a failure for a minute at most, so the page polling `status` does not reach the Cloud each time; `forget` drops it.
 fn ask(home: &Path, url: &str, path: &str, key: Option<&str>, signed: bool, ttl: Duration, keep: impl Fn(&Value) -> Value) -> Value {
     if key.is_none() && !signed {
         return Value::Null;
     }
     let at = format!("{}{path}", url.trim_end_matches('/'));
     let id = format!("{at}\n{}", key.unwrap_or("login"));
-    if let Some((_, v)) = SEEN.lock().ok().and_then(|a| a.get(&id).cloned()).filter(|(when, _)| when.elapsed() < ttl) {
+    if let Some((_, v)) = SEEN.lock().ok().and_then(|a| a.get(&id).cloned()).filter(|(when, v)| when.elapsed() < if v.is_null() { ttl.min(ACCOUNT_TTL) } else { ttl }) {
         return v;
     }
     let http: ureq::Agent = crate::login::client().timeout_connect(Some(Duration::from_secs(5))).timeout_global(Some(Duration::from_secs(10))).build().into();

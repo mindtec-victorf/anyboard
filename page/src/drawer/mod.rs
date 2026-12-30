@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Blob, DragEvent, Element, File, HtmlInputElement, HtmlTextAreaElement};
 
 const SHOWN: usize = 40;
@@ -54,6 +54,8 @@ struct St {
     seen: Option<usize>,
     adding: bool,
     writing: bool,
+    base: Option<(String, String)>,
+    warned: bool,
     linking: bool,
     pop: Option<&'static str>,
     form: Option<Form>,
@@ -130,6 +132,8 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
         seen: prev.as_ref().and_then(|p| p.seen),
         adding: prev.as_ref().is_some_and(|p| p.adding),
         writing: prev.as_ref().is_some_and(|p| p.writing),
+        base: prev.as_ref().and_then(|p| p.base.clone()),
+        warned: prev.as_ref().is_some_and(|p| p.warned),
         linking: prev.as_ref().is_some_and(|p| p.linking),
         pop: prev.as_ref().and_then(|p| p.pop),
         form: prev.as_ref().and_then(|p| p.form.clone()),
@@ -271,7 +275,40 @@ async fn to_agent() {
     }
 }
 
-/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent (not drawn behind AnyBoard Cloud: it opens a terminal on the person's own machine, which the server does not have), full width, cover and ··· (see `bar_actions`), close), over the card's cover when it has one (see `dress_bar`), the field chips, the next step, the Conversation and Files tabs (no counts), and the open tab, keeping what was being written in the message box of the same card.
+/// A field of the drawer the person was typing in: how to find it, its text, and, when it had the focus, its selection.
+struct Typed {
+    at: String,
+    value: String,
+    focus: Option<(JsValue, JsValue)>,
+}
+
+/// Returns the fields of the drawer, outside its floating panels, that hold something other than what they were drawn with or have the focus.
+fn typed(drawer: &Element) -> Vec<Typed> {
+    let focused = crate::dom::doc().active_element();
+    let fields = crate::dom::qsa(drawer, "textarea, input:not([type=file])");
+    fields.into_iter().filter(|e| e.closest(".pop").ok().flatten().is_none()).filter_map(|e| {
+        let at = e.get_attribute("name").map(|n| format!("[name=\"{n}\"]")).or_else(|| (!e.id().is_empty()).then(|| format!("#{}", e.id())))?;
+        let value = prop(&e, "value").as_string()?;
+        let focus = (focused.as_ref() == Some(&e)).then(|| (prop(&e, "selectionStart"), prop(&e, "selectionEnd")));
+        (focus.is_some() || prop(&e, "defaultValue").as_string().as_deref() != Some(value.as_str())).then_some(Typed { at, value, focus })
+    }).collect()
+}
+
+/// Puts what `typed` found back in the same field of the drawer, when it is still there; the description editor keeps its own text (see `text_box`).
+fn put_back(drawer: &Element, f: Typed) {
+    let Some(e) = q(drawer, &f.at) else { return };
+    let set = |k: &str, v: &JsValue| js_sys::Reflect::set(&e, &k.into(), v);
+    if f.at != "#text-box" {
+        let _ = set("value", &f.value.as_str().into());
+    }
+    if let Some((from, to)) = f.focus {
+        focus(&e);
+        let _ = set("selectionStart", &from);
+        let _ = set("selectionEnd", &to);
+    }
+}
+
+/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent (not drawn behind AnyBoard Cloud: it opens a terminal on the person's own machine, which the server does not have), full width, cover and ··· (see `bar_actions`), close), over the card's cover when it has one (see `dress_bar`), the field chips, the next step, the Conversation and Files tabs (no counts), and the open tab, keeping, for the same card, what was being typed in any field of it, with the focus and the selection, and the answer to a question with its files.
 fn render() {
     let x = st();
     let d = x.d.clone();
@@ -302,11 +339,19 @@ fn render() {
     };
     let here = format!("{}/{}", x.board, x.card);
     let held = pop::held_focus();
-    let draft = by_id("compose").filter(|c| c.get_attribute("data-card").as_deref() == Some(here.as_str())).map(|c| c.unchecked_into::<HtmlTextAreaElement>().value());
+    let same = drawer.get_attribute("data-card").as_deref() == Some(here.as_str());
+    let typed = if same { typed(&drawer) } else { Vec::new() };
+    let answer = q(&drawer, ".qa[data-n]").filter(|_| same);
     drawer.replace_children_with_node_0();
     crate::dom::add(&drawer, Kid::List(vec![head.into(), body]));
-    if let (Some(d), Some(c)) = (draft, by_id("compose")) {
-        c.unchecked_into::<HtmlTextAreaElement>().set_value(&d);
+    let _ = drawer.set_attribute("data-card", &here);
+    if let (Some(old), Some(new)) = (answer, q(&drawer, ".qa[data-n]")) {
+        if old.get_attribute("data-n") == new.get_attribute("data-n") {
+            let _ = new.replace_with_with_node_1(&old);
+        }
+    }
+    for f in typed {
+        put_back(&drawer, f);
     }
     pop::settle(held);
 }

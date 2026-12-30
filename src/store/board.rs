@@ -136,17 +136,18 @@ impl Board {
     pub fn set_lane(&mut self, db: &mut Db, key: &str, change: lanes::Change, by: &str) -> Result<Vec<Lane>> {
         let by = check_by(by)?;
         let cards_in = self.all_cards(&db.conn, false)?.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(key)).count();
-        let ls = lanes::apply(self.lanes(), key, change, cards_in)?;
-        let mut meta = self.meta.clone();
-        meta.insert("lanes".into(), lanes::to_meta(&ls));
-        let text = pretty(&Value::Object(meta.clone())) + "\n";
-        db.write(|ctx| {
-            ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", params![text, self.id]).map_err(sql_err)?;
+        let (meta, ls) = db.write(|ctx| {
+            let (meta, ls) = edit_meta(ctx, &self.id, |meta| {
+                let now = Board { meta: meta.clone(), ..self.clone() };
+                let ls = lanes::apply(now.lanes(), key, change, cards_in)?;
+                meta.insert("lanes".into(), lanes::to_meta(&ls));
+                Ok(ls)
+            })?;
             let mut payload = Map::new();
             payload.insert("key".into(), json!(key));
             payload.insert("lanes".into(), lanes::to_meta(&ls));
             append_board_event(ctx, &self.id, "columns", payload, &by)?;
-            Ok(())
+            Ok((meta, ls))
         })?;
         self.meta = meta;
         Ok(ls)
@@ -818,15 +819,17 @@ impl Board {
         if to == format!("{}:{cid}", self.id) {
             return Err(BoardError::Usage("a card cannot be related to itself".into()));
         }
-        let (card, _, _) = self.read_card(&db.conn, cid)?;
-        let mut list: Vec<Value> = card.get("related").and_then(Value::as_array).cloned().unwrap_or_default();
-        list.retain(|r| r.as_str() != Some(to.as_str()));
-        if on {
-            list.push(json!(to));
-        }
-        let mut changes = Map::new();
-        changes.insert("related".into(), Value::Array(list));
-        Ok(self.set(db, cid, changes, None, by, None, src)?.0)
+        db.batch(|db| {
+            let (card, _, _) = self.read_card(&db.conn, cid)?;
+            let mut list: Vec<Value> = card.get("related").and_then(Value::as_array).cloned().unwrap_or_default();
+            list.retain(|r| r.as_str() != Some(to.as_str()));
+            if on {
+                list.push(json!(to));
+            }
+            let mut changes = Map::new();
+            changes.insert("related".into(), Value::Array(list));
+            Ok(self.set(db, cid, changes, None, by, None, src)?.0)
+        })
     }
 
     /// Adds checklist items to a card's text (see `derive::add_items`), updates `updated` and logs an `items` event with the note `+ <item>` per item (joined by `; `) and `items`, the list; a card the new items take out of Done gets its `next` back (see `carry_next`) and one held in Final goes back to follow its checklist (see `hold_final`); fails with `no checklist item to add` when every item is blank and like `note` for a missing card.
@@ -1059,6 +1062,14 @@ pub fn append_board_event(ctx: &WriteCtx, board: &str, kind: &str, payload: Map<
     }
     insert_event(&ctx.tx, board, "", &ev, None)?;
     Ok(ctx.tx.last_insert_rowid())
+}
+
+/// Changes the metadata of board `bid` with `f`, read and written in the transaction of `ctx`, so a setting another process or a sync just wrote is never put back; writes nothing when `f` fails. Returns the new metadata and what `f` returns; fails with `NotFound` for an unknown board.
+pub(crate) fn edit_meta<T>(ctx: &WriteCtx, bid: &str, f: impl FnOnce(&mut Map<String, Value>) -> Result<T>) -> Result<(Map<String, Value>, T)> {
+    let mut meta = Board::open(ctx.tx, Path::new(""), bid)?.meta;
+    let out = f(&mut meta)?;
+    ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", params![pretty(&Value::Object(meta.clone())) + "\n", bid]).map_err(sql_err)?;
+    Ok((meta, out))
 }
 
 /// Inserts one event (as compact JSON, or the given original `line`) into the history and updates the projections it affects: open messages and answers, the active claim, and the current attachments. A new event (no `line`) whose compact JSON is already in the history of that card gets `"again": k` added, with k the smallest number from 1 that makes its line unique there, so two identical actions in the same second stay two events through a sync; a given `line` is stored as it is.

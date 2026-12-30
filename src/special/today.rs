@@ -3,7 +3,7 @@ use crate::model::card::due_key;
 use crate::model::derive::checklist;
 use crate::model::ids::check_by;
 use crate::model::lanes::{self, Lane};
-use crate::model::text::{pretty, truthy};
+use crate::model::text::truthy;
 use crate::model::time::{now, parse_ts};
 use crate::special::userboard::sources;
 use crate::store::board::{append_board_event, Board};
@@ -302,26 +302,24 @@ pub fn gather(db: &Db, board: Option<&str>) -> Result<Value> {
 /// Marks column `key` of board `b` as "ideas and future" (`on`: its cards stay out of Today) or clears the mark, stores the columns in the board metadata and logs a `columns` board event with the key and the columns, in one transaction; writes nothing when the column already is that way. Returns the columns. Fails with `unknown column <repr>; columns: <keys>`.
 pub fn set_later(db: &mut Db, b: &mut Board, key: &str, on: bool, by: &str) -> Result<Vec<Lane>> {
     let by = check_by(by)?;
-    let mut ls = b.lanes();
-    if lanes::find(&ls, key)?.later == on {
-        return Ok(ls);
-    }
-    for l in ls.iter_mut().filter(|l| l.key == key) {
-        l.later = on;
-    }
-    let mut meta = b.meta.clone();
-    meta.insert("lanes".into(), lanes::to_meta(&ls));
-    let stored = pretty(&Value::Object(meta.clone())) + "\n";
+    let home = db.home.clone();
     db.write(|ctx| {
-        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", params![stored, b.id]).map_err(sql_err)?;
+        *b = Board::open(ctx.tx, &home, &b.id)?;
+        let mut ls = b.lanes();
+        if lanes::find(&ls, key)?.later == on {
+            return Ok(ls);
+        }
+        for l in ls.iter_mut().filter(|l| l.key == key) {
+            l.later = on;
+        }
+        let (meta, _) = crate::store::board::edit_meta(ctx, &b.id, |m| Ok(m.insert("lanes".into(), lanes::to_meta(&ls))))?;
         let mut payload = Map::new();
         payload.insert("key".into(), json!(key));
         payload.insert("lanes".into(), lanes::to_meta(&ls));
         append_board_event(ctx, &b.id, "columns", payload, &by)?;
-        Ok(())
-    })?;
-    b.meta = meta;
-    Ok(ls)
+        b.meta = meta;
+        Ok(ls)
+    })
 }
 
 #[cfg(test)]
@@ -460,7 +458,7 @@ mod tests {
         a.add(&mut db, "2", "Shipped", obj(json!({"status": "done"})), None, "claude", None).unwrap();
         let mut meta = b.meta.clone();
         meta.insert("links".into(), json!(["a:1"]));
-        db.conn.execute("UPDATE boards SET meta_json = ?1 WHERE id = 'b'", [pretty(&Value::Object(meta))]).unwrap();
+        db.conn.execute("UPDATE boards SET meta_json = ?1 WHERE id = 'b'", [crate::model::text::pretty(&Value::Object(meta))]).unwrap();
         let day = gather(&db, None).unwrap();
         assert_eq!((ids(&day, "doing"), ids(&day, "finished")), (vec!["a:1".to_string()], vec!["a:2".to_string()]));
         set_later(&mut db, &mut a, "doing", true, "claude").unwrap();

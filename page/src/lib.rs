@@ -649,6 +649,12 @@ fn toggle_fold(key: &str) {
     draw(false);
 }
 
+/// Returns the next free number for a card of board `d`: the one the server says, which counts the archived cards the page does not show, or the one after the highest card shown when that is more.
+pub(crate) fn next_id(d: &Value) -> i64 {
+    let shown = arr(d, "cards").iter().filter_map(|c| s(c, "id").parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1;
+    shown.max(d["next_id"].as_i64().unwrap_or(0))
+}
+
 fn board_actions() -> Rc<BoardAct> {
     Rc::new(BoardAct {
         open: Rc::new(open_card),
@@ -657,7 +663,7 @@ fn board_actions() -> Rc<BoardAct> {
         order: Rc::new(|ids| write("user".into(), vec![json!({"op": "user_order", "cards": ids})], t("toast.reordered"))),
         add: Rc::new(|col, title, mut fields| {
             let d = data().expect("board data");
-            let n = arr(&d, "cards").iter().filter_map(|c| s(c, "id").parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1;
+            let n = next_id(&d);
             if col != "todo" {
                 fields["status"] = json!(col);
             }

@@ -17,6 +17,7 @@ pub struct ImportReport {
     pub torn: usize,
     pub conflicts: usize,
     pub moved: Vec<PathBuf>,
+    pub clashed: Vec<PathBuf>,
 }
 
 /// Returns the board folders of a data root that hold devboard 0.x files to import: folders with a valid id holding a `board.json`, or holding card `.json`/`.jsonl` files when the board is already in the database (`known`); other folders are left alone, as 0.x did. Sorted by name.
@@ -130,7 +131,7 @@ fn lock_boards(home: &Path) -> Vec<File> {
         .collect()
 }
 
-/// Imports every 0.x file of a data root into the open connection: new boards with their cards and history, new cards and new history lines of known cards (a history that only extends what the database has), and archive records not imported yet. A board.json for a board already in the database, or a history that diverges from it, is moved to `_legacy-0.x/conflicts/` and reported by `validate`. Returns the report with the files to move once the transaction commits.
+/// Imports every 0.x file of a data root into the open connection: new boards with their cards and history, new cards and new history lines of known cards (a history that only extends what the database has), and archive records not imported yet. A board.json for a board already in the database, or a history that diverges from it, is reported by `validate` and listed in `clashed`, to go to `_legacy-0.x/conflicts/`. Moves no file: returns the report with the files to move once the transaction commits.
 pub fn import_into(conn: &Connection, home: &Path) -> Result<ImportReport> {
     let mut rep = ImportReport::default();
     let mut st = conn.prepare("SELECT id FROM boards").map_err(sql_err)?;
@@ -144,7 +145,7 @@ pub fn import_into(conn: &Connection, home: &Path) -> Result<ImportReport> {
         if meta_file.is_file() {
             match json_object_text(&meta_file) {
                 None => {
-                    conflict_lines.push(conflict(home, &meta_file, "unreadable (not UTF-8 JSON); not imported")?);
+                    conflict_lines.push(conflict(home, &meta_file, "unreadable (not UTF-8 JSON); not imported", &mut rep));
                     rep.conflicts += 1;
                     add_meta_lines(conn, &format!("conflicts:{bid}"), &conflict_lines)?;
                     continue;
@@ -154,7 +155,7 @@ pub fn import_into(conn: &Connection, home: &Path) -> Result<ImportReport> {
                     if stored.as_deref() == Some(text.as_str()) {
                         rep.moved.push(meta_file.clone());
                     } else {
-                        conflict_lines.push(conflict(home, &meta_file, "board already in the database; not imported")?);
+                        conflict_lines.push(conflict(home, &meta_file, "board already in the database; not imported", &mut rep));
                         rep.conflicts += 1;
                     }
                 }
@@ -178,7 +179,7 @@ pub fn import_into(conn: &Connection, home: &Path) -> Result<ImportReport> {
                         for p in [&json_path, &jsonl_path] {
                             if p.is_file() {
                                 let why = if *p == json_path { "unreadable (not UTF-8 JSON); not imported" } else { "kept with its unreadable card file; not imported" };
-                                conflict_lines.push(conflict(home, p, why)?);
+                                conflict_lines.push(conflict(home, p, why, &mut rep));
                                 rep.conflicts += 1;
                             }
                         }
@@ -197,7 +198,7 @@ pub fn import_into(conn: &Connection, home: &Path) -> Result<ImportReport> {
             if !(extends || stale) {
                 for p in [&json_path, &jsonl_path] {
                     if p.is_file() {
-                        conflict_lines.push(conflict(home, p, "history differs from the database; not imported")?);
+                        conflict_lines.push(conflict(home, p, "history differs from the database; not imported", &mut rep));
                         rep.conflicts += 1;
                     }
                 }
@@ -254,13 +255,10 @@ pub fn import_into(conn: &Connection, home: &Path) -> Result<ImportReport> {
     Ok(rep)
 }
 
-/// Moves a conflicting 0.x file to `<home>/_legacy-0.x/conflicts/<same relative path>` and returns the report line `_legacy-0.x/conflicts/<path>: <why>`.
-fn conflict(home: &Path, p: &Path, why: &str) -> Result<String> {
-    let rel = p.strip_prefix(home).unwrap_or(p);
-    let dest = home.join(LEGACY).join("conflicts").join(rel);
-    std::fs::create_dir_all(dest.parent().unwrap_or(home))?;
-    std::fs::rename(p, &dest)?;
-    Ok(format!("{LEGACY}/conflicts/{}: {why}", rel.to_string_lossy().replace('\\', "/")))
+/// Adds conflicting 0.x file `p` to the ones `import_home` moves to `_legacy-0.x/conflicts/<same relative path>` once the transaction commits and returns the report line `_legacy-0.x/conflicts/<path>: <why>`.
+fn conflict(home: &Path, p: &Path, why: &str, rep: &mut ImportReport) -> String {
+    rep.clashed.push(p.to_path_buf());
+    format!("{LEGACY}/conflicts/{}: {why}", p.strip_prefix(home).unwrap_or(p).to_string_lossy().replace('\\', "/"))
 }
 
 /// Moves imported 0.x files into `<home>/_legacy-0.x/<timestamp>/` keeping their paths relative to the data root; returns that folder and a warning line for each file that could not be moved (left in place, so the next command imports nothing twice and retries the move).
@@ -291,11 +289,18 @@ pub fn import_home(db: &mut Db, fresh: bool) -> Result<Option<String>> {
         return Ok(None);
     }
     let _locks = lock_boards(&home);
-    let rep = db.write(|ctx| import_into(&ctx.tx, &home))?;
+    let rep = db.write(|ctx| import_into(ctx.tx, &home))?;
+    let mut warnings = Vec::new();
+    for p in &rep.clashed {
+        let to = home.join(LEGACY).join("conflicts").join(p.strip_prefix(&home).unwrap_or(p));
+        if let Err(e) = std::fs::create_dir_all(to.parent().unwrap_or(&home)).and_then(|_| std::fs::rename(p, &to)) {
+            warnings.push(format!("warning: could not move {} to {} ({e}); devboard retries on the next command", p.display(), to.display()));
+        }
+    }
     if rep.boards + rep.cards + rep.events + rep.conflicts == 0 && rep.moved.is_empty() {
         return Ok(None);
     }
-    let (dir, warnings) = if rep.moved.is_empty() { (home.join(LEGACY), vec![]) } else { move_legacy(&home, &rep.moved) };
+    let (dir, late) = if rep.moved.is_empty() { (home.join(LEGACY), vec![]) } else { move_legacy(&home, &rep.moved) };
     let what = format!("{} boards, {} cards, {} events", rep.boards, rep.cards, rep.events);
     let mut msg = if fresh {
         format!("migrated {what} from 0.x ({} unreadable lines skipped); old files kept in {}", rep.torn, dir.display())
@@ -305,7 +310,7 @@ pub fn import_home(db: &mut Db, fresh: bool) -> Result<Option<String>> {
     if rep.conflicts > 0 {
         msg.push_str(&format!("; {} conflicting file(s) kept in {} (see validate)", rep.conflicts, home.join(LEGACY).join("conflicts").display()));
     }
-    for w in warnings {
+    for w in warnings.into_iter().chain(late) {
         msg.push('\n');
         msg.push_str(&w);
     }
@@ -319,7 +324,7 @@ pub fn dry_run(home: &Path) -> Result<String> {
     Ok(format!("would migrate {} boards, {} cards, {} events from 0.x ({} unreadable lines skipped)", rep.boards, rep.cards, rep.events, rep.torn))
 }
 
-/// Returns a read-only in-memory view of a data root that devboard 0.x wrote and 1.0 has not migrated yet, without moving or writing any file (a fresh database has no conflicts, so nothing is moved).
+/// Returns a read-only in-memory view of a data root that devboard 0.x wrote and 1.0 has not migrated yet, without moving or writing any file.
 pub fn read_legacy(home: &Path) -> Result<Db> {
     let db = Db::empty(home)?;
     import_into(&db.conn, home)?;

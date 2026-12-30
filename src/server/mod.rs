@@ -586,7 +586,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
                 let r: Vec<&str> = rest.iter().map(String::as_str).collect();
                 let arr = |v: Vec<Map<String, Value>>| Value::Array(v.into_iter().map(Value::Object).collect());
                 Ok((200, match r.as_slice() {
-                    [] => json!({"board": b.meta(&db), "kind": b.kind(), "readonly": b.readonly() || reader, "rev": b.rev(&db)?, "cards": arr(b.cards(&db)?)}),
+                    [] => json!({"board": b.meta(&db), "kind": b.kind(), "readonly": b.readonly() || reader, "rev": b.rev(&db)?, "next_id": b.next_id(&db)?, "cards": arr(b.cards(&db)?)}),
                     ["history"] => arr(b.history(&db, limit)?),
                     ["changes"] => feed::since(&db, &bid, since)?,
                     ["pending"] => arr(b.pending(&db)?),
@@ -931,6 +931,9 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         Ok(Ok(false)) => {}
         Ok(Err(e)) => return error_resp(e, true),
         Err(e) => return err(500, &e.to_string()),
+    }
+    if rest.len() == 2 && rest[1] == "files" && !req.headers().contains_key("content-length") {
+        return err(411, "Content-Length is required");
     }
     if rest.len() == 2 && rest[1] == "files" {
         return upload(home, bid, rest[0].clone(), n as u64, req, by, who).await;

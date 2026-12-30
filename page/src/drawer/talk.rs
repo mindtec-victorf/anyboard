@@ -532,7 +532,7 @@ pub(super) fn answer_box(req: Value) -> El {
     };
     let p2 = pick.clone();
     let rn = s(&req, "n");
-    let boxed = el("div.qa").e();
+    let boxed = el("div.qa").data("n", &rn).e();
     let (b1, b2, b3, af3) = (boxed.clone(), boxed.clone(), boxed.clone(), add_files);
     listen(&boxed, "dragover", false, move |e| {
         e.prevent_default();

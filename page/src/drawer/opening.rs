@@ -125,22 +125,47 @@ fn owner(d: &Value, i: usize, done: bool, label: &str) -> Option<El> {
     })
 }
 
-/// Returns the description editor: a text area with the card text, Cancel and Save; Save closes the editor and replaces the text (op `text`, with the card's etag); when that is refused, the editor opens again with what was typed.
+/// Closes the description editor of the drawer state and forgets the text it started from.
+fn stop_writing(s: &mut St) {
+    s.writing = false;
+    s.warned = false;
+    s.base = None;
+}
+
+/// Returns property `k` of element `e` as text.
+fn s_prop(e: &Element, k: &str) -> String {
+    prop(e, k).as_string().unwrap_or_default()
+}
+
+/// Returns the description editor: a text area with the card text, Cancel and Save; Save closes the editor and replaces the text (op `text`, with the card's etag); when that is refused, the editor opens again with what was typed. Drawn again while the person types, it keeps what was typed; when the card text changed meanwhile, saving is refused once, with a notice, so nobody's text is replaced unseen, and the next Save goes through.
 pub(super) fn text_box(md: &str, etag: &str) -> El {
     let area: HtmlTextAreaElement = el("textarea#text-box").a("aria-label", t("drawer.edit_text")).e().unchecked_into();
-    area.set_value(md);
-    let (a2, et) = (area.clone(), etag.to_string());
+    let (typed, base) = (by_id("text-box").map(|a| s_prop(&a, "value")), st().base);
+    let kept = typed.zip(base).filter(|(v, b)| *v != b.0.replace("\r\n", "\n"));
+    let etag = match &kept {
+        Some((_, b)) if b.0 != md && !st().warned => b.1.clone(),
+        _ => etag.to_string(),
+    };
+    let was = kept.as_ref().filter(|(_, b)| b.1 == etag).map_or(md, |(_, b)| &b.0).to_string();
+    upd(|s| s.base = Some((was, etag.clone())));
+    area.set_value(kept.as_ref().map_or(md, |(v, _)| v));
+    let (a2, et) = (area.clone(), etag);
     el("div.qa").c(Element::from(area)).c(el("div.acts")
         .c(el("button.btn.g").on("click", |_| {
-            upd(|s| s.writing = false);
+            upd(stop_writing);
             render();
         }).c(t("drawer.cancel")))
         .c(el("button.btn#save-text").on("click", move |_| {
             let (md, et) = (a2.value(), et.clone());
             upd(|s| s.writing = false);
             spawn(async move {
-                if !write(vec![json!({"op": "text", "md": md, "etag": et})]).await && drawer_open() {
-                    upd(|s| s.writing = true);
+                if write(vec![json!({"op": "text", "md": md, "etag": et})]).await {
+                    upd(stop_writing);
+                } else if drawer_open() {
+                    upd(|s| {
+                        s.writing = true;
+                        s.warned = true;
+                    });
                     render();
                     if let Some(a) = by_id("text-box").and_then(|a| a.dyn_into::<HtmlTextAreaElement>().ok()) {
                         a.set_value(&md);
@@ -319,7 +344,7 @@ pub(super) fn add_subcard(title: String) {
         return render();
     }
     let x = st();
-    let next = crate::data().map(|b| arr(&b, "cards").iter().filter_map(|c| s(c, "id").parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1).unwrap_or(1);
+    let next = crate::data().map(|b| crate::next_id(&b)).unwrap_or(1);
     let parent = target(&x.board, &x.d).1;
     write_later(vec![json!({"op": "add", "card": next.to_string(), "title": title, "fields": {"parent": parent, "assignee": "user"}})]);
 }

@@ -5,7 +5,6 @@ pub mod userboard;
 use crate::error::{BoardError, Result};
 use crate::model::ids::check_id;
 use crate::model::text::quoted;
-use crate::model::text::pretty;
 use crate::store::board::{Board, ROLLOUT_PREFIX, USER_BOARD};
 use crate::store::db::{sql_err, Db};
 use crate::store::read::head_of;
@@ -109,24 +108,16 @@ fn live(db: &Db, r: &str) -> bool {
 /// Rewrites a board's links with `f` (the key is removed when the list ends empty) and, when they changed, logs a `links` board event by `by`, in one transaction; the event names no card, as the linked board may be hidden from who reads this one.
 fn edit_links(db: &mut Db, bid: &str, by: &str, f: impl FnOnce(Vec<String>) -> Result<Vec<String>>) -> Result<usize> {
     let by = crate::model::ids::check_by(by)?;
-    let b = Board::open(&db.conn, &db.home, bid)?;
-    let old = links(&b);
-    let new = f(old.clone())?;
-    let mut meta = b.meta.clone();
-    if new.is_empty() {
-        meta.remove("links");
-    } else {
-        meta.insert("links".into(), json!(new));
-    }
-    let text = pretty(&Value::Object(meta)) + "\n";
+    let home = db.home.clone();
     db.write(|ctx| {
-        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", rusqlite::params![text, bid]).map_err(sql_err)?;
+        let old = links(&Board::open(ctx.tx, &home, bid)?);
+        let new = f(old.clone())?;
         if new != old {
+            crate::store::board::edit_meta(ctx, bid, |m| Ok(if new.is_empty() { m.remove("links") } else { m.insert("links".into(), json!(new)) }))?;
             crate::store::board::append_board_event(ctx, bid, "links", Map::new(), &by)?;
         }
-        Ok(())
-    })?;
-    Ok(new.len())
+        Ok(new.len())
+    })
 }
 
 /// Returns a link ref in its stored form `<board>:<card>` from `board/card` or `board:card`, both parts checked; fails with `link <repr> must look like <board>/<card>`.
@@ -285,6 +276,12 @@ impl AnyBoard {
         let cols: Vec<Value> = b.meta.get("lanes").and_then(Value::as_array).into_iter().flatten().filter(|l| l.get("archived").and_then(Value::as_bool) == Some(true)).cloned().collect();
         let cards: Vec<Map<String, Value>> = b.all_cards(&db.conn, true)?.into_iter().filter(|c| c.get("archived").is_some()).collect();
         Ok(json!({"columns": cols, "cards": cards}))
+    }
+
+    /// Returns the next free number for a card of a regular board, archived cards counted; None for the others.
+    pub fn next_id(&self, db: &Db) -> Result<Option<i64>> {
+        let AnyBoard::Board(b) = self else { return Ok(None) };
+        Ok(Some(b.card_ids(&db.conn)?.iter().filter_map(|i| i.parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1))
     }
 
     /// Returns every card view: own cards then linked cards (a gone source shows as a blocked placeholder) for a regular board; the person's cards for `user`; the units for a rollout.
