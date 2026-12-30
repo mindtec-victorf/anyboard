@@ -366,6 +366,20 @@ fn a_resumed_session_finds_its_last_open_card() {
     assert!(!text.contains("q:7"), "a done card is not offered: {text}");
 }
 
+/// Checks that a next step that names a done card says so to who opens the card.
+#[test]
+fn a_next_step_that_names_a_done_card_is_flagged() {
+    let (t, home, _) = board("x", &[]);
+    let other = other_board(t.path(), &home, &["opens in Excel"]);
+    assert_eq!(run(&home, &other, &["add", "1", "--title", "Base"], &[], "").2, 0);
+    assert_eq!(run(&home, &other, &["set", "7", "--next", "ship after card 1"], &[], "").2, 0);
+    let claim = || run(&home, &other, &["claim", "7"], &SESSION, "").0;
+    assert!(!claim().contains("done already"));
+    assert_eq!(run(&home, &other, &["move", "1", "done"], &[], "").2, 0);
+    let text = claim();
+    assert!(text.contains("the next step names q:1, done already"), "{text}");
+}
+
 #[test]
 fn a_card_another_session_took_is_offered_with_who_is_on_it() {
     let (t, home, repo) = board("x", &[]);
