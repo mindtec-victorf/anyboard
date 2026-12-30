@@ -24,6 +24,7 @@ pub struct PalAction {
     pub sub: String,
     pub dot: String,
     pub hint: String,
+    pub writes: bool,
     pub run: Rc<dyn Fn()>,
 }
 
@@ -127,11 +128,11 @@ fn rank(text: &str, q: &str) -> u8 {
     if low == q { 0 } else if low.starts_with(q) { 1 } else if low.contains(q) { 2 } else { 3 }
 }
 
-/// Returns the index of the item to select in `groups`: the one the person picked (its key) while the answer was on its way, none when it is gone; with nothing picked the first item, none when the first group is empty, which says nothing was found.
-fn landing(picked: Option<&str>, groups: &[Group]) -> Option<usize> {
+/// Returns the index of the item to select in `groups`: the one the person picked (its key) while the answer was on its way, none when it is gone; with nothing picked the first item, none when the first group is empty, which says nothing was found, or when there is text (`typed`) and that item changes data, which takes an arrow or a click.
+fn landing(picked: Option<&str>, groups: &[Group], typed: bool) -> Option<usize> {
     match picked {
         Some(k) => groups.iter().flat_map(|g| &g.1).position(|i| i.key == k),
-        None => groups.first().filter(|g| !g.1.is_empty()).map(|_| 0),
+        None => groups.first().and_then(|g| g.1.first()).filter(|i| !(typed && i.writes)).map(|_| 0),
     }
 }
 
@@ -140,10 +141,15 @@ fn selected(p: &Pal) -> Option<String> {
     p.at.get().and_then(|i| p.items.borrow().get(i).map(|i| i.key.clone()))
 }
 
-/// Draws the groups (label, items, whether to highlight `n` in them); a group with no items is a line of its own, such as "Nothing found"; each item shows its glyph in its color (no box), its label over its muted second line, and its hint on the right (a key, or in the deep search a type pill in the item's color). Selects the item `landing` names for `picked`.
+/// Returns whether the field has text besides spaces.
+fn has_text(p: &Pal) -> bool {
+    !p.input.value().trim().is_empty()
+}
+
+/// Draws the groups (label, items, whether to highlight `n` in them); a group with no items is a line of its own, such as "Nothing found"; each item shows its glyph in its color (no box), its label over its muted second line, and its hint on the right (a key, or in the deep search a type pill in the item's color). Selects the item `landing` names for `picked`; the mouse passing over an item selects it too, except, with text, one that changes data.
 fn draw(p: &Rc<Pal>, groups: Vec<Group>, picked: Option<String>, n: &str, deep: bool) {
     let items: Vec<PalAction> = groups.iter().flat_map(|g| g.1.clone()).collect();
-    p.at.set(landing(picked.as_deref(), &groups));
+    p.at.set(landing(picked.as_deref(), &groups, has_text(p)));
     p.list.replace_children_with_node_0();
     let mut i = 0;
     for (label, its, hl) in groups {
@@ -152,12 +158,12 @@ fn draw(p: &Rc<Pal>, groups: Vec<Group>, picked: Option<String>, n: &str, deep: 
         for it in its {
             let idx = i;
             let on = Some(idx) == p.at.get();
-            let (run, p2) = (it.run.clone(), p.clone());
+            let (run, p2, writes) = (it.run.clone(), p.clone(), it.writes);
             let hint = (!it.hint.is_empty()).then(|| if deep { el("span.ty").style(format!("background:{c}22;color:{c}", c = it.color)).c(&it.hint) } else { el("span.k").c(&it.hint) });
             let b = el("button.it").a("role", "option").a("id", format!("pal-{idx}")).a("aria-selected", if on { "true" } else { "false" }).cls(if on { "on" } else { "" })
                 .on("click", move |_| run())
                 .on("mousemove", move |_| {
-                    if p2.at.get() != Some(idx) {
+                    if p2.at.get() != Some(idx) && !(writes && has_text(&p2)) {
                         p2.at.set(Some(idx));
                         mark(&p2);
                     }
@@ -198,7 +204,7 @@ fn wrap(close: &Close, f: Rc<dyn Fn()>) -> Rc<dyn Fn()> {
     })
 }
 
-/// Searches for the field's text and redraws: the cards across boards (the query language; plain words are free text, at most 12), the boards by title or id (at most 6) and the fixed actions whose label holds the text, the group with the best match first (see `rank`; an action counts as a match only when its label starts with the text, so a card or a board wins over it), then the actions `typed` makes from the text; at most 3 actions when cards matched. Without text it lists the fixed actions and the boards. With no result it says so and selects nothing, so Enter creates nothing; else the first item comes selected, or the one the person picked while waiting (see `landing`). A newer search makes an older one's answer be dropped.
+/// Searches for the field's text and redraws: the cards across boards (the query language; plain words are free text, at most 12), the boards by title or id (at most 6) and the fixed actions whose label holds the text, the group with the best match first (see `rank`; an action whose label only holds the text comes after cards and boards, and one that changes data after everything that opens or navigates), then the actions `typed` makes from the text; at most 3 fixed actions when cards matched. Without text it lists the fixed actions and the boards. With no result it says so and selects nothing, so Enter creates nothing; with only actions that change data nothing is selected either; else the first item comes selected, or the one the person picked while waiting (see `landing`). A newer search makes an older one's answer be dropped.
 async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAction>>) {
     let q = p.input.value().trim().to_string();
     let ql = q.to_lowercase();
@@ -215,7 +221,7 @@ async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAc
         .take(6)
         .map(|b| {
             let (ob, id) = (o.open_board.clone(), b.id.clone());
-            PalAction { key: format!("board {}", b.id), icon: "board", color: "#2f9e8f".into(), label: b.title.clone(), sub: b.cards.map(|n| tf("home.n_cards", &[("n", &n)])).unwrap_or_default(), dot: String::new(), hint: String::new(), run: wrap(&close, Rc::new(move || ob(id.clone()))) }
+            PalAction { key: format!("board {}", b.id), icon: "board", color: "#2f9e8f".into(), label: b.title.clone(), sub: b.cards.map(|n| tf("home.n_cards", &[("n", &n)])).unwrap_or_default(), dot: String::new(), hint: String::new(), writes: false, run: wrap(&close, Rc::new(move || ob(id.clone()))) }
         })
         .collect();
     let (mut cards, mut best_card) = (Vec::new(), 3);
@@ -230,7 +236,7 @@ async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAc
                     let (board, card) = (s(r, "board"), get(r, "card"));
                     let (oc, b, id) = (o.open_card.clone(), board.clone(), s(card, "id"));
                     let col = s(card, "column");
-                    PalAction { key: format!("card {board}/{id}"), icon: "card", color: col_color(&col), label: format!("#{} {}", s(card, "id"), s(card, "title")), sub: card_sub(card, &col, &needle(&q)), dot: col_color(&col), hint: String::new(), run: wrap(&close, Rc::new(move || oc(b.clone(), id.clone()))) }
+                    PalAction { key: format!("card {board}/{id}"), icon: "card", color: col_color(&col), label: format!("#{} {}", s(card, "id"), s(card, "title")), sub: card_sub(card, &col, &needle(&q)), dot: col_color(&col), hint: String::new(), writes: false, run: wrap(&close, Rc::new(move || oc(b.clone(), id.clone()))) }
                 }).collect();
             }
             Err(e) => err = Some(e.msg()),
@@ -246,10 +252,10 @@ async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAc
         groups.push((0, (t("pal.actions"), acts, false)));
         groups.push((0, (t("pal.boards"), boards, false)));
     } else {
-        let act_rank = |a: &PalAction| if rank(&a.label, &ql) < 2 { 1 } else { 3 };
+        let act_rank = |a: &PalAction| if a.writes { 4 } else if rank(&a.label, &ql) < 2 { 1 } else { 3 };
         acts.sort_by_key(act_rank);
         if !cards.is_empty() {
-            acts.truncate(3usize.saturating_sub(typed.len()));
+            acts.truncate(3);
         }
         let best_act = acts.first().map_or(3, act_rank);
         groups.extend([(best_card, (t("pal.cards"), cards, true)), (best_board, (t("pal.boards"), boards, true)), (best_act, (t("pal.actions"), acts, false))]);
@@ -301,7 +307,7 @@ async fn deep(p: Rc<Pal>, o: Rc<PalOpts>, close: Close) {
                         _ => s(f, "text"),
                     };
                     let (oc, b, cid) = (o.open_card.clone(), board.clone(), id.clone());
-                    PalAction { key: format!("card {board}/{id}"), icon: ic, color: color.into(), label: who(f).map_or_else(|| format!("#{id} {title}"), |w| format!("#{id} · {w}")), sub, dot: String::new(), hint: ty, run: wrap(&close, Rc::new(move || oc(b.clone(), cid.clone()))) }
+                    PalAction { key: format!("card {board}/{id}"), icon: ic, color: color.into(), label: who(f).map_or_else(|| format!("#{id} {title}"), |w| format!("#{id} · {w}")), sub, dot: String::new(), hint: ty, writes: false, run: wrap(&close, Rc::new(move || oc(b.clone(), cid.clone()))) }
                 }).collect::<Vec<_>>()
             }).collect();
             let count = |n: usize, one: &str, many: &str| if n == 1 { t(one) } else { tf(many, &[("n", &n)]) };
@@ -313,7 +319,7 @@ async fn deep(p: Rc<Pal>, o: Rc<PalOpts>, close: Close) {
     draw(&p, vec![(head, rows, true)], selected(&p).filter(|k| Some(k) != before.as_ref()), &needle(&q), true);
 }
 
-/// Opens the command palette centered near the top of the window over a darkened page: typing lists actions, cards and boards (see `refresh`); the first result is selected, nothing when there is none; ↑/↓ select, Enter runs the selected item, Ctrl Enter (⌘ Enter) runs the deep search of the text (see `deep`); Alt N runs the item whose hint is Alt N (the new card); Esc or a click outside closes.
+/// Opens the command palette centered near the top of the window over a darkened page: typing lists actions, cards and boards (see `refresh`); the first result is selected, nothing when there is none or, with text, when it changes data; ↑/↓ select, Enter runs the selected item, Ctrl Enter (⌘ Enter) runs the deep search of the text (see `deep`); Alt N runs the item whose hint is Alt N (the new card); Esc or a click outside closes.
 pub async fn open_palette(o: PalOpts) {
     let o = Rc::new(o);
     modal(move |close| {
@@ -378,7 +384,7 @@ mod tests {
     use super::*;
 
     fn group(keys: &[&str]) -> Group {
-        let item = |k: &&str| PalAction { key: k.to_string(), icon: "", color: String::new(), label: String::new(), sub: String::new(), dot: String::new(), hint: String::new(), run: Rc::new(|| {}) };
+        let item = |k: &&str| PalAction { key: k.to_string(), icon: "", color: String::new(), label: String::new(), sub: String::new(), dot: String::new(), hint: String::new(), writes: k.starts_with("archive"), run: Rc::new(|| {}) };
         (String::new(), keys.iter().map(item).collect(), false)
     }
 
@@ -389,15 +395,23 @@ mod tests {
 
     #[test]
     fn enter_opens_the_first_result_and_never_creates_when_nothing_was_found() {
-        assert_eq!(landing(None, &[group(&["card b/1"]), group(&["new"])]), Some(0));
-        assert_eq!(landing(None, &[group(&[]), group(&["new"])]), None);
+        assert_eq!(landing(None, &[group(&["card b/1"]), group(&["new"])], true), Some(0));
+        assert_eq!(landing(None, &[group(&[]), group(&["new"])], true), None);
+    }
+
+    #[test]
+    fn with_text_an_action_that_changes_data_is_never_selected_on_its_own() {
+        let only = [group(&["archive"]), group(&["new"])];
+        assert_eq!(landing(None, &only, true), None);
+        assert_eq!(landing(Some("archive"), &only, true), Some(0));
+        assert_eq!(landing(None, &only, false), Some(0));
     }
 
     #[test]
     fn a_late_answer_keeps_the_item_the_person_picked() {
         let late = [group(&["card b/1", "card b/2"]), group(&["board b"]), group(&["new"])];
-        assert_eq!(landing(Some("board b"), &late), Some(2));
-        assert_eq!(landing(Some("new"), &late), Some(3));
-        assert_eq!(landing(Some("card b/9"), &late), None);
+        assert_eq!(landing(Some("board b"), &late, true), Some(2));
+        assert_eq!(landing(Some("new"), &late, true), Some(3));
+        assert_eq!(landing(Some("card b/9"), &late, true), None);
     }
 }
