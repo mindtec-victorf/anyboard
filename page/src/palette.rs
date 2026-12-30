@@ -17,6 +17,7 @@ pub struct PalBoard {
 
 #[derive(Clone)]
 pub struct PalAction {
+    pub key: String,
     pub icon: &'static str,
     pub color: String,
     pub label: String,
@@ -33,6 +34,8 @@ pub struct PalOpts {
     pub open_card: Rc<dyn Fn(String, String)>,
     pub open_board: Rc<dyn Fn(String)>,
 }
+
+type Group = (String, Vec<PalAction>, bool);
 
 struct Pal {
     items: RefCell<Vec<PalAction>>,
@@ -118,14 +121,32 @@ fn who(f: &Value) -> Option<String> {
     })
 }
 
-/// Draws the result groups (label, items, whether to highlight `n` in them), skipping empty groups; each item shows its glyph in its color (no box), its label over its muted second line, and its hint on the right (a key, or in the deep search a type pill in the item's color). When nothing is listed it says so: the first group's label in the deep search, else "Nothing found". Drops a selection past the end.
-fn draw(p: &Rc<Pal>, groups: Vec<(String, Vec<PalAction>, bool)>, n: &str, deep: bool) {
+/// Returns how well `text` matches the lowercased query `q`: 0 for the same text, 1 when it starts with it, 2 when it holds it, 3 when it does not.
+fn rank(text: &str, q: &str) -> u8 {
+    let low = text.to_lowercase();
+    if low == q { 0 } else if low.starts_with(q) { 1 } else if low.contains(q) { 2 } else { 3 }
+}
+
+/// Returns the index of the item to select in `groups`: the one the person picked (its key) while the answer was on its way, none when it is gone; with nothing picked the first item, none when the first group is empty, which says nothing was found.
+fn landing(picked: Option<&str>, groups: &[Group]) -> Option<usize> {
+    match picked {
+        Some(k) => groups.iter().flat_map(|g| &g.1).position(|i| i.key == k),
+        None => groups.first().filter(|g| !g.1.is_empty()).map(|_| 0),
+    }
+}
+
+/// Returns the key of the selected item, none when nothing is selected.
+fn selected(p: &Pal) -> Option<String> {
+    p.at.get().and_then(|i| p.items.borrow().get(i).map(|i| i.key.clone()))
+}
+
+/// Draws the groups (label, items, whether to highlight `n` in them); a group with no items is a line of its own, such as "Nothing found"; each item shows its glyph in its color (no box), its label over its muted second line, and its hint on the right (a key, or in the deep search a type pill in the item's color). Selects the item `landing` names for `picked`.
+fn draw(p: &Rc<Pal>, groups: Vec<Group>, picked: Option<String>, n: &str, deep: bool) {
     let items: Vec<PalAction> = groups.iter().flat_map(|g| g.1.clone()).collect();
-    p.at.set(p.at.get().filter(|i| *i < items.len()));
-    let empty = groups.first().filter(|_| deep).map(|g| g.0.clone()).unwrap_or_else(|| t("pal.empty"));
+    p.at.set(landing(picked.as_deref(), &groups));
     p.list.replace_children_with_node_0();
     let mut i = 0;
-    for (label, its, hl) in groups.into_iter().filter(|g| !g.1.is_empty()) {
+    for (label, its, hl) in groups {
         crate::dom::add(&p.list, el("div.g").c(label).into());
         let n = if hl { n } else { "" };
         for it in its {
@@ -147,9 +168,6 @@ fn draw(p: &Rc<Pal>, groups: Vec<(String, Vec<PalAction>, bool)>, n: &str, deep:
             crate::dom::add(&p.list, b.into());
             i += 1;
         }
-    }
-    if items.is_empty() {
-        crate::dom::add(&p.list, el("div.g").c(empty).into());
     }
     let active = p.at.get().map(|i| format!("pal-{i}")).unwrap_or_default();
     let _ = p.input.set_attribute("aria-activedescendant", &active);
@@ -180,31 +198,39 @@ fn wrap(close: &Close, f: Rc<dyn Fn()>) -> Rc<dyn Fn()> {
     })
 }
 
-/// Searches for the field's text and redraws: the actions (those `typed` makes from the text first, then the fixed ones whose label holds it; at most 3 when cards matched), the cards across boards (the query language; plain words are free text, at most 12) and the boards by title or id (at most 6); the line that offers the deep search shows while there is text. The first item comes selected, with or without text. A newer search makes an older one's answer be dropped.
+/// Searches for the field's text and redraws: the cards across boards (the query language; plain words are free text, at most 12), the boards by title or id (at most 6) and the fixed actions whose label holds the text, the group with the best match first (see `rank`; an action counts as a match only when its label starts with the text, so a card or a board wins over it), then the actions `typed` makes from the text; at most 3 actions when cards matched. Without text it lists the fixed actions and the boards. With no result it says so and selects nothing, so Enter creates nothing; else the first item comes selected, or the one the person picked while waiting (see `landing`). A newer search makes an older one's answer be dropped.
 async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAction>>) {
     let q = p.input.value().trim().to_string();
     let ql = q.to_lowercase();
     p.seq.set(p.seq.get() + 1);
     let mine = p.seq.get();
     busy(&p, false, &q);
-    let boards: Vec<PalAction> = o.boards.iter()
-        .filter(|b| q.is_empty() || b.title.to_lowercase().contains(&ql) || b.id.contains(&ql))
+    let board_rank = |b: &PalBoard| rank(&b.title, &ql).min(rank(&b.id, &ql));
+    let mut hits: Vec<&PalBoard> = o.boards.iter().filter(|b| q.is_empty() || board_rank(b) < 3).collect();
+    if !q.is_empty() {
+        hits.sort_by_key(|b| board_rank(b));
+    }
+    let best_board = hits.first().map_or(3, |b| board_rank(b));
+    let boards: Vec<PalAction> = hits.into_iter()
         .take(6)
         .map(|b| {
             let (ob, id) = (o.open_board.clone(), b.id.clone());
-            PalAction { icon: "board", color: "#2f9e8f".into(), label: b.title.clone(), sub: b.cards.map(|n| tf("home.n_cards", &[("n", &n)])).unwrap_or_default(), dot: String::new(), hint: String::new(), run: wrap(&close, Rc::new(move || ob(id.clone()))) }
+            PalAction { key: format!("board {}", b.id), icon: "board", color: "#2f9e8f".into(), label: b.title.clone(), sub: b.cards.map(|n| tf("home.n_cards", &[("n", &n)])).unwrap_or_default(), dot: String::new(), hint: String::new(), run: wrap(&close, Rc::new(move || ob(id.clone()))) }
         })
         .collect();
-    let mut cards = Vec::new();
+    let (mut cards, mut best_card) = (Vec::new(), 3);
     let mut err = None;
     if !q.is_empty() {
         match search(&q).await {
-            Ok(found) => {
+            Ok(mut found) => {
+                let card_rank = |r: &Value| rank(&s(get(r, "card"), "title"), &ql).min(rank(&s(get(r, "card"), "id"), ql.trim_start_matches('#')));
+                found.sort_by_key(card_rank);
+                best_card = found.first().map_or(3, card_rank);
                 cards = found.iter().take(12).map(|r| {
                     let (board, card) = (s(r, "board"), get(r, "card"));
                     let (oc, b, id) = (o.open_card.clone(), board.clone(), s(card, "id"));
                     let col = s(card, "column");
-                    PalAction { icon: "card", color: col_color(&col), label: format!("#{} {}", s(card, "id"), s(card, "title")), sub: card_sub(card, &col, &needle(&q)), dot: col_color(&col), hint: String::new(), run: wrap(&close, Rc::new(move || oc(b.clone(), id.clone()))) }
+                    PalAction { key: format!("card {board}/{id}"), icon: "card", color: col_color(&col), label: format!("#{} {}", s(card, "id"), s(card, "title")), sub: card_sub(card, &col, &needle(&q)), dot: col_color(&col), hint: String::new(), run: wrap(&close, Rc::new(move || oc(b.clone(), id.clone()))) }
                 }).collect();
             }
             Err(e) => err = Some(e.msg()),
@@ -213,25 +239,39 @@ async fn refresh(p: Rc<Pal>, o: Rc<PalOpts>, close: Close, actions: Rc<Vec<PalAc
     if mine != p.seq.get() {
         return;
     }
-    let typed = if q.is_empty() { Vec::new() } else { (o.typed)(&q) };
-    let mut acts: Vec<PalAction> = typed.into_iter().map(|a| PalAction { run: wrap(&close, a.run.clone()), ..a }).collect();
-    acts.extend(actions.iter().filter(|a| q.is_empty() || a.label.to_lowercase().contains(&ql)).cloned());
-    if !q.is_empty() && !cards.is_empty() {
-        acts.truncate(3);
+    let typed: Vec<PalAction> = if q.is_empty() { Vec::new() } else { (o.typed)(&q).into_iter().map(|a| PalAction { run: wrap(&close, a.run.clone()), ..a }).collect() };
+    let mut acts: Vec<PalAction> = actions.iter().filter(|a| q.is_empty() || rank(&a.label, &ql) < 3).cloned().collect();
+    let mut groups: Vec<(u8, Group)> = Vec::new();
+    if q.is_empty() {
+        groups.push((0, (t("pal.actions"), acts, false)));
+        groups.push((0, (t("pal.boards"), boards, false)));
+    } else {
+        let act_rank = |a: &PalAction| if rank(&a.label, &ql) < 2 { 1 } else { 3 };
+        acts.sort_by_key(act_rank);
+        if !cards.is_empty() {
+            acts.truncate(3usize.saturating_sub(typed.len()));
+        }
+        let best_act = acts.first().map_or(3, act_rank);
+        groups.extend([(best_card, (t("pal.cards"), cards, true)), (best_board, (t("pal.boards"), boards, true)), (best_act, (t("pal.actions"), acts, false))]);
+        groups.sort_by_key(|g| g.0);
     }
-    let cards_label = match err { Some(e) => format!("{} — {e}", t("pal.cards")), None => t("pal.cards") };
+    let mut groups: Vec<Group> = groups.into_iter().map(|g| g.1).filter(|g| !g.1.is_empty()).collect();
+    if groups.is_empty() {
+        groups.push((err.map_or_else(|| t("pal.empty"), |e| format!("{} — {e}", t("pal.cards"))), Vec::new(), false));
+    }
+    if !typed.is_empty() {
+        groups.push((t("pal.with_text"), typed, false));
+    }
     let _ = p.deep.toggle_attribute_with_force("hidden", q.is_empty());
-    if p.at.get().is_none() {
-        p.at.set(Some(0));
-    }
-    draw(&p, vec![(t("pal.actions"), acts, false), (cards_label, cards, true), (t("pal.boards"), boards, true)], &needle(&q), false);
+    draw(&p, groups, selected(&p), &needle(&q), false);
 }
 
-/// Runs the deep search of the field's text (see `deep_search`) and lists one item per place each card was found, named by who left it when known (see `who`) (leaving out places whose excerpt holds the whole title, which only repeat it), the first one selected: the card's `#id` and title over the column (found in the title) or the excerpt (quoted for a message or an event), with the type of the place as a pill; the heading counts results and cards, in the singular for one. A newer search drops its answer. While the answer takes longer than 150 ms the palette shows it is searching (see `busy`); a faster one never shows it.
+/// Runs the deep search of the field's text (see `deep_search`) and lists one item per place each card was found, named by who left it when known (see `who`) (leaving out places whose excerpt holds the whole title, which only repeat it), the first one selected, or the one of the card the person moved to while waiting: the card's `#id` and title over the column (found in the title) or the excerpt (quoted for a message or an event), with the type of the place as a pill; the heading counts results and cards, in the singular for one. A newer search drops its answer. While the answer takes longer than 150 ms the palette shows it is searching (see `busy`); a faster one never shows it.
 async fn deep(p: Rc<Pal>, o: Rc<PalOpts>, close: Close) {
     let q = p.input.value().trim().to_string();
     p.seq.set(p.seq.get() + 1);
     let mine = p.seq.get();
+    let before = selected(&p);
     let answered = Rc::new(Cell::new(false));
     let (p2, a2, q2) = (p.clone(), answered.clone(), q.clone());
     let timer = set_timeout(150, move || {
@@ -261,7 +301,7 @@ async fn deep(p: Rc<Pal>, o: Rc<PalOpts>, close: Close) {
                         _ => s(f, "text"),
                     };
                     let (oc, b, cid) = (o.open_card.clone(), board.clone(), id.clone());
-                    PalAction { icon: ic, color: color.into(), label: who(f).map_or_else(|| format!("#{id} {title}"), |w| format!("#{id} · {w}")), sub, dot: String::new(), hint: ty, run: wrap(&close, Rc::new(move || oc(b.clone(), cid.clone()))) }
+                    PalAction { key: format!("card {board}/{id}"), icon: ic, color: color.into(), label: who(f).map_or_else(|| format!("#{id} {title}"), |w| format!("#{id} · {w}")), sub, dot: String::new(), hint: ty, run: wrap(&close, Rc::new(move || oc(b.clone(), cid.clone()))) }
                 }).collect::<Vec<_>>()
             }).collect();
             let count = |n: usize, one: &str, many: &str| if n == 1 { t(one) } else { tf(many, &[("n", &n)]) };
@@ -270,11 +310,10 @@ async fn deep(p: Rc<Pal>, o: Rc<PalOpts>, close: Close) {
         Err(e) => (format!("{} — {}", t("pal.deep"), e.msg()), Vec::new()),
     };
     let _ = p.deep.set_attribute("hidden", "");
-    p.at.set(Some(0));
-    draw(&p, vec![(head, rows, true)], &needle(&q), true);
+    draw(&p, vec![(head, rows, true)], selected(&p).filter(|k| Some(k) != before.as_ref()), &needle(&q), true);
 }
 
-/// Opens the command palette centered near the top of the window over a darkened page: typing lists actions, cards and boards (see `refresh`); the first item is always selected; ↑/↓ select, Enter runs the selected item, Ctrl Enter (⌘ Enter) runs the deep search of the text (see `deep`); Alt N runs the item whose hint is Alt N (the new card); Esc or a click outside closes.
+/// Opens the command palette centered near the top of the window over a darkened page: typing lists actions, cards and boards (see `refresh`); the first result is selected, nothing when there is none; ↑/↓ select, Enter runs the selected item, Ctrl Enter (⌘ Enter) runs the deep search of the text (see `deep`); Alt N runs the item whose hint is Alt N (the new card); Esc or a click outside closes.
 pub async fn open_palette(o: PalOpts) {
     let o = Rc::new(o);
     modal(move |close| {
@@ -286,6 +325,7 @@ pub async fn open_palette(o: PalOpts) {
         let (p1, o1, c1, a1) = (p.clone(), o.clone(), close.clone(), actions.clone());
         listen(&input, "input", false, move |_| {
             clear_timeout(p1.timer.get());
+            p1.seq.set(p1.seq.get() + 1);
             p1.at.set(None);
             let (p, o, c, a) = (p1.clone(), o1.clone(), c1.clone(), a1.clone());
             p1.timer.set(set_timeout(120, move || spawn(refresh(p, o, c, a))));
@@ -331,4 +371,33 @@ pub async fn open_palette(o: PalOpts) {
             .e()
     })
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(keys: &[&str]) -> Group {
+        let item = |k: &&str| PalAction { key: k.to_string(), icon: "", color: String::new(), label: String::new(), sub: String::new(), dot: String::new(), hint: String::new(), run: Rc::new(|| {}) };
+        (String::new(), keys.iter().map(item).collect(), false)
+    }
+
+    #[test]
+    fn a_closer_match_ranks_first() {
+        assert_eq!(["Login", "Login com senha", "Tela de LOGIN", "Senha"].map(|x| rank(x, "login")), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn enter_opens_the_first_result_and_never_creates_when_nothing_was_found() {
+        assert_eq!(landing(None, &[group(&["card b/1"]), group(&["new"])]), Some(0));
+        assert_eq!(landing(None, &[group(&[]), group(&["new"])]), None);
+    }
+
+    #[test]
+    fn a_late_answer_keeps_the_item_the_person_picked() {
+        let late = [group(&["card b/1", "card b/2"]), group(&["board b"]), group(&["new"])];
+        assert_eq!(landing(Some("board b"), &late), Some(2));
+        assert_eq!(landing(Some("new"), &late), Some(3));
+        assert_eq!(landing(Some("card b/9"), &late), None);
+    }
 }

@@ -1048,7 +1048,7 @@ fn palette() {
     let c = d.as_ref().and_then(|d| arr(d, "cards").iter().find(|x| Some(s(x, "id")) == sel).cloned());
     let writable = !d.as_ref().is_some_and(|d| has(d, "readonly"));
     let mut actions: Vec<PalAction> = Vec::new();
-    let act = |icon: &'static str, color: String, label: String, hint: &str, run: Rc<dyn Fn()>| PalAction { icon, color, label, sub: String::new(), dot: String::new(), hint: hint.into(), run };
+    let act = |icon: &'static str, color: String, label: String, hint: &str, run: Rc<dyn Fn()>| PalAction { key: label.clone(), icon, color, label, sub: String::new(), dot: String::new(), hint: hint.into(), run };
     if let Some(c) = c.filter(|_| writable) {
         let shown = if has(&c, "source_id") { s(&c, "source_id") } else { s(&c, "id") };
         for (i, lane) in current_lanes().into_iter().enumerate() {
@@ -1085,11 +1085,11 @@ fn palette() {
         let mut out = Vec::new();
         if can_add {
             let q = q.to_string();
-            out.push(PalAction { sub: tf("pal.in_col", &[("col", &col_name("todo"))]), ..act("plus", "#2563eb".into(), tf("pal.new_card", &[("q", &q)]), "Alt N", Rc::new(move || (board_actions().add)("todo".into(), q.clone(), json!({})))) });
+            out.push(PalAction { key: "new".into(), sub: tf("pal.in_col", &[("col", &col_name("todo"))]), ..act("plus", "#2563eb".into(), tf("pal.new_card", &[("q", &q)]), "Alt N", Rc::new(move || (board_actions().add)("todo".into(), q.clone(), json!({})))) });
         }
         if on_board {
             let q = q.to_string();
-            out.push(act("filter", "#0891b2".into(), tf("pal.filter", &[("q", &q)]), "", Rc::new(move || on_filter(q.clone()))));
+            out.push(PalAction { key: "filter".into(), ..act("filter", "#0891b2".into(), tf("pal.filter", &[("q", &q)]), "", Rc::new(move || on_filter(q.clone()))) });
         }
         out
     });
