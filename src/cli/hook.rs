@@ -79,8 +79,8 @@ fn open_quiet(home: &Path) -> crate::error::Result<Option<Db>> {
     Ok(None)
 }
 
-/// Returns the one-line board summary of the hint and of SessionStart: `Board <id>: <N> cards (<doing+final> in progress, <blocked> blocked)` plus, when non-zero, messages for the agent, cards assigned to agents here, cards waiting for the user and cards claimed by agents, then the commands to start with: `where`, `today` and `search`.
-pub fn hint_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> String {
+/// Returns the one-line board summary of the hint and of SessionStart: `Board <id>: <N> cards (<doing+final> in progress, <blocked> blocked)` plus, when non-zero, messages for the agent, cards assigned to agents here, cards waiting for the user, with one of them (see `asked_first`), and cards claimed by agents, then the commands to start with: `where`, `today` and `search`.
+pub fn hint_line(db: &Db, b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> String {
     let bid = &b.id;
     let col = |c: &Map<String, Value>| crate::store::read::state_of(c).unwrap_or("").to_string();
     let [for_user, doing, behind, blocked] = crate::special::today::tally(&b.lanes(), cs);
@@ -97,13 +97,28 @@ pub fn hint_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> String {
         s.push_str(&format!(" · {mine} assigned to agents here"));
     }
     if for_user > 0 {
-        s.push_str(&format!(" · {for_user} waiting for the user (devboard requests)"));
+        s.push_str(&format!(" · {for_user} waiting for the user{} (devboard requests)", asked_first(db, b, cs, for_user)));
     }
     if claimed > 0 {
         s.push_str(&format!(" · {claimed} claimed by agents (devboard who)"));
     }
     s.push_str(&format!(" — run: {} today --board {bid} (how things stand) · where (your card and its next step) · search <words> (find a card)", cli_invocation()));
     s
+}
+
+/// Returns one of the `count` cards of `cs`, on board `b`, that wait for the person, the first with an open question to them, else the first: `: <board>:<card>`, or `, such as <board>:<card>` when there are more, and in quotes its last open question, else its next step, cut to 100 characters.
+fn asked_first(db: &Db, b: &Board, cs: &[Map<String, Value>], count: usize) -> String {
+    let lanes = b.lanes();
+    let mut waits = cs.iter().filter(|c| crate::special::today::for_person(&lanes, c));
+    let first = waits.clone().next();
+    let Some(c) = waits.find(|c| crate::model::text::truthy(c.get("requests_open"))).or(first) else { return String::new() };
+    let id = c.get("id").and_then(Value::as_str).unwrap_or("");
+    let detail = b.detail(&db.conn, id, 0).unwrap_or_default();
+    let asks = detail.get("messages").and_then(Value::as_array).into_iter().flatten().rfind(|m| m["to"] == "user" && m["open"] == true);
+    let said = asks.and_then(|m| m["text"].as_str()).or(c.get("next").and_then(Value::as_str)).unwrap_or("");
+    let said = if said.is_empty() { String::new() } else { format!(" {}", crate::model::text::quoted(&context::clip(said, 100))) };
+    let name = if id.contains(':') { id.to_string() } else { format!("{}:{id}", b.id) };
+    format!("{}{name}{said}", if count > 1 { ", such as " } else { ": " })
 }
 
 const TOLD: usize = 300;
@@ -343,7 +358,7 @@ pub fn hint(home: &Path, cwd: &Path) -> crate::error::Result<Option<String>> {
     let Some(db) = open_quiet(home)? else { return Ok(None) };
     let Some(bid) = resolve(Some(&db), cwd)? else { return Ok(None) };
     let b = Board::open(&db.conn, &db.home, &bid)?;
-    Ok(Some(hint_line(&b, &b.cards_with(&db.conn, false)?, cwd)))
+    Ok(Some(hint_line(&db, &b, &b.cards_with(&db.conn, false)?, cwd)))
 }
 
 /// Returns the boards a hook call speaks about and the cards of the session: where the session works (see `context::focus`), else, for a session that wrote nowhere or whose work cannot be read, the board named by `folder`; both empty when there is neither.

@@ -45,6 +45,11 @@ fn open_group(lanes: &[Lane], c: &Map<String, Value>) -> Option<usize> {
     (matches!(state_of(c), Some("doing" | "final")) || truthy(c.get("claimed_by"))).then_some(1)
 }
 
+/// Returns whether card `c` waits for the person on a board with columns `lanes` (see `open_group`).
+pub fn for_person(lanes: &[Lane], c: &Map<String, Value>) -> bool {
+    open_group(lanes, c) == Some(0)
+}
+
 /// Returns the group (an index of `GROUPS`) a card belongs to: that of `open_group`, or finished for a done card that was finished today and is neither a divider or link card nor in a `later` column.
 fn group_of(s: &Source, c: &Map<String, Value>) -> Option<usize> {
     let shown = !truthy(c.get("kind")) && !s.lanes.iter().any(|l| l.later && l.key == text(c, "column"));
@@ -99,7 +104,7 @@ pub fn waiting(db: &Db, board: Option<&str>) -> Result<Vec<(String, Map<String, 
     let mut out = Vec::new();
     for b in sources(db)?.into_iter().filter(|b| board.is_none_or(|id| id == b.id)) {
         let lanes = b.lanes();
-        out.extend(b.cards_with(&db.conn, false)?.into_iter().filter(|c| open_group(&lanes, c) == Some(0)).map(|c| (b.id.clone(), c)));
+        out.extend(b.cards_with(&db.conn, false)?.into_iter().filter(|c| for_person(&lanes, c)).map(|c| (b.id.clone(), c)));
     }
     Ok(out)
 }
