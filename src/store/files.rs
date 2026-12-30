@@ -4,7 +4,7 @@ use crate::model::names::safe_name;
 use crate::model::paths::{expand_user, resolve_path};
 use crate::model::text::quoted;
 use crate::store::board::Board;
-use crate::store::db::Db;
+use crate::store::db::{sql_err, Db};
 use crate::store::read::{filed_of, files_of};
 use serde_json::{json, Map, Value};
 use sha1::{Digest, Sha1};
@@ -22,6 +22,21 @@ struct Staged {
 /// Returns the lowercase hex sha1 of a byte slice.
 fn hex(digest: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Returns `name`, or `name` with a `-2`, `-3`… suffix before its extension when its lowercase is in `taken`.
+fn free_name(name: &str, taken: &[String]) -> String {
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let mut fin = name.to_string();
+    let mut k = 2;
+    while taken.contains(&fin.to_lowercase()) {
+        fin = format!("{stem}-{k}{ext}");
+        k += 1;
+    }
+    fin
 }
 
 impl Board {
@@ -134,24 +149,9 @@ impl Board {
         let dir = self.files_dir(cid);
         let mut names: Vec<String> = Vec::new();
         let done = db.write(|ctx| {
-            let mut taken: Vec<String> = files_of(&self.events(&ctx.tx, cid)?)
-                .iter()
-                .filter_map(|f| f.get("name").and_then(Value::as_str).map(str::to_lowercase))
-                .collect();
-            if let Ok(rd) = std::fs::read_dir(&dir) {
-                taken.extend(rd.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()));
-            }
+            let mut taken = self.taken_names(&ctx.tx, cid)?;
             for f in staged {
-                let (stem, ext) = match f.name.rfind('.') {
-                    Some(i) if i > 0 => (f.name[..i].to_string(), f.name[i + 1..].to_string()),
-                    _ => (f.name.clone(), String::new()),
-                };
-                let mut fin = f.name.clone();
-                let mut k = 2;
-                while taken.contains(&fin.to_lowercase()) {
-                    fin = if ext.is_empty() { format!("{stem}-{k}") } else { format!("{stem}-{k}.{ext}") };
-                    k += 1;
-                }
+                let fin = free_name(&f.name, &taken);
                 std::fs::rename(&f.tmp, dir.join(&fin))?;
                 taken.push(fin.to_lowercase());
                 names.push(fin.clone());
@@ -167,6 +167,41 @@ impl Board {
             return Err(e);
         }
         Ok(names)
+    }
+
+    /// Gives the copied attachment of card `cid` that event `seq`, whose content is `ev`, attached a free name (see `free_name`): the file, the event, the cover and the links to it in the card text follow. The event gets a new number, so it counts as written now.
+    pub fn rename_attached(&self, db: &mut Db, cid: &str, seq: i64, mut ev: Map<String, Value>) -> Result<String> {
+        let old = ev.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+        let dir = self.files_dir(cid);
+        db.write(|ctx| {
+            let new = free_name(&old, &self.taken_names(&ctx.tx, cid)?);
+            let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
+            ctx.tx.execute("DELETE FROM events WHERE seq = ?1", [seq]).map_err(sql_err)?;
+            ctx.tx.execute("DELETE FROM files WHERE board = ?1 AND card = ?2 AND name = ?3", [&self.id, cid, &old]).map_err(sql_err)?;
+            ev.insert("name".into(), json!(new));
+            crate::store::board::insert_event(&ctx.tx, &self.id, cid, &ev, None)?;
+            if card.get("cover").and_then(Value::as_str) == Some(&old) {
+                card.insert("cover".into(), json!(new));
+                self.store_card(ctx, &card)?;
+            }
+            let at = |n: &str| format!("/api/b/{}/cards/{cid}/files/{n}", self.id);
+            if md.contains(&at(&old)) {
+                self.write_card_md(ctx, cid, &md.replace(&at(&old), &at(&new)))?;
+            }
+            if dir.join(&old).is_file() {
+                std::fs::rename(dir.join(&old), dir.join(&new))?;
+            }
+            Ok(new)
+        })
+    }
+
+    /// Returns the names, in lowercase, that a new attachment of card `cid` cannot take: the ones of its attachments and of every file in its folder.
+    fn taken_names(&self, conn: &rusqlite::Connection, cid: &str) -> Result<Vec<String>> {
+        let mut taken: Vec<String> = files_of(&self.events(conn, cid)?).iter().filter_map(|f| f.get("name").and_then(Value::as_str).map(str::to_lowercase)).collect();
+        if let Ok(rd) = std::fs::read_dir(self.files_dir(cid)) {
+            taken.extend(rd.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()));
+        }
+        Ok(taken)
     }
 
     /// Returns the file records of the attachments `names` of a card, in that order.

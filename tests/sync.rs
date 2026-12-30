@@ -2215,3 +2215,65 @@ fn two_cards_with_the_same_number_both_stay_whole() {
     assert_eq!(std::fs::read_to_string(cloud.join("s/files/2/nota.txt")).unwrap(), "arquivo de A");
     assert!(ok(&b, &url, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
 }
+
+#[test]
+fn two_files_with_the_same_name_both_stay_whole() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b, c) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"), t.path().join("c"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    let f = t.path().join("tela.png");
+    for (h, text) in [(&a, "de A"), (&b, "de B, maior")] {
+        std::fs::write(&f, text).unwrap();
+        bare(h, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+    }
+    for h in [&a, &b, &a, &c] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    let bytes = |h: &Path, name: &str| std::fs::read_to_string(h.join("s/files/1").join(name)).unwrap();
+    for h in [&cloud, &b] {
+        assert_eq!(bytes(h, "tela-2.png"), "de B, maior");
+    }
+    for h in [&cloud, &a] {
+        assert_eq!(bytes(h, "tela.png"), "de A");
+    }
+    for h in [&cloud, &a, &b, &c] {
+        let list: serde_json::Value = serde_json::from_str(&bare(h, &["files", "1", "--board", "s", "--json"])).unwrap();
+        let list = list.as_array().or_else(|| list["files"].as_array()).unwrap_or_else(|| panic!("{list}")).clone();
+        let mut got: Vec<_> = list.iter().map(|f| (f["name"].as_str().unwrap().to_string(), f["size"].as_u64().unwrap())).collect();
+        got.sort();
+        assert_eq!(got, [("tela-2.png".into(), 11), ("tela.png".into(), 4)]);
+    }
+}
+
+#[test]
+fn syncs_of_one_machine_at_once_send_a_file_once_and_make_no_conflict() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    let f = t.path().join("nota.txt");
+    for i in 0..4 {
+        std::fs::write(&f, format!("volta {i}")).unwrap();
+        bare(&a, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+        bare(&b, &["set", "1", "--tag", &format!("t{i}"), "--board", "s"]);
+        ok(&b, &url, &["sync", "--board", "s"]);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| ok(&a, &url, &["sync", "--board", "s"]));
+            }
+        });
+    }
+    ok(&b, &url, &["sync", "--board", "s"]);
+    for h in [&cloud, &a, &b] {
+        let all = bare(h, &["show", "1", "--board", "s", "--events", "0", "--json"]);
+        assert_eq!(all.matches("\"conflict\"").count(), 0, "{all}");
+    }
+    assert_eq!(std::fs::read_dir(cloud.join("s/files/1")).unwrap().count(), 4);
+}
