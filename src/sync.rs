@@ -238,10 +238,10 @@ fn step_aside(db: &mut Db, bid: &str, back: &Value) -> Result<bool> {
     Ok(true)
 }
 
-/// Returns whether `url` may be opened as the address of a file that lives on a platform: https, or http on `localhost` with a port, for a platform that runs on this machine; ASCII only.
+/// Returns whether `url` may be opened as the address of a file that lives on a platform: https, or http on `localhost` with a port, for a platform that runs on this machine; printable ASCII without spaces only.
 pub fn opens(url: &str) -> bool {
     let local = url.strip_prefix("http://localhost:").and_then(|r| r.split_once('/')).is_some_and(|(port, _)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
-    url.is_ascii() && (local || url.starts_with("https://"))
+    url.bytes().all(|b| b.is_ascii_graphic()) && (local || url.starts_with("https://"))
 }
 
 /// Returns whether history line `line` means the same on any machine: false for an `attach` that links a path of the sender's machine (`mode: link`), or whose name is not one an attachment gets here (see `safe_name`), such as a path or a Windows drive (`C:x`).
@@ -1112,28 +1112,18 @@ fn backdrop(home: &Path, bid: &str, url: &str, key: &str) -> Result<()> {
         ureq::Error::StatusCode(401) => BoardError::Io(REFUSED.into()),
         e => BoardError::Io(format!("cloud: {e}")),
     };
-    let named = |ctype: &str| match ctype {
-        "image/png" => Some("png"),
-        "image/jpeg" => Some("jpg"),
-        "image/webp" => Some("webp"),
-        "image/gif" => Some("gif"),
-        "image/avif" => Some("avif"),
-        _ => None,
-    };
     let mine = crate::server::background_file(home, bid).filter(|(b, _)| crate::server::background_id(b) == id);
     let theirs = match http().get(&at).header("Authorization", &auth).call() {
         Ok(mut r) => {
-            let ext = r.headers().get("content-type").and_then(|v| v.to_str().ok()).and_then(named);
             let bytes = r.body_mut().with_config().limit(crate::server::MAX_BACKGROUND as u64 + 1).read_to_vec().map_err(fail)?;
-            ext.filter(|_| crate::server::background_id(&bytes) == id).map(|e| (e, bytes))
+            crate::server::image_ext(&bytes).filter(|_| crate::server::background_id(&bytes) == id).map(|e| (e, bytes))
         }
         Err(ureq::Error::StatusCode(404)) => None,
         Err(e) => return Err(fail(e)),
     };
     match (theirs, mine) {
         (Some((ext, bytes)), None) => crate::server::write_background(&board.dir, ext, &bytes)?,
-        (None, Some((bytes, ctype))) => {
-            let Some(ext) = named(&ctype) else { return Ok(()) };
+        (None, Some((bytes, ext))) => {
             match http().post(&at).header("Authorization", &auth).header("X-Board", "1").header("X-Filename", &format!("bg.{ext}")).send(&bytes[..]) {
                 Ok(_) | Err(ureq::Error::StatusCode(403)) => {}
                 Err(e) => return Err(fail(e)),
@@ -1523,7 +1513,7 @@ mod tests {
         for ok in ["https://cerne.test/quadros/1?card=2&tab=files", "http://localhost:3000/quadros/1"] {
             assert!(opens(ok), "{ok}");
         }
-        for no in ["http://cerne.test/a", "http://localhost:1@cerne.test/a", "http://localhost.cerne.test/a", "javascript:alert(1)", "https://cerne.test/\u{e9}", ""] {
+        for no in ["http://cerne.test/a", "http://localhost:1@cerne.test/a", "http://localhost.cerne.test/a", "javascript:alert(1)", "https://cerne.test/\u{e9}", "https://cerne.test/a\nb: c", "https://cerne.test/a b", ""] {
             assert!(!opens(no), "{no}");
         }
     }

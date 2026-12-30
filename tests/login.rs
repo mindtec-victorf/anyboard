@@ -130,6 +130,10 @@ fn answer(f: &mut Fake, m: &str, t: &str, auth: &str, body: &str) -> (u16, Strin
                 _ => (400, String::new(), json!({"error": "invalid_grant"})),
             }
         }
+        ("POST", "/oauth/revoke") => {
+            f.seen.push(path.to_string());
+            (200, String::new(), json!({}))
+        }
         ("GET", "/api/me") => {
             if auth != format!("Bearer {}", f.access) {
                 return (401, String::new(), json!({"error": "invalid_token"}));
@@ -255,6 +259,7 @@ fn login_trades_the_code_with_the_verifier_and_keeps_the_tokens_private() {
     assert!(status.contains(&format!("signed in to {url}")) && status.contains("valid until"), "{status}");
     assert!(text(&dev(t.path(), &url, &["logout"])).contains(&format!("signed out of {url}")));
     assert!(!t.path().join("cloud.json").exists());
+    assert!(f.lock().unwrap().seen.iter().any(|s| s == "/oauth/revoke"));
     assert!(text(&dev(t.path(), &url, &["login", "--status"])).contains("not signed in"));
 }
 

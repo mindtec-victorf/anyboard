@@ -91,7 +91,7 @@ fn main() {
         });
 }
 
-/// Creates the board window on `hash` (a `#/…` address), else where the last window let go was, with that window's size and position when that place is still on a screen, else on the start page at the default size. The page handles drag and drop itself; links to other sites and new windows open in the default browser, and new windows for the `claude://` link of an agent session in the Claude desktop app (see `main`).
+/// Creates the board window on `hash` (a `#/…` address), else where the last window let go was, with that window's size and position when that place is still on a screen, else on the start page at the default size. The page handles drag and drop itself; links to other sites and new windows open in the default browser, and the `claude://` link of an agent session in the Claude desktop app; any other kind of address opens nothing (see `may_open`) (see `main`).
 fn build(app: &AppHandle, hash: Option<String>) -> tauri::Result<WebviewWindow> {
     let port = PORT.load(Ordering::Relaxed);
     let last = PLACE.lock().ok().and_then(|mut p| p.take());
@@ -105,7 +105,7 @@ fn build(app: &AppHandle, hash: Option<String>) -> tauri::Result<WebviewWindow> 
         .visible(last.is_none())
         .on_navigation(move |u| {
             let local = u.host_str() == Some("127.0.0.1") && u.port() == Some(port);
-            if !local {
+            if !local && devboard::server::may_open(u.as_str()) {
                 devboard::server::open_browser(u.as_str());
             }
             local

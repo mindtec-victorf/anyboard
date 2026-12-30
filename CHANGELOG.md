@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+- **What another person wrote never counts as yours.** What comes from another account shows the name of who sent it, with any other name it was signed with marked `unverified`. Approvals, answers, decisions, `next` and the start of a session follow the same rule. What you approved before stays approved.
+- **Every value an agent sends over MCP is taken as text,** even when it begins with `-`, and access is checked on the tool itself.
+- **`verify`, and a proof that is a file, read files only on this computer's own connection** (the plugin or the terminal). Through the HTTP address of the local server the answer says what to do instead.
+- **What arrives by sync is checked like what you type.** A color, link, date, column, tag or background that is not valid is left out, and the rest of the card comes in. The page also checks colors and links by itself.
+- **The page asks the browser for more protection:** only its own scripts run and no other site can put it in a frame. A background must be an image by its content, not only by its name.
+- **A file at an address AnyBoard does not know shows the address first.** It opens by itself only on a platform connected to your account.
+- **Behind AnyBoard Cloud, only admins archive a board,** and a board template saved from a board you cannot open is not replaced.
+- **`devboard logout` also ends the connection at the Cloud,** when the Cloud supports it.
+- **If you run your own AnyBoard Cloud, update it to this version first:** it is the Cloud that says who sent each change.
+
 ## 1.22.1
 - **Board settings changed on two machines all stay.** Columns, brief, tag colors, links and background now merge one by one, instead of one side replacing the other. When both sides change the same setting, the newer one stays and the other is kept in a `conflict` event of the board.
 - **Another account or another Cloud gets a board only when you ask for it.** A board last synced with another account waits, shown as pending with the reason, until `devboard sync --board <board>` or its switch in the page; then all of it goes. Signing in again to the same account goes on from where it was. A data folder from an earlier version takes the account connected at its first sync.

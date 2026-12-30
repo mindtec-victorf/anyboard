@@ -312,6 +312,7 @@ fn background_upload_survives_reload_and_export() {
     assert!(head.starts_with("http/1.1 200") && head.contains("content-type: image/png"), "{head}");
     assert_eq!(&buf[split + 4..], png);
     assert_eq!(post_bytes(&s, "/api/b/p/background", "notes.txt", b"hi").0, 400);
+    assert_eq!(post_bytes(&s, "/api/b/p/background", "page.png", b"<html>").0, 400);
     assert_eq!(post_bytes(&s, "/api/b/user/background", "a.png", png).0, 405);
     let out = s._t.path().join("out");
     assert_eq!(dev(&s.home, &["export", "--format", "files", "--to", &out.to_string_lossy()]).1, 0);

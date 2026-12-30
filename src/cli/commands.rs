@@ -1650,7 +1650,8 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             out(&format!("signed in to {}\n", url.trim_end_matches('/')));
         }
         Cmd::Logout { c: _ } => match crate::login::logout(&ctx.home)? {
-            Some(url) => out(&format!("signed out of {url}; to end this access on the Cloud too, revoke devboard in Minha conta > Agentes conectados\n")),
+            Some((url, true)) => out(&format!("signed out of {url}\n")),
+            Some((url, false)) => out(&format!("signed out of {url}; to end this access on the Cloud too, revoke devboard in Minha conta > Agentes conectados\n")),
             None => out("not signed in to AnyBoard Cloud\n"),
         },
         Cmd::Sync { c, cloud, key, status, every, drain, include_archived } => {

@@ -772,6 +772,10 @@ fn only_an_editor_adds_pins_or_removes_board_links() {
     }
     assert_eq!(op("editor", json!({"op": "bookmark", "url": "javascript:alert(1)"})), 400);
     assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(json!({"board": "q", "ops": [add]}))).0, 404);
+    assert_eq!(op("editor", json!({"op": "archive"})), 403);
+    assert_eq!(op("editor", json!({"op": "save_board_template", "name": "Base", "cards": "none", "background": false})), 200);
+    let other = json!({"board": "q", "ops": [{"op": "save_board_template", "name": "Base", "cards": "none", "background": false}]});
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "q", Some(other)).0, 400);
     assert!(write(&s, "ana.claude", "commenter", "p", "bookmarks", json!({"board": "p", "add": "https://figma.com/f"})).0);
     assert!(!tool(&s, "ana.claude", "commenter", "p", "bookmarks", json!({"board": "p"})).0);
     let (bad, out) = write(&s, "ana.claude", "editor", "p", "bookmarks", json!({"board": "p", "add": "https://figma.com/f", "pin": true}));

@@ -1385,18 +1385,19 @@ fn a_text_both_sides_changed_keeps_the_one_that_lost() {
 
 #[test]
 fn an_uploaded_background_reaches_the_other_machine_with_its_image() {
+    const IMAGE: &[u8] = b"\x89PNG\r\n\x1a\nimagem";
     let t = tempfile::tempdir().unwrap();
     let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
     let (_srv, url) = serve(&cloud);
     ok(&a, &url, &["init", "s", "--title", "Site"]);
     let mut db = devboard::store::db::Db::open_rw(&a).unwrap();
-    devboard::store::admin::set_background(&mut db, "s", serde_json::json!({"kind": "upload", "id": "f854270e"}), "human").unwrap();
+    devboard::store::admin::set_background(&mut db, "s", serde_json::json!({"kind": "upload", "id": "e9d8c9da"}), "human").unwrap();
     drop(db);
-    std::fs::write(a.join("s/_bg.png"), "imagem").unwrap();
+    std::fs::write(a.join("s/_bg.png"), IMAGE).unwrap();
     ok(&a, &url, &["sync", "--board", "s"]);
-    assert_eq!(std::fs::read(cloud.join("s/_bg.png")).unwrap(), b"imagem");
+    assert_eq!(std::fs::read(cloud.join("s/_bg.png")).unwrap(), IMAGE);
     ok(&b, &url, &["sync", "--board", "s"]);
-    assert_eq!(std::fs::read(b.join("s/_bg.png")).unwrap(), b"imagem");
+    assert_eq!(std::fs::read(b.join("s/_bg.png")).unwrap(), IMAGE);
     assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("got 0 events"), "sending the image writes no event");
 }
 

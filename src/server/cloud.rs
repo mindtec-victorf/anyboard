@@ -149,6 +149,12 @@ fn platform(p: &Value) -> Option<Value> {
     Some(json!({"id": p["id"].as_i64()?, "name": p["name"].as_str()?, "sync": sync, "at": p["at"].as_i64()? / 1000, "boards": boards}))
 }
 
+/// Returns the origins of the platforms connected to the account of data root `home` (see `platform` and `super::origin`), as `status` knows them; empty when nobody is signed in or the Cloud cannot be reached.
+pub(super) fn origins(home: &Path) -> Vec<String> {
+    let at = status(home).map(|s| s.1).unwrap_or_default();
+    at["account"]["platforms"].as_array().into_iter().flatten().filter_map(|p| super::origin(p["sync"].as_str()?)).collect()
+}
+
 /// Returns a platform the account may connect and did not yet, from a Cloud `/api/me` answer, as the page may show it: {name, link: the http or https page where it connects}; None when one is missing or `link` is another kind of address.
 fn offer(p: &Value) -> Option<Value> {
     let link = p["link"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://"))?;

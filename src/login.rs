@@ -189,12 +189,19 @@ pub fn saved(home: &Path) -> Result<Option<Value>> {
     }
 }
 
-/// Removes the saved login, after its account is marked on the boards it synced (see `sync::adopt`), and returns the Cloud it was for, None when there was none. The Cloud still honours the refresh token until it expires or is revoked in the account page.
-pub fn logout(home: &Path) -> Result<Option<String>> {
+/// Removes the saved login, after its account is marked on the boards it synced (see `sync::adopt`), and returns the Cloud it was for and whether that Cloud ended the access, None when there was none. The refresh token is then revoked at the Cloud (`POST <url>/oauth/revoke`, RFC 7009), waiting at most 5 s; a Cloud that has no such route, refuses or cannot be reached changes nothing here, and honours the token until it expires or is revoked in the account page.
+pub fn logout(home: &Path) -> Result<Option<(String, bool)>> {
     let Some(v) = saved(home)? else { return Ok(None) };
     crate::sync::adopt(home);
     std::fs::remove_file(file(home))?;
-    Ok(Some(v["url"].as_str().unwrap_or_default().to_string()))
+    let mut ended = false;
+    if let (Some(url), Some(token), Some(id)) = (v["url"].as_str().filter(|u| check_url(u).is_ok()), v["refresh_token"].as_str(), v["client_id"].as_str()) {
+        tls();
+        let http: ureq::Agent = client().timeout_global(Some(Duration::from_secs(5))).build().into();
+        let form = format!("token={}&token_type_hint=refresh_token&client_id={}", enc(token), enc(id));
+        ended = http.post(&format!("{}/oauth/revoke", base(url))).header("Content-Type", "application/x-www-form-urlencoded").send(form).is_ok();
+    }
+    Ok(Some((v["url"].as_str().unwrap_or_default().to_string(), ended)))
 }
 
 /// Returns `url` without trailing slashes.
@@ -281,13 +288,13 @@ enum Outcome {
 }
 
 /// Returns whether the final page speaks Portuguese: `DEVBOARD_LANG` when it is set and not empty (it starts with `pt`, any case), else the first language of the browser's `Accept-Language` header `accept`.
-fn portuguese(accept: &str) -> bool {
+pub(crate) fn portuguese(accept: &str) -> bool {
     let want = std::env::var("DEVBOARD_LANG").ok().filter(|l| !l.trim().is_empty()).unwrap_or_else(|| accept.split([',', ';']).next().unwrap_or("").to_string());
     want.trim().to_lowercase().starts_with("pt")
 }
 
 /// Returns `s` safe to put inside HTML text: `&`, `<`, `>` and `"` become entities.
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 

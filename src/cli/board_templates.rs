@@ -33,7 +33,7 @@ fn bg_ext(file: &str) -> Option<&str> {
     file.rsplit_once('.').map(|(_, e)| e).filter(|e| BG_EXTS.contains(e))
 }
 
-/// Saves board `b` as the personal board template `name` (trimmed, at most 80 characters) on this machine, replacing a template of that name: its columns in order (name, color, status and so the glyph, automation) and tag colors always; per `keep` no card (`none`), every card that is not archived and sits in a column that is not archived with its title and column (`titles`, the cards then get the board's default text, which the template keeps), or also its text and the names of its attachments (`full`, copied again from the card when the template is used); with `background` the board background, an uploaded one copied under `<home>/_board_templates/`, or, when the board has none, the built-in photo `auto` (the one the page shows for it), when given. Returns the template. Fails with `template needs a name`, `template name is too long (80 characters at most)`, `cards must be none, titles or full` or the read-only error.
+/// Saves board `b` as the personal board template `name` (trimmed, at most 80 characters) on this machine, replacing a template of that name (behind AnyBoard Cloud, refused when that one came from a board the writer cannot open): its columns in order (name, color, status and so the glyph, automation) and tag colors always; per `keep` no card (`none`), every card that is not archived and sits in a column that is not archived with its title and column (`titles`, the cards then get the board's default text, which the template keeps), or also its text and the names of its attachments (`full`, copied again from the card when the template is used); with `background` the board background, an uploaded one copied under `<home>/_board_templates/`, or, when the board has none, the built-in photo `auto` (the one the page shows for it), when given. Returns the template. Fails with `template needs a name`, `template name is too long (80 characters at most)`, `cards must be none, titles or full` or the read-only error.
 pub fn save(db: &mut Db, b: &AnyBoard, name: &str, keep: &str, background: bool, auto: Option<&str>) -> Result<Value> {
     let tb = b.writable()?.clone();
     let name = name.trim();
@@ -42,6 +42,12 @@ pub fn save(db: &mut Db, b: &AnyBoard, name: &str, keep: &str, background: bool,
     }
     if name.chars().count() > 80 {
         return Err(BoardError::Usage("template name is too long (80 characters at most)".into()));
+    }
+    let held = list(db)?.into_iter().find(|t| t.get("name").and_then(Value::as_str) == Some(name));
+    if let (Some(only), Some(held)) = (&db.only, held) {
+        if !held.get("board").and_then(Value::as_str).is_some_and(|b| only.iter().any(|o| o == b)) {
+            return Err(BoardError::Usage(format!("there is already a template named {}: use another name", quoted(name))));
+        }
     }
     if !["none", "titles", "full"].contains(&keep) {
         return Err(BoardError::Usage("cards must be none, titles or full".into()));

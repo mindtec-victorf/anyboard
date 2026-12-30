@@ -30,6 +30,24 @@ pub(crate) fn background_id(bytes: &[u8]) -> String {
     Sha1::digest(bytes).iter().take(4).map(|b| format!("{b:02x}")).collect()
 }
 
+/// Returns the extension of the background image format `bytes` starts as (png, jpg, gif, webp or avif), whatever the file is called; None for any other content.
+pub(crate) fn image_ext(bytes: &[u8]) -> Option<&'static str> {
+    let at = |i: usize, s: &[u8]| bytes.get(i..i + s.len()) == Some(s);
+    if at(0, b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if at(0, b"\xff\xd8\xff") {
+        Some("jpg")
+    } else if at(0, b"GIF87a") || at(0, b"GIF89a") {
+        Some("gif")
+    } else if at(0, b"RIFF") && at(8, b"WEBP") {
+        Some("webp")
+    } else if at(4, b"ftypavif") || at(4, b"ftypavis") {
+        Some("avif")
+    } else {
+        None
+    }
+}
+
 /// Writes `bytes` as the background file `_bg.<ext>` of the board folder `dir`, replacing one of any extension.
 pub(crate) fn write_background(dir: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<()> {
     std::fs::create_dir_all(dir)?;
@@ -42,18 +60,20 @@ pub(crate) fn write_background(dir: &std::path::Path, ext: &str, bytes: &[u8]) -
     Ok(())
 }
 
-/// Stores an uploaded background of a regular board as `<board folder>/_bg.<ext>` (replacing any earlier one) and sets the board's background to {kind: upload, id: the first 8 hex digits of the image's sha1} (a new image gets a new id, so pages fetch it again); fails with a usage error for a file name whose extension is not png, jpg, jpeg, webp, gif or avif, and with the read-only error for the user and rollout boards. Answers 200 {background}.
+/// Stores an uploaded background of a regular board as `<board folder>/_bg.<ext>` (replacing any earlier one) and sets the board's background to {kind: upload, id: the first 8 hex digits of the image's sha1} (a new image gets a new id, so pages fetch it again); fails with a usage error for a file name whose extension is not png, jpg, jpeg, webp, gif or avif or whose content is none of them (see `image_ext`; the content decides the extension kept), and with the read-only error for the user and rollout boards. Answers 200 {background}.
 fn save_background(home: &std::path::Path, bid: &str, name: &str, bytes: &[u8], by: &str) -> Result<(u16, Value)> {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
     let mut db = Db::open_rw(home)?;
     let b = crate::special::open(&db, bid)?;
     let dir = b.writable()?.dir.clone();
+    let not_image = || BoardError::Usage(format!("background must be an image ({})", BACKGROUND_EXTS.join(", ")));
     if !BACKGROUND_EXTS.contains(&ext.as_str()) {
-        return Err(BoardError::Usage(format!("background must be an image ({})", BACKGROUND_EXTS.join(", "))));
+        return Err(not_image());
     }
+    let ext = image_ext(bytes).ok_or_else(not_image)?;
     let value = json!({"kind": "upload", "id": background_id(bytes)});
     let chosen = b.writable()?.meta.get("background") == Some(&value);
-    write_background(&dir, &ext, bytes)?;
+    write_background(&dir, ext, bytes)?;
     if !chosen {
         crate::store::admin::set_background(&mut db, bid, value.clone(), by)?;
     }
@@ -89,13 +109,14 @@ fn builtin_background(home: &std::path::Path, name: &str) -> Option<Vec<u8>> {
     std::fs::read(&path).ok()
 }
 
-/// Returns the bytes and content type of a board's uploaded background (`<board folder>/_bg.<ext>`), or None when the board has none.
-pub(crate) fn background_file(home: &std::path::Path, bid: &str) -> Option<(Vec<u8>, String)> {
+/// Returns the bytes of a board's uploaded background (`<board folder>/_bg.<ext>`) and the extension of what they are (see `image_ext`), or None when the board has none or the file is not an image.
+pub(crate) fn background_file(home: &std::path::Path, bid: &str) -> Option<(Vec<u8>, &'static str)> {
     let db = ro(home).ok()?;
     let dir = crate::store::board::Board::open(&db.conn, &db.home, bid).ok()?.dir;
     BACKGROUND_EXTS.iter().find_map(|e| {
-        let p = dir.join(format!("_bg.{e}"));
-        std::fs::read(&p).ok().map(|b| (b, mime_guess::from_path(&p).first_or_octet_stream().essence_str().to_string()))
+        let bytes = std::fs::read(dir.join(format!("_bg.{e}"))).ok()?;
+        let ext = image_ext(&bytes)?;
+        Some((bytes, ext))
     })
 }
 const MAX_UPLOAD: u64 = 2 * 1024 * 1024 * 1024;
@@ -174,6 +195,19 @@ fn static_file(path: &str) -> Option<(String, String)> {
     let mime = mime_guess::from_path(name).first_or_octet_stream();
     let ctype = if mime.type_() == "text" || mime.subtype() == "javascript" { format!("{}; charset=utf-8", mime.essence_str().replace("application/javascript", "text/javascript")) } else { mime.essence_str().to_string() };
     Some((name.to_string(), ctype))
+}
+
+/// Returns the `Content-Security-Policy` of the page `html`: scripts, styles, fonts and requests only from this server, besides the inline scripts `html` itself carries, named by their SHA-256; styles written in the elements, which the page uses for colors; images also from `data:`, `blob:` and https, where an attachment of a connected platform lives; no plugins, no other base address, and no frame of another site around the page.
+fn policy(html: &str) -> String {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let inline: String = html
+        .split("<script").skip(1)
+        .filter_map(|s| s.split_once('>')?.1.split_once("</script>").map(|(code, _)| code))
+        .filter(|code| !code.is_empty())
+        .map(|code| format!(" 'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(Sha256::digest(code))))
+        .collect();
+    format!("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'{inline}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'")
 }
 
 /// Returns the instructions served at `/setup`, written for the agent the person pasted the page's message into: add the AnyBoard marketplace and install the `devboard` plugin with the `claude plugin` commands, add this server's MCP at `<origin>/mcp` for every project of the person, check it with `claude mcp list`, and tell the person to open a new conversation and ask for the project's board. They hold no key nor secret.
@@ -293,6 +327,7 @@ async fn mcp(req: Request, who: Option<Arc<Guest>>) -> Response {
     let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_BODY).await else { return err(413, "body too large") };
     let Ok(msg) = serde_json::from_slice::<Value>(&bytes) else { return err(400, "body is not JSON") };
     let mut session = crate::mcp::Session::default();
+    session.web = true;
     session.remote = who.map(|g| crate::mcp::Remote { by: g.user.clone(), person: g.person.clone(), boards: g.boards.clone(), edit: g.role == Role::Editor, talk: g.role != Role::Viewer });
     match tokio::task::spawn_blocking(move || crate::mcp::handle(&msg, &mut session)).await {
         Ok(Some(v)) => json_resp(200, &v),
@@ -327,7 +362,6 @@ async fn blocking(f: impl FnOnce() -> Result<(u16, Value)> + Send + 'static, pos
 }
 
 /// Opens the data root read-only (an empty in-memory database when it has none yet).
-    session.web = true;
 fn ro(home: &std::path::Path) -> Result<Db> {
     match Db::open_ro(home)? {
         Some(d) => Ok(d),
@@ -487,19 +521,23 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
     if let Some(name) = path.strip_prefix("/backgrounds/").filter(|n| n.ends_with(".jpg") && !n.contains('/')) {
         let (home, name) = (app.home.clone(), name.to_string());
         return match tokio::task::spawn_blocking(move || builtin_background(&home, &name)).await {
-            Ok(Some(bytes)) => Response::builder().status(200).header("Content-Type", "image/jpeg").header("Cache-Control", "max-age=86400").body(Body::from(bytes)).expect("response"),
+            Ok(Some(bytes)) => Response::builder().status(200).header("Content-Type", "image/jpeg").header("X-Content-Type-Options", "nosniff").header("Cache-Control", "max-age=86400").body(Body::from(bytes)).expect("response"),
             _ => err(404, "not found"),
         };
     }
     if let Some((name, ctype)) = static_file(path) {
         if let Some(f) = Web::get(&name) {
-            return Response::builder().status(200).header("Content-Type", ctype).header("Cache-Control", "no-store").body(Body::from(f.data.into_owned())).expect("response");
+            let mut r = Response::builder().status(200).header("Content-Type", ctype).header("X-Content-Type-Options", "nosniff").header("Cache-Control", "no-store");
+            if name == "index.html" {
+                r = r.header("Content-Security-Policy", policy(&String::from_utf8_lossy(&f.data)));
+            }
+            return r.body(Body::from(f.data.into_owned())).expect("response");
         }
     }
     if let Some(lang) = path.strip_prefix("/i18n/").and_then(|p| p.strip_suffix(".json")) {
         let ok = lang.len() <= 8 && is_lang(lang);
         return match Web::get(&format!("i18n/{lang}.json")).filter(|_| ok) {
-            Some(f) => Response::builder().status(200).header("Content-Type", "application/json; charset=utf-8").body(Body::from(f.data.into_owned())).expect("response"),
+            Some(f) => Response::builder().status(200).header("Content-Type", "application/json; charset=utf-8").header("X-Content-Type-Options", "nosniff").body(Body::from(f.data.into_owned())).expect("response"),
             None => err(404, "not found"),
         };
     }
@@ -568,7 +606,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
         ["api", "b", bid, "background"] => {
             let bid = bid.to_string();
             match tokio::task::spawn_blocking(move || background_file(&home, &bid)).await {
-                Ok(Some((bytes, ctype))) => Response::builder().status(200).header("Content-Type", ctype).header("Cache-Control", "no-store").body(Body::from(bytes)).expect("response"),
+                Ok(Some((bytes, ext))) => Response::builder().status(200).header("Content-Type", format!("image/{}", ext.replace("jpg", "jpeg"))).header("X-Content-Type-Options", "nosniff").header("Cache-Control", "no-store").body(Body::from(bytes)).expect("response"),
                 _ => err(404, "not found"),
             }
         }
@@ -665,18 +703,44 @@ fn stored(home: &std::path::Path, path: &std::path::Path) -> bool {
     path.strip_prefix(home).is_ok_and(|rest| rest.iter().count() == 4 && rest.iter().nth(1).is_some_and(|d| d == "files"))
 }
 
-/// Redirects to the address of an attachment that lives on a platform and is not on this machine; serves any other attachment's bytes inline with a single byte range when asked (`bytes=a-b`, `a-`, `-z`; an empty or inverted range is 416 with `Content-Range: bytes */<size>`), text formats as UTF-8 plain text, other types by extension, every type but PDF sandboxed by CSP. With a guest of AnyBoard Cloud (`who`), only a file stored in the data root is served (see `stored`): a linked file answers 404, and so does a For you card of a board the guest may not open.
+/// Returns the origin of `url` when it is https: `https://<host>[:<port>]` in lowercase; None for another scheme, without a host, or with a user name before the host.
+fn origin(url: &str) -> Option<String> {
+    let host = url.strip_prefix("https://")?.split(['/', '?', '#', '\\']).next().filter(|h| !h.is_empty() && !h.contains('@'))?;
+    Some(format!("https://{}", host.strip_suffix(":443").unwrap_or(host).to_lowercase()))
+}
+
+/// Returns the page shown instead of opening `url`, the address of an attachment outside the platforms this machine knows: what it is and the whole address, which opens only when the person clicks it, in Portuguese or English as `login::portuguese` says for the browser's Accept-Language `accept`.
+fn away_page(url: &str, accept: &str) -> Response {
+    let (lang, title, text) = if crate::login::portuguese(accept) {
+        ("pt-BR", "Este arquivo está em outro endereço", "O AnyBoard não reconhece este endereço como de uma plataforma conectada à sua conta. Confira antes de abrir:")
+    } else {
+        ("en", "This file is at another address", "AnyBoard does not know this address as one of the platforms connected to your account. Check it before you open it:")
+    };
+    let url = crate::login::esc(url);
+    let html = format!("<!doctype html><html lang=\"{lang}\"><meta charset=utf-8><meta name=color-scheme content=\"light dark\"><title>AnyBoard</title><h1>{title}</h1><p>{text}</p><p><a rel=\"noopener noreferrer\" href=\"{url}\">{url}</a></p></html>");
+    Response::builder()
+        .status(200)
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "no-store")
+        .body(Body::from(html))
+        .expect("response")
+}
+
+/// Redirects to the address of an attachment that lives on a platform and is not on this machine, when it is https on a platform connected to the account of this machine (see `cloud::origins`), and shows the address in a page of its own otherwise (see `away_page`), always behind AnyBoard Cloud; serves any other attachment's bytes inline with a single byte range when asked (`bytes=a-b`, `a-`, `-z`; an empty or inverted range is 416 with `Content-Range: bytes */<size>`), text formats as UTF-8 plain text, other types by extension, every type but PDF sandboxed by CSP. With a guest of AnyBoard Cloud (`who`), only a file stored in the data root is served (see `stored`): a linked file answers 404, and so does a For you card of a board the guest may not open.
 async fn download(home: PathBuf, bid: String, cid: String, name: String, headers: HeaderMap, who: Option<Arc<Guest>>) -> Response {
     let root = home.clone();
     let behind = who.is_some();
-    let found = tokio::task::spawn_blocking(move || -> Result<(PathBuf, Option<String>)> {
+    let found = tokio::task::spawn_blocking(move || -> Result<(PathBuf, Option<(String, bool)>)> {
         let db = ro_as(&home, &who)?;
         let path = crate::special::open(&db, &bid)?.file_path(&db, &cid, &name)?;
         if who.is_none() && !path.exists() {
             let _ = crate::sync::fetch(&home, &bid, &cid, &name);
         }
-        let lives = if path.exists() { None } else { crate::special::open(&db, &bid)?.files(&db, &cid)?.iter().find(|f| f["name"] == name.as_str() && f["mode"] == "remote").and_then(|f| f["url"].as_str().filter(|u| crate::sync::opens(u)).map(str::to_string)) };
-        Ok((path, lives))
+        let lives = if path.exists() { None } else { crate::special::open(&db, &bid)?.files(&db, &cid)?.iter().find(|f| f["name"] == name.as_str() && f["mode"] == "remote").and_then(|f| f.get("url")?.as_str().filter(|u| crate::sync::opens(u)).map(str::to_string)) };
+        let known = |u: &str| who.is_none() && origin(u).is_some_and(|o| cloud::origins(&home).contains(&o));
+        Ok((path, lives.map(|u| (u.clone(), known(&u)))))
     })
     .await;
     let (path, away) = match found {
@@ -684,7 +748,10 @@ async fn download(home: PathBuf, bid: String, cid: String, name: String, headers
         Ok(Err(e)) => return error_resp(e, false),
         Err(e) => return err(500, &e.to_string()),
     };
-    if let Some(at) = away {
+    if let Some((at, known)) = away {
+        if !known {
+            return away_page(&at, headers.get("accept-language").and_then(|l| l.to_str().ok()).unwrap_or_default());
+        }
         return Response::builder().status(302).header("Location", at).header("Cache-Control", "no-store").body(Body::empty()).expect("response");
     }
     if behind && !stored(&root, &path) {
@@ -841,6 +908,10 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
                     let only_comments = body.get("ops").and_then(Value::as_array).is_some_and(|ops| {
                         ops.iter().all(|o| matches!(o.get("op").and_then(Value::as_str), Some("message" | "reply" | "react")))
                     });
+                    let archives = body.get("ops").and_then(Value::as_array).into_iter().flatten().any(|o| matches!(o.get("op").and_then(Value::as_str), Some("archive" | "unarchive")));
+                    if archives {
+                        return err(403, "only admins of the board archive it");
+                    }
                     let personal = body.get("ops").and_then(Value::as_array).into_iter().flatten().any(|o| matches!(o.get("op").and_then(Value::as_str), Some("move_board")));
                     if (g.role == Role::Commenter && !only_comments) || personal || body.get("board").and_then(Value::as_str) == Some(crate::store::board::USER_BOARD) {
                         return err(403, "your role cannot do this on this board");
@@ -1102,7 +1173,30 @@ async fn upload(home: PathBuf, bid: String, cid: String, n: u64, req: Request, b
 
 #[cfg(test)]
 mod tests {
-    use super::may_open;
+    use super::{away_page, image_ext, may_open, origin, policy};
+
+    #[test]
+    fn a_background_is_known_by_its_first_bytes() {
+        for (bytes, ext) in [(&b"\x89PNG\r\n\x1a\n.."[..], Some("png")), (b"\xff\xd8\xff\xe0", Some("jpg")), (b"GIF89a", Some("gif")), (b"RIFF\0\0\0\0WEBPVP8 ", Some("webp")), (b"\0\0\0\x20ftypavif", Some("avif")), (b"<html>", None), (b"", None)] {
+            assert_eq!(image_ext(bytes), ext);
+        }
+    }
+
+    #[test]
+    fn only_an_https_host_has_an_origin_and_any_address_shows_in_a_page() {
+        assert_eq!(origin("https://A.test:443/x?y").as_deref(), Some("https://a.test"));
+        assert_eq!(origin("https://a.test\\@b.test/"), Some("https://a.test".into()));
+        for no in ["https://a.test@b.test/", "http://a.test/", "https:///x", "https://"] {
+            assert_eq!(origin(no), None, "{no}");
+        }
+        assert_eq!(away_page("https://a.test/\"><b>", "pt-BR").status(), 200);
+    }
+
+    #[test]
+    fn the_policy_names_each_inline_script() {
+        let p = policy("<script src=\"/a.js\"></script><script type=\"module\">abc</script>");
+        assert!(p.contains("script-src 'self' 'wasm-unsafe-eval' 'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=';"), "{p}");
+    }
 
     #[test]
     fn only_web_addresses_and_session_links_leave_the_app() {
