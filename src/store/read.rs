@@ -1,6 +1,5 @@
 use crate::error::Result;
 use crate::model::derive;
-use crate::model::ids::is_agent_name;
 use crate::model::lanes::{self, Lane};
 use crate::model::time::{now_ts, parse_ts};
 use crate::store::board::{etag_of, Board};
@@ -170,15 +169,10 @@ fn react_on(t: &mut Map<String, Value>, emoji: &str, by: Value, on: bool) {
     }
 }
 
-/// Returns who gets a card back once the person answers a request: the agent assignee it had before (`prev_assignee`, unless that was `user`), else `agent:<asker>` when the asker is a real agent name, else `agent`.
-pub fn hand_back(msg: &Map<String, Value>) -> String {
-    if let Some(p) = msg.get("prev_assignee").and_then(Value::as_str).filter(|p| !p.is_empty() && *p != "user") {
-        return p.to_string();
-    }
-    match msg.get("by").and_then(Value::as_str) {
-        Some(a) if a != "agent" && a != "human" && is_agent_name(a) => format!("agent:{a}"),
-        _ => "agent".into(),
-    }
+/// Returns who gets a card back once the person answers its last request, by the card's events: the agent it was assigned to before `user`, else `agent`, any agent of the folder. The session that asked is not named: it hears the answer by itself (see `answers::untold`) and its claim keeps the card while it lasts, but a name would hide the card from every later session.
+pub fn hand_back(evs: &[Map<String, Value>]) -> String {
+    let before = evs.iter().rev().filter_map(|e| e.get("changes")?.get("assignee")?.as_array()).find(|p| p.get(1).and_then(Value::as_str) == Some("user"));
+    before.and_then(|p| p[0].as_str()).filter(|a| a.starts_with("agent")).unwrap_or("agent").to_string()
 }
 
 /// Returns whether card view `v` waits for the person to test it: it is assigned to `user` in a column that stands for final. Its open items close after their ok.

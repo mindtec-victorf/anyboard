@@ -189,7 +189,7 @@ fn after_test(note: Option<&str>, next: Option<&str>) -> Option<String> {
     (!all.is_empty()).then(|| all.join("; "))
 }
 
-/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints one line with the column the card is in and why (see `placed`), the release with the agents still on the card, what was ticked, the next step and the items still open, and under it only what is to be done next: the free item to take there, what a card waiting in Final needs (see `to_close`) and the next ready card under the same parent, nothing when the card has no parent or no such card is ready. With nothing but the card it only releases it. The files among the proofs are attached once the work ended. A card that is done already and that `agent` does not hold any more, as after `move <card> done`, is no error: the answer says it is closed, the step and the note are logged, and `did` and `next` change nothing. With `then`, takes that card of the same board as well (see `take`) before anything else, so nothing changes when it cannot be taken, and drops it again when the work on `card` cannot end; its claim and checklist are printed in place of the next ready card. With `test`, the card goes to the person to test instead (see `Board::hand_over`), and the answer says so, with the items that wait for their ok and the message to send them.
+/// Runs `finish`: ends the caller's work on `card`, or on the only card it holds, in one step (see `Board::finish`), then prints one line with the column the card is in and why (see `placed`), the release with the agents still on the card, what was ticked, the next step, or that `next` did not change it because other agents hold items (see `Board::finish`), and the items still open, and under it only what is to be done next: the free item to take there, what a card waiting in Final needs (see `to_close`) and the next ready card under the same parent, nothing when the card has no parent or no such card is ready. With nothing but the card it only releases it. The files among the proofs are attached once the work ended. A card that is done already and that `agent` does not hold any more, as after `move <card> done`, is no error: the answer says it is closed, the step and the note are logged, and `did` and `next` change nothing. With `then`, takes that card of the same board as well (see `take`) before anything else, so nothing changes when it cannot be taken, and drops it again when the work on `card` cannot end; its claim and checklist are printed in place of the next ready card. With `test`, the card goes to the person to test instead (see `Board::hand_over`), and the answer says so, with the items that wait for their ok and the message to send them.
 #[allow(clippy::too_many_arguments)]
 pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next: Option<&str>, test: Option<&str>, (step, files): (Step, Vec<String>), note: Option<&str>, then: Option<&str>, as_: Option<&str>) -> Result<()> {
     let mut db = ctx.rw()?;
@@ -251,6 +251,7 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next:
         first.extend([format!("card {tc} is in {at}; released"), told]);
     } else {
         let left = crew::others(&view, &agent);
+        let kept = next.map(str::trim).is_some_and(|n| !n.is_empty() && view.get("next").and_then(Value::as_str) != Some(n));
         let next = view.get("next").filter(|n| !n.is_null() && left.is_none()).map(|n| format!("next step: {}", clip(&plain(n), 120)));
         first.push(match (item, left) {
             (Some(n), Some(who)) => format!("card {tc} is in {at}; released item {n}; still on the card: {who}"),
@@ -259,6 +260,7 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next:
         });
         first.push(told);
         first.extend(next);
+        first.extend(kept.then(|| format!("next step NOT changed while others hold items; yours is in your release note, and set {} --next \"...\" changes it", arg(&tc))));
         if let Some((n, text)) = tb.open_place(&db.conn, &tc, Some(&agent))? {
             s.push_str(&format!("next here: {n}. {text}\n  take it: {} claim {tc} --item {n} --board {}\n", cli_invocation(), tb.id));
         }

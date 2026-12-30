@@ -138,7 +138,7 @@ $ devboard ask 4 "Which domain should the passkey use?"
 ```
 
 The card is now **for you**: it shows on the **For you** board and your desktop shows a notice. You answer
-on the card page; the card goes back to the agent that asked, and that agent reads your answer on its next
+on the card page; the card goes back to the agents, and the one that asked reads your answer on its next
 prompt. Without a question, `devboard set 4 --for user --note "needs the Render card"` hands the card over.
 
 Who a card is for:

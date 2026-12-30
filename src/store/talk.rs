@@ -149,7 +149,8 @@ impl Board {
         let title = db.write(|ctx| {
             let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
             let title = card.get("title").and_then(Value::as_str).unwrap_or("").to_string();
-            let msgs = messages_of(&self.events(&ctx.tx, cid)?);
+            let evs = self.events(&ctx.tx, cid)?;
+            let msgs = messages_of(&evs);
             let Some(m) = msgs.iter().find(|m| m.get("n").and_then(Value::as_i64) == Some(n)).cloned() else {
                 return Err(BoardError::NotFound(format!("message {n} not found on card {}", quoted(cid))));
             };
@@ -170,7 +171,7 @@ impl Board {
                     && x.get("n").and_then(Value::as_i64) != Some(n)
             });
             if m.get("to").and_then(Value::as_str) == Some("user") && !still_open && card.get("assignee").and_then(Value::as_str) == Some("user") {
-                let back = hand_back(&m);
+                let back = hand_back(&evs);
                 card.insert("assignee".into(), json!(back));
                 card.insert("updated".into(), json!(now()));
                 self.store_card(ctx, &card)?;
