@@ -194,10 +194,10 @@ fn from_row(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Claim> {
 /// Returns the active claims of every card of a board, each card's in the order the agents came, with `wrote`: when the agent last recorded something itself on the card, else since when it is there, and `owner`, whose agent it is (see `owner`); the claim of someone else's agent is `theirs` and has no session nor host.
 pub fn active(conn: &Connection, board: &str) -> Result<std::collections::HashMap<String, Vec<Claim>>> {
     let mut st = conn
-        .prepare_cached("SELECT card, agent, item, presence, since, until, until_ts, note, session, host, \
+        .prepare_cached(&format!("SELECT card, agent, item, presence, since, until, until_ts, note, session, host, \
              COALESCE((SELECT e.ts FROM events e WHERE e.board = h.board AND e.card = h.card AND e.by_ = h.agent AND instr(e.line, '\"auto\":') = 0 ORDER BY e.seq DESC LIMIT 1), since), \
-             (SELECT json_extract(e.line, '$.owner') FROM events e WHERE e.board = h.board AND e.card = h.card AND e.by_ = h.agent AND json_extract(e.line, '$.owner') IS NOT NULL ORDER BY e.seq DESC LIMIT 1) \
-             FROM holds h WHERE board = ?1 AND until_ts > ?2 ORDER BY card, pos")
+             (SELECT {} FROM events e WHERE e.board = h.board AND e.card = h.card AND e.by_ = h.agent AND (e.actor IS NOT NULL OR json_extract(e.line, '$.owner') IS NOT NULL) ORDER BY e.seq DESC LIMIT 1) \
+             FROM holds h WHERE board = ?1 AND until_ts > ?2 ORDER BY card, pos", crate::store::owner::OF))
         .map_err(sql_err)?;
     let rows = st.query_map(params![board, now_ts()], |r| Ok((r.get::<_, String>(0)?, Claim { wrote: r.get(10)?, owner: r.get(11)?, ..from_row(r, 1)? }))).map_err(sql_err)?;
     let mut out: std::collections::HashMap<String, Vec<Claim>> = std::collections::HashMap::new();

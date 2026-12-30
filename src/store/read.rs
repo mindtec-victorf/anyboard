@@ -358,12 +358,12 @@ impl Board {
         Ok(ids)
     }
 
-    /// Returns a card's events in history order, without those `SAID` leaves out, each as the JSON object devboard 0.7 wrote (ts, by, kind, then the other keys) as this connection may see it (see `owner::seen`), and with the whole texts of its `text` events (see `diff::unpack`).
+    /// Returns a card's events in history order, without those `SAID` leaves out, each as the JSON object devboard 0.7 wrote (ts, by, kind, then the other keys) as this connection may see it (see `owner::vouched` and `owner::seen`), and with the whole texts of its `text` events (see `diff::unpack`).
     pub fn events(&self, conn: &Connection, cid: &str) -> Result<Vec<Map<String, Value>>> {
-        let mut st = conn.prepare_cached(&format!("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND {SAID} ORDER BY seq")).map_err(sql_err)?;
-        let lines: Vec<String> = st.query_map(params![self.id, cid], |r| r.get(0)).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
+        let mut st = conn.prepare_cached(&format!("SELECT line, actor FROM events WHERE board = ?1 AND card = ?2 AND {SAID} ORDER BY seq")).map_err(sql_err)?;
+        let lines: Vec<(String, Option<String>)> = st.query_map(params![self.id, cid], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
         let me = crate::store::owner::me(conn);
-        let mut evs: Vec<Map<String, Value>> = lines.iter().filter_map(|l| serde_json::from_str(l).ok()).map(|e| crate::store::owner::seen(e, me.as_deref())).collect();
+        let mut evs: Vec<Map<String, Value>> = lines.iter().filter_map(|(l, a)| serde_json::from_str(l).ok().map(|e| (e, a))).map(|(e, a)| crate::store::owner::seen(crate::store::owner::vouched(e, a.as_deref(), me.as_deref()), me.as_deref())).collect();
         crate::store::diff::unpack(&mut evs);
         Ok(evs)
     }
@@ -402,8 +402,8 @@ impl Board {
             p.children.insert(parent, list);
         }
         let mut st = conn
-            .prepare_cached("SELECT card, to_, count(*) FROM messages m WHERE board = ?1 AND open = 1 AND (to_ <> 'user' OR NOT EXISTS (SELECT 1 FROM events e WHERE e.board = m.board AND e.card = m.card AND e.kind = 'message' \
-                 AND json_extract(e.line, '$.n') = m.n AND lower(json_extract(e.line, '$.owner')) <> lower(COALESCE((SELECT name FROM temp.me), '')))) GROUP BY card, to_")
+            .prepare_cached(&format!("SELECT card, to_, count(*) FROM messages m WHERE board = ?1 AND open = 1 AND (to_ <> 'user' OR NOT EXISTS (SELECT 1 FROM events e WHERE e.board = m.board AND e.card = m.card AND e.kind = 'message' \
+                 AND json_extract(e.line, '$.n') = m.n AND lower({}) <> lower(COALESCE((SELECT name FROM temp.me), '')))) GROUP BY card, to_", crate::store::owner::OF))
             .map_err(sql_err)?;
         let rows = st.query_map([&self.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))).map_err(sql_err)?;
         for (card, to, n) in rows.flatten() {
@@ -414,8 +414,8 @@ impl Board {
             }
         }
         let mut st = conn
-            .prepare_cached("SELECT c.id, (SELECT json_extract(e.line, '$.owner') FROM events e WHERE e.board = c.board AND e.card = c.id AND (e.kind = 'create' OR json_extract(e.line, '$.changes.assignee') IS NOT NULL \
-                 OR json_type(e.line, '$.prev_assignee') IS NOT NULL) ORDER BY e.seq DESC LIMIT 1) FROM cards c WHERE c.board = ?1 AND json_extract(c.json, '$.assignee') = 'user'")
+            .prepare_cached(&format!("SELECT c.id, (SELECT {} FROM events e WHERE e.board = c.board AND e.card = c.id AND (e.kind = 'create' OR json_extract(e.line, '$.changes.assignee') IS NOT NULL \
+                 OR json_type(e.line, '$.prev_assignee') IS NOT NULL) ORDER BY e.seq DESC LIMIT 1) FROM cards c WHERE c.board = ?1 AND json_extract(c.json, '$.assignee') = 'user'", crate::store::owner::OF))
             .map_err(sql_err)?;
         let me = crate::store::owner::me(conn);
         for (card, owner) in st.query_map([&self.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).map_err(sql_err)?.flatten() {
@@ -638,19 +638,19 @@ impl Board {
     pub fn history(&self, conn: &Connection, limit: i64) -> Result<Vec<Map<String, Value>>> {
         let mut st = conn
             .prepare_cached(&format!(
-                "SELECT card, line, n FROM (SELECT card, line, ts, seq, ROW_NUMBER() OVER (PARTITION BY card ORDER BY seq) - 1 AS n                  FROM events WHERE board = ?1 AND card <> '' AND {SAID}) ORDER BY COALESCE(julianday(ts), 0) DESC, card DESC, n DESC LIMIT ?2",
+                "SELECT card, line, n, actor FROM (SELECT card, line, ts, seq, actor, ROW_NUMBER() OVER (PARTITION BY card ORDER BY seq) - 1 AS n                  FROM events WHERE board = ?1 AND card <> '' AND {SAID}) ORDER BY COALESCE(julianday(ts), 0) DESC, card DESC, n DESC LIMIT ?2",
             ))
             .map_err(sql_err)?;
-        let rows: Vec<(String, String, i64)> = st
-            .query_map(params![self.id, if limit > 0 { limit } else { -1 }], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        let rows: Vec<(String, String, i64, Option<String>)> = st
+            .query_map(params![self.id, if limit > 0 { limit } else { -1 }], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .map_err(sql_err)?
             .filter_map(|r| r.ok())
             .collect();
         let me = crate::store::owner::me(conn);
         let all: Vec<Map<String, Value>> = rows
             .into_iter()
-            .filter_map(|(card, line, n)| {
-                let mut ev = crate::store::owner::seen(serde_json::from_str(&line).ok()?, me.as_deref());
+            .filter_map(|(card, line, n, actor)| {
+                let mut ev = crate::store::owner::seen(crate::store::owner::vouched(serde_json::from_str(&line).ok()?, actor.as_deref(), me.as_deref()), me.as_deref());
                 crate::store::diff::strip(&mut ev);
                 ev.insert("card".into(), json!(card));
                 ev.insert("seq".into(), json!(n));

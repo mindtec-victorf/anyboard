@@ -159,15 +159,18 @@ fn copy(db: &mut Db, from: &Board, dest: &Board, cid: &str, nid: &str, here: &dy
         }
     }
     card.insert("id".into(), json!(nid));
-    let mut st = db.conn.prepare("SELECT line FROM events WHERE board = ?1 AND card = ?2 ORDER BY seq").map_err(sql_err)?;
-    let lines: Vec<String> = st.query_map(params![from.id, cid], |r| r.get(0)).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
+    let mut st = db.conn.prepare("SELECT line, actor FROM events WHERE board = ?1 AND card = ?2 ORDER BY seq").map_err(sql_err)?;
+    let lines: Vec<(String, Option<String>)> = st.query_map(params![from.id, cid], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
+    let me = crate::store::owner::me(&db.conn);
     drop(st);
     copy_dir(&from.files_dir(cid), &dest.files_dir(nid))?;
     copy_dir(&from.archived_dir(cid), &dest.archived_dir(nid))?;
     db.write(|ctx| {
-        for line in &lines {
+        for (line, actor) in &lines {
             let line = line.replace(&old, &new);
-            let Ok(Value::Object(ev)) = serde_json::from_str::<Value>(&line) else { continue };
+            let Ok(Value::Object(said)) = serde_json::from_str::<Value>(&line) else { continue };
+            let ev = crate::store::owner::vouched(said.clone(), actor.as_deref(), me.as_deref());
+            let line = if ev == said { line } else { crate::model::text::json_text(&Value::Object(ev.clone())) };
             insert_event(&ctx.tx, &dest.id, nid, &ev, Some(&line))?;
         }
         dest.append_event(ctx, nid, by, "set", Some(changes), Some(&format!("moved from {}/{cid}", from.id)), vec![], None)?;
