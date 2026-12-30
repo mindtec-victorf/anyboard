@@ -499,12 +499,29 @@ pub fn shed(ctx: &Ctx, c: &Common, card: &str, name: &str, to: &str) -> Result<(
     Ok(())
 }
 
+/// Fails when summary `short` has more than `SUMMARY` characters, saying what goes in one.
+pub fn check_summary(short: Option<&str>) -> Result<()> {
+    match short.map(|s| s.trim().chars().count()).filter(|n| *n > SUMMARY) {
+        Some(n) => Err(BoardError::Usage(format!("a summary has up to {SUMMARY} characters, got {n}: what was decided and why, where it stands, what to avoid; the detail stays in its sections"))),
+        None => Ok(()),
+    }
+}
+
+/// Returns the heading of the summary of card text `md`: the one it has, else `Resumo` when `DEVBOARD_LANG` is Portuguese and `Summary` in any other language.
+fn summed(md: &str) -> String {
+    let own = sections(md).into_iter().map(|s| s.0.to_string()).find(|n| is_summary(n));
+    own.unwrap_or_else(|| if std::env::var("DEVBOARD_LANG").is_ok_and(|l| l.starts_with("pt")) { "Resumo".into() } else { "Summary".into() })
+}
+
+/// Writes `short` as the summary of the text of card `cid` of `b`, signed `by`, in the place of the one it has.
+pub fn summarize(b: &Board, db: &mut Db, cid: &str, by: &str, short: &str) -> Result<()> {
+    b.rewrite_with(db, cid, by, None, |cur| Ok(with_section(cur, &summed(cur), short.trim()))).map(|_| ())
+}
+
 /// Runs `text`: a reading, but with `--json`, first tells on stderr, apart from the text, that the parent card has decisions and rules that hold here too (see `screen::above`). With `find`, prints the lines that have every word of it, each as `<number in the file> · <section> · <line>`; else prints the text of a card without what nobody wrote (see `tidy`), or its section `part` as it is, or with `under` the card and the open ones under it (see `tree`); a card whose text hands nothing over yet starts with its brief. Or writes the text as `rewritten` says, or with `add` puts those lines at the end of the text or of `part` (see `put`, for `near`), `set` or `add` being `-` for the text on stdin, and with `next` the card's next step too. A write logs a `text` event that keeps the text before it (see `Board::rewrite`). With a blank `short` and nothing to write, prints the summary and its `tail`. With any other `short` it also writes the summary of the card, up to `SUMMARY` characters, in the section the text has for it or a new one; the answer to a write is one line that names every section it wrote, with its size: a `## ` heading inside the new content makes one of its own. After a write other than `add` that leaves a text longer than that without a summary, or with an older one, the line says how to write it, each once per session and card. The text is read and written in one transaction. Fails when the section to read does not exist, naming the ones there are, and for `next` without a text to write.
 #[allow(clippy::too_many_arguments)]
 pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<String>, near: Option<(bool, String)>, replace: Option<(String, String)>, part: Option<&str>, next: Option<&str>, under: bool, short: Option<&str>, find: Option<&str>) -> Result<()> {
-    if let Some(n) = short.map(|s| s.trim().chars().count()).filter(|n| *n > SUMMARY) {
-        return Err(BoardError::Usage(format!("a summary has up to {SUMMARY} characters, got {n}: what was decided and why, where it stands, what to avoid; the detail stays in its sections")));
-    }
+    check_summary(short)?;
     if next.is_some() && set.is_none() && add.is_none() && replace.is_none() && short.is_none() {
         return Err(BoardError::Usage("--next goes with a new text (--add, --set, --replace or --summary); alone, use set <card> --next".into()));
     }
@@ -542,7 +559,6 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
     };
     let (set, add) = (typed(set)?, typed(add)?);
     let replace = replace.as_ref().map(|(old, with)| (old.as_str(), with.as_str()));
-    let summed = |md: &str| sections(md).into_iter().map(|s| s.0.to_string()).find(|n| is_summary(n)).unwrap_or_else(|| if std::env::var("DEVBOARD_LANG").is_ok_and(|l| l.starts_with("pt")) { "Resumo".into() } else { "Summary".into() });
     if set.is_some() || add.is_some() || replace.is_some() || short.is_some() {
         let (cur, new) = tb.rewrite_with(&mut db, &tc, &by_of(c), None, |cur| {
             let new = match add.as_deref() {

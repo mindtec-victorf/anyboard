@@ -398,6 +398,18 @@ fn a_next_step_that_names_a_done_card_is_flagged() {
     assert!(text.contains("the next step names q:1, done already"), "{text}");
 }
 
+/// Checks that `set --summary` writes the summary as `text --summary` does, with the same limit.
+#[test]
+fn set_writes_the_summary_too() {
+    let (t, home, _) = board("x", &[]);
+    let other = other_board(t.path(), &home, &[]);
+    let (out, err, code, _) = run(&home, &other, &["set", "7", "--summary", "CSV first"], &[], "");
+    assert!(code == 0 && out.contains("summary saved"), "{out}{err}");
+    assert!(run(&home, &other, &["text", "7", "--summary"], &[], "").0.contains("CSV first"));
+    let long = "x".repeat(601);
+    assert_eq!(run(&home, &other, &["set", "7", "--summary", &long], &[], "").2, 2);
+}
+
 #[test]
 fn a_card_another_session_took_is_offered_with_who_is_on_it() {
     let (t, home, repo) = board("x", &[]);

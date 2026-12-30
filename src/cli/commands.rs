@@ -644,7 +644,11 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             }
             out(&if c.json { format!("{}\n", line(&view)) } else { format!("card {card} created in {}\n{loose}", plain(&view["column"])) });
         }
-        Cmd::Set { c, card, title, note, items, item_text, no_checklist, f } => {
+        Cmd::Set { c, card, title, note, items, item_text, no_checklist, summary, f } => {
+            if summary.as_deref().is_some_and(|s| s.trim().is_empty()) {
+                return Err(BoardError::Usage("the summary is blank".into()));
+            }
+            crate::cli::handoff::check_summary(summary.as_deref())?;
             let texts = item_text
                 .chunks(2)
                 .map(|p| p[0].parse::<i64>().map(|n| (n, p[1].clone())).map_err(|_| BoardError::Usage(format!("--item-text needs the number of the item (1 = the first) and its new text; got {:?}", p[0]))))
@@ -657,7 +661,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             warn_long_brief(f.brief.as_deref());
             let refs: Vec<String> = list("refs").into_iter().filter(|r| crate::model::card::is_ref(r)).collect();
             let ch = changes_from(title.as_deref(), &f, &list("tags"), &refs);
-            if ch.is_empty() && note.as_deref().unwrap_or("").is_empty() && items.is_empty() && texts.is_empty() {
+            if ch.is_empty() && note.as_deref().unwrap_or("").is_empty() && items.is_empty() && texts.is_empty() && summary.is_none() {
                 return Err(BoardError::Usage("nothing to change (see devboard set --help)".into()));
             }
             let (tb, tc, linked) = b.target(&db, &card)?;
@@ -672,6 +676,10 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             if f.start {
                 require_checklist(&tb, &mut db, &tc, &card, &by_of(&c), no_checklist.as_deref())?;
             }
+            if let Some(s) = &summary {
+                crate::cli::handoff::summarize(&tb, &mut db, &tc, &by_of(&c), s)?;
+                view = tb.view(&db.conn, &tc)?;
+            }
             let work = ["progress", "started", "blocked", "waiting"].iter().any(|k| ch.contains_key(*k));
             if !ch.is_empty() || note.is_some() {
                 view = tb.set(&mut db, &tc, ch, note.as_deref(), &by_of(&c), None, None)?.0;
@@ -684,6 +692,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 more.push(format!("new item {}", crate::cli::flow::spans(&new)));
             }
             more.extend(note.as_deref().filter(|n| !n.trim().is_empty()).map(|_| "note saved".to_string()));
+            more.extend(summary.map(|_| "summary saved".to_string()));
             out(&answer(&c, &old, &shown(&tb, linked, view), &more));
         }
         Cmd::Todo { board, by, json, text, note } => {
@@ -709,7 +718,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             out(&format!("saved · {} · {} item(s) left, numbered again\n", some(gone).join(" · "), plain(&now["checklist"][0])));
         }
         Cmd::Item { c, card, items, .. } => {
-            let cmd = Cmd::Set { c, card, title: None, note: None, items, item_text: Vec::new(), no_checklist: None, f: Default::default() };
+            let cmd = Cmd::Set { c, card, title: None, note: None, items, item_text: Vec::new(), no_checklist: None, summary: None, f: Default::default() };
             return execute(Cli { cmd }, ctx.only.clone());
         }
         Cmd::Note { c, card, text, said, instead } => {
