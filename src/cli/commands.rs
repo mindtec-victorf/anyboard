@@ -1,5 +1,6 @@
 use crate::cli::args::{default_by, Cli, Cmd, Common, Fields};
 use crate::cli::context::clip;
+use crate::model::text::flat;
 use crate::cli::fmt::{ev_line, ev_short, fmt_value, json_out, line, out, plain, warn};
 use crate::cli::navigate;
 use crate::cli::screen::{Sheet, ABOVE, READING, SHOWN};
@@ -247,7 +248,7 @@ fn warn_claim(b: &AnyBoard, db: &Db, cid: &str, by: &str) {
         return;
     }
     if let Some(who) = crate::cli::crew::others(&view, by) {
-        let why = claims[0].get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
+        let why = claims[0].get("note").map(flat).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
         warn(&format!("also on card {cid}: {who}{why}"));
     }
 }
@@ -341,8 +342,8 @@ fn requests_text(db: &Db, b: &AnyBoard, msgs: &[Map<String, Value>]) -> Result<S
         }
     }
     for (k, bid, c) in cards.iter().filter(|(k, ..)| !msgs.iter().any(|m| field(m, "card") == *k)) {
-        let next = Some(field(c, "next")).filter(|n| !n.is_empty()).map(|n| format!(": {n}")).unwrap_or_default();
-        s.push_str(&format!("{k} assigned to the user{next}  ({})\n", field(c, "title")));
+        let next = c.get("next").filter(|n| crate::model::text::truthy(Some(n))).map(|n| format!(": {}", flat(n))).unwrap_or_default();
+        s.push_str(&format!("{k} assigned to the user{next}  ({})\n", c.get("title").map(flat).unwrap_or_default()));
         s.push_str(&waiting_detail(db, bid, c, true)?);
         told = true;
     }
@@ -372,8 +373,8 @@ fn message_line(m: &Map<String, Value>, at: &str) -> String {
         plain(&m["card"]),
         plain(&m["n"]),
         crate::store::owner::signed(last, "by"),
-        last.get("text").map(plain).unwrap_or_default(),
-        m.get("title").map(plain).unwrap_or_default()
+        last.get("text").map(flat).unwrap_or_default(),
+        m.get("title").map(flat).unwrap_or_default()
     )
 }
 
@@ -967,7 +968,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 AnyBoard::Rollout(_) => None,
             };
             let sheet = d.clone();
-            let (since, above) = own.as_ref().map(|(b, id)| Sheet::new(db, b, id, &sheet)).map(|s| (s.since(""), s.above(ABOVE))).unwrap_or_default();
+            let (since, above) = own.as_ref().map(|(b, id)| Sheet::new(db, b, id, &sheet)).map(|s| (s.since(""), s.others.clone() + &s.above(ABOVE))).unwrap_or_default();
             let shown = if chosen || since.is_empty() { shown } else { Vec::new() };
             let above = format!("{since}{above}");
             let left = all - shown.len().max(since.lines().count().saturating_sub(1));
@@ -1251,10 +1252,10 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let mut s = String::new();
             for cl in &cs {
                 let wrote = crate::cli::crew::wrote(cl).unwrap_or_default();
-                let why = cl.get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
+                let why = cl.get("note").map(flat).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
                 let id = plain(&cl["card"]);
                 let at = cl.get("n").and_then(Value::as_i64).map(|n| format!(" item {n}")).unwrap_or_default();
-                s.push_str(&format!("{}{id} {}{at} {wrote}{why}  ({})\n", " ".repeat(4usize.saturating_sub(id.chars().count())), crate::store::owner::signed(cl, "agent"), plain(&cl["title"])));
+                s.push_str(&format!("{}{id} {}{at} {wrote}{why}  ({})\n", " ".repeat(4usize.saturating_sub(id.chars().count())), crate::store::owner::signed(cl, "agent"), flat(&cl["title"])));
             }
             if cs.is_empty() {
                 s.push_str("nobody has claimed a card\n");
@@ -1982,7 +1983,7 @@ pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
         let next = k.get("next").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!(" · next: {n}")).unwrap_or_default();
         let pct = k.get("progress").and_then(Value::as_i64).map(|p| format!(" {p}%")).unwrap_or_default();
         let pad = "  ".repeat(k.get("depth").and_then(Value::as_u64).unwrap_or(0) as usize);
-        s.push_str(&format!("  {pad}subtask {} [{}{pct}]: {}{next}\n", plain(&k["id"]), plain(&k["column"]), plain(&k["title"])));
+        s.push_str(&format!("  {pad}subtask {} [{}{pct}]: {}{next}\n", plain(&k["id"]), plain(&k["column"]), flat(&k["title"])));
     }
     if hidden > 0 {
         s.push_str(&format!("  +{hidden} subtask(s) done: list {}{at}\n", navigate::arg(&d.get("id").map(plain).unwrap_or_default())));
@@ -2001,14 +2002,14 @@ pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
         let state = if m["open"].as_bool().unwrap_or(false) {
             "OPEN".to_string()
         } else {
-            format!("answered: {}", plain(&crate::cli::answers::standing(&m)["text"]))
+            format!("answered: {}", flat(&crate::cli::answers::standing(&m)["text"]))
         };
         let back = m.get("back").and_then(Value::as_str).map(|b| format!(" (back: {b})")).unwrap_or_default();
-        s.push_str(&format!("  message #{} {}: {} [{state}]{back}\n", plain(&m["n"]), m.as_object().map(|m| crate::store::owner::signed(m, "by")).unwrap_or_default(), plain(&m["text"])));
+        s.push_str(&format!("  message #{} {}: {} [{state}]{back}\n", plain(&m["n"]), m.as_object().map(|m| crate::store::owner::signed(m, "by")).unwrap_or_default(), flat(&m["text"])));
     }
     if let Some(doubts) = d.get("unproven").and_then(Value::as_array) {
         s.push_str("  not proven yet:\n");
-        s.extend(doubts.iter().enumerate().map(|(i, t)| format!("    {}. {}\n", i + 1, plain(t))));
+        s.extend(doubts.iter().enumerate().map(|(i, t)| format!("    {}. {}\n", i + 1, flat(t))));
     }
     s + &events_text(d, at)
 }
