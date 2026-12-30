@@ -366,6 +366,24 @@ fn a_resumed_session_finds_its_last_open_card() {
     assert!(!text.contains("q:7"), "a done card is not offered: {text}");
 }
 
+/// Checks that a resumed session is offered the card it wrote on last, not the last one it claimed, and that writing on a card nobody started does not count.
+#[test]
+fn a_resumed_session_finds_the_card_it_wrote_on_last() {
+    let (t, home, repo) = board("x", &[]);
+    let other = other_board(t.path(), &home, &["opens in Excel"]);
+    for id in ["8", "9"] {
+        assert_eq!(run(&home, &other, &["add", id, "--title", "Card"], &[], "").2, 0);
+    }
+    assert_eq!(run(&home, &other, &["claim", "8", "--as", "bia", "--sem-checklist", "x"], &[], "").2, 0);
+    assert_eq!(run(&home, &other, &["set", "8", "--start"], &[("DEVBOARD_AGENT", "bia")], "").2, 0);
+    for id in ["8", "9"] {
+        assert_eq!(run(&home, &other, &["text", id, "--add", "found it"], &SESSION, "").2, 0);
+    }
+    context(&home, &repo, "SessionEnd");
+    let text = context(&home, &repo, "SessionStart");
+    assert!(text.contains("Your last card, not held now (claim it to go on): q:8"), "{text}");
+}
+
 /// Checks that a next step that names a done card says so to who opens the card.
 #[test]
 fn a_next_step_that_names_a_done_card_is_flagged() {

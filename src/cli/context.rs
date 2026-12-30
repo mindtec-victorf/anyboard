@@ -82,7 +82,7 @@ pub fn held_as(db: &Db, agent: &str) -> crate::error::Result<Focus> {
     Ok(f)
 }
 
-/// Returns where agent session `session` works, whatever the names its agents claimed with. When it holds cards: up to `max` of them, the most recently written first, with their boards. Else: the board of its latest event and, among the last `LAST_CARDS` cards it claimed, the latest one it can go on with (see `open_card`), whose board comes second when it is another one. Archived boards are left out. Empty for an empty session id and for a session with no recent event (see `touched_by`).
+/// Returns where agent session `session` works, whatever the names its agents claimed with. When it holds cards: up to `max` of them, the most recently written first, with their boards. Else: the board of its latest event and, among the last `LAST_CARDS` cards it claimed or worked on, the one it wrote on last that it can go on with (see `open_card`) and, when it never claimed it, that is in progress or final, whose board comes second when it is another one. Archived boards are left out. Empty for an empty session id and for a session with no recent event (see `touched_by`).
 pub fn focus(db: &Db, session: &str, max: usize) -> crate::error::Result<Focus> {
     let mut f = Focus::default();
     if session.is_empty() {
@@ -104,7 +104,7 @@ pub fn focus(db: &Db, session: &str, max: usize) -> crate::error::Result<Focus> 
     let mut touched = touched_by(db, session)?;
     touched.retain(|t| !hidden.contains(&t.0));
     f.boards.extend(touched.iter().find_map(|t| Board::open(&db.conn, &db.home, &t.0).ok()));
-    if let Some((b, card)) = touched.iter().filter(|t| t.2).take(LAST_CARDS).find_map(|t| open_card(db, "session", session, &t.0, &t.1)) {
+    if let Some((b, card)) = touched.iter().filter(|t| t.2 || t.3).take(LAST_CARDS).find_map(|t| open_card(db, "session", session, &t.0, &t.1).filter(|(_, c)| t.2 || matches!(state_of(&c.view), Some("doing" | "final")))) {
         f.add(b, card);
     }
     Ok(f)
@@ -113,7 +113,7 @@ pub fn focus(db: &Db, session: &str, max: usize) -> crate::error::Result<Focus> 
 /// Returns the latest card agent session `session` wrote on, as (board, card), held by it or by others; None when it wrote on none lately, when that card is done or archived, and when its board is archived.
 pub fn wrote_on(db: &Db, session: &str) -> crate::error::Result<Option<(String, String)>> {
     let hidden = archived(Some(db))?;
-    let Some((bid, cid, _)) = touched_by(db, session)?.into_iter().find(|t| !t.1.is_empty()) else { return Ok(None) };
+    let Some((bid, cid, ..)) = touched_by(db, session)?.into_iter().find(|t| !t.1.is_empty()) else { return Ok(None) };
     let view = if hidden.contains(&bid) { None } else { Board::open(&db.conn, &db.home, &bid).ok().and_then(|b| b.view(&db.conn, &cid).ok()) };
     Ok(view.filter(|v| !truthy(v.get("archived")) && state_of(v) != Some("done")).map(|_| (bid, cid)))
 }
