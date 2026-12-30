@@ -1218,11 +1218,12 @@ pub fn host_session() -> Option<String> {
     ["CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
 }
 
-/// Returns the way back to the agent session that wrote `ev` (an event, a message or an answer), or None when it names no session: `claude://code/continue?session=<host>` for a `local_…` host (the Claude desktop app), `https://claude.ai/code/<host>` for a `session_…` or `cse_…` host (claude.ai/code), else the command that resumes the session in a terminal, `codex resume <session>` when the writer (`by`, or `agent`) starts with `codex`, otherwise `claude --resume <session>`.
+/// Returns the way back to the agent session that wrote `ev` (an event, a message or an answer), or None when it names no session, or one whose id has anything but ASCII letters, digits, `_` and `-`, which a command could run: `claude://code/continue?session=<host>` for a `local_…` host (the Claude desktop app), `https://claude.ai/code/<host>` for a `session_…` or `cse_…` host (claude.ai/code), else the command that resumes the session in a terminal, `codex resume <session>` when the writer (`by`, or `agent`) starts with `codex`, otherwise `claude --resume <session>`.
 pub fn back_link(ev: &Map<String, Value>) -> Option<String> {
     let get = |k: &str| ev.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
-    let session = get("session")?;
-    match get("host") {
+    let id = |v: &&str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let session = get("session").filter(id)?;
+    match get("host").filter(id) {
         Some(h) if h.starts_with("local_") => Some(format!("claude://code/continue?session={h}")),
         Some(h) if h.starts_with("session_") || h.starts_with("cse_") => Some(format!("https://claude.ai/code/{h}")),
         _ if get("agent").or(get("by")).is_some_and(|a| a.starts_with("codex")) => Some(format!("codex resume {session}")),
