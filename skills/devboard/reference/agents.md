@@ -22,8 +22,8 @@ command the line gives); `devboard requests` lists what still waits for the pers
   every edit goes in, signed. Another agent there shows as `also on card <id>: <agent>`; `who` lists everybody.
 - **`next` gives you a card with nobody on it,** when there is one. You can take any other by name.
 - **Sharing a card?** `devboard claim <card> --item <n>` tells the others which item is yours. `finish` ends only your
-  part and names who is still there; while others hold items, the last one to leave sets the next step. If your item is
-  rewritten or removed, the hook tells you: read the card again.
+  part and names who is still there; while others hold items, the last one to leave sets the next step, and your
+  `--next` goes in your release note. If your item is rewritten or removed, the hook tells you: read the card again.
 - **A claim ends by itself** when it is not renewed or the session closes.
 - **Talking is not working.** `note`, `ask`, `reply` and `attach` never put you on a card. A tick, a start or progress
   shows you as working on it; the answer says so once, with the command to leave.
