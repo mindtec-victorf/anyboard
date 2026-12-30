@@ -24,6 +24,19 @@ fn hex(digest: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Returns the sha1 of the file at `path` in hex, read a piece at a time.
+pub fn sha_of(path: &Path) -> Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha1::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        match f.read(&mut buf)? {
+            0 => return Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect()),
+            n => h.update(&buf[..n]),
+        }
+    }
+}
+
 /// Returns `name`, or `name` with a `-2`, `-3`… suffix before its extension when its lowercase is in `taken`.
 fn free_name(name: &str, taken: &[String]) -> String {
     let (stem, ext) = match name.rfind('.') {
@@ -180,13 +193,22 @@ impl Board {
             ctx.tx.execute("DELETE FROM files WHERE board = ?1 AND card = ?2 AND name = ?3", [&self.id, cid, &old]).map_err(sql_err)?;
             ev.insert("name".into(), json!(new));
             crate::store::board::insert_event(&ctx.tx, &self.id, cid, &ev, None)?;
-            if card.get("cover").and_then(Value::as_str) == Some(&old) {
-                card.insert("cover".into(), json!(new));
-                self.store_card(ctx, &card)?;
-            }
+            let by = ev.get("by").and_then(Value::as_str).unwrap_or("sync").to_string();
             let at = |n: &str| format!("/api/b/{}/cards/{cid}/files/{n}", self.id);
-            if md.contains(&at(&old)) {
-                self.write_card_md(ctx, cid, &md.replace(&at(&old), &at(&new)))?;
+            let covered = card.get("cover").and_then(Value::as_str) == Some(&old);
+            let linked = md.contains(&at(&old));
+            if covered {
+                card.insert("cover".into(), json!(new));
+                self.append_event(ctx, cid, &by, "set", Some(Map::from_iter([("cover".to_string(), json!([old, new]))])), None, vec![], None)?;
+            }
+            if linked {
+                let text = md.replace(&at(&old), &at(&new));
+                self.write_card_md(ctx, cid, &text)?;
+                self.append_event(ctx, cid, &by, "text", None, Some(&crate::model::derive::edit_note(&md, &text)), vec![("md", json!(text)), ("was", json!(md))], None)?;
+            }
+            if covered || linked {
+                card.insert("updated".into(), json!(crate::model::time::now()));
+                self.store_card(ctx, &card)?;
             }
             if dir.join(&old).is_file() {
                 std::fs::rename(dir.join(&old), dir.join(&new))?;
@@ -270,6 +292,23 @@ impl Board {
         self.records(db, cid, &names)
     }
 
+    /// Moves the board's copy of attachment `name` of card `cid` to `archived_dir`, replacing an older copy of the same name, or deletes it when it cannot move; does nothing without a copy.
+    pub fn put_away(&self, cid: &str, name: &str) {
+        let (from, keep) = (self.files_dir(cid).join(name), self.archived_dir(cid));
+        if from.is_file() && std::fs::create_dir_all(&keep).and_then(|_| std::fs::rename(&from, keep.join(name))).is_err() {
+            let _ = std::fs::remove_file(from);
+        }
+    }
+
+    /// Puts away (see `put_away`) the copy named `name` in the files of card `cid` when it is not the one the card's attachment of that name records, by sha1, or when the card has none.
+    pub fn settle_copy(&self, conn: &rusqlite::Connection, cid: &str, name: &str) -> Result<()> {
+        let Ok(sha) = sha_of(&self.files_dir(cid).join(name)) else { return Ok(()) };
+        if !self.files(conn, cid)?.iter().any(|f| f["name"] == name && f["mode"] == "copy" && f["sha1"] == sha.as_str()) {
+            self.put_away(cid, name);
+        }
+        Ok(())
+    }
+
     /// Removes an attachment and logs a `detach` event: the board's copy moves to `archived_dir`, replacing an older copy of the same name, so `reattach` can bring it back (deleted instead when it cannot move); a linked file stays where it is. Fails with `no attachment <repr> on card <repr>`.
     pub fn detach(&self, db: &mut Db, cid: &str, name: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
@@ -280,12 +319,11 @@ impl Board {
                 .find(|f| f.get("name").and_then(Value::as_str) == Some(name))
                 .ok_or_else(|| BoardError::NotFound(format!("no attachment {} on card {}", quoted(name), quoted(cid))))?;
             if f.get("mode").and_then(Value::as_str) == Some("copy") {
-                let (from, keep) = (self.files_dir(cid).join(name), self.archived_dir(cid));
-                if std::fs::create_dir_all(&keep).and_then(|_| std::fs::rename(&from, keep.join(name))).is_err() {
-                    let _ = std::fs::remove_file(from);
-                }
+                self.put_away(cid, name);
             }
-            self.append_event(ctx, cid, &by, "detach", None, None, vec![("name", json!(name))], src)?;
+            let mut extra = vec![("name", json!(name))];
+            extra.extend(f.get("sha1").filter(|s| s.is_string()).map(|s| ("sha1", s.clone())));
+            self.append_event(ctx, cid, &by, "detach", None, None, extra, src)?;
             Ok(())
         })?;
         self.view(&db.conn, cid)

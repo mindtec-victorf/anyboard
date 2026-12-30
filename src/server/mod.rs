@@ -805,6 +805,9 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
             let mut db = Db::open_rw(&home)?;
             admit(&mut db, who.as_ref().map(|g| g.caller()).as_ref())?;
             let since = body.get("since").and_then(Value::as_i64).unwrap_or(0);
+            if let Some(answer) = crate::sync::rolled(&db, &body)? {
+                return Ok((200, answer));
+            }
             crate::sync::merge(&mut db, &bid, &body, since)?;
             Ok((200, crate::sync::changes(&db, &bid, since, &mut { crate::sync::ROOM })?))
         }, true)
@@ -964,6 +967,10 @@ fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&G
             links.retain(|l| l.as_str().and_then(|l| l.split_once(':')).is_some_and(|(b, _)| g.sees(b)));
         }
         let since = push.get("since").and_then(Value::as_i64).unwrap_or(0);
+        if let Some(answer) = crate::sync::rolled(&db, &push)? {
+            out.insert(bid, answer);
+            continue;
+        }
         let writes = who.is_none_or(|g| g.role == Role::Editor);
         let done = if writes { crate::sync::merge(&mut db, &bid, &push, since).map(|_| ()) } else { Ok(()) };
         let mut answer = done.and_then(|_| crate::sync::changes(&db, &bid, since, &mut room)).unwrap_or_else(|e| {

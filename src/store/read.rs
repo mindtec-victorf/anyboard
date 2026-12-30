@@ -186,7 +186,7 @@ pub fn to_test(v: &Map<String, Value>) -> bool {
     state_of(v) == Some("final") && v.get("assignee").and_then(Value::as_str) == Some("user")
 }
 
-/// Replays a card's events into its current attachments (the last `attach` of a name wins; `detach` removes it), each as {name, size, sha1, mode, path, ts, by}.
+/// Replays a card's events into its current attachments (the last `attach` of a name wins; `detach` removes it, unless it says the sha1 of another file that had the name), each as {name, size, sha1, mode, path, ts, by}.
 pub fn files_of(evs: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
     filed_of(evs).0
 }
@@ -215,7 +215,8 @@ pub fn filed_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map
                 }
             }
             Some("detach") => {
-                if let Some(i) = out.iter().position(|(n, _)| *n == name) {
+                let other = |r: &Map<String, Value>| ev.get("sha1").is_some_and(|s| s.is_string() && r.get("sha1").is_some_and(|m| m.is_string() && m != s));
+                if let Some(i) = out.iter().position(|(n, r)| *n == name && !other(r)) {
                     let (n, mut r) = out.remove(i);
                     r.insert("detached".into(), json!({"ts": ev.get("ts").cloned().unwrap_or(Value::Null), "by": ev.get("by").cloned().unwrap_or(Value::Null)}));
                     gone.retain(|(g, _)| *g != n);

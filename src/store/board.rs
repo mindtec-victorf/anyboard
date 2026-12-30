@@ -1167,7 +1167,7 @@ pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value
         }
         "detach" => {
             if let Some(name) = ev.get("name").and_then(Value::as_str) {
-                conn.execute("DELETE FROM files WHERE board = ?1 AND card = ?2 AND name = ?3", params![board, cid, name])
+                conn.execute("DELETE FROM files WHERE board = ?1 AND card = ?2 AND name = ?3 AND coalesce(json_extract(record, '$.sha1') = ?4, 1)", params![board, cid, name, ev.get("sha1").and_then(Value::as_str)])
                     .map_err(sql_err)?;
             }
         }

@@ -2277,3 +2277,240 @@ fn syncs_of_one_machine_at_once_send_a_file_once_and_make_no_conflict() {
     }
     assert_eq!(std::fs::read_dir(cloud.join("s/files/1")).unwrap().count(), 4);
 }
+
+#[test]
+fn a_file_replaced_by_another_of_the_same_name_reaches_everyone() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    let f = t.path().join("relatorio.txt");
+    for text in ["primeiro", "segundo"] {
+        std::fs::write(&f, text).unwrap();
+        if text == "segundo" {
+            bare(&a, &["detach", "1", "relatorio.txt", "--board", "s"]);
+        }
+        bare(&a, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+        ok(&a, &url, &["sync", "--board", "s"]);
+        ok(&b, &url, &["sync", "--board", "s"]);
+        ok(&b, &url, &["files", "1", "--board", "s"]);
+        for h in [&cloud, &b] {
+            assert_eq!(std::fs::read_to_string(h.join("s/files/1/relatorio.txt")).unwrap(), text);
+        }
+    }
+}
+
+/// Runs `sync --board s` on `home` like an agent session does, from folder `cwd`, and fails the test when it fails.
+fn sync_as_agent(home: &Path, url: &str, cwd: &Path) {
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(["sync", "--board", "s"])
+        .current_dir(cwd)
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env("DEVBOARD_SESSION", "sessao-1")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_CLOUD_URL", url)
+        .env("DEVBOARD_CLOUD_KEY", "ab_live_test")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
+fn a_write_during_a_sync_never_takes_back_what_another_machine_changes_next() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    for n in ["1", "2"] {
+        bare(&a, &["add", n, "--title", &format!("Card {n}"), "--board", "s"]);
+    }
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    at(&b, &url, "2027-01-01T10:00:00+00:00", &["set", "1", "--priority", "1", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    std::fs::write(a.join("s/cards/2.md"), "# Card 2\n\nescrito durante a troca\n").unwrap();
+    sync_as_agent(&a, &url, t.path());
+    at(&b, &url, "2027-01-01T10:00:10+00:00", &["set", "1", "--priority", "2", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    at(&a, &url, "2027-01-01T10:00:20+00:00", &["set", "1", "--tag", "x", "--board", "s"]);
+    for h in [&a, &b, &a] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for h in [&cloud, &a, &b] {
+        let v: serde_json::Value = serde_json::from_str(&bare(h, &["show", "1", "--board", "s", "--events", "0", "--json"])).unwrap();
+        assert_eq!(v["priority"], 2, "{v}");
+        assert!(!v.to_string().contains("\"conflict\""), "{v}");
+        assert!(std::fs::read_to_string(h.join("s/cards/2.md")).unwrap().contains("escrito durante a troca"));
+    }
+    assert_eq!(pending(&a), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_synced_attachment_name_never_sends_a_file_of_this_machine() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    let drive = &t.path().to_str().unwrap()[..2];
+    let line = serde_json::json!({"ts": "2026-01-01T10:00:00+00:00", "by": "x", "kind": "attach", "name": format!("{drive}segredo.env"), "size": 1, "sha1": "x", "mode": "copy"}).to_string();
+    for h in [&a, &cloud] {
+        if h == &cloud {
+            ok(&a, &url, &["sync", "--board", "s"]);
+        }
+        let db = rusqlite::Connection::open(h.join("devboard.db")).unwrap();
+        db.execute("INSERT INTO events (board, card, ts, by_, kind, line) VALUES ('s', '1', '2026-01-01T10:00:00+00:00', 'x', 'attach', ?1)", [&line]).unwrap();
+    }
+    std::fs::write(t.path().join("segredo.env"), "SENHA=1").unwrap();
+    sync_as_agent(&b, &url, t.path());
+    sync_as_agent(&a, &url, t.path());
+    let there = std::fs::read_dir(cloud.join("s/files/1")).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(there, 0);
+    let db = rusqlite::Connection::open(b.join("devboard.db")).unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM events WHERE kind = 'attach'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn a_file_replaced_on_two_machines_keeps_both_versions() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    let f = t.path().join("relatorio.txt");
+    let put = |h: &Path, text: &str| {
+        std::fs::write(&f, text).unwrap();
+        bare(h, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+    };
+    put(&a, "versao 1");
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for (h, text) in [(&b, "de B"), (&a, "de A")] {
+        bare(h, &["detach", "1", "relatorio.txt", "--board", "s"]);
+        put(h, text);
+    }
+    for h in [&b, &a, &b, &a] {
+        ok(h, &url, &["sync", "--board", "s"]);
+        ok(h, &url, &["files", "1", "--board", "s"]);
+    }
+    for h in [&cloud, &a, &b] {
+        for (name, text) in [("relatorio.txt", "de B"), ("relatorio-2.txt", "de A")] {
+            assert_eq!(std::fs::read_to_string(h.join("s/files/1").join(name)).unwrap(), text, "{h:?} {name}");
+        }
+        let list: serde_json::Value = serde_json::from_str(&bare(h, &["files", "1", "--board", "s", "--json"])).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 2, "{list}");
+    }
+}
+
+#[test]
+fn a_write_to_a_card_that_changes_number_is_never_lost() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    bare(&a, &["add", "2", "--title", "De A", "--board", "s"]);
+    bare(&b, &["add", "2", "--title", "De B", "--board", "s"]);
+    std::fs::create_dir_all(b.join("s/files/2")).unwrap();
+    for n in 0..1500 {
+        std::fs::write(b.join(format!("s/files/2/{n}.txt")), "x").unwrap();
+    }
+    ok(&a, &url, &["sync", "--board", "s"]);
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let mut said = Vec::new();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            dev(&b, &url, &["sync", "--board", "s"]);
+            over.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        while !over.load(std::sync::atomic::Ordering::SeqCst) {
+            let note = format!("nota-{}-fim", said.len());
+            if dev(&b, "", &["note", "2", &note, "--board", "s"]).status.success() {
+                said.push(note);
+            }
+        }
+    });
+    let db = rusqlite::Connection::open(b.join("devboard.db")).unwrap();
+    let all: String = db.query_row("SELECT group_concat(line) FROM events", [], |r| r.get(0)).unwrap();
+    let lost: Vec<_> = said.iter().filter(|n| !all.contains(n.as_str())).collect();
+    assert!(lost.is_empty(), "{lost:?} of {}", said.len());
+}
+
+#[test]
+fn a_cloud_restored_from_a_backup_and_written_since_still_gets_back_what_it_lost() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    two_boards(&a);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    let db = rusqlite::Connection::open(cloud.join("devboard.db")).unwrap();
+    let backup: i64 = db.query_row("SELECT max(seq) FROM events", [], |r| r.get(0)).unwrap();
+    bare(&a, &["note", "1", "so no computador", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    db.execute("DELETE FROM events WHERE seq > ?1", [backup]).unwrap();
+    db.execute("UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'events'", [backup]).unwrap();
+    for n in 0..5 {
+        bare(&cloud, &["note", "1", &format!("nova {n}"), "--board", "s"]);
+    }
+    ok(&a, &url, &["sync", "--board", "s"]);
+    for h in [&cloud, &a] {
+        let all = bare(h, &["show", "1", "--board", "s", "--events", "0", "--json"]);
+        assert!(["so no computador", "nova 0", "nova 4"].iter().all(|n| all.matches(n).count() == 1), "{all}");
+    }
+}
+
+#[test]
+fn a_file_the_cloud_fails_to_take_does_not_hold_the_others() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    let f = t.path().join("nota.txt");
+    std::fs::write(&f, "oi").unwrap();
+    for n in ["1", "2"] {
+        bare(&a, &["add", n, "--title", &format!("Card {n}"), "--board", "s"]);
+        bare(&a, &["attach", n, f.to_str().unwrap(), "--board", "s"]);
+    }
+    std::fs::create_dir_all(cloud.join("s/files")).unwrap();
+    std::fs::write(cloud.join("s/files/1"), "no caminho").unwrap();
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert_eq!(std::fs::read_to_string(cloud.join("s/files/2/nota.txt")).unwrap(), "oi");
+    std::fs::remove_file(cloud.join("s/files/1")).unwrap();
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert_eq!(std::fs::read_to_string(cloud.join("s/files/1/nota.txt")).unwrap(), "oi");
+}
+
+#[test]
+fn a_cover_follows_its_file_when_the_name_was_taken() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    let f = t.path().join("tela.png");
+    for (h, text) in [(&b, "de B"), (&a, "de A")] {
+        std::fs::write(&f, text).unwrap();
+        bare(h, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+    }
+    let ops = t.path().join("ops.json");
+    std::fs::write(&ops, r#"{"board": "s", "ops": [{"op": "set", "card": "1", "changes": {"cover": "tela.png"}}]}"#).unwrap();
+    bare(&a, &["apply", ops.to_str().unwrap()]);
+    for h in [&b, &a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for h in [&cloud, &a, &b] {
+        let v: serde_json::Value = serde_json::from_str(&bare(h, &["show", "1", "--board", "s", "--json"])).unwrap();
+        assert_eq!(v["cover"], "tela-2.png", "{v}");
+    }
+}

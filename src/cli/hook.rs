@@ -279,9 +279,9 @@ fn tend(home: &Path, session: &str, end: bool) -> crate::error::Result<()> {
     Ok(())
 }
 
-/// Returns whether `prompt` is a message Claude Code brings from another session, a subagent or a background task, and not a request of the person: one of their tags opens its first line, or the second one, after the line that says who wrote.
+/// Returns whether `prompt` is a message Claude Code brings from another session, a subagent or a background task, and not a request of the person: one of their tags opens its first line, or the second one, after the line that says who wrote; the report of a session this one started, which the desktop app brings in a `<system-reminder>`, counts too, with any other notice that opens with that tag, and so do its side-session and CI events.
 fn relayed(prompt: &str) -> bool {
-    prompt.trim_start().lines().take(2).any(|l| ["<cross-session-message", "<agent-message", "<task-notification"].iter().any(|t| l.starts_with(t)))
+    prompt.trim_start().lines().take(2).any(|l| ["<cross-session-message", "<agent-message", "<task-notification", "<system-reminder", "<side-sessions-event", "<ci-monitor-event"].iter().any(|t| l.starts_with(t)))
 }
 
 /// Answers a request `prompt` that names a card (see `remember::named`) agent session `session` is not on. When the session has written on no board yet, or worked on that card before and is on no card now, it is marked as present there for 2 h, signed as the session's agent (see `name_session`), beside whoever is there. Returns the line that says so, with the others on the card and what a file took out of it (see `notice::lost`), and true: it goes before what `start_text` gives of the card. A session with other work, and any session when the prompt is a message from elsewhere (see `relayed`), which never puts it on the card, gets, once for each card, a line with who is there and the command that takes it, and false.

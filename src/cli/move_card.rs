@@ -86,20 +86,34 @@ pub fn move_cards(db: &mut Db, from: &Board, cards: &[String], to: &str, by: &st
     Ok(moved)
 }
 
-/// Gives card `cid` of `board` the next number above every one the board has or had and above `over`, and returns it: the card moves whole (fields, text, history, attachments, messages and claims), its number is free again, and its subcards and every card and board that names it follow.
+/// Gives card `cid` of `board` the next number above every one the board has or had and above `over`, and returns it: the card moves whole (fields, text, history, attachments, messages and claims), its number is free again, and its subcards and every card and board that names it follow. A write to the card while it is copied makes the copy start over, up to 5 times, and then the move fails with nothing changed.
 pub fn renumber(db: &mut Db, board: &Board, cid: &str, over: i64, by: &str) -> Result<String> {
     let most = db.conn.query_row("SELECT max(CAST(id AS INTEGER)) FROM (SELECT id FROM cards WHERE board = ?1 UNION SELECT card FROM events WHERE board = ?1)", [&board.id], |r| r.get::<_, Option<i64>>(0)).map_err(sql_err)?;
     let nid = (most.unwrap_or(0).max(over).max(0) + 1).to_string();
-    copy(db, board, board, cid, &nid, &|id| Some(if id == cid { nid.clone() } else { id.to_string() }), by)?;
-    db.write(|ctx| {
-        for (table, column) in [("cards", "id"), ("events", "card"), ("messages", "card"), ("claims", "card"), ("files", "card"), ("md_cache", "card")] {
-            ctx.tx.execute(&format!("DELETE FROM {table} WHERE board = ?1 AND {column} = ?2"), [&board.id, cid]).map_err(sql_err)?;
+    let state = |conn: &rusqlite::Connection| {
+        let last = conn.query_row("SELECT max(seq) FROM events WHERE board = ?1 AND card = ?2", [&board.id, cid], |r| r.get::<_, Option<i64>>(0)).map_err(sql_err)?;
+        Ok::<_, BoardError>((last, std::fs::read(board.md_path(cid)).ok()))
+    };
+    for left in (0..5).rev() {
+        let was = state(&db.conn)?;
+        copy(db, board, board, cid, &nid, &|id| Some(if id == cid { nid.clone() } else { id.to_string() }), by)?;
+        let gone = db.write(|ctx| {
+            let gone = if state(&ctx.tx)? == was { cid } else { nid.as_str() };
+            for (table, column) in [("cards", "id"), ("events", "card"), ("messages", "card"), ("claims", "card"), ("files", "card"), ("md_cache", "card")] {
+                ctx.tx.execute(&format!("DELETE FROM {table} WHERE board = ?1 AND {column} = ?2"), [&board.id, gone]).map_err(sql_err)?;
+            }
+            Ok(gone)
+        })?;
+        let _ = std::fs::remove_file(board.md_path(gone));
+        let _ = std::fs::remove_dir_all(board.files_dir(gone));
+        let _ = std::fs::remove_dir_all(board.archived_dir(gone));
+        if gone == cid {
+            break;
         }
-        Ok(())
-    })?;
-    let _ = std::fs::remove_file(board.md_path(cid));
-    let _ = std::fs::remove_dir_all(board.files_dir(cid));
-    let _ = std::fs::remove_dir_all(board.archived_dir(cid));
+        if left == 0 {
+            return Err(BoardError::Io(format!("card {cid} is being written; it gets its new number on the next sync")));
+        }
+    }
     for kid in board.children_ids(&db.conn, cid)? {
         board.set(db, &kid, Map::from_iter([("parent".to_string(), json!(nid))]), None, by, None, None)?;
     }
