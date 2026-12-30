@@ -128,6 +128,7 @@ fn a_line_lost_to_an_old_copy_is_told_once_with_the_way_back() {
     std::fs::write(&file, format!("{old}\n- from beto\n")).unwrap();
     std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
     let (_, err, _) = dev(t.path(), "dani", &["show", "p/1"]);
+    assert!(err.contains("Taken out on purpose? Nothing to do."), "{err}");
     assert!(err.contains("cris wrote: - use A, because B") && err.contains("text 1 --section Decisions --add \"use A, because B\" --board p"), "{err}");
     assert!(!dev(t.path(), "dani", &["show", "p:1"]).1.contains("cris wrote"), "once for each");
     assert!(dev(t.path(), "cris", &["note", "p:1", "x"]).1.contains("cris wrote"), "who lost it is told too");

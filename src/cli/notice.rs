@@ -161,7 +161,7 @@ pub fn once_by(home: &Path, who: &str, key: &str) -> Option<bool> {
     Some(true)
 }
 
-/// Returns the lines that tell session or agent `who`, whose writes are signed `by`, once each, what a file saved over a newer text took out of card `cid` of `b` (see `Board::missing`): whose it was and the command that brings it back; at most 5, the rest counted. Empty without any.
+/// Returns the lines that tell session or agent `who`, whose writes are signed `by`, once each, what a file saved over a newer text took out of card `cid` of `b` (see `Board::missing`): that nothing is to be done when it was on purpose, whose each line was and the command that brings it back; at most 5, the rest counted. Empty without any.
 pub fn lost(db: &Db, b: &Board, cid: &str, who: &str, by: &str) -> Result<String> {
     let new: Vec<Value> = b.missing(&db.conn, cid, by)?.into_iter().filter(|l| once_by(&db.home, who, &format!("{}/c:{cid}:lost:{}", b.id, plain(&l["line"]))) != Some(false)).collect();
     if new.is_empty() {
@@ -169,7 +169,7 @@ pub fn lost(db: &Db, b: &Board, cid: &str, who: &str, by: &str) -> Result<String
     }
     let items = crate::model::derive::checklist(&String::from_utf8_lossy(&b.read_md(&db.conn, cid)));
     let (cli, id, at) = (cli_invocation(), arg(cid), arg(&b.id));
-    let mut s = format!("card {}:{cid}: a file saved over a newer text took out {} line(s):", b.id, new.len());
+    let mut s = format!("card {}:{cid}: {} line(s) are no longer in the text since its file was saved, and who saved it had not written them. Taken out on purpose? Nothing to do. If not:", b.id, new.len());
     for l in new.iter().take(5) {
         let line = plain(&l["line"]);
         let item = line.strip_prefix("- [x] ").or(line.strip_prefix("- [ ] "));
