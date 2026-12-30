@@ -309,6 +309,7 @@ pub enum Cmd {
         #[arg(long, help = "handoff note for whoever picks it up")] note: Option<String>,
         #[arg(long, value_name = "CARD", help = "then take CARD of the same board: claim it, start it and show its checklist; when it cannot be taken, nothing changes")] then: Option<String>,
         #[arg(long = "as", help = "your agent name (default: $DEVBOARD_AGENT)")] as_: Option<String>,
+        #[arg(long, hide = true, help = "take every --proof as text, reading no file")] as_text: bool,
     },
     #[command(about = "the next card ready to start: in to do with a checklist, free, not blocked, not for the person and not an idea for later")]
     Next {

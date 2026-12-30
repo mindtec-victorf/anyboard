@@ -1213,7 +1213,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             out(&crate::cli::flow::claimed(&ctx, &tb, &db, &tc, view, linked, &agent)?);
         }
         Cmd::Time { what } => crate::cli::worktime::run(&ctx, what)?,
-        Cmd::Finish { c, card, did, next, test, proof, unproven, proves, note, then, as_ } => crate::cli::flow::finish(&ctx, &c, card, did.as_slice(), next.as_deref(), test.as_deref(), step_of(ctx.only.is_none(), proof, unproven, proves.as_deref())?, note.as_deref(), then.as_deref(), as_.as_deref())?,
+        Cmd::Finish { c, card, did, next, test, proof, unproven, proves, note, then, as_, as_text } => crate::cli::flow::finish(&ctx, &c, card, did.as_slice(), next.as_deref(), test.as_deref(), step_of(ctx.only.is_none() && !as_text, proof, unproven, proves.as_deref())?, note.as_deref(), then.as_deref(), as_.as_deref())?,
         Cmd::Next { c, claim, as_ } => crate::cli::flow::next(&ctx, &c, claim, as_.as_deref())?,
         Cmd::Watch { c: _, once, timeout, as_ } => crate::cli::notice::watch(&ctx.home, &crate::cli::notice::caller(as_.as_deref())?, once, std::time::Duration::from_secs(timeout))?,
         Cmd::Release { c, card, as_, note } => {

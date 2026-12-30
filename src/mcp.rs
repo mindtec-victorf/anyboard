@@ -30,6 +30,7 @@ const INSTRUCTIONS: &str = "AnyBoard keeps one Kanban board per project for agen
 #[derive(Default)]
 pub struct Session {
     by: Option<String>,
+    pub web: bool,
     pub remote: Option<Remote>,
 }
 
@@ -198,293 +199,199 @@ fn need(a: &Map<String, Value>, k: &str) -> Result<String, String> {
     text(a, k).filter(|s| !s.is_empty()).ok_or_else(|| format!("missing argument {k}"))
 }
 
-/// Returns the CLI command line of tool `name` with arguments `a`, writing as `by` (who also claims, finishes and releases when it is a valid agent name), with `--json` when `json` and the tool is one of `READS`; `update` and `import` also return the file they wrote, which the caller removes. Fails with a message for an unknown tool or a missing argument.
+/// A command line being built for `args::parse_from`: the command, its options and its positional values, which `done` puts after `--`.
+struct Line {
+    opts: Vec<String>,
+    rest: Vec<String>,
+}
+
+impl Line {
+    /// Starts the line of command `name`.
+    fn new(name: &str) -> Line {
+        Line { opts: vec![name.into()], rest: Vec::new() }
+    }
+
+    /// Adds the switch `--<name>` when `on`.
+    fn flag(mut self, name: &str, on: bool) -> Line {
+        if on {
+            self.opts.push(format!("--{name}"));
+        }
+        self
+    }
+
+    /// Adds option `name` with each of `values`, as `--<name>=<value>`, so a value is never read as an option whatever it starts with.
+    fn opt(mut self, name: &str, values: impl IntoIterator<Item = String>) -> Line {
+        self.opts.extend(values.into_iter().map(|v| format!("--{name}={v}")));
+        self
+    }
+
+    /// Adds the positional values `values`, in order.
+    fn put(mut self, values: impl IntoIterator<Item = String>) -> Line {
+        self.rest.extend(values);
+        self
+    }
+
+    /// Returns the arguments: the command, its options, then `--` and the positional values when there is any.
+    fn done(mut self) -> Vec<String> {
+        if !self.rest.is_empty() {
+            self.opts.push("--".into());
+            self.opts.append(&mut self.rest);
+        }
+        self.opts
+    }
+}
+
+/// Returns the texts of list argument `k`, none when it is absent; fails with `<k> must be a list of texts` for anything else.
+fn texts(a: &Map<String, Value>, k: &str) -> Result<Vec<String>, String> {
+    let Some(list) = a.get(k).filter(|l| !l.is_null()) else { return Ok(Vec::new()) };
+    let read: Option<Vec<String>> = list.as_array().and_then(|l| l.iter().map(|t| t.as_str().map(str::to_string)).collect());
+    read.ok_or(format!("{k} must be a list of texts"))
+}
+
+/// Writes `v` as JSON to a file of its own in the temporary folder, whose name starts with `devboard-<kind>-`, and returns its path.
+fn handed(kind: &str, v: &Value) -> Result<std::path::PathBuf, String> {
+    let path = std::env::temp_dir().join(format!("devboard-{kind}-{}-{:?}.json", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+    std::fs::write(&path, v.to_string()).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Returns the refusal of tool `name` for a caller that came over HTTP (see `Session::web`), which never has a file of this computer read: only `verify`, which attaches files.
+fn unreadable(name: &str) -> Option<&'static str> {
+    (name == "verify").then_some("verify attaches files, and over HTTP no file of this computer is read. Run `devboard verify <card> --proof <file>` on the command line, or connect over stdio (`devboard mcp`)")
+}
+
+/// Returns what `finish` with arguments `a` says to a caller that came over HTTP when a proof looks like the path of a file: it stayed as text, and how to attach the file; empty otherwise.
+fn left_as_text(a: &Map<String, Value>) -> &'static str {
+    let path = |p: &str| p.contains(['/', '\\']) && !p.contains("://");
+    if texts(a, "proof").unwrap_or_default().iter().any(|p| path(p)) {
+        "the proof stayed as text: over HTTP no file of this computer is read. To attach the file, run `devboard attach <card> <file>` on the command line, or drop it on the card in the page\n"
+    } else {
+        ""
+    }
+}
+
+/// Returns the CLI command line of tool `name` with arguments `a`, writing as `by` (who also claims, finishes and releases when it is a valid agent name), with `--json` when `json` and the tool is one of `READS`; `update` and `import` also return the file they wrote, which the caller removes. No argument becomes an option of the command, whatever its text (see `Line`). Fails with a message for an unknown tool or a missing argument.
 fn command(name: &str, a: &Map<String, Value>, by: &str, json: bool) -> Result<(Vec<String>, Option<std::path::PathBuf>), String> {
-    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let on = |k: &str| a.get(k) == Some(&json!(true));
+    let some = |k: &str| a.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    let line = || Line::new(name);
+    let board = || Ok::<_, String>(line().opt("board", [need(a, "board")?]));
+    let card = || Ok::<_, String>(board()?.put([need(a, "card")?]));
+    let as_ = || Some(by.to_string()).filter(|b| crate::model::ids::is_agent_name(b));
     let mut file = None;
-    let mut cmd = match name {
-        "boards" => s(&["boards"]).into_iter().chain(a.get("all").and_then(Value::as_bool).filter(|b| *b).map(|_| "--all".into())).collect(),
-        "summary" => {
-            let mut v = s(&["summary", "--board", &need(a, "board")?]);
-            if let Some(c) = text(a, "column") {
-                v.extend(["--column".into(), c]);
-            }
-            if a.get("all") == Some(&json!(true)) {
-                v.push("--all".into());
-            }
-            v
-        }
-        "show" => {
-            let mut v = s(&["show", &need(a, "card")?, "--board", &need(a, "board")?]);
-            if a.get("full") == Some(&json!(true)) {
-                v.push("--full".into());
-            }
-            if let Some(n) = text(a, "events") {
-                v.extend(["--events".into(), n]);
-            }
-            v
-        }
-        "search" => {
-            let mut v = s(&["search", &need(a, "query")?]);
-            if a.get("deep").and_then(Value::as_bool) == Some(true) {
-                v.push("--deep".into());
-            }
-            if let Some(b) = text(a, "board") {
-                v.extend(["--board".into(), b]);
-            }
-            if let Some(p) = text(a, "page") {
-                v.extend(["--page".into(), p]);
-            }
-            v
-        }
-        "where" => s(&["where"]).into_iter().chain(text(a, "board").into_iter().flat_map(|b| ["--board".to_string(), b])).collect(),
+    let cmd = match name {
+        "boards" => line().flag("all", on("all")),
+        "summary" => board()?.opt("column", text(a, "column")).flag("all", on("all")),
+        "show" => card()?.flag("full", on("full")).opt("events", text(a, "events")),
+        "search" => line().flag("deep", on("deep")).opt("board", text(a, "board")).opt("page", text(a, "page")).put([need(a, "query")?]),
+        "where" => line().opt("board", text(a, "board")),
         "list" => {
-            let mut v = s(&["list", "--board", &need(a, "board")?]);
-            v.extend(text(a, "what"));
-            match text(a, "as").as_deref() {
-                None => {}
-                Some(k @ ("column" | "card")) => v.push(format!("--{k}")),
-                Some(_) => return Err("as must be column or card".into()),
+            let as_what = text(a, "as");
+            if as_what.as_deref().is_some_and(|k| k != "column" && k != "card") {
+                return Err("as must be column or card".into());
             }
-            if let Some(p) = text(a, "page") {
-                v.extend(["--page".into(), p]);
-            }
-            v
+            board()?.flag("column", as_what.as_deref() == Some("column")).flag("card", as_what.as_deref() == Some("card")).opt("page", text(a, "page")).put(text(a, "what"))
         }
-        "inbox" => s(&["inbox", "--board", &need(a, "board")?]),
-        "requests" => match text(a, "board") {
-            Some(b) => s(&["requests", "--board", &b]),
-            None => s(&["requests", "--all"]),
-        },
+        "requests" => line().flag("all", text(a, "board").is_none()).opt("board", text(a, "board")),
         "ask" => {
-            let mut v = s(&["ask", &need(a, "card")?, &need(a, "text")?, "--board", &need(a, "board")?]);
-            if let Some(list) = a.get("options").filter(|o| !o.is_null()) {
-                let options: Option<Vec<String>> = list.as_array().and_then(|l| l.iter().map(|o| o.as_str().map(|o| format!("--option={o}"))).collect());
-                v.extend(options.ok_or("options must be a list of texts")?);
-            }
-            if let Some(n) = a.get("suggest").filter(|n| !n.is_null()) {
-                v.push(format!("--suggest={}", n.as_i64().ok_or("suggest must be the number of an option")?));
-            }
-            v.extend(text(a, "meanwhile").map(|t| format!("--meanwhile={t}")));
-            v.extend(text(a, "to").map(|t| format!("--to={t}")));
-            v
+            let suggest = a.get("suggest").filter(|n| !n.is_null()).map(|n| n.as_i64().map(|n| n.to_string()).ok_or("suggest must be the number of an option")).transpose()?;
+            let options = texts(a, "options").map_err(|_| "options must be a list of texts")?;
+            card()?.put([need(a, "text")?]).opt("option", options).opt("suggest", suggest).opt("meanwhile", text(a, "meanwhile")).opt("to", text(a, "to"))
         }
         "brief" => {
-            let mut v = s(&["brief"]);
-            if let Some(c) = text(a, "card") {
-                v.push(c);
+            let v = board()?.put(text(a, "card"));
+            match (text(a, "set"), text(a, "replace")) {
+                (Some(t), _) => v.opt("set", [t]),
+                (None, Some(t)) => v.opt("replace", [t]).opt("with", [text(a, "with").unwrap_or_default()]),
+                (None, None) => v,
             }
-            v.extend(["--board".into(), need(a, "board")?]);
-            if let Some(t) = text(a, "set") {
-                v.extend(["--set".into(), t]);
-            } else if let Some(t) = text(a, "replace") {
-                v.extend(["--replace".into(), t, "--with".into(), text(a, "with").unwrap_or_default()]);
-            }
-            v
         }
-        "diverge" => {
-            let mut v = s(&["diverge", &need(a, "card")?, &need(a, "text")?, "--board", &need(a, "board")?]);
-            if let Some(n) = text(a, "item") {
-                v.extend(["--item".into(), n]);
-            }
-            v
-        }
-        "verify" => {
-            let mut v = s(&["verify", &need(a, "card")?, "--board", &need(a, "board")?]);
-            for f in a.get("proof").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-                v.extend(["--proof".into(), f.to_string()]);
-            }
-            if let Some(w) = text(a, "with") {
-                v.extend(["--with".into(), w]);
-            }
-            if a.get("failed") == Some(&json!(true)) {
-                v.push("--failed".into());
-            }
-            v
-        }
-        "reply" => s(&["reply", &need(a, "card")?, &need(a, "n")?, &need(a, "text")?, "--board", &need(a, "board")?]),
-        "claim" | "release" => {
-            let mut v = s(&[name, &need(a, "card")?, "--board", &need(a, "board")?]);
-            if crate::model::ids::is_agent_name(by) {
-                v.extend(["--as".into(), by.into()]);
-            }
-            if let Some(n) = text(a, "note") {
-                v.extend(["--note".into(), n]);
-            }
-            if let Some(n) = text(a, "item").filter(|_| name == "claim") {
-                v.extend(["--item".into(), n]);
-            }
-            if let Some(r) = text(a, "no_checklist").filter(|_| name == "claim") {
-                v.extend(["--sem-checklist".into(), r]);
-            }
-            v
-        }
+        "diverge" => card()?.put([need(a, "text")?]).opt("item", text(a, "item")),
+        "verify" => card()?.opt("proof", texts(a, "proof")?).opt("with", text(a, "with")).flag("failed", on("failed")),
+        "reply" => card()?.put([need(a, "n")?, need(a, "text")?]),
+        "claim" => card()?.opt("as", as_()).opt("note", text(a, "note")).opt("item", text(a, "item")).opt("sem-checklist", text(a, "no_checklist")),
+        "release" => card()?.opt("as", as_()).opt("note", text(a, "note")),
         "finish" => {
-            let mut v = s(&["finish", &need(a, "card")?, "--board", &need(a, "board")?]);
-            if let Some(did) = a.get("did").filter(|d| !d.is_null()) {
-                let items: Option<Vec<String>> = did.as_array().and_then(|d| d.iter().map(|n| n.as_i64().map(|n| n.to_string())).collect());
-                let items = items.ok_or("did must be a list of checklist item numbers")?;
-                if !items.is_empty() {
-                    v.extend(["--did".into(), items.join(",")]);
-                }
-            }
-            for k in ["next", "note"] {
-                if let Some(t) = text(a, k) {
-                    v.push(format!("--{k}={t}"));
-                }
-            }
-            for k in ["proof", "unproven"] {
-                for t in a.get(k).filter(|l| !l.is_null()).map(|l| l.as_array().ok_or(format!("{k} must be a list of texts"))).transpose()?.into_iter().flatten() {
-                    v.push(format!("--{k}={}", t.as_str().ok_or(format!("{k} must be a list of texts"))?));
-                }
-            }
-            if let Some(list) = a.get("proves").and_then(Value::as_array).filter(|l| !l.is_empty()) {
-                v.push(format!("--proves={}", list.iter().map(Value::to_string).collect::<Vec<_>>().join(",")));
-            }
-            if crate::model::ids::is_agent_name(by) {
-                v.extend(["--as".into(), by.into()]);
-            }
-            v
+            let did: Option<Vec<String>> = a.get("did").filter(|d| !d.is_null()).map_or(Some(Vec::new()), |d| d.as_array()?.iter().map(|n| n.as_i64().map(|n| n.to_string())).collect());
+            let did = did.ok_or("did must be a list of checklist item numbers")?;
+            let proves = a.get("proves").and_then(Value::as_array).map(|l| l.iter().map(Value::to_string).collect::<Vec<_>>().join(",")).filter(|l| !l.is_empty());
+            card()?
+                .opt("did", Some(did.join(",")).filter(|d| !d.is_empty()))
+                .opt("next", text(a, "next"))
+                .opt("note", text(a, "note"))
+                .opt("proof", texts(a, "proof")?)
+                .opt("unproven", texts(a, "unproven")?)
+                .opt("proves", proves)
+                .opt("as", as_())
         }
-        "next" => {
-            let mut v = s(&["next", "--board", &need(a, "board")?]);
-            if a.get("claim") == Some(&json!(true)) {
-                v.push("--claim".into());
-            }
-            if crate::model::ids::is_agent_name(by) {
-                v.extend(["--as".into(), by.into()]);
-            }
-            v
-        }
+        "next" => board()?.flag("claim", on("claim")).opt("as", as_()),
         "update" => {
-            let board = need(a, "board")?;
             let ops = a.get("ops").filter(|o| o.is_array()).ok_or("ops must be a list of ops")?;
-            let path = std::env::temp_dir().join(format!("devboard-mcp-{}-{:?}.json", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
-            std::fs::write(&path, json!({"board": board, "ops": ops}).to_string()).map_err(|e| e.to_string())?;
+            let path = handed("mcp", &json!({"board": need(a, "board")?, "ops": ops}))?;
             file = Some(path.clone());
-            s(&["apply", &path.to_string_lossy(), "--board", &board])
+            Line::new("apply").opt("board", [need(a, "board")?]).put([path.to_string_lossy().into_owned()])
         }
         "import" => {
-            let board = need(a, "board")?;
             let data = a.get("data").filter(|d| d.is_object()).ok_or("data must be an object {columns, cards}")?;
-            let path = std::env::temp_dir().join(format!("devboard-mcp-import-{}-{:?}.json", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
-            std::fs::write(&path, data.to_string()).map_err(|e| e.to_string())?;
+            let v = board()?;
+            let path = handed("mcp-import", data)?;
             file = Some(path.clone());
-            s(&["import", &path.to_string_lossy(), "--board", &board])
+            v.put([path.to_string_lossy().into_owned()])
         }
-        "today" => match a.get("board").and_then(Value::as_str).filter(|b| !b.is_empty()) {
-            Some(b) => s(&["today", "--board", b]),
-            None => s(&["today"]),
-        },
-        "activity" => {
-            let mut args = s(&["activity"]);
-            args.extend(a.get("who").and_then(Value::as_str).map(str::trim).filter(|w| !w.is_empty() && !w.starts_with('-')).map(str::to_string));
-            for (key, flag) in [("since", "--since"), ("board", "--board")] {
-                if let Some(v) = a.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()) {
-                    args.extend(s(&[flag, v]));
-                }
-            }
-            args
-        }
+        "today" => line().opt("board", text(a, "board").filter(|b| !b.is_empty())),
+        "activity" => line().opt("since", some("since")).opt("board", text(a, "board").filter(|b| !b.is_empty())).put(some("who")),
         "watch" => {
             let secs = a.get("timeout").and_then(Value::as_u64).unwrap_or(50).min(300).to_string();
-            s(&["watch", "--once", "--timeout", &secs, "--as", by])
+            line().flag("once", true).opt("timeout", [secs]).opt("as", [by.to_string()])
         }
-        "columns" => s(&["columns", "--board", &need(a, "board")?]),
+        "inbox" | "columns" | "tags" => board()?,
         "bookmarks" => {
-            let mut v = s(&["bookmarks", "--board", &need(a, "board")?]);
-            if let Some(u) = text(a, "add") {
-                v.extend(["--add".into(), u]);
-                for k in ["name", "icon"] {
-                    if let Some(x) = text(a, k) {
-                        v.extend([format!("--{k}"), x]);
-                    }
-                }
-                if a.get("pin").and_then(Value::as_bool) == Some(true) {
-                    v.push("--pin".into());
-                }
+            let v = board()?;
+            match text(a, "add") {
+                Some(u) => v.opt("add", [u]).opt("name", text(a, "name")).opt("icon", text(a, "icon")).flag("pin", on("pin")),
+                None => v,
             }
-            v
         }
-        "tags" => s(&["tags", "--board", &need(a, "board")?]),
-        "tag" => s(&["tag", &need(a, "tag")?, "--color", &text(a, "color").unwrap_or_default(), "--board", &need(a, "board")?]),
-        "column_templates" => s(&["templates"]),
-        "column_template" => {
-            let mut v = s(&["template", &need(a, "name")?, "--board", &need(a, "board")?]);
-            for k in ["from", "title", "save"] {
-                if let Some(t) = text(a, k) {
-                    v.extend([format!("--{k}"), t]);
-                }
-            }
-            if a.get("content").and_then(Value::as_bool) == Some(true) {
-                v.push("--content".into());
-            }
-            v
-        }
-        "advance" => s(&["advance", &need(a, "card")?, "--board", &need(a, "board")?]),
-        "archive" | "restore" => {
-            let mut v = s(&[name, "--board", &need(a, "board")?]);
-            match (text(a, "card"), text(a, "column")) {
-                (Some(c), _) => v.extend(["--card".into(), c]),
-                (None, Some(k)) => v.extend(["--column".into(), k]),
-                (None, None) => return Err("give card or column".into()),
-            }
-            v
-        }
+        "tag" => board()?.opt("color", [text(a, "color").unwrap_or_default()]).put([need(a, "tag")?]),
+        "column_templates" => Line::new("templates"),
+        "column_template" => Line::new("template")
+            .opt("board", [need(a, "board")?])
+            .opt("from", text(a, "from"))
+            .opt("title", text(a, "title"))
+            .opt("save", text(a, "save"))
+            .flag("content", on("content"))
+            .put([need(a, "name")?]),
+        "advance" => card()?,
+        "archive" | "restore" => match (text(a, "card"), text(a, "column")) {
+            (Some(c), _) => board()?.opt("card", [c]),
+            (None, Some(k)) => board()?.opt("column", [k]),
+            (None, None) => return Err("give card or column".into()),
+        },
         "column" => {
-            let mut v = s(&["column", &need(a, "key")?, "--board", &need(a, "board")?]);
-            for k in ["title", "when", "color"] {
-                if let Some(t) = text(a, k) {
-                    v.extend([format!("--{k}"), t]);
-                }
-            }
-            match a.get("status") {
-                Some(Value::Null) => v.push("--free".into()),
-                Some(Value::String(st)) => v.extend(["--status".into(), st.clone()]),
-                _ => {}
-            }
-            match a.get("after") {
-                Some(Value::Null) => v.push("--first".into()),
-                Some(Value::String(c)) => v.extend(["--after".into(), c.clone()]),
-                _ => {}
-            }
-            match a.get("next") {
-                Some(Value::Null) => v.push("--no-next".into()),
-                Some(Value::String(c)) => v.extend(["--next".into(), c.clone()]),
-                _ => {}
-            }
-            match a.get("default").and_then(Value::as_bool) {
-                Some(true) => v.push("--default".into()),
-                Some(false) => v.push("--no-default".into()),
-                None => {}
-            }
-            match a.get("later").and_then(Value::as_bool) {
-                Some(true) => v.push("--later".into()),
-                Some(false) => v.push("--no-later".into()),
-                None => {}
-            }
-            if a.get("remove").and_then(Value::as_bool) == Some(true) {
-                v.push("--remove".into());
-            }
-            v
+            let is = |k: &str, v: bool| a.get(k) == Some(&json!(v));
+            let null = |k: &str| a.get(k).is_some_and(Value::is_null);
+            let given = |k: &str| a.get(k).and_then(Value::as_str).map(str::to_string);
+            board()?
+                .opt("title", text(a, "title"))
+                .opt("when", text(a, "when"))
+                .opt("color", text(a, "color"))
+                .flag("free", null("status"))
+                .opt("status", given("status"))
+                .flag("first", null("after"))
+                .opt("after", given("after"))
+                .flag("no-next", null("next"))
+                .opt("next", given("next"))
+                .flag("default", is("default", true))
+                .flag("no-default", is("default", false))
+                .flag("later", is("later", true))
+                .flag("no-later", is("later", false))
+                .flag("remove", is("remove", true))
+                .put([need(a, "key")?])
         }
-        "create_board" => {
-            let mut v = s(&["init", &need(a, "board")?, "--title", &need(a, "title")?]);
-            for r in a.get("repo").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-                v.extend(["--repo".into(), r.into()]);
-            }
-            if let Some(t) = text(a, "template") {
-                v.extend(["--template".into(), t]);
-            }
-            v
-        }
+        "create_board" => Line::new("init").opt("title", [need(a, "title")?]).opt("repo", texts(a, "repo")?).opt("template", text(a, "template")).put([need(a, "board")?]),
         _ => return Err(format!("unknown tool {name}")),
     };
-    cmd.extend(["--by".into(), by.into()]);
-    if json && READS.contains(&name) {
-        cmd.push("--json".into());
-    }
-    Ok((cmd, file))
+    Ok((cmd.opt("by", [by.to_string()]).flag("json", json && READS.contains(&name)).done(), file))
 }
 
 /// Returns an MCP tool result holding `text`, an error when `failed`.
@@ -556,7 +463,7 @@ fn call(name: &str, a: &Map<String, Value>, session: &Session) -> Value {
     call_as(name, a, session, false)
 }
 
-/// Runs tool `name` as the matching CLI command on a thread of this process and returns its MCP result: the command's text (for `create_board`, `board <id> created` without the folder), with `isError` set and the error line appended when the command failed. The writer is the `by` argument, else `DEVBOARD_AGENT`, else the session's client name, else `agent`. A remote caller (see `Remote`) writes as its own user whatever `by` says, sees only its boards (the command runs with `Db::only`, so searches and linked cards of other boards stay out too) and is refused what `allowed` refuses. With `json`, a read (one of `READS`) answers in JSON, as `run` needs for `$ref`.
+/// Runs tool `name` as the matching CLI command on a thread of this process and returns its MCP result: the command's text (for `create_board`, `board <id> created` without the folder), with `isError` set and the error line appended when the command failed. The writer is the `by` argument, else `DEVBOARD_AGENT`, else the session's client name, else `agent`. A remote caller (see `Remote`) writes as its own user whatever `by` says, sees only its boards (the command runs with `Db::only`, so searches and linked cards of other boards stay out too) and is refused what `allowed` refuses. A caller over HTTP (see `Session::web`) has no file read: `verify` is refused (see `unreadable`) and the proofs of `finish` stay as text (see `left_as_text`). With `json`, a read (one of `READS`) answers in JSON, as `run` needs for `$ref`.
 fn call_as(name: &str, a: &Map<String, Value>, session: &Session, json: bool) -> Value {
     if let Some(r) = &session.remote {
         if let Err(m) = allowed(name, a, r) {
@@ -565,6 +472,9 @@ fn call_as(name: &str, a: &Map<String, Value>, session: &Session, json: bool) ->
     }
     if name == "run" {
         return run(a, session);
+    }
+    if let Some(m) = session.web.then(|| unreadable(name)).flatten() {
+        return result(format!("board: {m}"), true);
     }
     if let (Some(r), "boards") = (&session.remote, name) {
         return remote_boards(r);
@@ -598,7 +508,10 @@ fn call_as(name: &str, a: &Map<String, Value>, session: &Session, json: bool) ->
         .unwrap_or_else(|| "agent".into());
     let only = session.remote.as_ref().map(|r| crate::store::owner::Caller { person: r.person.clone(), boards: r.boards.clone(), agent: true });
     let (r, mut out) = match command(name, a, &by, json) {
-        Ok((cmd, file)) => {
+        Ok((mut cmd, file)) => {
+            if session.web && name == "finish" {
+                cmd.insert(1, "--as-text".into());
+            }
             let ran = std::thread::Builder::new()
                 .stack_size(args::STACK)
                 .spawn(move || fmt::capture(|| args::parse_from(&cmd).and_then(|c| commands::run_as(c, only))))
@@ -624,6 +537,7 @@ fn call_as(name: &str, a: &Map<String, Value>, session: &Session, json: bool) ->
         _ => out,
     };
     let out = if out.trim().is_empty() { "ok".to_string() } else { out };
+    let out = if session.web && name == "finish" && !failed { out + left_as_text(a) } else { out };
     json!({"content": [{"type": "text", "text": out}], "isError": failed})
 }
 
@@ -701,12 +615,34 @@ mod tests {
     #[test]
     fn finish_and_next_become_their_commands() {
         let cmd = |name: &str, a: Value| command(name, a.as_object().unwrap(), "claude-m", false).map(|c| c.0.join(" "));
-        assert_eq!(cmd("finish", json!({"board": "p", "card": 3, "did": [2, 3], "next": "- deploy"})).unwrap(), "finish 3 --board p --did 2,3 --next=- deploy --as claude-m --by claude-m");
-        assert_eq!(cmd("ask", json!({"board": "p", "card": 3, "text": "Swap?", "options": ["Yes", "-no"], "suggest": 1, "meanwhile": "as is"})).unwrap(), "ask 3 Swap? --board p --option=Yes --option=-no --suggest=1 --meanwhile=as is --by claude-m");
+        assert_eq!(cmd("finish", json!({"board": "p", "card": 3, "did": [2, 3], "next": "- deploy"})).unwrap(), "finish --board=p --did=2,3 --next=- deploy --as=claude-m --by=claude-m -- 3");
+        assert_eq!(cmd("ask", json!({"board": "p", "card": 3, "text": "Swap?", "options": ["Yes", "-no"], "suggest": 1, "meanwhile": "as is"})).unwrap(), "ask --board=p --option=Yes --option=-no --suggest=1 --meanwhile=as is --by=claude-m -- 3 Swap?");
         assert!(cmd("ask", json!({"board": "p", "card": 3, "text": "Swap?", "options": "Yes"})).unwrap_err().contains("options must be a list"));
         assert!(cmd("finish", json!({"board": "p", "card": 3, "did": "2"})).unwrap_err().contains("did must be a list"));
-        assert_eq!(cmd("next", json!({"board": "p"})).unwrap(), "next --board p --as claude-m --by claude-m");
-        assert_eq!(cmd("next", json!({"board": "p", "claim": true})).unwrap(), "next --board p --claim --as claude-m --by claude-m");
+        assert_eq!(cmd("next", json!({"board": "p"})).unwrap(), "next --board=p --as=claude-m --by=claude-m");
+        assert_eq!(cmd("next", json!({"board": "p", "claim": true})).unwrap(), "next --board=p --claim --as=claude-m --by=claude-m");
+    }
+
+    #[test]
+    fn no_argument_becomes_an_option_and_a_text_that_starts_with_a_dash_stays_whole() {
+        use crate::cli::args::{parse_from, Cmd};
+        let line = |name: &str, a: Value| parse_from(&command(name, a.as_object().unwrap(), "ana", true).unwrap().0).unwrap().cmd;
+        for odd in ["--set=x", "--set", "-h", "--", "--board=q", "- item"] {
+            assert!(matches!(line("brief", json!({"board": "p", "card": odd})), Cmd::Brief { c, card: Some(card), set: None, replace: None, .. } if card == odd && c.board.as_deref() == Some("p")), "{odd}");
+            assert!(matches!(line("brief", json!({"board": "p", "set": odd})), Cmd::Brief { card: None, set: Some(t), .. } if t == odd), "{odd}");
+            assert!(matches!(line("ask", json!({"board": "p", "card": 3, "text": odd})), Cmd::Ask { card, text, .. } if card == "3" && text == odd), "{odd}");
+            assert!(matches!(line("reply", json!({"board": "p", "card": 3, "n": 1, "text": odd})), Cmd::Reply { n: 1, text: Some(t), .. } if t == odd), "{odd}");
+            assert!(matches!(line("release", json!({"board": "p", "card": 3, "note": odd})), Cmd::Release { note: Some(t), .. } if t == odd), "{odd}");
+            assert!(matches!(line("activity", json!({"board": "p", "who": odd})), Cmd::Activity { who: Some(w), .. } if w == odd), "{odd}");
+        }
+        assert!(matches!(line("tag", json!({"board": "p", "tag": "bug"})), Cmd::Tag { color, .. } if color.is_empty()));
+    }
+
+    #[test]
+    fn over_http_no_file_is_read_and_the_answer_says_what_to_do() {
+        assert!(unreadable("verify").unwrap().contains("command line") && unreadable("finish").is_none());
+        let told = |p: &str| !left_as_text(json!({"proof": [p]}).as_object().unwrap()).is_empty();
+        assert!(told("C:\\x\\a.png") && told("/tmp/a.png") && !told("cargo test: 12 passed") && !told("https://x.test/a"));
     }
 
     #[test]

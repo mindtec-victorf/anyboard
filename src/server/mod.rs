@@ -327,6 +327,7 @@ async fn blocking(f: impl FnOnce() -> Result<(u16, Value)> + Send + 'static, pos
 }
 
 /// Opens the data root read-only (an empty in-memory database when it has none yet).
+    session.web = true;
 fn ro(home: &std::path::Path) -> Result<Db> {
     match Db::open_ro(home)? {
         Some(d) => Ok(d),
