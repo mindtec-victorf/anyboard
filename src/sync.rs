@@ -1,6 +1,6 @@
 use crate::error::{BoardError, Result};
 use crate::model::card::canonical;
-use crate::model::derive::retitle;
+use crate::model::derive::{checklist, retitle};
 use crate::store::board::{append_board_event, insert_event, retell, same_value, Board};
 use crate::store::db::{sql_err, Db};
 use crate::store::outside;
@@ -27,6 +27,7 @@ const TICK: Duration = Duration::from_secs(1);
 const LINE: usize = 64 << 10;
 const TEXT: &str = "md";
 const CONTRACT: i64 = 1;
+const AHEAD: f64 = 300.0;
 const TURN: Duration = Duration::from_secs(60);
 const UPLOAD: u64 = 20 << 20;
 pub const ROOM: usize = 4 << 20;
@@ -266,12 +267,61 @@ fn keep_hidden_links(conn: &rusqlite::Connection, bid: &str, meta: &str, only: O
     Ok(m.to_string())
 }
 
-/// Returns the time of a card's `updated` field in seconds, 0 when missing or unreadable.
-fn updated(card: &Map<String, Value>) -> f64 {
-    card.get("updated").and_then(Value::as_str).and_then(crate::model::time::parse_ts).unwrap_or(0.0)
+/// Returns time `v` in seconds, 0 when it is missing, unreadable or more than `AHEAD` seconds in the future, so a date that did not come yet is newer than nothing.
+fn past(v: Option<&Value>) -> f64 {
+    v.and_then(Value::as_str).and_then(crate::model::time::parse_ts).filter(|t| *t <= crate::model::time::now_ts() + AHEAD).unwrap_or(0.0)
 }
 
-/// Merges changes from another copy of board `bid` (in the shape `changes` returns), after recording the card texts edited here without devboard (see `outside::record_board`), in one transaction: creates the board from its metadata when it is missing, never taking its `repos`, which name folders of another computer, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), merges the board metadata key by key (a key only the other side changed, see `board_key`, comes from it; one both sides changed keeps the value of the newer event, the local one on a tie unless the other side already logged the conflict, and the value left out is logged as a `conflict` board event by `sync` with {key: {kept, lost, by, ts}}, that of `links` in an event of its own, see `shown`; every other key stays), archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: the copy with the newer `updated` wins, the local copy on a tie; a field only the older copy changed (see `touched`, over its events not yet seen by the other side: local ones after event `since`, incoming ones that are new here) keeps that change; the card text (with its checklist) comes whole from the winner, or from the older copy when only that one touched it, with its heading following the merged title (see `derive::retitle`); a field both changed to different values is logged as a `conflict` event by `sync` with {field: {kept, lost}} unless the other side already logged one in this payload. A payload without cards, events or metadata for a missing board changes nothing, and neither does one with `again` whose `since` is after the newest event here: this copy lost events (it was restored from a backup), and the sender starts over with all of its history, which tells apart what changed here since. Returns (how many events were new, the newest event number before the merge, the newest after it). A card that is another one than the card with its number here (see `another`) is left out whole. Of two versions of a card written in the same second the one here stays, unless a conflict comes logged: then the other side already chose its own. With `renames` in `p`, an attachment with the name of another file of the card here is left out too (see `same_name`), as its machine sends it again under another name. The copy of an attachment detached there leaves the card's files here as well, so a new one of the same name takes its place.
+/// Returns whether two values of a card field are the same: like `same_value`, with a missing one, null and an empty list all alike.
+fn alike(a: Option<&Value>, b: Option<&Value>) -> bool {
+    let full = |v: Option<&Value>| v.is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|l| !l.is_empty()));
+    same_value(a, b) || (!full(a) && !full(b))
+}
+
+/// Returns whether events `evs` alone turn card text `was` into `now`: apart from blank lines, spaces around a line, the heading (one of `titles`, or of a title change in `evs`) and the title of the checklist section, both have the same lines in the same order once the items an `items` event names (with the lines under them) are left out and the ticks a `check` event names do not count.
+fn follows(was: &str, now: &str, evs: &[Value], titles: [&str; 2]) -> bool {
+    let notes = |kind: &str| evs.iter().filter(|e| e["kind"] == kind).filter_map(|e| e["note"].as_str()).collect::<Vec<_>>();
+    let (items, checks) = (notes("items"), notes("check"));
+    let renamed = |t: &str| titles.contains(&t) || evs.iter().any(|e| e["changes"]["title"].as_array().is_some_and(|p| p.iter().any(|x| x == t)));
+    let rest = |md: &str| {
+        let list: BTreeMap<usize, (bool, String)> = checklist(md).into_iter().map(|(i, done, text)| (i, (done, text))).collect();
+        let (mut out, mut under) = (Vec::new(), None);
+        for (i, line) in md.trim_start_matches('\u{feff}').split('\n').enumerate() {
+            let (deep, line) = (line.len() - line.trim_start().len(), line.trim());
+            if let Some((done, text)) = list.get(&i) {
+                under = items.iter().any(|n| n.contains(text.as_str())).then_some(deep);
+                if under.is_none() {
+                    out.push(format!("{} {text}", *done && !checks.iter().any(|n| n.contains(text.as_str()))));
+                }
+            } else if line.is_empty() || under.is_some_and(|d| deep > d) || line.eq_ignore_ascii_case("## checklist") || line.strip_prefix("# ").is_some_and(|t| renamed(t.trim())) {
+                under = under.filter(|_| !line.is_empty());
+            } else {
+                under = None;
+                out.push(line.to_string());
+            }
+        }
+        out
+    };
+    rest(was) == rest(now)
+}
+
+/// Returns the texts that the `text` events of card `cid` after event `seq` left, in order, without the ones that cannot be put together (see `diff::unpack`).
+fn texts_after(conn: &rusqlite::Connection, bid: &str, cid: &str, seq: i64) -> Result<Vec<String>> {
+    let mut st = conn.prepare_cached("SELECT seq, line FROM events WHERE board = ?1 AND card = ?2 AND kind = 'text' ORDER BY seq").map_err(sql_err)?;
+    let rows: Vec<(i64, String)> = st.query_map([bid, cid], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.collect::<rusqlite::Result<_>>().map_err(sql_err)?;
+    let (seqs, mut evs): (Vec<i64>, Vec<Map<String, Value>>) = rows.into_iter().filter_map(|(n, l)| Some((n, serde_json::from_str(&l).ok()?))).unzip();
+    crate::store::diff::unpack(&mut evs);
+    Ok(seqs.into_iter().zip(evs).filter(|(n, _)| *n > seq).filter_map(|(_, e)| e.get("md")?.as_str().map(str::to_string)).collect())
+}
+
+/// Returns whether a `conflict` event of card `cid` already keeps `lost` as what `key` lost.
+fn told(conn: &rusqlite::Connection, bid: &str, cid: &str, key: &str, lost: Option<&Value>) -> Result<bool> {
+    let mut st = conn.prepare_cached("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND kind = 'conflict'").map_err(sql_err)?;
+    let rows: Vec<String> = st.query_map([bid, cid], |r| r.get(0)).map_err(sql_err)?.collect::<rusqlite::Result<_>>().map_err(sql_err)?;
+    Ok(rows.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|e| e["fields"].get(key).is_some_and(|f| same_value(f.get("lost"), lost))))
+}
+
+/// Merges changes from another copy of board `bid` (in the shape `changes` returns), after recording the card texts edited here without devboard (see `outside::record_board`), in one transaction: creates the board from its metadata when it is missing, never taking its `repos`, which name folders of another computer, adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), merges the board metadata key by key (a key only the other side changed, see `board_key`, comes from it; one both sides changed keeps the value of the newer event, the local one on a tie unless the other side already logged the conflict, and the value left out is logged as a `conflict` board event by `sync` with {key: {kept, lost, by, ts}}, that of `links` in an event of its own, see `shown`; every other key stays), archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: what is here stays, unless an event new here explains the other value, by changing the field to it (the text: see `follows`, from the text here or from the one a `text` event left) or by being the `conflict` in which the other side already kept the value here as lost; a field changed here too (see `touched`, over the local events after event `since`) comes from the copy with the newer `updated`, the local one on a tie, a date in the future counting as none (see `past`). The heading of the text follows the merged title (see `derive::retitle`). The value left out of a field both changed, and one that came with no event to explain it, is logged once as a `conflict` event by `sync` with {field: {kept, lost, by, ts}}, `by` null when nobody signed it. In a payload with `more`, whose cards may be ahead of its events, a field with no event yet waits for the next part, and a text with only some of its events comes in with the one here kept as lost. A payload without cards, events or metadata for a missing board changes nothing, and neither does one with `again` whose `since` is after the newest event here: this copy lost events (it was restored from a backup), and the sender starts over with all of its history, which tells apart what changed here since. Returns (how many events were new, the newest event number before the merge, the newest after it). A card that is another one than the card with its number here (see `another`) is left out whole. Of two versions of a card written in the same second the one here stays, unless a conflict comes logged: then the other side already chose its own. With `renames` in `p`, an attachment with the name of another file of the card here is left out too (see `same_name`), as its machine sends it again under another name. The copy of an attachment detached there leaves the card's files here as well, so a new one of the same name takes its place.
 pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i64, i64)> {
     crate::model::ids::check_id("board", bid)?;
     if p.get("contract").is_some_and(|c| *c != json!(CONTRACT)) {
@@ -323,7 +373,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
         if let Some(m) = meta.as_ref().filter(|_| exists && !their_last.is_empty()) {
             let theirs: Map<String, Value> = serde_json::from_str(&keep_hidden_links(&ctx.tx, bid, m, only.as_deref())?).unwrap_or_default();
             let mut mine = Board::open(&ctx.tx, &home, bid)?.meta;
-            let at = |last: &Value| last["ts"].as_str().and_then(crate::model::time::parse_ts).unwrap_or(0.0);
+            let at = |last: &Value| past(last.get("ts"));
             let mut lost = Map::new();
             for (k, their) in &their_last {
                 let both = mine_keys.contains(k);
@@ -357,7 +407,8 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             let (incoming, came): (Vec<&str>, Vec<Option<String>>) = lines.iter().enumerate().filter_map(|(i, l)| Some((l.as_str().filter(portable)?, through(&c["from"], i)))).unzip();
             let (mine_keys, my_last) = local_changes(&ctx.tx, bid, &cid, since, &incoming)?;
             let (mut their_keys, mut their_last, mut logged, mut talk) = (BTreeSet::new(), Map::new(), false, false);
-            let (mut left, mut gone) = (HashSet::new(), BTreeSet::new());
+            let (mut left, mut gone, mut fresh) = (HashSet::new(), BTreeSet::new(), Vec::new());
+            let first = max_seq(&ctx.tx)?;
             for (line, actor) in incoming.iter().zip(&came) {
                 if p["renames"] == json!(true) && same_name(&ctx.tx, bid, &cid, line, &mut left)? {
                     continue;
@@ -375,6 +426,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                         their_last.insert(k.clone(), author(&ev));
                         their_keys.insert(k);
                     }
+                    fresh.push(ev);
                 }
             }
             for name in &gone {
@@ -396,38 +448,69 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                 board.write_card_md(ctx, &cid, md)?;
                 continue;
             };
-            let (here, there) = (updated(&mine), updated(&fields));
+            let (here, there) = (past(mine.get("updated")), past(fields.get("updated")));
             let theirs_win = here < there || (here == there && logged);
-            let (win, lose, win_keys, lose_keys) = if theirs_win { (&fields, &mine, &their_keys, &mine_keys) } else { (&mine, &fields, &mine_keys, &their_keys) };
-            let mut out = win.clone();
-            let lose_last = if theirs_win { &my_last } else { &their_last };
-            let mut lost = Map::new();
-            for k in lose_keys.iter().filter(|k| *k != TEXT) {
-                if !win_keys.contains(k) {
-                    match lose.get(k) {
+            let gave_up = |k: &str| fresh.iter().filter(|e| e["kind"] == "conflict").filter_map(|e| e["fields"].get(k)?.get("lost")).collect::<Vec<_>>();
+            let (mut out, mut lost, mut took) = (mine.clone(), Map::new(), !their_keys.is_empty());
+            let mut lose = |k: &str, kept: Option<&Value>, gone: Option<&Value>, last: Option<&Value>| -> Result<()> {
+                if !told(&ctx.tx, bid, &cid, k, gone)? {
+                    let mut f = json!({"lost": gone, "by": last.map(|l| &l["by"]), "ts": last.map(|l| &l["ts"])});
+                    if k != TEXT {
+                        f["kept"] = json!(kept);
+                    }
+                    lost.insert(k.to_string(), f);
+                }
+                Ok(())
+            };
+            for k in mine.keys().chain(fields.keys()).filter(|k| *k != "id" && *k != "updated").collect::<BTreeSet<_>>() {
+                let (my, their) = (mine.get(k), fields.get(k));
+                if alike(my, their) {
+                    continue;
+                }
+                let both = mine_keys.contains(k);
+                let said = fresh.iter().any(|e| e["changes"].get(k).is_some_and(|p| alike(p.get(1), their)));
+                let take = if both { said && theirs_win } else { said || gave_up(k).into_iter().any(|v| alike(Some(v), my)) };
+                if take {
+                    took = true;
+                    match their {
                         Some(v) => out.insert(k.clone(), v.clone()),
                         None => out.remove(k),
                     };
-                } else if !same_value(win.get(k), lose.get(k)) {
-                    lost.insert(k.clone(), json!({"kept": win.get(k), "lost": lose.get(k), "by": lose_last[k]["by"], "ts": lose_last[k]["ts"]}));
                 }
+                if both && take {
+                    lose(k, their, my, my_last.get(k))?;
+                } else if !take && if both { their_keys.contains(k) } else { !more(p) } {
+                    lose(k, my, their, their_last.get(k))?;
+                }
+            }
+            let title = |c: &Map<String, Value>| c.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+            let my_md = String::from_utf8_lossy(&board.read_md(&ctx.tx, &cid)).into_owned();
+            let mut from_theirs = false;
+            if md != my_md && retitle(&my_md, &title(&mine), &title(&fields)).as_deref() != Some(md) {
+                let (both, wrote) = (mine_keys.contains(TEXT), their_keys.contains(TEXT));
+                let (my_title, their_title) = (title(&mine), title(&fields));
+                let leads = |was: &str, now: &str| follows(was, now, &fresh, [&my_title, &their_title]);
+                let said = wrote && (both || leads(&my_md, md) || texts_after(&ctx.tx, bid, &cid, first)?.iter().any(|t| leads(t, md)));
+                let part = wrote && !both && !said && more(p);
+                from_theirs = if both { theirs_win && said } else { said || part || gave_up(TEXT).into_iter().filter_map(Value::as_str).any(|t| leads(t, &my_md)) };
+                if from_theirs && (both || part) {
+                    lose(TEXT, None, Some(&json!(my_md)), my_last.get(TEXT))?;
+                } else if !from_theirs && if both { wrote } else { !more(p) } {
+                    lose(TEXT, None, Some(&json!(md)), their_last.get(TEXT))?;
+                }
+            }
+            if (took || from_theirs) && here < there {
+                out.insert("updated".into(), json!(fields["updated"]));
             }
             if canonical(&out) != canonical(&mine) {
                 board.store_card(ctx, &out)?;
             }
-            let old_text_stays = lose_keys.contains(TEXT) && !win_keys.contains(TEXT);
-            let from_theirs = theirs_win != old_text_stays;
-            let my_md = String::from_utf8_lossy(&board.read_md(&ctx.tx, &cid)).into_owned();
             let (text, from) = if from_theirs { (md, &fields) } else { (my_md.as_str(), &mine) };
-            if mine_keys.contains(TEXT) && their_keys.contains(TEXT) && md != my_md {
-                lost.insert(TEXT.into(), json!({"lost": if theirs_win { my_md.as_str() } else { md }, "by": lose_last[TEXT]["by"], "ts": lose_last[TEXT]["ts"]}));
-            }
-            let title = |c: &Map<String, Value>| c.get("title").and_then(Value::as_str).unwrap_or("").to_string();
             let renamed = if title(from) == title(&out) { None } else { retitle(text, &title(from), &title(&out)) };
             if from_theirs || renamed.is_some() {
                 board.write_card_md(ctx, &cid, renamed.as_deref().unwrap_or(text))?;
             }
-            if !lost.is_empty() && !logged {
+            if !lost.is_empty() {
                 board.append_event(ctx, &cid, "sync", "conflict", None, None, vec![("fields", Value::Object(lost))], None)?;
             }
         }
@@ -669,11 +752,12 @@ fn missing(conn: &rusqlite::Connection, list: Vec<i64>, back: &Value) -> Result<
     Ok(out)
 }
 
-/// Returns the push of board `bid` for `who` at the Cloud `url` and its body: what changed here since the local position synced up to, or since the first event still to send when that is earlier (see `pending`), in the shape `changes` returns and within `room`, with `since` set to the Cloud position synced up to, without the conflicts over `links` logged here, which may name a board of this machine only. A board that must stay out (see `held`) fails with `HELD`, unless the person `asked` for it; one last synced with another account or another Cloud then goes from the beginning. In the push, `fresh` says it goes to another one than the last; `again`, whether a Cloud behind the position received makes all of it go again: not when a version that kept no mark left the positions and nobody asked for the board, since they may be of another account; the body says it too, under `again` (see `merge`).
+/// Returns the push of board `bid` for `who` at the Cloud `url` and its body, after recording the card texts edited here without devboard, so that each goes with the event that explains it (see `merge`): what changed here since the local position synced up to, or since the first event still to send when that is earlier (see `pending`), in the shape `changes` returns and within `room`, with `since` set to the Cloud position synced up to, without the conflicts over `links` logged here, which may name a board of this machine only. A board that must stay out (see `held`) fails with `HELD`, unless the person `asked` for it; one last synced with another account or another Cloud then goes from the beginning. In the push, `fresh` says it goes to another one than the last; `again`, whether a Cloud behind the position received makes all of it go again: not when a version that kept no mark left the positions and nobody asked for the board, since they may be of another account; the body says it too, under `again` (see `merge`).
 fn outgoing(db: &mut Db, bid: &str, url: &str, who: &Peer, asked: bool, room: &mut usize) -> Result<(Push, Value)> {
     if !asked && held(db, bid, url, who)? {
         return Err(BoardError::Io(HELD.into()));
     }
+    outside::record_board(db, bid)?;
     let same = ours(db, bid, url, who)? == Some(true);
     let at = |side: &str| if same { cursor(db, &format!("sync.{bid}.{side}")) } else { Ok(0) };
     let (since, remote) = (at("local")?, at("remote")?);
@@ -1497,5 +1581,98 @@ mod tests {
         merge(&mut db, "s", &back, 0).unwrap();
         assert!(!left_out(&db, "s", &back, 0).unwrap());
         assert_eq!(db.conn.query_row("SELECT count(*) FROM cards", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    }
+
+    const MD: &str = "# Hero\n\nTexto da Ana.\n\n## Checklist\n\n- [ ] um\n- [ ] dois\n";
+
+    /// Returns a data root with card 1 of board s, titled Hero and with text `MD`, and the card as its reader has it.
+    fn stored(dir: &std::path::Path) -> (crate::store::db::Db, serde_json::Value) {
+        let mut db = crate::store::db::Db::open_rw(dir).unwrap();
+        let line = serde_json::json!({"ts": "2026-01-01T10:00:00+00:00", "by": "ana", "kind": "create", "changes": {"title": [null, "Hero"]}}).to_string();
+        let card = serde_json::json!({"id": "1", "title": "Hero", "tags": ["a"], "updated": "2026-01-01T10:00:00+00:00"});
+        merge(&mut db, "s", &serde_json::json!({"board": {"title": "Site"}, "cards": [{"id": "1", "card": card, "md": MD, "events": [line]}]}), 0).unwrap();
+        (db, card)
+    }
+
+    /// Merges into `db` a push of card 1 with `fields` over `card`, the text `md` and the events `evs`, whose sender saw everything there; returns the title, the text and the `fields` of its conflicts.
+    fn push(db: &mut crate::store::db::Db, card: &serde_json::Value, fields: serde_json::Value, md: &str, evs: &[serde_json::Value], more: bool) -> (String, String, Vec<serde_json::Value>) {
+        let mut card = card.clone();
+        card.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        let lines: Vec<String> = evs.iter().map(|e| e.to_string()).collect();
+        let since = super::max_seq(&db.conn).unwrap();
+        merge(db, "s", &serde_json::json!({"more": more, "cards": [{"id": "1", "card": card, "md": md, "events": lines}]}), since).unwrap();
+        let b = crate::store::board::Board::open(&db.conn, &db.home, "s").unwrap();
+        let (now, text, _) = b.read_card(&db.conn, "1").unwrap();
+        let lost = b.events(&db.conn, "1").unwrap().iter().filter(|e| e["kind"] == "conflict").map(|e| e["fields"].clone()).collect();
+        (now["title"].as_str().unwrap().to_string(), text, lost)
+    }
+
+    #[test]
+    fn a_value_no_event_explains_stays_out_and_is_kept_once() {
+        let ev = |kind: &str, note: &str| serde_json::json!({"ts": "2026-01-02T10:00:00+00:00", "by": "bia", "kind": kind, "note": note});
+        let bad = serde_json::json!({"title": "Invadido", "updated": "2099-01-01T00:00:00+00:00"});
+        for evs in [vec![], vec![ev("note", "oi")], vec![ev("check", "[x] um")], vec![ev("items", "- um")], vec![ev("text", "Nota")], vec![serde_json::json!({"ts": "2026-01-02T10:00:00+00:00", "by": "bia", "kind": "set", "changes": {"title": ["Hero", "Outro"]}})]] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut db, card) = stored(t.path());
+            for _ in 0..2 {
+                let (title, md, lost) = push(&mut db, &card, bad.clone(), "", &evs, false);
+                assert_eq!((title.as_str(), md.as_str(), lost.len()), ("Hero", MD, 1), "{evs:?}: {lost:?}");
+                assert_eq!((&lost[0]["title"]["lost"], &lost[0]["md"]["lost"]), (&serde_json::json!("Invadido"), &serde_json::json!("")));
+            }
+            let at: String = db.conn.query_row("SELECT updated FROM cards", [], |r| r.get(0)).unwrap();
+            assert!(at.starts_with("2026"), "{at}");
+        }
+    }
+
+    #[test]
+    fn what_an_event_explains_comes_in_with_no_conflict() {
+        let ev = |kind: &str, more: serde_json::Value| {
+            let mut e = serde_json::json!({"ts": "2026-01-02T10:00:00+00:00", "by": "bia", "kind": kind});
+            e.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            e
+        };
+        let title = ev("set", serde_json::json!({"changes": {"title": ["Hero", "Novo"]}}));
+        let ticked = MD.replace("- [ ] um", "- [x] um");
+        let cases = [
+            ("Novo", MD.replace("# Hero", "# Novo"), vec![title.clone()]),
+            ("Hero", ticked.clone(), vec![ev("check", serde_json::json!({"note": "[x] um"}))]),
+            ("Novo", ticked.replace("# Hero", "# Novo"), vec![ev("check", serde_json::json!({"note": "[x] um"})), title.clone()]),
+            ("Hero", format!("{MD}- [ ] tres\n"), vec![ev("items", serde_json::json!({"note": "+ tres", "items": ["tres"]}))]),
+            ("Hero", MD.replace("- [ ] um\n", ""), vec![ev("items", serde_json::json!({"note": "- um", "removed": "um"}))]),
+            ("Hero", MD.replace("dois", "2"), vec![ev("items", serde_json::json!({"note": "2: dois \u{2192} 2", "text": ["dois", "2"]}))]),
+            ("Hero", "a mao\n".to_string(), vec![ev("text", serde_json::json!({"by": "outside", "md": "a mao\n", "was": MD}))]),
+            ("Hero", String::new(), vec![ev("text", serde_json::json!({"md": "", "was": MD}))]),
+            ("Hero", "- [x] so\n".to_string(), vec![ev("text", serde_json::json!({"md": "- [ ] so\n", "was": MD})), ev("check", serde_json::json!({"note": "[x] so"}))]),
+        ];
+        for (name, md, evs) in cases {
+            let t = tempfile::tempdir().unwrap();
+            let (mut db, card) = stored(t.path());
+            assert_eq!(push(&mut db, &card, serde_json::json!({"title": name}), &md, &evs, false), (name.to_string(), md, vec![]));
+        }
+    }
+
+    #[test]
+    fn a_push_in_parts_loses_nothing_and_a_file_edited_here_stays() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut db, card) = stored(t.path());
+        let item = |n: &str| serde_json::json!({"ts": "2026-01-02T10:00:00+00:00", "by": "bia", "kind": "items", "note": format!("+ {n}")});
+        let (whole, renamed) = (format!("{MD}- [ ] tres\n- [ ] quatro\n"), serde_json::json!({"title": "Novo"}));
+        let (title, md, lost) = push(&mut db, &card, renamed.clone(), &whole, &[item("tres")], true);
+        assert_eq!((title.as_str(), md.as_str(), &lost[0]["md"]["lost"], lost[0].get("title")), ("Hero", whole.as_str(), &serde_json::json!(MD), None));
+        let set = serde_json::json!({"ts": "2026-01-02T10:00:01+00:00", "by": "bia", "kind": "set", "changes": {"title": ["Hero", "Novo"]}});
+        assert_eq!(push(&mut db, &card, renamed, &whole, &[item("quatro"), set], false), ("Novo".into(), whole.replace("# Hero", "# Novo"), lost));
+
+        std::fs::write(t.path().join("s/cards/1.md"), "a mao\n").unwrap();
+        let (_, md, lost) = push(&mut db, &card, serde_json::json!({"title": "Novo"}), MD, &[], false);
+        assert_eq!((md.as_str(), lost.len()), ("a mao\n", 1), "an old copy of the text is no change of it");
+    }
+
+    #[test]
+    fn a_side_that_lost_takes_what_the_other_kept() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut db, card) = stored(t.path());
+        let said = serde_json::json!({"ts": "2026-01-02T10:00:00+00:00", "by": "sync", "kind": "conflict", "fields": {"title": {"kept": "Da Nuvem", "lost": "Hero"}, "md": {"lost": MD}}});
+        let (title, md, lost) = push(&mut db, &card, serde_json::json!({"title": "Da Nuvem"}), "da Nuvem\n", &[said], false);
+        assert_eq!((title.as_str(), md.as_str(), lost.len()), ("Da Nuvem", "da Nuvem\n", 1));
     }
 }
