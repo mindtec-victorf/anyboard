@@ -754,12 +754,15 @@ impl Board {
         })
     }
 
-    /// Returns the numbers of the divergences of card `cid` (its `diverged` events) whose question to the person is still open. One asked here that only other people answered (see `owner::theirs`) is still open.
+    /// Returns the numbers of the divergences of card `cid` (its `diverged` events) whose question to the person is still open. One asked here that other people answered (see `owner::theirs`) is open until the person here answers it too.
     fn open_divergences(&self, conn: &Connection, cid: &str) -> Result<Vec<i64>> {
         let evs = self.events(conn, cid)?;
         let diverged: Vec<i64> = evs.iter().filter(|e| e.get("kind").is_some_and(|k| k == "diverged")).filter_map(|e| e.get("n")?.as_i64()).collect();
         let mine = |v: &Map<String, Value>| crate::store::owner::theirs(v).is_none();
-        let waits = |m: &Map<String, Value>| (m["open"] == true && m["to"] == "user") || (mine(m) && m["replies"].as_array().is_some_and(|l| !l.is_empty() && !l.iter().filter_map(Value::as_object).any(mine)));
+        let waits = |m: &Map<String, Value>| {
+            let said: Vec<bool> = m["replies"].as_array().into_iter().flatten().filter_map(Value::as_object).map(mine).collect();
+            if mine(m) && said.contains(&false) { !said.contains(&true) } else { m["open"] == true }
+        };
         Ok(crate::store::read::messages_of(&evs).iter().filter(|m| waits(m)).filter_map(|m| m["n"].as_i64()).filter(|n| diverged.contains(n)).collect())
     }
 

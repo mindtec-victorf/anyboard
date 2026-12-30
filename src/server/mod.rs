@@ -711,11 +711,9 @@ fn origin(url: &str) -> Option<String> {
 
 /// Returns the page shown instead of opening `url`, the address of an attachment outside the platforms this machine knows: what it is and the whole address, which opens only when the person clicks it, in Portuguese or English as `login::portuguese` says for the browser's Accept-Language `accept`.
 fn away_page(url: &str, accept: &str) -> Response {
-    let (lang, title, text) = if crate::login::portuguese(accept) {
-        ("pt-BR", "Este arquivo está em outro endereço", "O AnyBoard não reconhece este endereço como de uma plataforma conectada à sua conta. Confira antes de abrir:")
-    } else {
-        ("en", "This file is at another address", "AnyBoard does not know this address as one of the platforms connected to your account. Check it before you open it:")
-    };
+    let lang = if crate::login::portuguese(accept) { "pt-BR" } else { "en" };
+    let words: Value = Web::get(&format!("i18n/{lang}.json")).and_then(|f| serde_json::from_slice(&f.data).ok()).unwrap_or_default();
+    let (title, text) = (words["away.title"].as_str().unwrap_or_default(), words["away.text"].as_str().unwrap_or_default());
     let url = crate::login::esc(url);
     let html = format!("<!doctype html><html lang=\"{lang}\"><meta charset=utf-8><meta name=color-scheme content=\"light dark\"><title>AnyBoard</title><h1>{title}</h1><p>{text}</p><p><a rel=\"noopener noreferrer\" href=\"{url}\">{url}</a></p></html>");
     Response::builder()
@@ -738,7 +736,7 @@ async fn download(home: PathBuf, bid: String, cid: String, name: String, headers
         if who.is_none() && !path.exists() {
             let _ = crate::sync::fetch(&home, &bid, &cid, &name);
         }
-        let lives = if path.exists() { None } else { crate::special::open(&db, &bid)?.files(&db, &cid)?.iter().find(|f| f["name"] == name.as_str() && f["mode"] == "remote").and_then(|f| f.get("url")?.as_str().filter(|u| crate::sync::opens(u)).map(str::to_string)) };
+        let lives = if path.exists() { None } else { crate::special::open(&db, &bid)?.files(&db, &cid)?.iter().find(|f| f.get("name").and_then(Value::as_str) == Some(name.as_str()) && f.get("mode").is_some_and(|m| m == "remote")).and_then(|f| f.get("url")?.as_str().filter(|u| crate::sync::opens(u)).map(str::to_string)) };
         let known = |u: &str| who.is_none() && origin(u).is_some_and(|o| cloud::origins(&home).contains(&o));
         Ok((path, lives.map(|u| (u.clone(), known(&u)))))
     })

@@ -1,4 +1,6 @@
 {
+ "away.title": "Este arquivo está em outro endereço",
+ "away.text": "O AnyBoard não reconhece este endereço como de uma plataforma conectada à sua conta. Confira antes de abrir:",
  "add.create": "Criar",
  "add.desc": "Descrição (opcional)",
  "add.hint": "Enter cria · Esc cancela",

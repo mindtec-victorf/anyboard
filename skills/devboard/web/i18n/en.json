@@ -1,4 +1,6 @@
 {
+ "away.title": "This file is at another address",
+ "away.text": "AnyBoard does not know this address as one of the platforms connected to your account. Check it before you open it:",
  "add.create": "Create",
  "add.desc": "Description (optional)",
  "add.hint": "Enter creates · Esc cancels",
