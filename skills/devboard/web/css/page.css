@@ -1292,7 +1292,8 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 .ap{margin:8px 0 0;padding:0 0 0 32px;font-size:13px;line-height:1.7}
 .qa .acts{flex-wrap:wrap}
 @media (hover:none){.bub .tools,.rep .tools{opacity:1}.bub .tools .rq{display:none}}
+@media (max-width:760px) and (hover:none){.compose .tb{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.compose .tb i{flex:none}.compose .tb .tbb{flex:none;width:44px;height:44px}}
 @media (max-width:600px){.dbar>.ib:nth-last-child(2){display:none}}
 @media (max-width:760px){.rep .m{flex-wrap:wrap}.bub .tools{flex-wrap:wrap}.bub .tools button,.rep .tools .q,.qa .acts .btn{min-height:44px;min-width:44px}.edited::before{inset:-14px -6px}
-.compose .tb{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.compose .tb i{flex:none}.compose .tb .tbb{flex:none;width:44px;height:44px}.compose .btn,.flt button,.td-v .mb{min-height:44px}.qa textarea{scroll-margin-bottom:310px}.compose>.jump{height:44px;border-radius:22px}
+.compose .btn,.flt button,.mb,.tablewrap th button{min-height:44px}.share .in input{min-height:42px}.qa textarea{scroll-margin-bottom:310px}.compose>.jump{height:44px;border-radius:22px}
 .chip .x{position:relative}.chip .x::before{content:"";position:absolute;left:50%;top:50%;width:44px;height:44px;translate:-50% -50%}}
