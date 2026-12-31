@@ -293,11 +293,14 @@ impl Spot {
         if row.has_attribute("tabindex") || row.tag_name() == "BUTTON" { Some(row) } else { q(&row, "button,a,[tabindex]") }
     }
 
-    /// Gives the focus back to this place without scrolling; returns whether something took it.
+    /// Gives the focus back to this place without scrolling, or to "···" for a control of the top bar that a phone keeps in it; returns whether something took it.
     pub fn back(&self) -> bool {
         let Some(e) = self.find() else { return false };
         focus_still(&e);
-        doc().active_element().as_ref() == Some(&e)
+        if doc().active_element().as_ref() != Some(&e) && e.closest("#top").ok().flatten().is_some() {
+            qs("#tb-more").iter().for_each(focus_still);
+        }
+        !focus_lost()
     }
 }
 
@@ -525,7 +528,7 @@ pub type Close = Rc<dyn Fn(Value)>;
 
 /// Keeps Tab inside `root` for keydown `e`: from the last control it goes to the first, with Shift from the first to the last, and from outside to the first.
 fn trap(root: &Element, e: &Event) {
-    let all: Vec<Element> = qsa(root, "a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select,textarea,[tabindex=\"0\"]").into_iter().filter(|x| x.get_bounding_client_rect().width() > 0.0).collect();
+    let all: Vec<Element> = qsa(root, "a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]):not([type=radio]:not(:checked)),select,textarea,[tabindex=\"0\"]").into_iter().filter(|x| x.get_bounding_client_rect().width() > 0.0).collect();
     let (Some(first), Some(last)) = (all.first(), all.last()) else { return e.prevent_default() };
     let back = prop(e, "shiftKey").as_bool().unwrap_or(false);
     let at = doc().active_element();

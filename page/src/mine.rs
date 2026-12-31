@@ -151,6 +151,19 @@ pub fn choices(q: &Value, send: Rc<dyn Fn(String)>, other: Option<El>) -> Option
     Some(el("div.dvc").c(held).c((!list.is_empty()).then(|| el("div.dvo").c(list))))
 }
 
+/// Returns the text kept as draft `key` (see `keep_draft`), None when there is none.
+pub fn draft(key: &str) -> Option<String> {
+    DRAFTS.with(|d| d.borrow().get(key).cloned())
+}
+
+/// Keeps `text` as draft `key` until the page closes, or drops the draft with None or an empty text.
+pub fn keep_draft(key: &str, text: Option<String>) {
+    DRAFTS.with(|d| match text.filter(|x| !x.is_empty()) {
+        Some(x) => d.borrow_mut().insert(key.to_string(), x),
+        None => d.borrow_mut().remove(key),
+    });
+}
+
 /// Opens or closes the text box of row `key`, focused when it opens.
 fn toggle_box(key: &str) {
     let opened = DRAFTS.with(|d| {
@@ -351,24 +364,27 @@ fn page(id: &str, name: String, sub: String, on: &str, body: Vec<Kid>) -> Elemen
     el("section.home").a("id", id).c(head(name.clone(), sub, Vec::new())).c(filters(on)).c(el("div.pz-wrap").a("role", "region").a("aria-label", name).c(body)).e()
 }
 
-/// Renders Para você as a list: how many agents stopped to wait for the person, then the questions to answer, the cards to test and the things to do, each group with its first `SHOWN` rows until the person asks for the rest; or a text when nothing waits. The board, the table and the timeline of the same place are drawn by `today::over`.
-pub fn render() -> Element {
+/// Returns the groups of what waits for the person (see `render`), each a heading and its rows with their buttons; empty when nothing waits.
+pub fn groups() -> Vec<Kid> {
     let data = MINE.with(|m| m.borrow().clone());
     let mut body: Vec<Kid> = Vec::new();
-    let mut stopped = HashSet::new();
     for g in GROUPS {
         let all = rows(&data, g);
         if all.is_empty() {
             continue;
-        }
-        if g == "answer" {
-            stopped.extend(all.iter().filter(|r| has(r, "stopped")).map(|r| s(r, "by")));
         }
         let shown = if WHOLE.with(|w| w.borrow().contains(g)) { all.len() } else { SHOWN };
         let row = match g { "answer" => ask_row, "test" => test_row, _ => do_row };
         body.push(heading(g, all.len()).into());
         body.push(el("div.pz-l").c(all.iter().take(shown).map(row).collect::<Vec<_>>()).c(more(g, all.len().saturating_sub(shown))).into());
     }
+    body
+}
+
+/// Renders Para você as a list: how many agents stopped to wait for the person, then the questions to answer, the cards to test and the things to do, each group with its first `SHOWN` rows until the person asks for the rest; or a text when nothing waits. The board, the table and the timeline of the same place are drawn by `today::over`.
+pub fn render() -> Element {
+    let mut body = groups();
+    let stopped: HashSet<String> = MINE.with(|m| rows(&m.borrow(), "answer").iter().filter(|r| has(r, "stopped")).map(|r| s(r, "by")).collect());
     let count = waiting();
     let sub = if count == 0 { t("today.sub_none") } else if stopped.is_empty() { counted("today.sub", count) } else { counted("mine.agents_stopped", stopped.len()) };
     if body.is_empty() {

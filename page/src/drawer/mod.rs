@@ -53,8 +53,8 @@ struct St {
     replying: Option<String>,
     seen: Option<usize>,
     adding: bool,
+    listing: bool,
     writing: bool,
-    base: Option<(String, String)>,
     warned: bool,
     linking: bool,
     pop: Option<&'static str>,
@@ -88,7 +88,18 @@ fn target(board: &str, d: &Value) -> (String, String) {
     if has(d, "source_board") { (s(d, "source_board"), s(d, "source_id")) } else { (board.to_string(), s(d, "id")) }
 }
 
-/// Opens (or refreshes) the drawer for a card of a board (`user` for For you); it slides in at once with gray blocks while the card loads (or the card shown before, dimmed), and the answer is dropped when another card was asked for or the drawer was closed meanwhile, closing any open side panel (see `panel::close_all`), on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the description editor, the card search of Links, the quote, the open threads, the reply box, the open agents or time panel with what was typed in it and the count of items already seen. Opening another card gives the panel the focus (the message box with `o.compose`), which `close_drawer` gives back.
+/// Returns the key of the draft (see `mine::draft`) of `what`, `msg` for the message box or `text` for the description, of card `d` shown on `board`.
+fn draft_key(board: &str, d: &Value, what: &str) -> String {
+    let (b, c) = target(board, d);
+    format!("{b}:{c}/{what}")
+}
+
+/// Returns whether the drawer shows the card whose draft of `what` has the key `slot` (see `draft_key`).
+fn shows(slot: &str, what: &str) -> bool {
+    STATE.with(|s| s.borrow().as_ref().is_some_and(|x| draft_key(&x.board, &x.d, what) == slot))
+}
+
+/// Opens (or refreshes) the drawer for a card of a board (`user` for For you); it slides in at once with gray blocks while the card loads (or the card shown before, dimmed), and the answer is dropped when another card was asked for or the drawer was closed meanwhile, closing any open side panel (see `panel::close_all`), on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the description editor, the card search of Links, the quote, the open threads, the reply box, the open agents or time panel with what was typed in it and the count of items already seen. A card with an unsaved description opens in the editor with it. Opening another card gives the panel the focus (the message box with `o.compose`), which `close_drawer` gives back.
 pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), ApiErr> {
     let prev = STATE.with(|s| s.borrow().clone()).filter(|p| p.board == board && p.card == card);
     let want = format!("{board}/{card}");
@@ -121,6 +132,7 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
     }
     let d = got?;
     let compose = o.compose;
+    let drafted = !o.readonly && crate::mine::draft(&draft_key(board, &d, "text")).is_some();
     let tab = o.tab.clone().or_else(|| prev.as_ref().map(|p| p.tab.clone())).unwrap_or_else(|| "conversation".into());
     let next = St {
         board: board.into(),
@@ -136,8 +148,8 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
         replying: prev.as_ref().and_then(|p| p.replying.clone()),
         seen: prev.as_ref().and_then(|p| p.seen),
         adding: prev.as_ref().is_some_and(|p| p.adding),
-        writing: prev.as_ref().is_some_and(|p| p.writing),
-        base: prev.as_ref().and_then(|p| p.base.clone()),
+        listing: prev.as_ref().is_some_and(|p| p.listing),
+        writing: prev.as_ref().map_or(drafted, |p| p.writing),
         warned: prev.as_ref().is_some_and(|p| p.warned),
         linking: prev.as_ref().is_some_and(|p| p.linking),
         pop: prev.as_ref().and_then(|p| p.pop),

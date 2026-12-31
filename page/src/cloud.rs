@@ -88,6 +88,7 @@ fn why(b: &Value) -> &'static str {
     match s(b, "error").as_str() {
         "login" => "cloud.why_login",
         "access" => "cloud.why_access",
+        "full" => "cloud.why_full",
         "certificate" => "cloud.why_certificate",
         "offline" => "cloud.why_offline",
         "local" => "cloud.why_local",
@@ -716,7 +717,7 @@ fn foresee(f: impl FnOnce(&mut Value)) {
 }
 
 /// Returns setting value `v` in words, only what is not also in `than` when both are lists: the text itself up to 140 characters, the title, name, id or address of each entry, the names of a map, or that there is nothing.
-fn said(v: &Value, than: &Value) -> String {
+pub(crate) fn said(v: &Value, than: &Value) -> String {
     let one = |x: &Value| match x {
         Value::Object(m) => ["title", "name", "id", "url", "key"].iter().find_map(|k| m.get(*k)?.as_str()).unwrap_or_default().to_string(),
         Value::String(x) => x.clone(),
@@ -739,12 +740,15 @@ fn said(v: &Value, than: &Value) -> String {
     if text.chars().count() > 140 { text.chars().take(140).chain(['…']).collect() } else { text }
 }
 
-/// Returns one setting two machines changed at once (see `conflicts` in the status): the board and the setting, both values with who wrote each and when, "Back to mine", which takes the lost value back, and "Fine as it is"; either takes it out of the list at once.
+/// Returns one setting, or one field of a card, two machines changed at once (see `conflicts` in the status): the board, the card and the setting, both values with who wrote each and when, "Back to mine", which takes the lost value back, and "Fine as it is"; either takes it out of the list at once.
 fn swap(x: &Value) -> El {
     let field = s(x, "field");
     let (board, seq, by) = (s(x, "board"), n(x, "seq").unwrap_or(0.0) as i64, s(x, "kept_by"));
     let line = |v: String, who: String, at: f64| el("dd").c(if at > 0.0 { format!("{v} · {who}, {}", hhmm(at)) } else { v });
     let known = ["lanes", "approval_columns", "column_templates", "bookmarks", "tag_colors", "background", "home_group", "brief", "links"].contains(&field.as_str());
+    let card = s(x, "card");
+    let what = if !card.is_empty() { t(&format!("f.{field}")) } else if known { t(&format!("cloud.set_{field}")) } else { field.clone() };
+    let what = if card.is_empty() { what } else { format!("#{card} {} · {what}", s(x, "card_title")) };
     let path = format!("conflicts/{}/{seq}/{field}", crate::dom::enc(&board));
     let button = |b: El, back: bool, label: &str| {
         let (path, me) = (path.clone(), x.clone());
@@ -758,7 +762,7 @@ fn swap(x: &Value) -> El {
         }).c(t(label))
     };
     el("div.trade")
-        .c(el("b").c(format!("{} · {}", s(x, "title"), if known { t(&format!("cloud.set_{field}")) } else { field.clone() })))
+        .c(el("b").c(format!("{} · {what}", s(x, "title"))))
         .c(el("small").c(if by.is_empty() { t("cloud.swap_self") } else { tf("cloud.swap_why", &[("name", &by)]) }))
         .c(el("dl")
             .c(el("dt").c(t("cloud.swap_kept"))).c(line(said(&x["kept"], &x["lost"]), if by.is_empty() { t("cloud.you") } else { by.clone() }, n(x, "kept_at").unwrap_or(0.0)))

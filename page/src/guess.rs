@@ -106,6 +106,17 @@ fn tick(md: &str, i: usize, done: bool) -> String {
         .join("\n")
 }
 
+/// Returns card text `md` with an open item per text of `items` after its last checklist item, or in a Checklist section at the end when it has none.
+fn append(md: &str, items: &[Value]) -> String {
+    let mut lines: Vec<String> = md.split('\n').map(String::from).collect();
+    let at = lines.iter().rposition(|l| crate::md::check_item(l).is_some()).map(|i| i + 1).unwrap_or_else(|| {
+        lines.extend(["".into(), "## Checklist".into(), "".into()]);
+        lines.len()
+    });
+    lines.splice(at..at, items.iter().map(|i| format!("- [ ] {}", crate::val::text(i))));
+    lines.join("\n")
+}
+
 /// Applies to card view `c` what op `op` changes on any view of a card: its fields, its column and place, its checklist count, its agents, its time (the totals in the op's `shows`) and its open messages.
 fn card_op(c: &mut Map<String, Value>, op: &Value) {
     match s(op, "op").as_str() {
@@ -120,6 +131,11 @@ fn card_op(c: &mut Map<String, Value>, op: &Value) {
         "set" => {
             for (k, v) in get(op, "changes").as_object().into_iter().flatten() {
                 c.insert(if k == "status" { "column".into() } else { k.clone() }, v.clone());
+            }
+            if has(op, "items") {
+                let count = |i: usize| arr(&Value::Object(c.clone()), "checklist").get(i).and_then(Value::as_i64).unwrap_or(0);
+                let now = json!([count(0) + arr(op, "items").len() as i64, count(1)]);
+                c.insert("checklist".into(), now);
             }
         }
         "check" => {
@@ -247,6 +263,10 @@ pub fn card(d: &Value, ops: &[Value], now: &str) -> Value {
             "text" => {
                 c.insert("md".into(), get(op, "md").clone());
             }
+            "set" if has(op, "items") => {
+                let md = append(c.get("md").and_then(Value::as_str).unwrap_or_default(), arr(op, "items"));
+                c.insert("md".into(), json!(md));
+            }
             "message" => {
                 let next = arr(d, "messages").iter().filter_map(|m| n(m, "n")).fold(0.0, f64::max) as i64 + 1;
                 push(c, "messages", json!({"n": next, "ts": now, "by": "human", "text": s(op, "text"), "to": "agent", "open": true, "reply": null, "replies": []}));
@@ -338,6 +358,10 @@ mod tests {
         let d = json!({"id": "1", "md": "a\n- [ ] x\n- [ ] y", "checklist": [2, 0], "progress": 0, "progress_source": "checklist", "messages": [{"n": 1, "to": "agent", "replies": []}]});
         let c = card(&d, &[json!({"op": "check", "item": 2, "done": true})], "now");
         assert_eq!((&c["md"], &c["checklist"], &c["progress"]), (&json!("a\n- [ ] x\n- [x] y"), &json!([2, 1]), &json!(50)));
+        let c = card(&d, &[json!({"op": "set", "items": ["z"]})], "now");
+        assert_eq!((&c["md"], &c["checklist"]), (&json!("a\n- [ ] x\n- [ ] y\n- [ ] z"), &json!([3, 0])));
+        let c = card(&json!({"id": "1", "md": "a"}), &[json!({"op": "set", "items": ["z"]})], "now");
+        assert_eq!((&c["md"], &c["checklist"]), (&json!("a\n\n## Checklist\n\n- [ ] z"), &json!([1, 0])));
         let c = card(&d, &[json!({"op": "react", "n": 1, "emoji": "+"}), json!({"op": "reply", "n": 1, "text": "oi"})], "now");
         assert_eq!((&c["messages"][0]["reactions"][0]["by"][0], &c["messages"][0]["replies"][0]["text"]), (&json!("human"), &json!("oi")));
         let twice = card(&c, &[json!({"op": "react", "n": 1, "emoji": "+"})], "now");
