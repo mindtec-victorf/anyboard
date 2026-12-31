@@ -79,14 +79,31 @@ fn of_sync(ev: &Map<String, Value>) -> bool {
     is("by", &["sync"]) && is("kind", &["conflict", "renumber"]) && ev.keys().all(|k| ["ts", "by", "kind", "fields", "n", "of", "to_n", "again"].contains(&k.as_str()))
 }
 
-/// Returns event `ev` signed only by who can be vouched for. `actor` is who it came in through (see `sent` and `stranger`), None for one written here. Whatever an event that came in through someone else says, that person is its `owner` (`?` when unknown, with the `@` for an account called like `me` and while there is no `me`), and a `by` that names a person, or the sync, names them; when it said it was of another person, that name stays in `unverified`. The ones the sync itself writes (see `of_sync`) and those of `me` come back as they are.
+/// Returns the name of the person an event came in through, `from` being its `actor`: `?` when unknown, with the `@` for an account called like `me` and while there is no `me`.
+fn named<'a>(from: &'a str, me: Option<&str>) -> &'a str {
+    let bare = from.trim_start_matches('@');
+    if bare.is_empty() { "?" } else if me.is_some() && foreign(Some(bare), me) { bare } else { from }
+}
+
+/// Returns the name of the person who sent event `ev`, just as it is stored, when that is not `me`, on one line and at most 40 characters: who it came in through (`actor`), else its owner (see `other`). Unlike `vouched`, it names who sent the events of the sync itself too.
+pub fn sent_by(ev: &Map<String, Value>, actor: Option<&str>, me: Option<&str>) -> Option<String> {
+    let name = actor.filter(|a| foreign(Some(a), me)).map(|a| crate::model::text::flat(&json!(named(a, me)))).or_else(|| other(ev, me))?;
+    Some(name.chars().take(40).collect())
+}
+
+/// Returns event `ev` signed only by who can be vouched for. A conflict the sync of someone else wrote loses who it says each value was of, and names in `from` whose sync it was. `actor` is who it came in through (see `sent` and `stranger`), None for one written here. Whatever an event that came in through someone else says, that person is its `owner` (`?` when unknown, with the `@` for an account called like `me` and while there is no `me`), and a `by` that names a person, or the sync, names them; when it said it was of another person, that name stays in `unverified`. The ones the sync itself writes (see `of_sync`) and those of `me` come back as they are.
 pub fn vouched(mut ev: Map<String, Value>, actor: Option<&str>, me: Option<&str>) -> Map<String, Value> {
     let Some(from) = actor.filter(|a| foreign(Some(a), me)) else { return ev };
     if of_sync(&ev) {
+        if let Some(fields) = ev.get_mut("fields").and_then(Value::as_object_mut) {
+            for x in fields.values_mut().filter_map(Value::as_object_mut) {
+                x.retain(|k, _| !matches!(k.as_str(), "by" | "owner" | "now"));
+            }
+            ev.insert("from".into(), json!(named(from, me)));
+        }
         return ev;
     }
-    let bare = from.trim_start_matches('@');
-    let name = if bare.is_empty() { "?" } else if me.is_some() && foreign(Some(bare), me) { bare } else { from };
+    let (bare, name) = (from.trim_start_matches('@'), named(from, me));
     match ev.insert("owner".into(), json!(name)) {
         Some(Value::String(said)) if !said.trim_start_matches('@').eq_ignore_ascii_case(bare) => {
             ev.insert("unverified".into(), json!(crate::model::text::flat(&json!(said)).chars().take(40).collect::<String>()));
@@ -119,8 +136,11 @@ pub fn seen(mut ev: Map<String, Value>, me: Option<&str>) -> Map<String, Value> 
     ev
 }
 
-/// Returns the name of the person event `ev` (see `vouched`) is of when that is not `me`, on one line; None for an event of `me` and for one that does not say whose it is. With no `me`, only one that came in through someone else has a name here.
+/// Returns the name of the person event `ev` (see `vouched`) is of when that is not `me`, on one line; None for an event of `me` and for one that does not say whose it is. With no `me`, only one that came in through someone else has a name here. The creation a sync recorded for a card that came with no history is of `?`.
 pub fn other(ev: &Map<String, Value>, me: Option<&str>) -> Option<String> {
+    if ev.get("kind").is_some_and(|k| k == "create") && ev.get("by").is_some_and(|b| b == "sync") {
+        return Some("?".into());
+    }
     let came = |o: &str| me.is_some() || o.starts_with(['@', '?']);
     ev.get("owner").filter(|o| foreign(o.as_str(), me) && o.as_str().is_some_and(came)).map(crate::model::text::flat)
 }
@@ -185,6 +205,9 @@ mod tests {
         assert_eq!(read(json!({"by": "sync", "kind": "conflict", "approval": {}}), Some("@bia"))["owner"], "bia");
         assert_eq!(read(json!({"by": "human", "session": "s1"}), Some("@bia")), json!({"by": "user:bia", "owner": "bia", "theirs": true}));
         assert_eq!(read(json!({"by": "sync", "kind": "conflict"}), Some("@bia")), json!({"by": "sync", "kind": "conflict"}));
+        let lost = json!({"by": "sync", "kind": "conflict", "fields": {"title": {"kept": "a", "lost": "b", "by": "human", "owner": "Ana", "now": {"owner": "Igor"}}}});
+        assert_eq!(read(lost.clone(), Some("@bia")), json!({"by": "sync", "kind": "conflict", "from": "bia", "fields": {"title": {"kept": "a", "lost": "b"}}}));
+        assert_eq!(read(lost.clone(), None), lost);
         assert_eq!([stranger(Some("ana"), "Ana"), stranger(Some("bia"), "Ana"), stranger(None, "Ana")], [None, Some("@bia".into()), Some("@".into())]);
     }
 

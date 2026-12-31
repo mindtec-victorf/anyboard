@@ -36,7 +36,7 @@ fn only_held(db: &Db, board: Option<&str>, as_: Option<&str>) -> Result<(Board, 
     }
 }
 
-/// Returns the lines about the next card of board `b` that `agent` can start, only among the subcards of card `under` when given and leaving out card `but`: its id and title with the command that takes it, else the first free item of a card other agents divided, else, without `under`, the started card nobody holds that changed last (see `hook::left_cards`), or that none is ready, and how many cards wait for a checklist when none is. Without `under`, a whole card comes with what is next on it (see `screen::upcoming`).
+/// Returns the lines about the next card of board `b` that `agent` can start, only among the subcards of card `under` when given and leaving out card `but`: its id and title with the command that takes it, else the first free item of a card other agents divided, else, without `under`, the started card nobody holds that changed last (see `hook::left_cards`), or that none is ready, and how many cards wait for a checklist when none is, or for the person's yes, with up to three that wait because of what another person did. Without `under`, a whole card comes with what is next on it (see `screen::upcoming`).
 fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&str>, under: Option<&str>) -> Result<String> {
     let ready = b.ready(&db.conn, agent, &ctx.cwd)?;
     let id = |c: &Map<String, Value>| c.get("id").map(plain).unwrap_or_default();
@@ -44,19 +44,26 @@ fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&s
     let title = |c: &Map<String, Value>| c.get("title").map(plain).unwrap_or_default();
     let picked = ready.first(&other);
     let started = if picked.is_none() && under.is_none() { crate::cli::hook::left_cards(&b.cards_with(&db.conn, false)?, &ctx.cwd).into_iter().find(|c| other(c)).cloned() } else { None };
+    let (picked, started) = (picked.map(|(c, i)| (b.signed_view(&db.conn, c), i)), started.map(|c| b.signed_view(&db.conn, &c)));
     let ahead = |c: &Map<String, Value>| {
         let line = if under.is_none() { crate::cli::screen::upcoming(db, b, &id(c)) } else { String::new() };
         if line.is_empty() { line } else { format!("  {line}") }
     };
     Ok(match (picked, started) {
         (Some((c, None)), _) => {
-            let take = if under.is_some() { format!("claim {}", arg(&id(c))) } else { "next --claim".into() };
-            format!("next ready card: {} · {}\n{}  start: {} {take} --board {}\n", id(c), title(c), ahead(c), cli_invocation(), b.id)
+            let take = if under.is_some() { format!("claim {}", arg(&id(&c))) } else { "next --claim".into() };
+            format!("next ready card: {} · {}\n{}  start: {} {take} --board {}\n", id(&c), title(&c), ahead(&c), cli_invocation(), b.id)
         }
-        (Some((c, Some((n, text)))), _) => format!("next free item: {} · {} · {n}. {text}\n  start: {} claim {} --item {n} --board {}\n", id(c), title(c), cli_invocation(), id(c), b.id),
+        (Some((c, Some((n, text)))), _) => {
+            let text = crate::store::hands::item(b.hands(&db.conn, &id(&c))?.as_ref(), text, text);
+            format!("next free item: {} · {} · {n}. {text}\n  start: {} claim {} --item {n} --board {}\n", id(&c), title(&c), cli_invocation(), id(&c), b.id)
+        }
         (None, Some(c)) => format!("started, and nobody is on it: {} · {}\n{}  go on with it: {} claim {} --board {}\n", id(&c), title(&c), ahead(&c), cli_invocation(), arg(&id(&c)), arg(&b.id)),
         (None, None) if under.is_some() => String::new(),
-        (None, None) if ready.candidates > 0 => format!("no card is ready: {} are candidates and wait for the person's yes; ask them which ones, then: approve <card> --quote \"<their words>\" --covers \"...\"\n", ready.candidates),
+        (None, None) if !ready.candidates.is_empty() => {
+            let why: String = ready.candidates.iter().filter(|c| c.contains_key("waits")).take(3).map(|c| b.signed_view(&db.conn, c)).map(|c| format!("  {} · {}: {}\n", id(&c), clip(&title(&c), 60), c.get("waits").map(plain).unwrap_or_default())).collect();
+            format!("no card is ready: {} are candidates and wait for the person's yes; ask them which ones, then: approve <card> --quote \"<their words>\" --covers \"...\"\n{why}", ready.candidates.len())
+        }
         (None, None) if ready.unplanned > 0 => format!("no card is ready: {} in To do need a checklist first (devboard set <card> --item \"...\")\n", ready.unplanned),
         (None, None) => "no card is ready\n".into(),
     })
@@ -122,7 +129,7 @@ pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
     let id = arg(cid);
     let proof = if tb.unproven(&db.conn, cid)?.is_empty() { format!("devboard attach {id} <file> {at}") } else { format!("devboard verify {id} --proof <file> {at}") };
     let (_, md, _) = tb.read_card(&db.conn, cid)?;
-    let whole = crate::cli::handoff::whole(&md, &v, &tb.render_template(v.get("title").and_then(Value::as_str).unwrap_or("")));
+    let whole = crate::cli::handoff::whole(&md, &v, &tb.render_template(v.get("title").and_then(Value::as_str).unwrap_or("")), tb.hands(&db.conn, cid)?.as_ref());
     let check = if whole.is_empty() { String::new() } else { format!("  every item is ticked; compare what you did with the card, whole:\n{whole}---\n") };
     let doubts = crate::store::read::doubts(&tb.events(&db.conn, cid)?);
     let doubts = if doubts.is_empty() { String::new() } else { format!("  not proven yet: {}\n", doubts.iter().enumerate().map(|(i, t)| format!("{}. {t}", i + 1)).collect::<Vec<_>>().join("; ")) };
@@ -350,7 +357,7 @@ pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Valu
     }
     let first_words = handoff::undecided(detail.get("md").and_then(Value::as_str).unwrap_or(""), &tb.render_template(detail.get("title").and_then(Value::as_str).unwrap_or("")));
     let duties = if once(&ctx.home, "add:duties") == Some(false) { String::new() } else { handoff::duties(&format!("{}:{cid}", tb.id)) + "\n" };
-    let head = format!("{first}{}\n{}{}\n{}", line(&card), briefs(ctx, tb, db, cid, agent)?, handoff::place(tb, cid, ctx.only.is_none(), first_words), duties);
+    let head = format!("{first}{}\n{}{}\n{}", line(&tb.signed_view(&db.conn, &card)), briefs(ctx, tb, db, cid, agent)?, handoff::place(tb, cid, ctx.only.is_none(), first_words), duties);
     once(&ctx.home, &format!("add:here:{}:{cid}", tb.id));
     let watch = how_to_watch(&ctx.home);
     Ok(format!("{head}{}{watch}", sheet.opening(OPENING, head.chars().count() + watch.chars().count(), false)))

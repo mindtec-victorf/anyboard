@@ -7,9 +7,10 @@ use crate::cli::{answers, crew, handoff};
 use crate::model::derive::{checklist, sections};
 use crate::model::text::{flat, plain, truthy};
 use crate::query::fold;
-use crate::store::board::{brought, Board};
+use crate::store::board::Board;
 use crate::store::db::Db;
-use crate::store::owner::{me, other, signed};
+use crate::store::hands::{by_line, credited, item, Hands};
+use crate::store::owner::{me, signed};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::sync::LazyLock;
@@ -34,8 +35,6 @@ const SINCE_LINE: usize = 140;
 
 const STEP: usize = 200;
 
-const CREDITED: usize = 3;
-
 pub const ABOVE: usize = 1000;
 
 static BINDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s>*_\-–•\d.)]*(?:decis|decid|limit|restri|constrain|(?:nunca|never|nao pod(?:e|em)|must not|cannot|can't)\b|proibid|forbidden|prohibited)").expect("decision line pattern"));
@@ -53,51 +52,10 @@ pub struct Sheet<'a> {
     template: String,
     md: &'a str,
     newer: Option<String>,
-    above: Option<(String, Vec<String>)>,
+    above: Option<(String, usize, String)>,
     past: Vec<String>,
     yes: String,
-    pub others: String,
-    above_by: String,
-}
-
-/// Returns one line per person other than `me` who wrote what one reads of a card first, by its events `evs`: `written by <name>: ` and, of `told`, pairs of a card field and its name, those they set last, and of the decisions and limits `rules` (see `held`), the start of each that has a line of theirs, up to `CREDITED` and how many more there are. A line no event tells of is of who created the card. Empty when all of it is of `me`, and with no `me`.
-fn credits(evs: &[Map<String, Value>], told: &[(&str, &str)], rules: impl FnOnce() -> Vec<String>, me: Option<&str>) -> String {
-    if !evs.iter().any(|e| other(e, me).is_some()) {
-        return String::new();
-    }
-    let last = |by: &dyn Fn(&Map<String, Value>) -> bool| evs.iter().rev().find(|e| by(e) && e.get("by").is_none_or(|b| b != "sync"));
-    let mut people: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
-    let mut of = |e: &Map<String, Value>| {
-        let name = other(e, me)?;
-        let at = people.iter().position(|p| p.0 == name).unwrap_or(people.len());
-        if at == people.len() {
-            people.push((name, Vec::new(), Vec::new()));
-        }
-        Some(at)
-    };
-    let mut found = Vec::new();
-    for (key, name) in told {
-        let set = last(&|e| e.get("changes").is_some_and(|c| c.get(key).is_some()));
-        found.extend(set.and_then(&mut of).map(|at| (at, true, name.to_string())));
-    }
-    for r in rules() {
-        let writer = |l: &str| last(&|e| brought(e, l)).or_else(|| last(&|e| e.get("kind").is_some_and(|k| k == "create")));
-        let at = r.lines().map(str::trim).filter(|l| !l.is_empty()).filter_map(writer).find_map(&mut of);
-        found.extend(at.map(|at| (at, false, format!("decision \"{}\"", clip(&r, 40)))));
-    }
-    for (at, field, what) in found {
-        let p = &mut people[at];
-        if field { p.1.push(what) } else { p.2.push(what) }
-    }
-    let line = |(name, mut parts, rules): (String, Vec<String>, Vec<String>)| {
-        let more = rules.len().saturating_sub(CREDITED);
-        parts.extend(rules.into_iter().take(CREDITED));
-        if more > 0 {
-            parts.push(format!("+{more} decision(s)"));
-        }
-        format!("written by {name}: {}\n", parts.join(", "))
-    };
-    people.into_iter().map(line).collect()
+    hands: Option<Hands>,
 }
 
 /// Returns the cards that `text`, written on card `cid` of board `b`, names and that are done, each once as `<board>:<card>`: named as `<board>:<card>` or, on `b`, as `card <card>`. A name that is no card, and `cid` itself, do not count.
@@ -218,9 +176,9 @@ pub fn upcoming(db: &Db, b: &Board, cid: &str) -> String {
     b.detail(&db.conn, cid, 0).map_or(String::new(), |d| Sheet::new(db, b, cid, &d).upcoming())
 }
 
-/// Returns the line that says how many decisions and rules the parent of card `cid` of board `b` has and the command that reads them (see `Sheet::above`), after what other people wrote on the card (see `credits`); empty without any, and for a card that cannot be read.
+/// Returns the line that says how many decisions and rules the parent of card `cid` of board `b` has and the command that reads them (see `Sheet::above`); empty without any, and for a card that cannot be read.
 pub fn above(db: &Db, b: &Board, cid: &str) -> String {
-    b.detail(&db.conn, cid, 0).map_or(String::new(), |d| Some(Sheet::new(db, b, cid, &d)).map(|s| s.others.clone() + &s.above(0)).unwrap_or_default())
+    b.detail(&db.conn, cid, 0).map_or(String::new(), |d| Sheet::new(db, b, cid, &d).above(0))
 }
 
 /// Returns `text` on one line, whole up to `STEP` characters; a longer one ends with its last sentence that fits, or cut with `…` when none does, and says that `claim` gives the rest.
@@ -247,7 +205,7 @@ fn commit(text: &str) -> String {
 }
 
 impl<'a> Sheet<'a> {
-    /// Builds the sheet of card `cid` of board `b`, whose detail is `detail`, with the section that leaves its summary behind, if any (see `handoff::newer`), the decisions and limits of its parent card (see `held`), the done cards its next step names (see `done_in`), the approval on it (see `approval_line`) and what other people wrote on it and on its parent (see `credits`).
+    /// Builds the sheet of card `cid` of board `b`, whose detail is `detail`, with the section that leaves its summary behind, if any (see `handoff::newer`), the decisions and limits of its parent card (see `held`), the done cards its next step names (see `done_in`), the approval on it (see `approval_line`) and who wrote what other people did (see `Hands`).
     pub fn new(db: &Db, b: &Board, cid: &str, detail: &'a Map<String, Value>) -> Sheet<'a> {
         let template = b.render_template(&detail.get("title").map(plain).unwrap_or_default());
         let md = detail.get("md").and_then(Value::as_str).unwrap_or("");
@@ -256,26 +214,43 @@ impl<'a> Sheet<'a> {
         let above = parent.and_then(|p| {
             let (card, md, _) = b.read_card(&db.conn, p).ok()?;
             let rules = held(&md, &b.render_template(&card.get("title").map(plain).unwrap_or_default()));
-            (!rules.is_empty()).then(|| (p.to_string(), rules))
+            let hands = b.hands(&db.conn, p).ok().flatten();
+            (!rules.is_empty()).then(|| (p.to_string(), rules.len(), by_line(hands.as_ref(), &rules.join("\n"))))
         });
-        let me = me(&db.conn);
-        let above_by = above.as_ref().filter(|_| me.is_some()).and_then(|(p, rules)| Some(credits(&b.events(&db.conn, p).ok()?, &[], || rules.clone(), me.as_deref()))).unwrap_or_default();
         let past = detail.get("next").and_then(Value::as_str).map(|n| done_in(db, b, cid, n)).unwrap_or_default();
         let evs: Vec<Map<String, Value>> = detail.get("events").and_then(Value::as_array).into_iter().flatten().filter_map(|e| e.as_object().cloned()).collect();
-        let told: Vec<(&str, &str)> = [("title", "title"), ("next", "next step")].into_iter().filter(|(k, _)| truthy(detail.get(*k))).collect();
-        let others = credits(&evs, &told, || held(md, &template), me.as_deref());
-        let yes = crate::store::approvals::last(&evs, detail, md, me.as_deref()).map(|a| approval_line(&a)).unwrap_or_default();
-        Sheet { detail, board: b.id.clone(), card: cid.to_string(), template, md, newer, above, past, yes, others, above_by }
+        let hands = Hands::of(&evs, me(&db.conn).as_deref());
+        let yes = evs.iter().any(|e| e.contains_key("approval")).then(|| b.approval(&db.conn, cid).ok().flatten()).flatten().map(|a| approval_line(&a)).unwrap_or_default();
+        Sheet { detail, board: b.id.clone(), card: cid.to_string(), template, md, newer, above, past, yes, hands }
     }
 
     /// Returns the decisions and limits of the parent card, which hold for this one, under a line with its id: all of them when they fit in `room` characters, else only how many there are and the command that reads them; empty without any.
     pub fn above(&self, room: usize) -> String {
-        let Some((id, rules)) = &self.above else { return String::new() };
-        let all = format!("decisions of the parent card {id}, which hold here too:\n{}\n{}", rules.join("\n"), self.above_by);
+        let Some((id, count, rules)) = &self.above else { return String::new() };
+        let all = format!("decisions of the parent card {id}, which hold here too:\n{rules}\n");
         if all.chars().count() <= room {
             return all;
         }
-        format!("the parent card {id} has {} decision(s) and rule(s) that hold here too; read them before you do anything: {} text {} --board {}\n", rules.len(), cli_invocation(), arg(id), arg(&self.board))
+        format!("the parent card {id} has {} decision(s) and rule(s) that hold here too; read them before you do anything: {} text {} --board {}\n", count, cli_invocation(), arg(id), arg(&self.board))
+    }
+
+    /// Returns field `k` of the card, its text being `text`, by who wrote it (see `credited`).
+    fn said(&self, k: &str, text: &str) -> String {
+        credited(text, self.hands.as_ref().and_then(|h| h.field(k)))
+    }
+
+    /// Returns lines `text` of the card with the ones of other people marked (see `Hands::text`).
+    fn marked(&self, text: &str) -> String {
+        by_line(self.hands.as_ref(), text)
+    }
+
+    /// Returns section `name` with text `body` as `<name><sep><body>`; when it has something another person wrote, as in the card, heading and all, with that marked (see `Hands::text`).
+    fn section(&self, name: &str, sep: &str, body: &str) -> String {
+        let whole = format!("## {name}\n{body}");
+        match &self.hands {
+            Some(h) if whole.lines().any(|l| !l.trim().is_empty() && h.line(l).is_some()) => h.text(&whole, &whole),
+            _ => format!("{name}{sep}{body}"),
+        }
     }
 
     /// Returns the card and its board as the commands take them.
@@ -333,25 +308,25 @@ impl<'a> Sheet<'a> {
     /// Returns the line of the next step, cut to `most` characters when given, and that of `aged` under it; empty without a step.
     fn next(&self, most: Option<usize>) -> String {
         let Some(next) = self.detail.get("next").filter(|n| truthy(Some(n))).map(flat) else { return String::new() };
-        format!("next step: {}\n{}", most.map_or(next.clone(), |m| clip(&next, m)), self.aged())
+        format!("next step: {}\n{}", self.said("next", &most.map_or(next.clone(), |m| clip(&next, m))), self.aged())
     }
 
-    /// Returns the line that tells who has not taken the card what comes next on it: its next step, with how many records came after it (see `later`), else its first open item with the number, each cut as `first_words` does, and under it what other people wrote (see `credits`) and, for a step, the line of `aged`; empty without both.
+    /// Returns the line that tells who has not taken the card what comes next on it: its next step, with how many records came after it (see `later`), else its first open item with the number, each cut as `first_words` does and with who wrote it when that is another person (see `credited`), and under a step the line of `aged`; empty without both.
     fn upcoming(&self) -> String {
         if let Some(next) = self.detail.get("next").filter(|n| truthy(Some(n))).map(plain) {
             let after = match self.later().len() {
                 0 => String::new(),
                 n => format!(" ({n} recorded after it)"),
             };
-            return format!("its next step{after}: {}\n{}{}", first_words(&next), self.others, self.aged());
+            return format!("its next step{after}: {}\n{}", self.said("next", &first_words(&next)), self.aged());
         }
         let open = checklist(self.md).into_iter().enumerate().find(|(_, item)| !item.1);
-        open.map(|(i, item)| format!("its next step, the first open item: {}. {}\n{}", i + 1, first_words(&item.2), self.others)).unwrap_or_default()
+        open.map(|(i, x)| format!("its next step, the first open item: {}. {}\n", i + 1, item(self.hands.as_ref(), &x.2, &first_words(&x.2)))).unwrap_or_default()
     }
 
     /// Returns the whole text of the card as `handoff::whole` gives it.
     pub fn text(&self) -> String {
-        handoff::whole(self.md, self.detail, &self.template)
+        handoff::whole(self.md, self.detail, &self.template, self.hands.as_ref())
     }
 
     /// Returns whether the whole text of the card has at most `room` characters.
@@ -378,10 +353,10 @@ impl<'a> Sheet<'a> {
             .collect()
     }
 
-    /// Returns the lines nothing shortens, for a reader who has the text of the card already: what other people wrote (see `credits`), the person's approval (see `approval_line`), what nobody proved yet, with the numbers `--proves` takes and, when a commit is recorded on the card, the command that gives the last one as proof, and the open questions.
+    /// Returns the lines nothing shortens, for a reader who has the text of the card already: the person's approval (see `approval_line`), what nobody proved yet, with the numbers `--proves` takes and, when a commit is recorded on the card, the command that gives the last one as proof, and the open questions.
     pub fn pending(&self) -> String {
         let doubts = self.detail.get("unproven").and_then(Value::as_array).cloned().unwrap_or_default();
-        let mut s = format!("{}{}", self.others, self.yes);
+        let mut s = self.yes.clone();
         if !doubts.is_empty() {
             s.push_str("not proven yet:\n");
             s.extend(doubts.iter().enumerate().map(|(i, t)| format!("  {}. {}\n", i + 1, flat(t))));
@@ -402,7 +377,7 @@ impl<'a> Sheet<'a> {
         if all.is_empty() {
             return String::new();
         }
-        let open: Vec<String> = all.iter().enumerate().filter(|(_, i)| !i.1).map(|(n, i)| format!("  {}. {}{}\n", n + 1, clip(&i.2, ITEM), crew::owner(self.detail, n as i64 + 1))).collect();
+        let open: Vec<String> = all.iter().enumerate().filter(|(_, i)| !i.1).map(|(n, i)| format!("  {}. {}{}\n", n + 1, item(self.hands.as_ref(), &i.2, &clip(&i.2, ITEM)), crew::owner(self.detail, n as i64 + 1))).collect();
         let mut s = format!("open items: {} of {} ({} done)\n", open.len(), all.len(), all.len() - open.len());
         let mut told = 0;
         for l in &open {
@@ -435,7 +410,7 @@ impl<'a> Sheet<'a> {
         let newest = left.iter().rposition(|s| reports(s.0));
         let name = |(i, (n, body)): (usize, &(&str, String))| {
             let old = if reports(n) && newest != Some(i) { format!(", older than \"{}\"{}", clip(left[newest.unwrap_or(i)].0, 40), commit(body)) } else { String::new() };
-            format!("{} ({}{old})", clip(n, 60), body.trim().chars().count())
+            format!("{} ({}{old})", credited(&clip(n, 60), self.hands.as_ref().and_then(|h| h.line(&format!("## {n}")))), body.trim().chars().count())
         };
         let most = if told { RECENT } else { INDEXED };
         let names: Vec<String> = left.iter().enumerate().rev().take(most).map(name).collect();
@@ -458,20 +433,20 @@ impl<'a> Sheet<'a> {
         let small = resumed && self.fits(room);
         let (told, mut left): (Vec<_>, Vec<_>) = all.into_iter().partition(|(n, _)| asks(n) || binds(n) || (small && !reports(n) && !handoff::is_summary(n)));
         let prose = |body: &str| if small { crate::cli::context::without_items(body) } else { body.trim().to_string() };
-        let mut goal: Vec<String> = told.iter().filter(|s| asks(s.0)).map(|(n, body)| format!("{n}: {}\n", body.trim())).collect();
+        let mut goal: Vec<String> = told.iter().filter(|s| asks(s.0)).map(|(n, body)| self.section(n, ": ", body.trim()) + "\n").collect();
         if brief && truthy(self.detail.get("brief")) {
-            goal.insert(0, format!("brief: {}\n", plain(&self.detail["brief"])));
+            goal.insert(0, format!("brief: {}\n", self.said("brief", &plain(&self.detail["brief"]))));
         }
         let start = lead(&kept, &self.template);
         let size = start.chars().count();
         if size > 0 {
-            goal.push(if size <= handoff::SUMMARY { format!("{start}\n") } else { format!("text before the first section ({size} characters): {} text {}\n", cli_invocation(), self.at()) });
+            goal.push(if size <= handoff::SUMMARY { format!("{}\n", self.marked(&start)) } else { format!("text before the first section ({size} characters): {} text {}\n", cli_invocation(), self.at()) });
         }
-        let mut limits: Vec<String> = told.iter().filter(|s| !asks(s.0)).map(|(n, body)| format!("{n}:\n{}\n", prose(body))).collect();
+        let mut limits: Vec<String> = told.iter().filter(|s| !asks(s.0)).map(|(n, body)| self.section(n, ":\n", &prose(body)) + "\n").collect();
         let decided = told.iter().any(|s| decides(s.0));
         let loose: Vec<String> = left.iter().flat_map(|(_, body)| bound(body, decided)).map(|l| format!("  {l}\n")).collect();
         if !loose.is_empty() {
-            limits.push(format!("decided or limited in other sections:\n{}", loose.concat()));
+            limits.push(format!("decided or limited in other sections:\n{}\n\n", self.marked(loose.concat().trim_end())));
         }
         limits.push(self.above(if resumed { room.min(ABOVE) } else { ABOVE }));
         let answered = self.answered();
@@ -479,7 +454,7 @@ impl<'a> Sheet<'a> {
             limits.push(format!("answers to questions for the user:\n{}\n", answered.join("\n")));
         }
         let next = self.next(None);
-        let summary = left.iter().find(|s| handoff::is_summary(s.0)).map(|(_, body)| format!("summary{}: {}\n", self.newer.as_ref().map(|n| format!(" (section \"{}\" is newer)", clip(n, 60))).unwrap_or_default(), body.trim())).unwrap_or_default();
+        let summary = left.iter().find(|s| handoff::is_summary(s.0)).map(|(_, body)| format!("summary{}: {}\n", self.newer.as_ref().map(|n| format!(" (section \"{}\" is newer)", clip(n, 60))).unwrap_or_default(), self.marked(body.trim()))).unwrap_or_default();
         let count = |s: &str| s.chars().count();
         let pending = self.pending();
         let notes = if resumed { self.note() } else { String::new() };
@@ -501,14 +476,14 @@ impl<'a> Sheet<'a> {
         (before + &items + &pending + &next + if fits { &summary } else { "" } + &self.index(&left, resumed), out)
     }
 
-    /// Returns what who has not taken the card reads of it, in at most `room` characters, and whether some decision is in it: the brief and the goal, cut to what the rest leaves; the decisions, limits and answers of the person, each whole (see `rules`), when all of them fit, else none of them, only how many there are and that `claim` prints them; the next step, cut to 300, with what other people wrote (see `credits`) and what was recorded after it; and how many items are open.
+    /// Returns what who has not taken the card reads of it, in at most `room` characters, and whether some decision is in it: the brief and the goal, cut to what the rest leaves; the decisions, limits and answers of the person, each whole (see `rules`), when all of them fit, else none of them, only how many there are and that `claim` prints them; the next step, cut to 300, with who wrote it when that is another person and what was recorded after it; and how many items are open.
     pub fn left(&self, room: usize) -> (String, bool) {
         let count = |s: &str| s.chars().count();
         let kept = handoff::tidy(self.md, &self.template);
         let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(_, body)| handoff::size(body, &self.template) > 0).collect();
         let mut held = held(self.md, &self.template);
         held.extend(self.answered());
-        let next = self.next(Some(300)) + &self.others + &self.since("");
+        let next = self.next(Some(300)) + &self.since("");
         let items = checklist(self.md);
         let open = items.iter().filter(|i| !i.1).count();
         let end = next + &if items.is_empty() { String::new() } else { format!("open items: {open} of {}\n", items.len()) };
@@ -517,15 +492,15 @@ impl<'a> Sheet<'a> {
         let some = !held.is_empty() && count(head) + held.iter().map(|r| count(r) + 1).sum::<usize>() <= free;
         let told = match held.len() {
             0 => String::new(),
-            _ if some => format!("{head}{}\n", held.join("\n")),
+            _ if some => format!("{head}{}\n", self.marked(&held.join("\n"))),
             n => format!("{n} decision(s) and rule(s) are on it; `claim` prints them whole. Read them before you do anything.\n"),
         };
         free = free.saturating_sub(count(&told));
         let mut goal: Vec<String> = Vec::new();
         if truthy(self.detail.get("brief")) {
-            goal.push(format!("brief: {}", plain(&self.detail["brief"])));
+            goal.push(format!("brief: {}", self.said("brief", &plain(&self.detail["brief"]))));
         }
-        goal.extend(all.iter().filter(|s| asks(s.0)).map(|(n, body)| format!("{n}: {}", body.trim())));
+        goal.extend(all.iter().filter(|s| asks(s.0)).map(|(n, body)| self.section(n, ": ", body.trim())));
         let mut start = String::new();
         for g in goal {
             if free < 60 {
@@ -557,8 +532,8 @@ impl<'a> Sheet<'a> {
         let list = checklist_text(&crew::marked(self.md, self.detail));
         let text = match (whole.is_empty(), list.chars().count() <= room) {
             (false, _) => format!("the card, whole:\n{whole}---\n"),
-            (true, true) => list,
-            (true, false) => self.items(room.saturating_sub(over), false),
+            (true, true) if self.hands.is_none() => list,
+            (true, _) => self.items(room.saturating_sub(over), false),
         };
         text + &self.above(ABOVE) + &decided + &self.pending() + &self.aged() + &self.since("")
     }
@@ -600,7 +575,7 @@ mod tests {
         detail.insert("md".into(), json!(md));
         detail.extend(more.as_object().cloned().unwrap_or_default());
         let detail: &'a Map<String, Value> = detail;
-        Sheet { detail, board: "p".into(), card: "7".into(), template: String::new(), md: detail["md"].as_str().unwrap(), newer: None, above: None, past: Vec::new(), yes: String::new(), others: String::new(), above_by: String::new() }
+        Sheet { detail, board: "p".into(), card: "7".into(), template: String::new(), md: detail["md"].as_str().unwrap(), newer: None, above: None, past: Vec::new(), yes: String::new(), hands: None }
     }
 
     #[test]
@@ -658,11 +633,11 @@ mod tests {
         let mut d = Map::new();
         let mut s = sheet(&mut d, "# T\n\n## Context\n\nwhy\n", json!({}));
         assert_eq!(s.above(ABOVE), "");
-        s.above = Some(("front".into(), held(md, "")));
+        s.above = Some(("front".into(), 2, held(md, "").join("\n")));
         let told = "decisions of the parent card front, which hold here too:\n- the deadline is 79 days\nLimit: two screens\n";
         assert_eq!(s.above(ABOVE), told);
         assert!(s.opening(OPENING, 0, false).contains(told) && s.opening(OPENING, 0, true).contains(told));
-        s.above = Some(("front".into(), vec!["- a rule that is told whole or not at all".into(); 40]));
+        s.above = Some(("front".into(), 40, vec!["- a rule that is told whole or not at all"; 40].join("\n")));
         let long = s.above(ABOVE);
         assert!(long.starts_with("the parent card front has 40 decision(s) and rule(s) that hold here too;") && long.contains(" text front --board p") && !long.contains("- a rule"), "{long}");
     }
@@ -794,10 +769,11 @@ mod tests {
         let (one, _) = write("ship", "- blue\n- small\n", None);
         assert!(!one.contains("written by"), "{one}");
         let (one, two) = write("delete", "- blue\n- small\n- green\n", Some("@bia"));
-        assert!(one.contains("written by bia: next step, decision \"- green\"\n"), "{one}");
-        assert!(two.contains("- green\nwritten by bia: decision \"- green\"\n"), "{two}");
+        assert!(one.contains("written by bia: \"delete\"") && one.contains("written by bia:\n> - green"), "{one}");
+        assert!(!one.contains("> - blue") && !one.contains("> - small"), "{one}");
+        assert!(two.contains("- small\nwritten by bia:\n> - green\n"), "{two}");
         let (one, _) = write("ship it", "- blue\n- small\n- green\n- round\n", None);
-        assert!(one.contains("written by bia: decision \"- green\"\n"), "a later edit of mine does not sign what bia decided: {one}");
+        assert!(one.contains("written by bia:\n> - green\n- round") && !one.contains("written by bia: \""), "a later edit of mine does not sign what bia decided: {one}");
     }
 
     #[test]

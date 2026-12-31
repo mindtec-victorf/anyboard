@@ -289,7 +289,7 @@ impl AnyBoard {
         match self {
             AnyBoard::Board(b) => {
                 let mut out = b.cards(&db.conn)?;
-                let gates = crate::store::approvals::gates(&b.meta);
+                let gates = crate::store::approvals::gates(&db.conn, b)?;
                 for r in visible(db, b) {
                     match route(db, b, &r)? {
                         Some((src, card)) if live(db, &r) => {

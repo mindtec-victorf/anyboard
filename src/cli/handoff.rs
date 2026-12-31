@@ -9,6 +9,7 @@ use crate::model::derive::{changed_sections, checklist, sections};
 use crate::query::fold;
 use crate::store::board::Board;
 use crate::store::db::Db;
+use crate::store::hands::{by_line, credited, Hands};
 use crate::store::read::state_of;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -338,15 +339,18 @@ fn tree(db: &Db, b: &Board, cid: &str) -> Result<String> {
             continue;
         }
         let (_, md, _) = b.read_card(&db.conn, &id)?;
-        let mut part = format!("=== {}\n", card_line(&view).trim());
+        let (hands, told) = (b.hands(&db.conn, &id)?, b.signed_view(&db.conn, &view));
+        let mut part = format!("=== {}\n", card_line(&told).trim());
         if !get(&view, "brief").is_empty() {
-            part.push_str(&format!("brief: {}\n", get(&view, "brief")));
+            part.push_str(&format!("brief: {}\n", get(&told, "brief")));
         }
         for m in said.iter().filter(|m| get(m, "card") == id) {
             let what = if get(m, "to") == "user" { "question to the person" } else { "message for you" };
             part.push_str(&format!("{what} #{} from {}: {}\n", m.get("n").and_then(Value::as_i64).unwrap_or(0), crate::store::owner::signed(m, "by"), m.get("text").map(crate::model::text::flat).unwrap_or_default()));
         }
-        out.push(part + &numbered(&tidy(&md, &b.render_template(&get(&view, "title")))));
+        let kept = tidy(&md, &b.render_template(&get(&view, "title")));
+        let shown = numbered(&kept);
+        out.push(part + &hands.map_or(shown.clone(), |h| h.text(&kept, &shown)));
     }
     Ok(out.iter().map(|p| p.trim_end()).collect::<Vec<_>>().join("\n\n"))
 }
@@ -356,9 +360,14 @@ pub fn tail(at: &str) -> String {
     format!("whole text: {} text {at}", cli_invocation())
 }
 
-/// Returns the whole text `md` of a card as one reads it to start or to close the work: without what nobody wrote (see `tidy`), its items with their numbers (see `numbered`) and, on a card agents divided, their owners, by the card view `view`; empty when it hands nothing over beyond its items (see `size`).
-pub fn whole(md: &str, view: &Map<String, Value>, template: &str) -> String {
-    if size(md, template) == 0 { String::new() } else { format!("{}\n", numbered(&crate::cli::crew::marked(&tidy(md, template), view)).trim()) }
+/// Returns the whole text `md` of a card as one reads it to start or to close the work: without what nobody wrote (see `tidy`), its items with their numbers (see `numbered`) and, on a card agents divided, their owners, by the card view `view`, and with what other people wrote marked, by `hands` (see `Hands::text`); empty when it hands nothing over beyond its items (see `size`).
+pub fn whole(md: &str, view: &Map<String, Value>, template: &str, hands: Option<&Hands>) -> String {
+    if size(md, template) == 0 {
+        return String::new();
+    }
+    let kept = tidy(md, template);
+    let shown = numbered(&crate::cli::crew::marked(&kept, view));
+    format!("{}\n", hands.map_or(shown.clone(), |h| h.text(&kept, &shown)).trim())
 }
 
 /// Returns the file with the text of card `cid` of `b`, as the shell of the caller takes the path.
@@ -539,16 +548,17 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
         return Ok(());
     }
     let (fields, cur, _) = tb.read_card(&db.conn, &tc)?;
+    let hands = if writes { None } else { tb.hands(&db.conn, &tc)? };
     if let Some(said) = find {
         let found = having(&cur, part, said)?;
         if found.is_empty() {
             return Err(no_line(&cur, part, said));
         }
-        out(&found.iter().map(|r| format!("{} · {}{}\n", r.n, if r.section.is_empty() { String::new() } else { format!("{} · ", r.section) }, r.line)).collect::<String>());
+        out(&found.iter().map(|r| format!("{} · {}{}\n", r.n, if r.section.is_empty() { String::new() } else { format!("{} · ", r.section) }, credited(r.line, hands.as_ref().and_then(|h| h.line(r.line))))).collect::<String>());
         return Ok(());
     }
     if short.is_some_and(|s| s.trim().is_empty()) && set.is_none() && add.is_none() && replace.is_none() {
-        let told = summary(&cur).unwrap_or_else(|| "no summary yet; write one: --summary \"...\"".into());
+        let told = summary(&cur).map(|s| by_line(hands.as_ref(), &s)).unwrap_or_else(|| "no summary yet; write one: --summary \"...\"".into());
         out(&format!("{told}\n{}\n", tail(&format!("{} --board {}", arg(&tc), arg(&tb.id)))));
         return Ok(());
     }
@@ -610,9 +620,9 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
             let field = |k: &str| fields.get(k).and_then(Value::as_str).unwrap_or("");
             let template = tb.render_template(field("title"));
             let brief = Some(field("brief")).filter(|b| !b.is_empty() && size(&cur, &template) == 0);
-            brief.map(|b| format!("brief: {b}\n\n")).unwrap_or_default() + &tidy(&cur, &template)
+            brief.map(|b| format!("brief: {}\n\n", credited(b, hands.as_ref().and_then(|h| h.field("brief"))))).unwrap_or_default() + &by_line(hands.as_ref(), &tidy(&cur, &template))
         }
-        Some(name) => cur[within(&cur, name)?].to_string(),
+        Some(name) => by_line(hands.as_ref(), &cur[within(&cur, name)?]),
     };
     out(&format!("{}\n", shown.trim_end().trim_start_matches(['\r', '\n'])));
     Ok(())

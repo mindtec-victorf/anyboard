@@ -582,7 +582,7 @@ impl Board {
         Ok(out)
     }
 
-    /// Returns a card view (with `stale` when it is behind, see `mark_stale`) plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `unproven` (only when it has some: see `doubts`), `files`, `unsaid` (only when some message was deleted: the deleted messages, see `said_of`), `detached` (only when some detached file can still come back: those records, see `filed_of` and `kept`), `worked` (the whole seconds agents spent on it, see `worked_of`) and `times` (only when it has some: its time lines, see `worktime::lines`).
+    /// Returns a card view (with `stale` when it is behind, see `mark_stale`) plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `written_by` (only when another person wrote some of its fields last: {field: name}), `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `unproven` (only when it has some: see `doubts`), `files`, `unsaid` (only when some message was deleted: the deleted messages, see `said_of`), `detached` (only when some detached file can still come back: those records, see `filed_of` and `kept`), `worked` (the whole seconds agents spent on it, see `worked_of`) and `times` (only when it has some: its time lines, see `worktime::lines`).
     pub fn detail(&self, conn: &Connection, cid: &str, events: i64) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
         let p = self.projections(conn)?;
@@ -603,6 +603,10 @@ impl Board {
         let evs = self.events(conn, cid)?;
         let shown: Vec<Value> = tail_of(&evs, events).iter().cloned().map(|e| Value::Object(with_back(e))).collect();
         v.insert("md".into(), json!(md));
+        let by = crate::store::hands::Hands::of(&evs, crate::store::owner::me(conn).as_deref()).map(|h| h.told(&v)).unwrap_or_default();
+        if !by.is_empty() {
+            v.insert("written_by".into(), Value::Object(by));
+        }
         v.insert("events".into(), Value::Array(shown));
         let (said, unsaid) = said_of(&evs);
         let doubts = doubts(&evs);
