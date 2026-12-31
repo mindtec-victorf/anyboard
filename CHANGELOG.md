@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- **Your approval covers what you saw.** When another person changes a card after your yes, or puts a card under one you approved, it waits for you again, and `next`, `show` and `approvals` say why. What you and your agents write does not ask for a new yes. Only you turn an approval column off on your computer. A board with no approval column works as before.
+- **What you read says who wrote it, right beside it.** In `next`, `claim`, `show`, `brief`, lists and the start of a session, what another person wrote comes after `written by <name>`. Your own text looks the same as before.
+- **A setting listed as replaced by someone else** is yours only when the history on this computer has it.
+- **Every installer is in `SHA256SUMS`.** Without a checksum for your system, the launcher downloads nothing and says so.
 
 - **Installing:** on Windows without Git the installer finds the downloaded folder, and it replaces a program that is still
   running instead of failing. On a Mac it stops at the start and says how to build. `DEVBOARD_INSTALL_DIR` sets where the

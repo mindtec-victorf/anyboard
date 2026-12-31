@@ -116,7 +116,10 @@ pub fn line(c: &Map<String, Value>) -> String {
         s.push_str(" | archived");
     }
     if truthy(c.get("candidate")) {
-        s.push_str(" | candidate, not approved");
+        s.push_str(&match c.get("waits") {
+            Some(why) => format!(" | waits for the person's yes: {}", flat(why)),
+            None => " | candidate, not approved".to_string(),
+        });
     }
     if truthy(c.get("stale")) {
         s.push_str(" | stale");

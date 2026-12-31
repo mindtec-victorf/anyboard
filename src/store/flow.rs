@@ -30,7 +30,7 @@ pub struct Ready {
     pub cards: Vec<Map<String, Value>>,
     pub items: Vec<(Map<String, Value>, i64, String)>,
     pub unplanned: usize,
-    pub candidates: usize,
+    pub candidates: Vec<Map<String, Value>>,
 }
 
 impl Ready {
@@ -192,7 +192,7 @@ impl Board {
         Ok(())
     }
 
-    /// Returns the cards of the board that `agent`, working in `cwd`, can start: in a column that stands for todo and is not `later`, not archived, no divider or link, with no subtasks (the subtasks are the work), not blocked or waiting, with no open request to the person, held by nobody, and assigned to nobody or to this agent (see `assignee_for`). A card with neither a checklist nor a logged reason to have none only counts in `unplanned`, since a claim on it is refused; one that waits for the person's approval (see `Board::mark_candidates`) only counts in `candidates`. `items` lists apart, as (card, item number, item text), the first free item of each card other agents divided among themselves (see `open_place`), in a column that stands for todo or doing. Order: priority (1 first, none last), place in the column, then display order.
+    /// Returns the cards of the board that `agent`, working in `cwd`, can start: in a column that stands for todo and is not `later`, not archived, no divider or link, with no subtasks (the subtasks are the work), not blocked or waiting, with no open request to the person, held by nobody, and assigned to nobody or to this agent (see `assignee_for`). A card with neither a checklist nor a logged reason to have none only counts in `unplanned`, since a claim on it is refused; one that waits for the person's approval (see `Board::mark_candidates`) only goes in `candidates`. `items` lists apart, as (card, item number, item text), the first free item of each card other agents divided among themselves (see `open_place`), in a column that stands for todo or doing. Order: priority (1 first, none last), place in the column, then display order.
     pub fn ready(&self, conn: &Connection, agent: Option<&str>, cwd: &Path) -> Result<Ready> {
         self.ready_among(conn, self.cards_with(conn, false)?, agent, cwd)
     }
@@ -201,11 +201,12 @@ impl Board {
     pub fn ready_among(&self, conn: &Connection, cards: Vec<Map<String, Value>>, agent: Option<&str>, cwd: &Path) -> Result<Ready> {
         let later: Vec<String> = self.lanes().into_iter().filter(|l| l.later).map(|l| l.key).collect();
         let get = |c: &Map<String, Value>, k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        let mut out = Ready { cards: Vec::new(), items: Vec::new(), unplanned: 0, candidates: 0 };
+        let mut out = Ready { cards: Vec::new(), items: Vec::new(), unplanned: 0, candidates: Vec::new() };
         for c in cards {
             let taken = ["kind", "children", "blocked", "waiting", "requests_open"].iter().any(|k| truthy(c.get(*k)));
             let assignee = get(&c, "assignee");
-            if !taken && truthy(c.get("claims")) && matches!(state_of(&c), Some("todo" | "doing")) && (assignee.is_empty() || assignee_for(Some(assignee.as_str()), cwd, agent)) {
+            let waits = truthy(c.get("candidate"));
+            if !waits && !taken && truthy(c.get("claims")) && matches!(state_of(&c), Some("todo" | "doing")) && (assignee.is_empty() || assignee_for(Some(assignee.as_str()), cwd, agent)) {
                 if let Some((n, text)) = self.open_place(conn, &get(&c, "id"), agent)? {
                     out.items.push((c, n, text));
                 }
@@ -214,8 +215,8 @@ impl Board {
             if taken || truthy(c.get("claimed_by")) || state_of(&c) != Some("todo") || later.contains(&get(&c, "column")) || !(assignee.is_empty() || assignee_for(Some(assignee.as_str()), cwd, agent)) {
                 continue;
             }
-            if truthy(c.get("candidate")) {
-                out.candidates += 1;
+            if waits {
+                out.candidates.push(c);
                 continue;
             }
             let planned = truthy(c.get("checklist")) || self.events(conn, &get(&c, "id"))?.iter().any(|e| get(e, "kind") == "no_checklist");

@@ -310,7 +310,11 @@ pub fn excerpt_of(text: &str, word: &str, before: usize, after: usize) -> String
 /// Returns the searchable texts of a card detail (see `Board::detail`) as (place, text, who wrote it and which field changed): `title`; `content` for the card text, next and situation; `message` for each message and each reply in its thread, with its `by`; `event` for the note and the changed values of every event that is not a message, reply or claim, with its `by` and, for a changed value, the `field`; `file` for each attachment name. The third part is a JSON object holding only what is known.
 fn places(d: &Map<String, Value>) -> Vec<(&'static str, String, Value)> {
     let s = |v: &Value| v.as_str().map(str::to_string).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() });
-    let by = |v: &Value| v.get("by").and_then(Value::as_str).map_or_else(|| serde_json::json!({}), |b| serde_json::json!({"by": b}));
+    let by = |v: &Value| {
+        let mut out: Map<String, Value> = v.get("by").and_then(Value::as_str).map(|b| ("by".to_string(), Value::String(b.into()))).into_iter().collect();
+        out.extend(v.as_object().and_then(|v| crate::store::owner::theirs(v).and(v.get("owner").cloned())).map(|o| ("from".to_string(), o)));
+        Value::Object(out)
+    };
     let none = || serde_json::json!({});
     let mut out = vec![("title", s(d.get("title").unwrap_or(&Value::Null)), none())];
     for k in ["md", "next", "situation"] {
@@ -340,6 +344,16 @@ fn places(d: &Map<String, Value>) -> Vec<(&'static str, String, Value)> {
     out
 }
 
+/// Returns the first line of the text, next step or situation of card detail `d` that has one of `words`, as `excerpt` gives it, and the other person who wrote it, by `h`, None when it was the person here.
+fn written(h: &crate::store::hands::Hands, d: &Map<String, Value>, words: &[String]) -> Option<(String, Option<String>)> {
+    let text = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or("");
+    let fields = ["next", "situation"].map(|k| (text(k), h.field(k)));
+    text("md").lines().map(|l| (l, h.line(l))).chain(fields).find_map(|(l, who)| {
+        let folded = fold(l);
+        words.iter().find(|w| folded.contains(w.as_str())).map(|w| (excerpt(l, w), who.map(str::to_string)))
+    })
+}
+
 /// Returns the deep search: like `search`, but the free-text words (not negated) may be found in the id (see `id_hit`), the title, the card text, next and situation, the messages and their replies, the events and the attachment names; every word must be found somewhere. Each hit is (board id, card view, where it was found as [{in: title|content|message|event|file, text: excerpt, by?, field?}], one entry per place in that order, from the first text of that place holding a word; `by` is who wrote that message or event, `field` the card field an event changed); a card found only by its id has no entry.
 pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>, Vec<Value>)>> {
     let words = q.text_words();
@@ -352,6 +366,7 @@ pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, 
         }
         let Some(b) = &open else { continue };
         let evs = b.events(&db.conn, &cid)?;
+        let hands = crate::store::hands::Hands::of(&evs, crate::store::owner::me(&db.conn).as_deref());
         let list = |rows: Vec<Map<String, Value>>| Value::Array(rows.into_iter().map(Value::Object).collect());
         let mut d: Map<String, Value> = ["title", "next", "situation"].iter().filter_map(|k| Some((k.to_string(), c.get(*k)?.clone()))).collect();
         d.insert("md".into(), Value::String(String::from_utf8_lossy(&b.read_md(&db.conn, &cid)).into_owned()));
@@ -368,6 +383,10 @@ pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, 
             if let Some((text, who)) = hit {
                 let mut f = serde_json::json!({"in": place, "text": text});
                 f.as_object_mut().expect("object").extend(who.as_object().cloned().unwrap_or_default());
+                if let Some((line, from)) = hands.as_ref().filter(|_| place == "content").and_then(|h| written(h, &d, &words)) {
+                    f["text"] = Value::String(line);
+                    f.as_object_mut().expect("object").extend(from.map(|n| ("from".to_string(), Value::String(n))));
+                }
                 found.push(f);
             }
         }

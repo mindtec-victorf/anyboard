@@ -125,6 +125,7 @@ pub fn left(db: &Db, session: &str, f: &Focus, cwd: &Path, transcript: &Path, se
     seen.push(LEFT.to_string());
     take(seen, "turn");
     take(seen, "work");
+    let c = b.signed_view(&db.conn, c);
     let get = |k: &str| c.get(k).map(plain).unwrap_or_default();
     let (cli, id, at) = (cli_invocation(), arg(&get("id")), arg(&b.id));
     Ok(Some(format!(

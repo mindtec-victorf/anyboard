@@ -163,6 +163,7 @@ fn news(db: &Db, b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> crate::err
     let mut out = Vec::new();
     for c in cs {
         let id = c.get("id").and_then(Value::as_str).unwrap_or("");
+        let c = &if for_me(c, cwd, agent.as_deref()) { b.signed_view(&db.conn, c) } else { c.clone() };
         let assignee = c.get("assignee").and_then(Value::as_str);
         let title = c.get("title").map(crate::cli::fmt::plain).unwrap_or_default();
         if crate::store::read::state_of(c) != Some("done") && for_me(c, cwd, agent.as_deref()) {
@@ -441,14 +442,14 @@ fn waits_line(b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> Option<String
     (!parts.is_empty()).then(|| if whole.chars().count() <= 125 { whole } else { line })
 }
 
-/// Returns the cards of `cs` that another session left, the one changed last first: those started and not done that nobody holds. A card that is blocked or waiting, has subcards (they are the work), waits for the person or is for another agent does not count.
+/// Returns the cards of `cs` that another session left, the one changed last first: those started and not done that nobody holds. A card that is blocked or waiting, has subcards (they are the work), waits for the person, or for their approval (see `Board::mark_candidates`), or is for another agent does not count.
 pub fn left_cards<'a>(cs: &'a [Map<String, Value>], cwd: &Path) -> Vec<&'a Map<String, Value>> {
     let agent = std::env::var("DEVBOARD_AGENT").ok().filter(|a| !a.is_empty());
     let get = |c: &Map<String, Value>, k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let mut left: Vec<&Map<String, Value>> = cs
         .iter()
         .filter(|c| matches!(crate::store::read::state_of(c), Some("doing" | "final")))
-        .filter(|c| !["claims", "claimed_by", "blocked", "waiting", "children", "kind", "requests_open"].iter().any(|k| crate::model::text::truthy(c.get(*k))))
+        .filter(|c| !["claims", "claimed_by", "blocked", "waiting", "children", "kind", "requests_open", "candidate"].iter().any(|k| crate::model::text::truthy(c.get(*k))))
         .filter(|c| get(c, "assignee").is_empty() || assignee_for(Some(&get(c, "assignee")), cwd, agent.as_deref()))
         .collect();
     left.sort_by(|x, y| {
@@ -461,8 +462,8 @@ pub fn left_cards<'a>(cs: &'a [Map<String, Value>], cwd: &Path) -> Vec<&'a Map<S
 pub const CLAIM_IT: &str = "If your task continues this work, claim it first: that is part of the task, no need to ask";
 
 /// Returns the line about the cards `left` of board `b` (see `left_cards`): the first one with its code, title and next step, how many more there are, the command that takes it, with the words that taking it needs no leave, and, when there is room, the one that writes a note on it, at most `room` characters: the title and the next step are cut to fit; None without any, and when the rest does not fit in `room`.
-fn left_line(b: &Board, left: &[&Map<String, Value>], room: usize) -> Option<String> {
-    let c = left.first()?;
+fn left_line(db: &Db, b: &Board, left: &[&Map<String, Value>], room: usize) -> Option<String> {
+    let c = b.signed_view(&db.conn, left.first()?);
     let get = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let (id, next) = (get("id"), get("next"));
     let head = format!("Started, and nobody is on it: {}:{id} — ", b.id);
@@ -484,7 +485,9 @@ fn left_card(db: &Db, b: &Board, c: &Map<String, Value>, room: usize) -> crate::
     let get = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("");
     let id = get("id");
     let detail = b.detail(&db.conn, id, 0)?;
-    let head = format!("Started, and nobody is on it: {}:{id} — {}\n{CLAIM_IT}: {} claim {} --board {}.", b.id, context::clip(get("title"), 120), cli_invocation(), crate::cli::navigate::arg(id), crate::cli::navigate::arg(&b.id));
+    let told = b.signed_view(&db.conn, c);
+    let title = told.get("title").and_then(Value::as_str).unwrap_or("");
+    let head = format!("Started, and nobody is on it: {}:{id} — {}\n{CLAIM_IT}: {} claim {} --board {}.", b.id, context::clip(title, 120), cli_invocation(), crate::cli::navigate::arg(id), crate::cli::navigate::arg(&b.id));
     let file = format!("\nfile (edit it like any .md): {}\n", crate::cli::handoff::path(b, id));
     let hold = " These rules hold either way.";
     let used = [head.as_str(), hold, &file].iter().map(|s| s.chars().count()).sum::<usize>();
@@ -496,10 +499,12 @@ fn left_card(db: &Db, b: &Board, c: &Map<String, Value>, room: usize) -> crate::
 fn next_here(db: &Db, b: &Board, pick: (&Map<String, Value>, Option<(i64, &str)>), left: &[&Map<String, Value>]) -> String {
     let (card, item) = pick;
     let title = |c: &Map<String, Value>| {
+        let c = b.signed_view(&db.conn, c);
         let get = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("");
         format!("{}:{} — {}", b.id, get("id"), context::clip(get("title"), 120))
     };
-    let part = item.map(|(n, text)| format!(" · free item {n}: {}", context::clip(text, 120))).unwrap_or_default();
+    let hands = item.and_then(|_| b.hands(&db.conn, card.get("id").and_then(Value::as_str).unwrap_or("")).ok().flatten());
+    let part = item.map(|(n, text)| format!(" · free item {n}: {}", crate::store::hands::item(hands.as_ref(), text, &context::clip(text, 120)))).unwrap_or_default();
     let priority = card.get("priority").and_then(Value::as_i64).map(|p| format!(" (priority {p})")).unwrap_or_default();
     let of = item.map(|(n, _)| format!(" --item {n}")).unwrap_or_default();
     let (cli, board) = (cli_invocation(), crate::cli::navigate::arg(&b.id));
@@ -517,7 +522,8 @@ fn next_here(db: &Db, b: &Board, pick: (&Map<String, Value>, Option<(i64, &str)>
         };
         s.push_str(&format!("\nalso started, nobody on it: {}{more}{rules} · to continue it: {cli} claim {} --board {board}{}", title(c), crate::cli::navigate::arg(id), ahead(id)));
     }
-    if let Some(brief) = b.meta.get("brief").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+    if let Some(brief) = b.signed_brief(&db.conn).ok().flatten() {
+        let brief = brief.trim();
         let size = brief.chars().count();
         s.push_str(&if size <= ORDER { format!("\nboard: {brief}") } else { format!("\nwhat the board is for, in {size} characters: {cli} brief --board {board}") });
     }
@@ -553,7 +559,7 @@ fn start_text(db: &Db, f: &Focus, session: &str, cwd: &Path, seen: &mut Vec<Stri
             let found = match (ready.as_ref().and_then(|r| r.first(|_| true)), left.as_slice()) {
                 (Some(pick), _) => Some(next_here(db, b, pick, &left)),
                 (None, [one]) => Some(left_card(db, b, one, room - used)?),
-                (None, _) => left_line(b, &left, room - used),
+                (None, _) => left_line(db, b, &left, room - used),
             };
             if let Some(l) = found {
                 waits = Some(brief.into_iter().chain([l]).collect::<Vec<_>>().join("\n"));

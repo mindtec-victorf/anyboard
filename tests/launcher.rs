@@ -100,6 +100,14 @@ fn launcher_downloads_verifies_and_runs_the_binary() {
     assert!(err.contains("checksum"), "{err}");
     assert!(std::fs::read_dir(&cache_bad).map_or(true, |mut d| d.next().is_none()), "nothing may be cached after a wrong hash");
 
+    let blank = w.join("blank-launcher");
+    launcher_with_sha(&blank, "");
+    let cache_blank = w.join("cache-blank");
+    let (_, err, code) = run("bash", &[blank.to_str().unwrap(), "version"], &[("DEVBOARD_RELEASES", &url), ("CLAUDE_PLUGIN_DATA", cache_blank.to_str().unwrap())], "");
+    assert_ne!(code, 0, "a missing hash must refuse");
+    assert!(err.contains("has no checksum for") && err.contains("nothing was downloaded"), "{err}");
+    assert!(!cache_blank.exists(), "nothing may be downloaded without a hash");
+
     let good_launcher = w.join("good-launcher");
     launcher_with_sha(&good_launcher, &good);
     let cache = w.join("cache");

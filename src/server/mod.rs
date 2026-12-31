@@ -120,6 +120,7 @@ pub(crate) fn background_file(home: &std::path::Path, bid: &str) -> Option<(Vec<
     })
 }
 const MAX_UPLOAD: u64 = 2 * 1024 * 1024 * 1024;
+const PDF_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; object-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 const TEXT_EXT: [&str; 13] = ["md", "markdown", "txt", "log", "json", "jsonl", "csv", "yaml", "yml", "xml", "sql", "ini", "toml"];
 
 #[derive(RustEmbed)]
@@ -726,7 +727,7 @@ fn away_page(url: &str, accept: &str) -> Response {
         .expect("response")
 }
 
-/// Redirects to the address of an attachment that lives on a platform and is not on this machine, when it is https on a platform connected to the account of this machine (see `cloud::origins`), and shows the address in a page of its own otherwise (see `away_page`), always behind AnyBoard Cloud; serves any other attachment's bytes inline with a single byte range when asked (`bytes=a-b`, `a-`, `-z`; an empty or inverted range is 416 with `Content-Range: bytes */<size>`), text formats as UTF-8 plain text, other types by extension, every type but PDF sandboxed by CSP. With a guest of AnyBoard Cloud (`who`), only a file stored in the data root is served (see `stored`): a linked file answers 404, and so does a For you card of a board the guest may not open.
+/// Redirects to the address of an attachment that lives on a platform and is not on this machine, when it is https on a platform connected to the account of this machine (see `cloud::origins`), and shows the address in a page of its own otherwise (see `away_page`), always behind AnyBoard Cloud; serves any other attachment's bytes inline with a single byte range when asked (`bytes=a-b`, `a-`, `-z`; an empty or inverted range is 416 with `Content-Range: bytes */<size>`), text formats as UTF-8 plain text, other types by extension, every type sandboxed by CSP but PDF, which the viewer of the browser opens with nothing else to load (see `PDF_POLICY`). With a guest of AnyBoard Cloud (`who`), only a file stored in the data root is served (see `stored`): a linked file answers 404, and so does a For you card of a board the guest may not open.
 async fn download(home: PathBuf, bid: String, cid: String, name: String, headers: HeaderMap, who: Option<Arc<Guest>>) -> Response {
     let root = home.clone();
     let behind = who.is_some();
@@ -794,9 +795,7 @@ async fn download(home: PathBuf, bid: String, cid: String, name: String, headers
     if code == 206 {
         b = b.header("Content-Range", format!("bytes {start}-{end}/{size}"));
     }
-    if ctype != "application/pdf" {
-        b = b.header("Content-Security-Policy", "sandbox");
-    }
+    b = b.header("Content-Security-Policy", if ctype == "application/pdf" { PDF_POLICY } else { "sandbox" });
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let Ok(mut f) = tokio::fs::File::open(&path).await else { return err(404, &format!("attachment file is missing: {}", path.display())) };
     if f.seek(std::io::SeekFrom::Start(start)).await.is_err() {
