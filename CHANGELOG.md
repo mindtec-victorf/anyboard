@@ -17,7 +17,9 @@
 - **A checklist item, a bookmark or a text edited straight in the file that lost to another computer** also appears under
   Changes to check, a second loss of the same value too, and a background comes back with its image. A text written again
   since is not replaced whole: the page says so.
-- **Moving a card takes the attachments this computer had not downloaded yet.** When one cannot come, nothing moves.
+- **Moving a card takes the attachments this computer had not downloaded yet.** When one cannot come, also with the
+  board disconnected from the Cloud, nothing moves.
+- **A damaged `devboard.db`** is left as it is, and the message says what to do.
 - **`devboard backup` also keeps the background and the removed attachments,** and sends the commit an earlier push left behind.
 - **`setup-agent` keeps your instructions file whatever encoding it has.** One saved as UTF-16 or Windows-1252 was replaced
   by the AnyBoard block alone; the installer runs it for Codex and Gemini.
