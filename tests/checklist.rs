@@ -410,6 +410,7 @@ fn a_large_card_is_told_and_its_old_section_moves_to_an_archived_card() {
     let (out, err, code) = dev(h, &["text", "1", "--section", "Goal", "--add", "one more, because it is asked"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("--section Report --move-to 1-old"), "{out}");
+    assert!(out.contains("add \"1-<front>\" \"<front>\" --parent 1 --board p"), "{out}");
     let (_, err, code) = dev(h, &["text", "1", "--section", "Goal", "--move-to", "1-old"]);
     assert!(code != 0 && err.contains("checklist items"), "{err}");
     let (out, err, code) = dev(h, &["text", "1", "--section", "Report", "--move-to", "1-old"]);

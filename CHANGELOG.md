@@ -2,6 +2,7 @@
 
 ## Unreleased
 - **Agents use only the boards of the computer.** AnyBoard Cloud no longer takes agent keys nor MCP: install the app, connect it once, and it syncs.
+- **A card that got too large suggests a subcard for each front,** with the command that creates it, besides taking the old sections out.
 - **A change that lost in a sync is warned about once** in the terminal; `today` and the page go on listing it.
 - **`show` says who left each point not proven.** Exporting back to 0.7 files no longer loses a write made at the same moment, and a second conflicting 0.x file keeps the first.
 - **A card that could not be read says so** and offers to try again. On a phone the card holds the keyboard focus, and more of its controls are 44 px on any touch screen.
