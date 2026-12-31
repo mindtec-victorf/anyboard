@@ -89,6 +89,16 @@ fn what(msg: &str) -> Option<&str> {
     msg[at + 1..].split_once(quote).map(|(w, _)| w)
 }
 
+/// Returns message `msg` in Portuguese, as the page words it (`err.<code>`), or None for a message without a code or whose words need a name it does not quote.
+pub fn portuguese(msg: &str) -> Option<String> {
+    let words: Value = serde_json::from_slice(&super::Web::get("i18n/pt-BR.json")?.data).ok()?;
+    let text = words[format!("err.{}", of(msg)?)].as_str()?;
+    match what(bare(msg)) {
+        Some(w) => Some(text.replace("{what}", w)),
+        None => Some(text.to_string()).filter(|t| !t.contains("{what}")),
+    }
+}
+
 /// Returns the error answer `body` of message `msg` with its `code` (see `of`) and, when the message quotes one, `what` it is about; a message without a code leaves `body` as it is.
 pub fn add(mut body: Value, msg: &str) -> Value {
     if let Some(code) = of(msg) {
@@ -118,6 +128,12 @@ mod tests {
             assert_eq!(of(msg), code, "{msg}");
         }
         assert_eq!(add(json!({"error": "x"}), "op 1: unknown filter 'foo' ('for')"), json!({"error": "x", "code": "filter", "what": "foo"}));
+    }
+
+    #[test]
+    fn a_message_is_told_in_portuguese_with_what_it_is_about() {
+        assert_eq!(portuguese("card \"7\" already exists: A, in column todo").as_deref(), Some("já existe um card 7. Tente de novo e ele recebe o próximo número livre"));
+        assert_eq!(portuguese("reaction must be an emoji"), None);
     }
 
     #[test]

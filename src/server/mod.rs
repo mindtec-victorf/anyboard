@@ -1,5 +1,5 @@
 mod cloud;
-mod codes;
+pub(crate) mod codes;
 pub mod live;
 mod mine;
 mod ops;
@@ -143,7 +143,7 @@ const TEXT_EXT: [&str; 13] = ["md", "markdown", "txt", "log", "json", "jsonl", "
 
 #[derive(RustEmbed)]
 #[folder = "skills/devboard/web/"]
-struct Web;
+pub(crate) struct Web;
 
 struct App {
     home: PathBuf,

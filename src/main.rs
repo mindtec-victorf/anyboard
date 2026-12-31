@@ -7,7 +7,7 @@ fn main() {
         let cli = args::parse();
         let nudges = !matches!(cli.cmd, args::Cmd::Hook { .. } | args::Cmd::Hint { .. } | args::Cmd::Sync { .. } | args::Cmd::Logout { .. });
         if let Err(e) = commands::run(cli) {
-            let msg = e.render();
+            let msg = devboard::cli::fmt::error_text(&e);
             if !msg.is_empty() {
                 let _ = writeln!(std::io::stderr(), "{msg}");
             }

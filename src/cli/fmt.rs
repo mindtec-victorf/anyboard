@@ -27,6 +27,16 @@ pub fn portuguese() -> bool {
     std::env::var("DEVBOARD_LANG").is_ok_and(|l| l.to_lowercase().starts_with("pt"))
 }
 
+/// Returns error `e` as the terminal shows it (see `BoardError::render`), empty for one that shows nothing; for a person at a terminal (see `heard::at_terminal`) whose `DEVBOARD_LANG` is Portuguese, the same in Portuguese comes on the next line when it has words for it. Agents always read English.
+pub fn error_text(e: &crate::error::BoardError) -> String {
+    let text = e.render();
+    let said = text.lines().last().and_then(|l| l.split_once(": ")).map(|(_, m)| m);
+    match said.filter(|_| portuguese() && crate::cli::heard::at_terminal()).and_then(crate::server::codes::portuguese) {
+        Some(pt) => format!("{text}\n{pt}"),
+        None => text,
+    }
+}
+
 /// Writes one warning line to stderr, or into the buffer of a running `capture`.
 pub fn warn(line: &str) {
     if !captured(&format!("{line}
