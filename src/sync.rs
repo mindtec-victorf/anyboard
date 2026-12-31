@@ -321,7 +321,7 @@ fn told(conn: &rusqlite::Connection, bid: &str, cid: &str, key: &str, lost: Opti
     Ok(rows.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|e| e["fields"].get(key).is_some_and(|f| same_value(f.get("lost"), lost))))
 }
 
-/// Merges changes from another copy of board `bid` (in the shape `changes` returns), after recording the card texts edited here without devboard (see `outside::record_board`), in one transaction: creates the board from its metadata when it is missing, never taking its `repos`, which name folders of another computer, takes no value a write here would refuse (see `received`), adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), merges the board metadata key by key (a key only the other side changed, see `board_key`, comes from it; one both sides changed keeps the value of the newer event, the local one on a tie unless the other side already logged the conflict, and the value left out is logged as a `conflict` board event by `sync` with {key: {kept, lost, by, ts}}, that of `links` in an event of its own, see `shown`; every other key stays), archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: what is here stays, unless an event new here explains the other value, by changing the field to it (the text: see `follows`, from the text here or from the one a `text` event left) or by being the `conflict` in which the other side already kept the value here as lost; a field changed here too (see `touched`, over the local events after event `since`) comes from the copy with the newer `updated`, the local one on a tie, a date in the future counting as none (see `past`). The heading of the text follows the merged title (see `derive::retitle`). The value left out of a field both changed, and one that came with no event to explain it, is logged once as a `conflict` event by `sync` with {field: {kept, lost, by, ts}}, `by` null when nobody signed it. In a payload with `more`, whose cards may be ahead of its events, a field with no event yet waits for the next part, and a text with only some of its events comes in with the one here kept as lost. A payload without cards, events or metadata for a missing board changes nothing, and neither does one with `again` whose `since` is after the newest event here: this copy lost events (it was restored from a backup), and the sender starts over with all of its history, which tells apart what changed here since. Returns (how many events were new, the newest event number before the merge, the newest after it). A card that is another one than the card with its number here (see `another`) is left out whole. Of two versions of a card written in the same second the one here stays, unless a conflict comes logged: then the other side already chose its own. With `renames` in `p`, an attachment with the name of another file of the card here is left out too (see `same_name`), as its machine sends it again under another name. The copy of an attachment detached there leaves the card's files here as well, so a new one of the same name takes its place.
+/// Merges changes from another copy of board `bid` (in the shape `changes` returns), after recording the card texts edited here without devboard (see `outside::record_board`), in one transaction: creates the board from its metadata when it is missing, never taking its `repos`, which name folders of another computer, takes no value a write here would refuse (see `received`), adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), merges the board metadata key by key (a key only the other side changed, see `board_key`, comes from it; one both sides changed keeps the value of the newer event, the local one on a tie unless the other side already logged the conflict, and the value left out is logged as a `conflict` board event by `sync` with {key: {kept, lost, by, ts}}, that of `links` in an event of its own, see `shown`; every other key stays), archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: what is here stays, unless an event new here explains the other value, by changing the field to it (the text: see `follows`, from the text here or from the one a `text` event left) or by being the `conflict` in which the other side already kept the value here as lost; a field changed here too (see `touched`, over the local events after event `since`) comes from the copy with the newer `updated`, the local one on a tie, a date in the future counting as none (see `past`). The heading of the text follows the merged title (see `derive::retitle`). The value left out of a field both changed, and one that came with no event to explain it, is logged once as a `conflict` event by `sync` with {field: {kept, lost, by, owner, ts, now: the `author` of the one that stayed}}, `by` null when nobody signed it. In a payload with `more`, whose cards may be ahead of its events, a field with no event yet waits for the next part, and a text with only some of its events comes in with the one here kept as lost. A payload without cards, events or metadata for a missing board changes nothing, and neither does one with `again` whose `since` is after the newest event here: this copy lost events (it was restored from a backup), and the sender starts over with all of its history, which tells apart what changed here since. Returns (how many events were new, the newest event number before the merge, the newest after it). A card that is another one than the card with its number here (see `another`) is left out whole. Of two versions of a card written in the same second the one here stays, unless a conflict comes logged: then the other side already chose its own. With `renames` in `p`, an attachment with the name of another file of the card here is left out too (see `same_name`), as its machine sends it again under another name. The copy of an attachment detached there leaves the card's files here as well, so a new one of the same name takes its place.
 pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i64, i64)> {
     crate::model::ids::check_id("board", bid)?;
     if p.get("contract").is_some_and(|c| *c != json!(CONTRACT)) {
@@ -457,9 +457,9 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             let theirs_win = here < there || (here == there && logged);
             let gave_up = |k: &str| fresh.iter().filter(|e| e["kind"] == "conflict").filter_map(|e| e["fields"].get(k)?.get("lost")).collect::<Vec<_>>();
             let (mut out, mut lost, mut took) = (mine.clone(), Map::new(), !their_keys.is_empty());
-            let mut lose = |k: &str, kept: Option<&Value>, gone: Option<&Value>, last: Option<&Value>| -> Result<()> {
+            let mut lose = |k: &str, kept: Option<&Value>, gone: Option<&Value>, last: Option<&Value>, now: Option<&Value>| -> Result<()> {
                 if !told(&ctx.tx, bid, &cid, k, gone)? {
-                    let mut f = json!({"lost": gone, "by": last.map(|l| &l["by"]), "ts": last.map(|l| &l["ts"])});
+                    let mut f = json!({"lost": gone, "by": last.map(|l| &l["by"]), "owner": last.map(|l| &l["owner"]), "ts": last.map(|l| &l["ts"]), "now": now});
                     if k != TEXT {
                         f["kept"] = json!(kept);
                     }
@@ -483,9 +483,9 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                     };
                 }
                 if both && take {
-                    lose(k, their, my, my_last.get(k))?;
+                    lose(k, their, my, my_last.get(k), their_last.get(k))?;
                 } else if !take && if both { their_keys.contains(k) } else { !more(p) } {
-                    lose(k, my, their, their_last.get(k))?;
+                    lose(k, my, their, their_last.get(k), my_last.get(k))?;
                 }
             }
             let title = |c: &Map<String, Value>| c.get("title").and_then(Value::as_str).unwrap_or("").to_string();
@@ -499,9 +499,9 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                 let part = wrote && !both && !said && more(p);
                 from_theirs = if both { theirs_win && said } else { said || part || gave_up(TEXT).into_iter().filter_map(Value::as_str).any(|t| leads(t, &my_md)) };
                 if from_theirs && (both || part) {
-                    lose(TEXT, None, Some(&json!(my_md)), my_last.get(TEXT))?;
+                    lose(TEXT, None, Some(&json!(my_md)), my_last.get(TEXT), their_last.get(TEXT))?;
                 } else if !from_theirs && if both { wrote } else { !more(p) } {
-                    lose(TEXT, None, Some(&json!(md)), their_last.get(TEXT))?;
+                    lose(TEXT, None, Some(&json!(md)), their_last.get(TEXT), my_last.get(TEXT))?;
                 }
             }
             if (took || from_theirs) && here < there {
@@ -1136,7 +1136,7 @@ fn backdrop(home: &Path, bid: &str, url: &str, key: &str) -> Result<()> {
     Ok(())
 }
 
-/// Returns why a sync failed with `e` as one word the page can explain, never the message itself, which may name an address: `login` (the key or the login was refused, or there is none), `account` (see `HELD`), `access` (the Cloud does not let this account open the board), `certificate` (the server's certificate was refused), `offline` (the Cloud was not reached), `server` (it answered with an error or something unreadable) or `local` (this computer could not read or write the board).
+/// Returns why a sync failed with `e` as one word the page can explain, never the message itself, which may name an address: `login` (the key or the login was refused, or there is none), `account` (see `HELD`), `access` (the Cloud does not let this account open the board), `full` (the space has no room left), `certificate` (the server's certificate was refused), `offline` (the Cloud was not reached), `server` (it answered with an error or something unreadable) or `local` (this computer could not read or write the board).
 pub(crate) fn why(e: &BoardError) -> &'static str {
     let m = e.message();
     if m == HELD {
@@ -1150,6 +1150,7 @@ pub(crate) fn why(e: &BoardError) -> &'static str {
     match status {
         Some(401) => "login",
         Some(403 | 404) => "access",
+        Some(507) => "full",
         Some(_) => "server",
         None if m.contains("certificate") => "certificate",
         None if ["io: ", "timeout: ", "host not found", "connection failed", "CONNECT proxy failed"].iter().any(|p| m.starts_with(p)) => "offline",
@@ -1525,6 +1526,7 @@ mod tests {
             (HELD, "account"),
             ("cloud: http status: 403", "access"),
             ("cloud: not found (404)", "access"),
+            ("cloud: http status: 507", "full"),
             ("cloud: http status: 502", "server"),
             ("cloud: json: expected value at line 1", "server"),
             ("cloud: no answer for this board", "server"),
