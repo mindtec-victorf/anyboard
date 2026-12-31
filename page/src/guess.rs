@@ -67,10 +67,10 @@ pub async fn turn() -> Turn {
     Turn(())
 }
 
-/// Drops the etag of the ops on cards this page wrote and has not read again, whose etag on screen is the one from before that write; an op that replaces the whole text keeps it.
+/// Drops the etag of the ops on cards this page wrote and has not read again, whose etag on screen is the one from before that write; an op that replaces the whole text keeps it, and so does an approval, which counts only for what the person saw.
 pub fn loosen(board: &str, ops: &mut [Value]) {
     TOUCHED.with(|t| {
-        for op in ops.iter_mut().filter(|op| s(op, "op") != "text") {
+        for op in ops.iter_mut().filter(|op| !["text", "approve"].contains(&s(op, "op").as_str())) {
             if t.borrow().contains(&format!("{board}:{}", s(op, "card"))) {
                 if let Some(o) = op.as_object_mut() {
                     o.remove("etag");
@@ -281,17 +281,26 @@ pub fn card(d: &Value, ops: &[Value], now: &str) -> Value {
                     }
                 }
             }
+            "reword" => {
+                for o in named(c, op) {
+                    let was = o.insert("text".into(), get(op, "text").clone());
+                    o.insert("edited".into(), json!({"ts": now, "by": "human", "was": was}));
+                }
+            }
+            "approve" => {
+                c.remove("approval_request");
+                for m in list(c, "messages").iter_mut().filter(|m| has(op, "shows") && get(m, "n") == get(op, "shows")) {
+                    m["open"] = json!(false);
+                    if let Some(o) = m.as_object_mut() {
+                        let said = [s(op, "text"), crate::i18n::t(if get(op, "yes") == &json!(true) { "ap.done_yes" } else { "ap.done_no" })];
+                        push(o, "replies", json!({"by": "human", "ts": now, "text": said.iter().find(|x| !x.is_empty())}));
+                    }
+                }
+            }
             "unsay" => list(c, "messages").retain(|m| !same(m)),
             "react" => {
-                for m in list(c, "messages").iter_mut().filter(|m| same(m)) {
-                    let to = if has(op, "reply_ts") {
-                        m.get_mut("replies").and_then(Value::as_array_mut).and_then(|l| l.iter_mut().find(|r| s(r, "ts") == s(op, "reply_ts") && s(r, "by") == s(op, "reply_by")))
-                    } else {
-                        Some(m)
-                    };
-                    if let Some(o) = to.and_then(Value::as_object_mut) {
-                        react(o, &s(op, "emoji"));
-                    }
+                for o in named(c, op) {
+                    react(o, &s(op, "emoji"));
                 }
             }
             "relate" => {
@@ -305,6 +314,17 @@ pub fn card(d: &Value, ops: &[Value], now: &str) -> Value {
         }
     }
     out
+}
+
+/// Returns the message op `op` names by `n`, or its answer named by `reply_ts` and `reply_by`; empty when the card has none.
+fn named<'a>(c: &'a mut Map<String, Value>, op: &Value) -> Vec<&'a mut Map<String, Value>> {
+    let m = list(c, "messages").iter_mut().filter(|m| get(m, "n") == get(op, "n"));
+    if !has(op, "reply_ts") {
+        return m.filter_map(Value::as_object_mut).collect();
+    }
+    m.filter_map(|m| m.get_mut("replies").and_then(Value::as_array_mut).and_then(|l| l.iter_mut().find(|r| s(r, "ts") == s(op, "reply_ts") && s(r, "by") == s(op, "reply_by"))))
+        .filter_map(Value::as_object_mut)
+        .collect()
 }
 
 /// Returns the list under `k` of `o`, created empty when it is missing or is not a list.
@@ -366,6 +386,15 @@ mod tests {
         assert_eq!((&c["messages"][0]["reactions"][0]["by"][0], &c["messages"][0]["replies"][0]["text"]), (&json!("human"), &json!("oi")));
         let twice = card(&c, &[json!({"op": "react", "n": 1, "emoji": "+"})], "now");
         assert_eq!(twice["messages"][0]["reactions"], json!([]));
+    }
+
+    #[test]
+    fn an_edit_and_a_yes_show_before_the_server_answers() {
+        let d = json!({"id": "1", "approval_request": {"state": "new"}, "messages": [{"n": 1, "text": "a", "replies": [{"ts": "t", "by": "human", "text": "b"}]}]});
+        let out = card(&d, &[json!({"op": "reword", "card": "1", "n": 1, "text": "c"}), json!({"op": "reword", "card": "1", "n": 1, "reply_ts": "t", "reply_by": "human", "text": "e"})], "now");
+        let m = &out["messages"][0];
+        assert_eq!((&m["text"], &m["edited"]["was"], &m["replies"][0]["text"], &m["replies"][0]["edited"]["was"]), (&json!("c"), &json!("a"), &json!("e"), &json!("b")));
+        assert!(card(&d, &[json!({"op": "approve", "card": "1", "yes": true, "etag": "x"})], "now").get("approval_request").is_none());
     }
 
     #[test]

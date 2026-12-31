@@ -6,6 +6,8 @@
 - **Enter right after Tab opens the card that has the focus,** and Enter on a link follows the link.
 - **Errors of the server show in the page's language,** with what to do next.
 - **Archiving a card, a column or a board offers Undo** for ten seconds. New board and Archive board show only to who may use them.
+- **Edit what you wrote in a card,** also in an answer. "edited" shows what it said before.
+- **Approve a card on the card itself.** The box says what your yes covers, or what changed since the last one, and a card that changes while you decide is not approved.
 - **What you type survives a reload:** new cards, answers, comments and descriptions, until the tab closes.
 - **The page's server asks a key of every write over HTTP,** new at each start, given to its own page. A program that posts to `/api/` reads it from `GET /api/config` first (see `docs/api.md`).
 - **The installers bring the newest published version,** not the code of `main`, and check it against the `SHA256SUMS` of the release. `DEVBOARD_VERSION` picks one; a Mac binary is used when the release has it.

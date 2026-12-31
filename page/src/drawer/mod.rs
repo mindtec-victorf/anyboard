@@ -52,6 +52,8 @@ struct St {
     quote: Option<(String, String)>,
     threads: HashSet<String>,
     replying: Option<String>,
+    rewording: Option<String>,
+    before: HashSet<String>,
     seen: Option<usize>,
     adding: bool,
     listing: bool,
@@ -148,6 +150,8 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
         quote: prev.as_ref().and_then(|p| p.quote.clone()),
         threads: prev.as_ref().map(|p| p.threads.clone()).unwrap_or_default(),
         replying: prev.as_ref().and_then(|p| p.replying.clone()),
+        rewording: prev.as_ref().and_then(|p| p.rewording.clone()),
+        before: prev.as_ref().map(|p| p.before.clone()).unwrap_or_default(),
         seen: prev.as_ref().and_then(|p| p.seen),
         adding: prev.as_ref().is_some_and(|p| p.adding),
         listing: prev.as_ref().is_some_and(|p| p.listing),
@@ -246,6 +250,7 @@ async fn write(list: Vec<Value>) -> bool {
     });
     let list: Vec<Value> = list.collect();
     foresee(&list);
+    let stale = if list.iter().any(|op| s(op, "op") == "approve") { "ap.stale" } else { "drawer.stale" };
     let mut list = list;
     if let Some(op) = list.iter_mut().rfind(|op| s(op, "op").ends_with("_time")) {
         op["shows"] = field(&st().d, "time").clone();
@@ -255,9 +260,9 @@ async fn write(list: Vec<Value>) -> bool {
             (x.o.on_changed)();
             true
         }
-        Err(e) if e.status == 409 => {
+        Err(e) if e.status == 409 || s(&e.body, "code") == "stale" => {
             take_back(&x);
-            toast(&t("drawer.stale"));
+            toast(&t(stale));
             (x.o.on_changed)();
             false
         }
