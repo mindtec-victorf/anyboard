@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- **A change that lost in a sync is warned about once** in the terminal; `today` and the page go on listing it.
+- **`show` says who left each point not proven.** Exporting back to 0.7 files no longer loses a write made at the same moment, and a second conflicting 0.x file keeps the first.
+- **A card that could not be read says so** and offers to try again. On a phone the card holds the keyboard focus, and more of its controls are 44 px on any touch screen.
 - **On a phone, the top bar fits.** From 320 px the board's name, Today and your profile stay in sight; Share is an icon, and what does not fit is under "···". Buttons and menus are 44 px to the touch.
 - **Text is easier to read** over background photos and in the dark theme: titles, avatars, the column tags of the table and the state of the sync.
 - **Enter right after Tab opens the card that has the focus,** and Enter on a link follows the link.
