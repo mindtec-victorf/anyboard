@@ -62,18 +62,22 @@ fn reason(status: u16, error: &str) -> Option<&'static str> {
     })
 }
 
+/// Returns `headers` with the key of the page's writes, `X-Board-Key`, at the end.
+fn keyed<'a>(headers: &[(&'a str, &'a str)], key: &'a str) -> Vec<(&'a str, &'a str)> {
+    [headers, &[("X-Board-Key", key)]].concat()
+}
+
 /// Sends a request like `fetch`, a write of this computer (a POST to `/api/`) with the key `GET /api/config` gave in `X-Board-Key`. A server that started again has another key and refuses with code `key`: the key is read again and the write sent once more.
 async fn send(method: &str, path: &str, headers: &[(&str, &str)], body: Option<JsValue>) -> Result<Value, ApiErr> {
     if method == "GET" || !path.starts_with("/api/") {
         return fetch(method, path, headers, body).await;
     }
     let key = KEY.with(|k| k.borrow().clone());
-    let with = |key: &str| [headers, &[("X-Board-Key", key)]].concat();
-    match fetch(method, path, if key.is_empty() { headers.to_vec() } else { with(&key) }.as_slice(), body.clone()).await {
+    match fetch(method, path, if key.is_empty() { headers.to_vec() } else { keyed(headers, &key) }.as_slice(), body.clone()).await {
         Err(e) if e.status == 403 && val::s(&e.body, "code") == "key" => {
             get("/api/config").await?;
             let key = KEY.with(|k| k.borrow().clone());
-            fetch(method, path, &with(&key), body).await
+            fetch(method, path, &keyed(headers, &key), body).await
         }
         answer => answer,
     }
