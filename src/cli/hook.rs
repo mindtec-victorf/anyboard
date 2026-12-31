@@ -184,7 +184,7 @@ fn news(db: &Db, b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> crate::err
                         let last = format!("{id}#{n} {} replied on {by}'s message ({text}): {}", author(r.last()), told(r.last(), id));
                         out.push((format!("m:{id}:{n}:{}", r.len()), last));
                     }
-                    None => out.push((format!("m:{id}:{n}"), format!("{id}#{n} {by} asks the agent: {text}"))),
+                    None => out.push((format!("m:{id}:{n}"), format!("{id}#{n} {by} asks {}: {text}", m.get("for").map_or("the agent".into(), |f| format!("agent {}", crate::cli::fmt::plain(f)))))),
                 },
                 Some("user") if !open => {
                     let who = author(m.get("reply"));

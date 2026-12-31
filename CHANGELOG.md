@@ -15,6 +15,12 @@
 - **`devboard logout` also ends the connection at the Cloud,** when the Cloud supports it.
 - **If you run your own AnyBoard Cloud, update it to this version first:** it is the Cloud that says who sent each change.
 - **What is signed as the person on the command line says so.** It arrives with "from the command line" and is told to agents as not confirmed; only what is written on the page counts as the person's own word. `approve --quote` works as before.
+- **Finishing a card names the cards that waited for it,** on any board, with the command that releases each one. `next` lists those still marked as waiting for finished cards. Nothing is released by itself.
+- **`finish` says only what is missing.** With a proof on the card it no longer asks for another, nor for an approval nobody required.
+- **A message to one agent says whom it is for** in `inbox` and at the start of a session.
+- **Messages of the command line are in English** unless `DEVBOARD_LANG` starts with `pt`: the question to repeat in the chat, the message of `finish --test` and the warnings on WSL. `--no-checklist` is the same as `--sem-checklist`.
+- **Measured time stops at the agent's last activity.** A claim left open no longer counts the wait after it.
+- **`search` is faster on large data:** it reads each card once, not up to three times.
 
 ## 1.22.1
 - **Board settings changed on two machines all stay.** Columns, brief, tag colors, links and background now merge one by one, instead of one side replacing the other. When both sides change the same setting, the newer one stays and the other is kept in a `conflict` event of the board.

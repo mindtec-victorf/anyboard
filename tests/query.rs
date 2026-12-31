@@ -31,7 +31,7 @@ fn query_terms() {
         ("for:user", &["1", "4"]),
         ("for:agent", &["2"]),
         ("for:agent:codex-tests", &["2"]),
-        ("is:blocked", &["1"]),
+        ("is:blocked", &["1", "2"]),
         ("is:waiting", &["2"]),
         ("is:open", &["1", "2", "4"]),
         ("is:claimed", &["2"]),

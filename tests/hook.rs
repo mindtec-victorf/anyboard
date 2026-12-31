@@ -275,9 +275,9 @@ fn a_question_on_the_card_is_repeated_for_the_chat_and_recalled_by_the_hook() {
     assert_eq!(run(&home, &repo, &["add", "2", "--title", "y"], &[], "").2, 0);
     let (out, err, code, _) = run(&home, &repo, &["ask", "1", "Which  domain\nfor the passkey?"], &SESSION, "");
     assert_eq!(code, 0, "{err}");
-    assert!(out.ends_with("\nRepita no chat: Which domain for the passkey?\n"), "{out}");
+    assert!(out.ends_with("\nRepeat in the chat: Which domain for the passkey?\n"), "{out}");
     let (out, _, _, _) = run(&home, &repo, &["diverge", "1", "item 2: out of scope"], &SESSION, "");
-    assert!(out.ends_with("\nRepita no chat: Divergência: item 2: out of scope\n"), "{out}");
+    assert!(out.ends_with("\nRepeat in the chat: Divergence: item 2: out of scope\n"), "{out}");
     assert_eq!(run(&home, &repo, &["ask", "2", "Asked from elsewhere?"], &[("DEVBOARD_SESSION", "s2")], "").2, 0);
     let (out, _, _, _) = run(&home, &repo, &["hook"], &[], &payload("UserPromptSubmit", &repo));
     assert!(out.contains("p:1#1 you asked the person and they have not answered yet; repeat it in the chat: Which domain"), "{out}");

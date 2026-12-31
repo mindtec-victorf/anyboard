@@ -300,7 +300,7 @@ fn next_and_finish_are_steps_of_run() {
 #[test]
 fn ask_by_mcp_ends_with_the_question_to_repeat_in_the_chat() {
     let out = session(&[&["init", "p", "--title", "P"], &["add", "1", "--title", "A", "--board", "p"]], &[write(1, "ask", json!({"board": "p", "card": "1", "text": "Ship on Friday?"}))]);
-    assert!(text(&out[0]).trim_end().ends_with("Repita no chat: Ship on Friday?"), "{}", text(&out[0]));
+    assert!(text(&out[0]).trim_end().ends_with("Repeat in the chat: Ship on Friday?"), "{}", text(&out[0]));
 }
 
 #[test]

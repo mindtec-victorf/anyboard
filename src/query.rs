@@ -129,7 +129,7 @@ fn term(key: &str, v: &str) -> Result<Term> {
     })
 }
 
-/// Parses a query: words are ANDed, `-word` negates, `key:value` filters on for, is, col (the column or the status it stands for), tag, p, due, claimed, parent (subtasks of a card), board, has and re (a case-insensitive regular expression of at most 200 characters over the same texts as free words, the id aside; values may be `"quoted"`), and other words are free text, looked up in the id (see `id_hit`), title, next, situation and text of the card. `due:` takes a date `YYYY-MM-DD`, compared with the card's day, or a local date and time `YYYY-MM-DDTHH:MM`, compared with the card's moment, a due date without a time lasting to the end of its day; `is:late` holds once a card's due moment has passed. Aliases: `for:me` = `for:user`; `p:high` = `p:1`, `p:medium` = `p:2`, `p:low` = `p:>=3`. Fails with `unknown filter '<key>' (...)` for an unknown key and `unknown value '<v>' for <key>: (...)` for a value a key does not take.
+/// Parses a query: words are ANDed, `-word` negates, `key:value` filters on for, is, col (the column or the status it stands for), tag, p, due, claimed, parent (subtasks of a card), board, has and re (a case-insensitive regular expression of at most 200 characters over the same texts as free words, the id aside; values may be `"quoted"`), and other words are free text, looked up in the id (see `id_hit`), title, next, situation and text of the card. `due:` takes a date `YYYY-MM-DD`, compared with the card's day, or a local date and time `YYYY-MM-DDTHH:MM`, compared with the card's moment, a due date without a time lasting to the end of its day; `is:late` holds once a card's due moment has passed. `is:blocked` is every card that is stopped: blocked, waiting or in a blocked column. Aliases: `for:me` = `for:user`; `p:high` = `p:1`, `p:medium` = `p:2`, `p:low` = `p:>=3`. Fails with `unknown filter '<key>' (...)` for an unknown key and `unknown value '<v>' for <key>: (...)` for a value a key does not take.
 pub fn parse(q: &str) -> Result<Query> {
     let mut terms = Vec::new();
     for w in words(q) {
@@ -214,7 +214,7 @@ fn holds(t: &Term, board: &str, c: &Map<String, Value>, md: &str) -> bool {
         Term::For(w) if w == "agent" => assignee == "agent" || assignee.starts_with("agent:") || assignee.starts_with("agent@"),
         Term::For(w) => assignee == w,
         Term::Is(s) => match s.as_str() {
-            "blocked" => !text(c, "blocked").is_empty(),
+            "blocked" => !text(c, "blocked").is_empty() || !text(c, "waiting").is_empty() || crate::store::read::state_of(c) == Some("blocked"),
             "waiting" => !text(c, "waiting").is_empty(),
             "open" => crate::store::read::state_of(c) != Some("done"),
             "claimed" => c.get("claimed_by").is_some_and(|v| !v.is_null()),

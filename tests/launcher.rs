@@ -226,7 +226,7 @@ fn wsl_without_interop_keeps_the_linux_binary() {
         "",
     );
     assert_eq!((out.as_str(), code), (format!("devboard {}", env!("CARGO_PKG_VERSION")).as_str(), 0), "{err}");
-    assert!(err.lines().any(|l| l == "devboard: WSL sem interop; usando os dados do Linux"), "{err}");
+    assert!(err.lines().any(|l| l == "devboard: WSL without interop; using the data of Linux"), "{err}");
 }
 
 /// Checks that DEVBOARD_WSL=native keeps the Linux binary on WSL even with the Windows side reachable, without any warning.
@@ -301,11 +301,11 @@ fn wsl_keeps_the_data_named_by_devboard_home_or_binary() {
     let envs = with(("DEVBOARD_HOME", linux_home.to_str().unwrap()));
     let (out, err, code) = call("bash", launcher, &envs);
     assert_eq!((out.as_str(), code), (crate_version.as_str(), 0), "a Linux DEVBOARD_HOME keeps the Linux binary: {err}");
-    assert_eq!(err.lines().filter(|l| l.contains("ainda não migraram")).count(), 1, "{err}");
+    assert_eq!(err.lines().filter(|l| l.contains("has not moved to Windows yet")).count(), 1, "{err}");
     assert!(err.contains("cp -r") && err.contains(linux_home.to_str().unwrap()), "the warning carries the copy command: {err}");
     let (out, err, code) = call("python3", shim, &envs);
     assert_eq!((out.as_str(), code), (crate_version.as_str(), 0), "{err}");
-    assert!(!err.contains("ainda não migraram"), "the warning comes once: {err}");
+    assert!(!err.contains("has not moved to Windows yet"), "the warning comes once: {err}");
 
     let (out, err, code) = call("bash", launcher, &with(("DEVBOARD_HOME", "/mnt/c/Users/Ana/boards")));
     assert_eq!(code, 0, "{err}");

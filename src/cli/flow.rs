@@ -1,6 +1,6 @@
 use crate::cli::args::{numbers, Common};
 use crate::cli::commands::{agent_name, board_of, brief_levels, require_checklist, require_open, shown, some, step_told, Ctx};
-use crate::cli::fmt::{line, out, plain};
+use crate::cli::fmt::{line, out, plain, portuguese};
 use crate::cli::{crew, handoff};
 use crate::cli::context::clip;
 use crate::cli::hook::{cli_invocation, load_seen, seen_file};
@@ -69,8 +69,8 @@ fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&s
     })
 }
 
-/// Returns the column a card view `v` is in and why, as `<column> (<why>)`: its block or what it waits for, every item ticked (in Final, with what is still missing), how many of its items or subcards are open, or that it was moved there when none of these puts it there.
-fn placed(v: &Map<String, Value>) -> String {
+/// Returns the column a card view `v` is in and why, as `<column> (<why>)`: its block or what it waits for, every item ticked (in Final, with the proof as missing unless `proven`), how many of its items or subcards are open, or that it was moved there when none of these puts it there.
+fn placed(v: &Map<String, Value>, proven: bool) -> String {
     let count = |k: &str| v.get(k).and_then(Value::as_array).and_then(|c| Some((c.first()?.as_i64()?, c.get(1)?.as_i64()?)));
     let items = count("checklist");
     let full = items.is_some_and(|(all, done)| all == done);
@@ -79,7 +79,7 @@ fn placed(v: &Map<String, Value>) -> String {
     let why = match state_of(v) {
         Some("blocked") => said("blocked").map(|b| format!("blocked: {b}")).or(said("waiting").map(|w| format!("waiting: {w}"))).unwrap_or("it was moved there".into()),
         Some("done") if full => "every item is ticked".into(),
-        Some("final") if full => "every item is ticked; the proof and the approval are missing".into(),
+        Some("final") if full => (if proven { "every item is ticked; only the move to done is missing" } else { "every item is ticked; the proof is missing" }).into(),
         _ if pinned => "it was moved there".into(),
         _ => match (count("children"), items, v.get("progress").and_then(Value::as_i64)) {
             (Some((all, done)), _, _) => format!("{done} of {all} subcard(s) done"),
@@ -118,7 +118,7 @@ pub fn ticked(was: &str, now: &str, ns: &[i64], done: bool) -> Vec<String> {
     parts
 }
 
-/// Returns what card `cid` of `tb` still needs when every item of its checklist is ticked and it waits in Final: its whole text, to compare the work with, when it says more than its items (see `handoff::whole`), then what nobody proved yet (see `read::doubts`), then a line with the proof (`verify` when a reference of the card has none since its last change, else an attachment) and the move to Done. Returns nothing for any other card.
+/// Returns what card `cid` of `tb` still needs when every item of its checklist is ticked and it waits in Final: its whole text, to compare the work with, when it says more than its items (see `handoff::whole`), then what nobody proved yet (see `read::doubts`), then a line with the proof it lacks (`verify` when a reference of the card has none since its last change, else an attachment when nothing proves the card yet) and the move to Done. Returns nothing for any other card.
 pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
     let v = tb.view(&db.conn, cid)?;
     let full = v.get("checklist").and_then(Value::as_array).is_some_and(|c| c[0] == c[1]);
@@ -127,13 +127,17 @@ pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
     }
     let at = format!("--board {}", arg(&tb.id));
     let id = arg(cid);
-    let proof = if tb.unproven(&db.conn, cid)?.is_empty() { format!("devboard attach {id} <file> {at}") } else { format!("devboard verify {id} --proof <file> {at}") };
+    let proof = match (tb.unproven(&db.conn, cid)?.is_empty(), tb.proven(&db.conn, cid)?) {
+        (false, _) => format!(": add the proof (devboard verify {id} --proof <file> {at}), then "),
+        (true, false) => format!(": add the proof (devboard attach {id} <file> {at}), then "),
+        (true, true) => "; ".into(),
+    };
     let (_, md, _) = tb.read_card(&db.conn, cid)?;
     let whole = crate::cli::handoff::whole(&md, &v, &tb.render_template(v.get("title").and_then(Value::as_str).unwrap_or("")), tb.hands(&db.conn, cid)?.as_ref());
     let check = if whole.is_empty() { String::new() } else { format!("  every item is ticked; compare what you did with the card, whole:\n{whole}---\n") };
     let doubts = crate::store::read::doubts(&tb.events(&db.conn, cid)?);
     let doubts = if doubts.is_empty() { String::new() } else { format!("  not proven yet: {}\n", doubts.iter().enumerate().map(|(i, t)| format!("{}. {t}", i + 1)).collect::<Vec<_>>().join("; ")) };
-    Ok(format!("{check}{doubts}  card {cid} is in final, not done: add the proof ({proof}), then close it: devboard move {id} done {at}\n"))
+    Ok(format!("{check}{doubts}  card {cid} is in final, not done{proof}close it: devboard move {id} done {at}\n"))
 }
 
 /// Claims card `card` of board `b` for `agent` for 2h, as `claim` does, and returns (its board, its id there, whether `agent` was not on it before). Fails, writing nothing, when the card does not exist, is done or has no checklist.
@@ -242,7 +246,8 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next:
     let mut first = Vec::new();
     let mut s = String::new();
     let still = tb.open_items(&db.conn, &tc)?;
-    let at = placed(&view);
+    let proven = tb.proven(&db.conn, &tc)? && tb.unproven(&db.conn, &tc)?.is_empty();
+    let at = placed(&view, proven);
     let told = if did.is_empty() || closed { String::new() } else { format!("ticked: {}", did.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")) };
     if let Some(t) = test {
         first.extend([format!("card {tc} waits for the user to test it, in {}; released", plain(&view["column"])), told]);
@@ -250,7 +255,8 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next:
             first.push(format!("closes after their ok, not counted as behind: {}", some(still.iter().map(|(n, text)| format!("{n}. {}", clip(text, 60))).collect()).join("; ")));
         }
         first.extend(next.map(str::trim).filter(|n| !n.is_empty()).map(|n| format!("after the test: {}", clip(n, 120))));
-        s.push_str(&format!("Mensagem pronta para enviar: {}:{tc} está pronto. Teste: {}\n", tb.id, t.split_whitespace().collect::<Vec<_>>().join(" ")));
+        let what = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        s.push_str(&if portuguese() { format!("Mensagem pronta para enviar: {}:{tc} está pronto. Teste: {what}\n", tb.id) } else { format!("Message ready to send: {}:{tc} is ready. Test: {what}\n", tb.id) });
     } else if closed {
         first.push(format!("card {tc} is already closed, in {at}: nothing to release"));
         first.extend(next.map(|_| "no next step on a closed card".to_string()));

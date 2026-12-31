@@ -192,9 +192,10 @@ pub(super) fn require_checklist(tb: &Board, db: &mut Db, cid: &str, card: &str, 
     }
 }
 
-/// Returns the line that closes the output of every question to the person (`ask`, `diverge`, an `ask` op): `Repita no chat: <question>`, the question trimmed with its line breaks as spaces, so the agent also asks it in its chat answer.
+/// Returns the line that closes the output of every question to the person (`ask`, `diverge`, an `ask` op): `Repeat in the chat: <question>`, in Portuguese when `DEVBOARD_LANG` asks for it (see `fmt::portuguese`), the question trimmed with its line breaks as spaces, so the agent also asks it in its chat answer.
 fn repeat_line(question: &str) -> String {
-    format!("Repita no chat: {}\n", question.split_whitespace().collect::<Vec<_>>().join(" "))
+    let head = if crate::cli::fmt::portuguese() { "Repita no chat" } else { "Repeat in the chat" };
+    format!("{head}: {}\n", question.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// Returns the checklist of card text as `checklist:` and one `  <n> [ ] <item>` line per item (`[x]` when ticked), or an empty text when there is none.
@@ -248,7 +249,7 @@ fn warn_claim(b: &AnyBoard, db: &Db, cid: &str, by: &str) {
         return;
     }
     if let Some(who) = crate::cli::crew::others(&view, by) {
-        let why = claims[0].get("note").map(flat).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
+        let why = claims[0].get("note").filter(|n| !n.is_null()).map(flat).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
         warn(&format!("also on card {cid}: {who}{why}"));
     }
 }
@@ -371,17 +372,18 @@ fn titled(db: &Db, b: &AnyBoard, m: &Map<String, Value>) -> Map<String, Value> {
     m
 }
 
-/// Returns one inbox or requests line: `<card>#<n> <time to the minute> <by>: <text>  (<title>)`, with the time, writer and text of the message's last answer when its thread has any, and then how many entries came before it and the command that shows them, `at` being its ` --board <id>` or nothing.
+/// Returns one inbox or requests line: `<card>#<n> <time to the minute> <by>: <text>  (<title>)`, `<by> to <agent>` when it calls one agent by name, with the time, writer and text of the message's last answer when its thread has any, and then how many entries came before it and the command that shows them, `at` being its ` --board <id>` or nothing.
 fn message_line(m: &Map<String, Value>, at: &str) -> String {
     let replies = m.get("replies").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let last = replies.last().and_then(Value::as_object).unwrap_or(m);
     let before = if replies.is_empty() { String::new() } else { format!("  +{} before it: show {} --events 0{at}", replies.len(), navigate::arg(&plain(&m["card"]))) };
     let ts: String = last.get("ts").and_then(Value::as_str).unwrap_or("").chars().take(16).collect::<String>().replace('T', " ");
     format!(
-        "{}#{} {ts} {}: {}  ({}){before}",
+        "{}#{} {ts} {}{}: {}  ({}){before}",
         plain(&m["card"]),
         plain(&m["n"]),
         crate::store::owner::signed(last, "by"),
+        m.get("for").map(|f| format!(" to {}", flat(f))).unwrap_or_default(),
         last.get("text").map(flat).unwrap_or_default(),
         m.get("title").map(flat).unwrap_or_default()
     )
@@ -1159,11 +1161,12 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 }
                 extra.push(("item", json!(n)));
             }
-            let m = tb.ask(&mut db, &tc, &format!("Divergência: {}", text.trim()), vec![], &by_of(&c), None)?;
+            let said = format!("{}: {}", if crate::cli::fmt::portuguese() { "Divergência" } else { "Divergence" }, text.trim());
+            let m = tb.ask(&mut db, &tc, &said, vec![], &by_of(&c), None)?;
             extra.insert(0, ("n", m["n"].clone()));
             tb.log(&mut db, &tc, "diverged", &by_of(&c), extra)?;
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
-            out(&format!("{card}#{} asked the person to accept or refuse the divergence; Final and Done wait for their answer\n{}", plain(&m["n"]), repeat_line(&format!("Divergência: {}", text.trim()))));
+            out(&format!("{card}#{} asked the person to accept or refuse the divergence; Final and Done wait for their answer\n{}", plain(&m["n"]), repeat_line(&said)));
         }
         Cmd::Verify { c, card, proof, with, failed } => {
             let mut db = ctx.rw()?;
@@ -1276,7 +1279,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let mut s = String::new();
             for cl in &cs {
                 let wrote = crate::cli::crew::wrote(cl).unwrap_or_default();
-                let why = cl.get("note").map(flat).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
+                let why = cl.get("note").filter(|n| !n.is_null()).map(flat).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
                 let id = plain(&cl["card"]);
                 let at = cl.get("n").and_then(Value::as_i64).map(|n| format!(" item {n}")).unwrap_or_default();
                 s.push_str(&format!("{}{id} {}{at} {wrote}{why}  ({})\n", " ".repeat(4usize.saturating_sub(id.chars().count())), crate::store::owner::signed(cl, "agent"), flat(&cl["title"])));

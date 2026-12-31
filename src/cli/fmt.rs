@@ -22,6 +22,11 @@ pub fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
     (r, text)
 }
 
+/// Returns whether `DEVBOARD_LANG` asks for Portuguese; every other value, and none, means English.
+pub fn portuguese() -> bool {
+    std::env::var("DEVBOARD_LANG").is_ok_and(|l| l.to_lowercase().starts_with("pt"))
+}
+
 /// Writes one warning line to stderr, or into the buffer of a running `capture`.
 pub fn warn(line: &str) {
     if !captured(&format!("{line}

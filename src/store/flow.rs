@@ -74,7 +74,7 @@ impl Board {
     }
 
     /// Returns whether something on card `cid` proves its work: an attachment, a comparison that passed (a `verified` event with `ok`) or a proof written with a step (see `log_step`).
-    fn proven(&self, conn: &Connection, cid: &str) -> Result<bool> {
+    pub fn proven(&self, conn: &Connection, cid: &str) -> Result<bool> {
         let evs = self.events(conn, cid)?;
         let kind = |e: &Map<String, Value>, k: &str| e.get("kind").and_then(Value::as_str) == Some(k);
         Ok(evs.iter().any(|e| (kind(e, "note") && truthy(e.get("proof"))) || (kind(e, "verified") && e.get("ok") == Some(&json!(true)))) || !files_of(&evs).is_empty())
