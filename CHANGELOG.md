@@ -19,6 +19,7 @@
 - **Errors in the terminal also come in Portuguese** for a person whose `DEVBOARD_LANG` is `pt`; agents go on reading English.
 - **The desktop app tells of a new version** in the menu of its tray icon (`DEVBOARD_NO_UPDATE=1` turns it off), and the files of a release carry a signed record of their build.
 - **The installers bring the newest published version,** not the code of `main`, and check it against the `SHA256SUMS` of the release. `DEVBOARD_VERSION` picks one; a Mac binary is used when the release has it.
+- **A sync that reached a limit of the Cloud says so,** in the terminal and on the page. It keeps your changes and goes on by itself.
 - **Two people can edit the text of a card at the same time.** Lines, items, ticks and sections that do not overlap all stay; only the lines both rewrote keep the newest and list the other under Changes to check.
 - **Each field of a card keeps its own newest change.** An older title no longer wins because the same card changed later in another field.
 - **The terminal says when a sync left out a change of yours:** `sync` counts them, `today` lists them, and `history` shows what went.

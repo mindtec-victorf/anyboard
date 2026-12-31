@@ -91,6 +91,7 @@ fn why(b: &Value) -> &'static str {
         "deleted" => "cloud.why_deleted",
         "space" => "cloud.why_space",
         "full" => "cloud.why_full",
+        "busy" => "cloud.why_busy",
         "certificate" => "cloud.why_certificate",
         "offline" => "cloud.why_offline",
         "local" => "cloud.why_local",

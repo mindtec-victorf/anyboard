@@ -747,6 +747,7 @@
  "cloud.why_deleted": "excluído na Nuvem; a cópia deste computador continua inteira e não sincroniza mais",
  "cloud.why_space": "o espaço está na lixeira da Nuvem; volta a sincronizar sozinho se for restaurado",
  "cloud.why_full": "o espaço na Nuvem está cheio; remova anexos ou peça mais espaço a quem cuida dele",
+ "cloud.why_busy": "esta conta chegou a um limite da Nuvem por agora; a sincronização continua sozinha mais tarde, e o que você mudou está guardado",
  "cloud.why_certificate": "certificado de segurança recusado",
  "cloud.why_offline": "sem conexão com a Nuvem",
  "cloud.why_server": "a Nuvem respondeu com erro",

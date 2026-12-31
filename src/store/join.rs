@@ -77,7 +77,7 @@ fn reworded(a: &str, b: &str) -> bool {
     (head + tail) * 2 >= a.len().max(b.len())
 }
 
-/// Returns what turns lines `was` into `now`, in order: each run of lines that changed, a line that only changed its box, or its line ending, on its own, and lines reworded one by one also one by one. Texts whose changed middle is too long to compare line by line give one run.
+/// Returns what turns lines `was` into `now`, in order: each run of lines that changed, a line that only changed its box, or its line ending, on its own, and, where as many lines came as left, each line that was only reworded on its own, whatever its neighbours became. Texts whose changed middle is too long to compare line by line give one run.
 fn hunks(was: &[&str], now: &[&str]) -> Vec<Hunk> {
     let (a, b): (Vec<String>, Vec<String>) = (was.iter().map(|l| key(l)).collect(), now.iter().map(|l| key(l)).collect());
     let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
@@ -107,8 +107,20 @@ fn hunks(was: &[&str], now: &[&str]) -> Vec<Hunk> {
     let mut out = Vec::new();
     let (mut x, mut y) = (0, 0);
     for (i, j) in same.into_iter().chain([(a.len(), b.len())]) {
-        if i - x == j - y && (0..i - x).all(|k| reworded(was[x + k], now[y + k])) {
-            out.extend((0..i - x).map(|k| Hunk { from: x + k, to: x + k + 1, lines: vec![now[y + k].to_string()] }));
+        if i - x == j - y {
+            let mut run = false;
+            for k in 0..i - x {
+                let (alone, line) = (reworded(was[x + k], now[y + k]), now[y + k].to_string());
+                match out.last_mut() {
+                    Some(h) if run && !alone => {
+                        let h: &mut Hunk = h;
+                        h.to += 1;
+                        h.lines.push(line);
+                    }
+                    _ => out.push(Hunk { from: x + k, to: x + k + 1, lines: vec![line] }),
+                }
+                run = !alone;
+            }
         } else if x < i || y < j {
             out.push(Hunk { from: x, to: i, lines: now[y..j].iter().map(|l| l.to_string()).collect() });
         }
@@ -368,6 +380,13 @@ mod tests {
         assert_eq!(j.text, BASE.replace("um", "um B").replace("dois", "2").replace("- [ ] b", "- [x] b"));
         let c = j.clash.unwrap();
         assert_eq!((c.mine, c.back, c.lost), (true, BASE.replace("um", "um A").replace("dois", "2").replace("- [ ] b", "- [x] b"), json!({"ts": 1.0})));
+    }
+
+    #[test]
+    fn a_line_only_one_reworded_stays_beside_one_both_rewrote() {
+        let j = join("line a\nline b\nline c", "line a of ana\nb ANA\nline c", "line a\nb BIA\nline c of bia", &Writers::new(), &Writers::new()).unwrap();
+        assert!(j.text.starts_with("line a of ana\nb ") && j.text.ends_with("\nline c of bia"), "{}", j.text);
+        assert!(j.clash.is_some());
     }
 
     #[test]

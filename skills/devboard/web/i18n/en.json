@@ -747,6 +747,7 @@
  "cloud.why_deleted": "deleted in the Cloud; the copy on this computer stays whole and no longer syncs",
  "cloud.why_space": "the space is in the trash of the Cloud; it syncs again on its own if it is restored",
  "cloud.why_full": "the space in the Cloud is full; remove attachments or ask whoever runs it for more room",
+ "cloud.why_busy": "this account reached a limit of the Cloud for now; the sync goes on by itself later, and your changes are kept",
  "cloud.why_certificate": "security certificate refused",
  "cloud.why_offline": "no connection to the Cloud",
  "cloud.why_server": "the Cloud answered with an error",
