@@ -173,6 +173,9 @@ impl Board {
     /// Writes a card's text file atomically inside the transaction (restored if it fails) and records it in the text cache. An edit the file got without devboard and that no event tells yet is logged first (see `log_edit`), so replacing the text never loses it from the history.
     pub fn write_card_md(&self, ctx: &mut WriteCtx, cid: &str, text: &str) -> Result<()> {
         self.log_edit(ctx, cid, OUTSIDE, None, true)?;
+        if let Some(was) = self.known_md(&ctx.tx, cid)?.filter(|k| k != text.as_bytes()) {
+            crate::sync::keep_base(&ctx.tx, &self.id, cid, &decode(&was))?;
+        }
         let path = self.md_path(cid);
         ctx.write_md(&path, text)?;
         match raw_stamp(&path) {
@@ -210,6 +213,7 @@ impl Board {
         self.cache_md(ctx, cid, stamp, &text)?;
         let Some(was) = known.filter(|k| *k != text) else { return Ok(false) };
         let (was, md) = (decode(&was), decode(&text));
+        crate::sync::keep_base(&ctx.tx, &self.id, cid, &was)?;
         let parts = derive::edit_note(&was, &md);
         let mut extra = vec![("md", json!(md)), ("was", json!(was))];
         if let Some(s) = session {
@@ -239,7 +243,7 @@ impl Board {
             return Ok(Vec::new());
         }
         let events = self.events(conn, cid)?;
-        let who = |l: &str| events.iter().rev().find(|e| brought(e, l)).and_then(|e| e.get("by")?.as_str()).filter(|w| *w != by && *w != OUTSIDE);
+        let who = |l: &str| events.iter().rev().filter(|e| e.get("by").is_none_or(|b| b != "sync")).find(|e| brought(e, l)).and_then(|e| e.get("by")?.as_str()).filter(|w| *w != by && *w != OUTSIDE);
         Ok(gone.into_iter().filter_map(|(l, s)| who(l).map(|w| json!({"line": l, "by": w, "section": s}))).collect())
     }
 
@@ -497,7 +501,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses, a status that is not a column of the board and a cover `check_cover` refuses, unpins a dragged card (status null) when a new block or wait arrives without a status, writes only fields whose value really changes (numbers by value; null and [] count as equal), changes the `# ` heading of the card text with the title when it was the old title (see `derive::retitle`), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, both updating `updated`, or nothing at all; a complete card whose block or wait an agent clears without a status goes to Final, not Done (see `hold_final`); a card that enters Done loses its `next` and one that leaves it gets it back (see `carry_next`); with `etag`, a stale etag fails with `Conflict`.
+    /// Changes card fields: validates them, refuses a progress when the text has a checklist or the card has subtasks, a parent `check_parent` refuses, a status that is not a column of the board and a cover `check_cover` refuses, unpins a dragged card (status null) when a new block or wait arrives without a status, keeps in `related` the links this reader cannot see (see `Veil::whole`), writes only fields whose value really changes (numbers by value; null and [] count as equal), changes the `# ` heading of the card text with the title when it was the old title (see `derive::retitle`), and logs a `set` event with [old, new] pairs, a `note` event when only a note is given, both updating `updated`, or nothing at all; a complete card whose block or wait an agent clears without a status goes to Final, not Done (see `hold_final`); a card that enters Done loses its `next` and one that leaves it gets it back (see `carry_next`); with `etag`, a stale etag fails with `Conflict`.
     #[allow(clippy::too_many_arguments)]
     pub fn set(
         &self,
@@ -527,6 +531,9 @@ impl Board {
                 self.check_parent(&ctx.tx, cid, p)?;
             }
             self.check_status(changes.get("status"))?;
+            if let Some(list) = changes.get_mut("related") {
+                *list = crate::store::veil::Veil::read(&ctx.tx).whole(list, card.get("related"));
+            }
             if let Some(c) = changes.get("cover").and_then(Value::as_str) {
                 self.check_cover(&ctx.tx, cid, c)?;
             }

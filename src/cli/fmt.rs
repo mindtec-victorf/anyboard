@@ -157,7 +157,19 @@ pub fn told(was: &Map<String, Value>, now: &Map<String, Value>, more: &[String])
     format!("saved · {}", parts.join(" · "))
 }
 
-/// Returns the one-line form of an event, but for the lines a `text` event lists: the first 16 characters of its time with `T` as a space, `#<card>` when the event carries a card, who, the kind, the changes as `k: old → new` joined by `; `, the note, with ` (corrects "<old text>")` when it corrects another (see `Board::renote`) and, when it has one, `(back: <way back to the agent session>)`, joined by single spaces.
+/// Returns what field `k` lost in a sync, by `x` ({kept, lost}, and for the text `gone`, the lines that went), each value cut to 60 characters: `k: "<lost>" went, "<kept>" stayed`, or for the text how many lines went and the first of them.
+fn left(k: &str, x: &Value) -> String {
+    if k != crate::sync::TEXT {
+        return format!("{k}: \"{}\" went, \"{}\" stayed", clip(&fmt_value(&x["lost"]), 60), clip(&fmt_value(&x["kept"]), 60));
+    }
+    let gone = x["gone"].as_array().map(Vec::as_slice).unwrap_or_default();
+    match gone.first() {
+        Some(l) => format!("text: \"{}\" went{}", clip(&plain(l), 60), if gone.len() > 1 { format!(" (+{} more lines)", gone.len() - 1) } else { String::new() }),
+        None => "text: the older version went".into(),
+    }
+}
+
+/// Returns the one-line form of an event, but for the lines a `text` event lists: the first 16 characters of its time with `T` as a space, `#<card>` when the event carries a card, who, the kind, the changes as `k: old → new` joined by `; `, what a `conflict` left out (see `left`), the note, with ` (corrects "<old text>")` when it corrects another (see `Board::renote`) and, when it has one, `(back: <way back to the agent session>)`, joined by single spaces.
 pub fn ev_line(e: &Map<String, Value>) -> String {
     let changes = match e.get("changes") {
         Some(Value::Object(ch)) => ch
@@ -182,6 +194,7 @@ pub fn ev_line(e: &Map<String, Value>) -> String {
     if !changes.is_empty() {
         head.push(changes);
     }
+    head.extend(e.get("fields").and_then(Value::as_object).filter(|_| e.get("kind").is_some_and(|k| k == "conflict")).map(|f| f.iter().map(|(k, x)| left(k, x)).collect::<Vec<_>>().join("; ")));
     if let Some(n) = e.get("note").filter(|n| truthy(Some(n))) {
         head.push(if e.get("kind").is_some_and(|k| k == "text") { plain(n) } else { flat(n) });
     }

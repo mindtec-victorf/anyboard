@@ -31,7 +31,7 @@ fn start(since: &str) -> Result<f64> {
 /// Returns what was done after `since` (see `start`) on board `only`, or on every board the connection may open (see `Db::only`), For you left out, as {since, people, unsigned}. `people`, by name, has {person, changes, boards: [{board, title, changes, cards: [{card, title, changes, at, by, last}]}]}: `by` lists the person and the agents of theirs that wrote, `last` is the newest event in one line, and the newest card comes first; a change of the board itself has `card` empty. `who` keeps the person with that name, letter case aside. `unsigned` counts the changes that do not say whose they are. Records of the sync itself are left out. Fails with `not found` when `only` is not a board the connection may open.
 pub fn gather(db: &Db, only: Option<&str>, who: Option<&str>, since: &str) -> Result<Value> {
     let from = start(since)?;
-    let me = owner::me(&db.conn);
+    let (me, veil) = (owner::me(&db.conn), crate::store::veil::Veil::read(&db.conn));
     let may = |b: &str| b != USER_BOARD && db.only.as_ref().is_none_or(|o| o.iter().any(|x| x == b));
     let mut ids: Vec<String> = home::list_boards(Some(db))?.into_iter().filter(|(b, k)| k == "board" && may(b)).map(|(b, _)| b).collect();
     if let Some(b) = only {
@@ -60,7 +60,8 @@ pub fn gather(db: &Db, only: Option<&str>, who: Option<&str>, since: &str) -> Re
             if who.is_some_and(|w| w.trim().to_lowercase() != name.to_lowercase()) {
                 continue;
             }
-            let ev = owner::seen(ev, me.as_deref());
+            let mut ev = owner::seen(ev, me.as_deref());
+            veil.event(&mut ev);
             let by = signed_name(&ev, &name);
             let (_, cards) = here.entry(name.to_lowercase()).or_insert_with(|| (name, Vec::new()));
             match cards.iter_mut().find(|c| c["card"] == card.as_str()) {

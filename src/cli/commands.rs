@@ -479,7 +479,7 @@ fn print_watching(ctx: &Ctx, watch: bool, render: impl Fn(&Db) -> Result<String>
     }
 }
 
-/// Relates card `card` to each of `refs` (`<board>/<card>`, which must exist), or removes those relations with `on` false, and prints the card and its related list.
+/// Relates card `card` to each of `refs` (`<board>/<card>`, which must exist on a board this caller may open), or removes those relations with `on` false, and prints the card and its related list.
 fn relate(ctx: &Ctx, c: &Common, card: &str, refs: &[String], on: bool) -> Result<()> {
     let mut db = ctx.rw()?;
     let b = board_of(ctx, Some(&db), c)?;
@@ -489,6 +489,9 @@ fn relate(ctx: &Ctx, c: &Common, card: &str, refs: &[String], on: bool) -> Resul
         if on {
             let r = crate::special::parse_ref(r)?;
             let (rb, rc) = r.split_once(':').unwrap_or_default();
+            if db.only.as_ref().is_some_and(|o| !o.iter().any(|b| b == rb)) {
+                return Err(BoardError::NotFound(format!("board {} not found (devboard boards lists them)", crate::model::text::quoted(rb))));
+            }
             Board::open(&db.conn, &db.home, rb)?.read_card(&db.conn, rc)?;
         }
         view = tb.relate(&mut db, &tc, r, on, &by_of(c), None)?;
@@ -1402,7 +1405,11 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             for rows in day.as_object_mut().into_iter().filter(|_| !c.json).flat_map(|d| d.values_mut()).filter_map(Value::as_array_mut) {
                 *rows = crate::store::hands::signed_rows(&db, None, rows);
             }
-            out(&if c.json { json_out(&day) } else { crate::cli::today::text(&day, &crate::cli::hook::cli_invocation()) });
+            let swaps = crate::cli::today::swaps(&db, c.board.as_deref().filter(|b| !b.is_empty()));
+            if c.json && !swaps.is_empty() {
+                day["swaps"] = Value::Array(swaps.clone());
+            }
+            out(&if c.json { json_out(&day) } else { crate::cli::today::text(&day, &crate::cli::hook::cli_invocation()) + &crate::cli::today::swapped(&swaps) });
         }
         Cmd::Activity { c, who, since } => {
             let did = crate::cli::activity::gather(ctx.ro()?.as_ref().expect("db"), c.board.as_deref().filter(|b| !b.is_empty()), who.as_deref(), &since)?;
@@ -1765,12 +1772,18 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 }
             }
             let mut asked = c.board.is_some();
+            let mut waiting = std::collections::HashMap::new();
             loop {
                 let mut failed = None;
                 for b in &boards {
                     match crate::sync::run(&ctx.home, b, &url, key.as_deref(), asked) {
-                        Ok((sent, got)) => out(&format!("{b}: sent {sent} cards, got {got} events
-")),
+                        Ok((sent, got)) => {
+                            out(&format!("{b}: sent {sent} cards, got {got} events\n"));
+                            let n = ctx.ro()?.map_or(0, |db| crate::store::conflicts::count(&db, b));
+                            if n > 0 && waiting.insert(b.clone(), n) != Some(n) {
+                                out(&format!("{b}: {n} of your changes lost to a newer one, see them with {} today --board {}\n", crate::cli::hook::cli_invocation(), navigate::arg(b)));
+                            }
+                        }
                         Err(e) if e.message() == crate::sync::HELD => {
                             out(&format!("{b}: {}\n", crate::sync::HELD));
                             failed = Some(e);

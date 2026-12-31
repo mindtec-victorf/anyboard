@@ -580,10 +580,10 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
                 let parsed = crate::query::parse(&text)?;
                 let sees = |b: &str| who.as_ref().is_none_or(|g| g.sees(b));
                 if deep {
-                    let found = crate::query::search_deep(&ro(&home)?, &parsed)?;
+                    let found = crate::query::search_deep(&ro_as(&home, &who)?, &parsed)?;
                     return Ok((200, Value::Array(found.into_iter().filter(|(b, ..)| sees(b)).map(|(b, c, f)| json!({"board": b, "card": c, "found": f})).collect())));
                 }
-                let found = crate::query::search(&ro(&home)?, &parsed)?;
+                let found = crate::query::search(&ro_as(&home, &who)?, &parsed)?;
                 Ok((200, Value::Array(found.into_iter().filter(|(b, _)| sees(b)).map(|(b, c)| json!({"board": b, "card": c})).collect())))
             }, false)
             .await

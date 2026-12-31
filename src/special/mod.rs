@@ -173,7 +173,7 @@ pub fn relink(db: &mut Db, old: &str, new: &str, by: &str) -> Result<()> {
     Ok(())
 }
 
-/// Returns the cards related to card `cid` of board `b`: first the ones its `related` list names (`dir` out), then the cards whose list names it (`dir` in), each as {ref, dir, board, board_title, id, title, column}. With `db.only` (a guest of AnyBoard Cloud) a card of a board outside it is only {ref, dir: out, hidden: true} and one that names this card is left out; a named card that is gone is {ref, dir: out, missing: true}.
+/// Returns the cards related to card `cid` of board `b`: first the ones its `related` list names (`dir` out), then the cards whose list names it (`dir` in), each as {ref, dir, board, board_title, id, title, column}. With `db.only` (a guest of AnyBoard Cloud) a card of a board outside it is left out; a named card that is gone is {ref, dir: out, missing: true}.
 fn related_cards(db: &Db, b: &Board, cid: &str, refs: Option<&Value>) -> Result<Vec<Value>> {
     let sees = |bid: &str| db.only.as_ref().is_none_or(|o| o.iter().any(|x| x == bid));
     let card = |bid: &str, id: &str| -> Result<Map<String, Value>> {
@@ -182,9 +182,8 @@ fn related_cards(db: &Db, b: &Board, cid: &str, refs: Option<&Value>) -> Result<
         Ok(json!({"board": bid, "board_title": ob.meta.get("title").cloned().unwrap_or(json!(bid)), "id": id, "title": v.get("title"), "column": v.get("column")}).as_object().cloned().unwrap_or_default())
     };
     let mut out = Vec::new();
-    for r in refs.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-        let (bid, id) = r.split_once(':').unwrap_or((r, ""));
-        let mut v = if sees(bid) { card(bid, id).unwrap_or_else(|_| json!({"missing": true}).as_object().cloned().unwrap_or_default()) } else { json!({"hidden": true}).as_object().cloned().unwrap_or_default() };
+    for (r, (bid, id)) in refs.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(|r| (r, r.split_once(':').unwrap_or((r, "")))).filter(|(_, (bid, _))| sees(bid)) {
+        let mut v = card(bid, id).unwrap_or_else(|_| json!({"missing": true}).as_object().cloned().unwrap_or_default());
         v.insert("ref".into(), json!(r));
         v.insert("dir".into(), json!("out"));
         out.push(Value::Object(v));
