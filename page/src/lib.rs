@@ -471,6 +471,14 @@ fn select_text(e: &Element, from: u32, to: u32) {
     }
 }
 
+/// Names what the page shows, `title`, in the browser tab and in the heading that only a screen reader finds.
+fn name_page(title: &str) {
+    doc().set_title(&format!("{title} · devboard"));
+    if let Some(h) = dom::by_id("title") {
+        h.set_text_content(Some(title));
+    }
+}
+
 /// Renders the current view into `#view` at once, leaving an open menu as it is, keeping the focus where it was (see `dom::Spot`), with the caret of a field, and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still). While the data of the current route has not arrived (the route changed during a load), it draws nothing: the load of that route draws it.
 fn paint(enter: bool) {
     render_top();
@@ -480,7 +488,7 @@ fn paint(enter: bool) {
     let (route, view) = with(|s| (s.route.clone(), cur_view(s)));
     let node = if route.name == "home" {
         let Some(h) = with(|s| s.home.clone()) else { return };
-        doc().set_title(&format!("{} · devboard", t("home.title")));
+        name_page(&t("home.title"));
         spawn(async { apply_background(&picker::home_background(), "home").await });
         render_home(&h, HomeOpts {
             show_archived: with(|s| s.show_archived),
@@ -492,11 +500,11 @@ fn paint(enter: bool) {
             changed: Rc::new(refresh),
         })
     } else if route.name == "today" {
-        doc().set_title(&format!("{} · devboard", t("today.title")));
+        name_page(&t("today.title"));
         spawn(async { apply_background(&picker::home_background(), "home").await });
         today::render()
     } else if route.name == "deadlines" {
-        doc().set_title(&format!("{} · devboard", t("today.title")));
+        name_page(&t("today.title"));
         spawn(async { apply_background(&picker::home_background(), "home").await });
         let table = (view_of(PRAZOS_VIEW) == "table").then(|| {
             render_table(&deadlines::payload(), TableOpts {
@@ -513,13 +521,13 @@ fn paint(enter: bool) {
         deadlines::render(table)
     } else if route.name == "cleanup" || route.name == "decision" {
         let clean = route.name == "cleanup";
-        doc().set_title(&format!("{} · devboard", t(if clean { "clean.title" } else { "dec.title" })));
+        name_page(&t(if clean { "clean.title" } else { "dec.title" }));
         spawn(async { apply_background(&picker::home_background(), "home").await });
         if clean { mine::cleanup() } else { mine::decision() }
     } else {
         let Some(d) = data() else { return };
         let title = if route.name == "foryou" { t("today.title") } else { Some(s(get(&d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board) };
-        doc().set_title(&format!("{title} · devboard"));
+        name_page(&title);
         if s(&d, "kind") == "board" {
             session::remember(&board());
         }

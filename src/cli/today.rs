@@ -83,7 +83,10 @@ pub fn swapped(swaps: &[Value]) -> String {
             let kept = x["kept"].as_array().map(Vec::as_slice).unwrap_or_default();
             let gone: Vec<&Value> = x["lost"].as_array().into_iter().flatten().filter(|l| !kept.contains(l)).collect();
             let more = if gone.len() > 1 { format!(" (+{} more lines)", gone.len() - 1) } else { String::new() };
-            format!("text: yours \"{}\"{more}, theirs stayed{who}", clip(&gone.first().map(|l| plain(l)).unwrap_or_default(), 60))
+            match gone.iter().map(|l| plain(l)).find(|l| !l.trim().is_empty()) {
+                Some(l) => format!("text: yours \"{}\"{more}, theirs stayed{who}", clip(&l, 60)),
+                None => format!("text: you took lines out, and they stayed{who}"),
+            }
         } else {
             let show = |v: &Value| if v.is_object() || v.as_array().is_some_and(|l| l.iter().any(Value::is_object)) { "…".to_string() } else { clip(&crate::cli::fmt::fmt_value(v), 40) };
             format!("{}: yours \"{}\", stayed \"{}\"{who}", plain(&x["field"]), show(&x["lost"]), show(&x["kept"]))

@@ -1297,5 +1297,6 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 @media (max-width:760px) and (hover:none){.compose .tb{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.compose .tb i{flex:none}.compose .tb .tbb{flex:none;width:44px;height:44px}}
 @media (max-width:600px){.dbar>.ib:nth-last-child(2){display:none}}
 @media (max-width:760px){.rep .m{flex-wrap:wrap}.bub .tools{flex-wrap:wrap}.bub .tools button,.rep .tools .q,.qa .acts .btn{min-height:44px;min-width:44px}.edited::before{inset:-14px -6px}
-.compose .btn,.flt button,.mb,.tablewrap th button{min-height:44px}.share .in input{min-height:42px}.qa textarea{scroll-margin-bottom:310px}.compose>.jump{height:44px;border-radius:22px}
+.compose textarea,.qa textarea{font-size:16px}.compose .btn,.flt button,.mb,.tablewrap th button{min-height:44px}.share .in input{min-height:42px}.qa textarea{scroll-margin-bottom:310px}.compose>.jump{height:44px;border-radius:22px}
 .chip .x{position:relative}.chip .x::before{content:"";position:absolute;left:50%;top:50%;width:44px;height:44px;translate:-50% -50%}}
+#title{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}

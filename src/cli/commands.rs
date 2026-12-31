@@ -894,6 +894,9 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let mut tb = b.writable()?.clone();
+            if (no_approval || remove) && !crate::cli::heard::at_terminal() && crate::store::approvals::gates(&db.conn, &tb)?.contains(&key) {
+                return Err(BoardError::Usage(format!("only the person turns the approval of column {key} off, at their own terminal: ask them")));
+            }
             let opt = |v: Option<String>| v.map(|s| Some(s.trim().to_string()).filter(|s| !s.is_empty()));
             let change = crate::model::lanes::Change {
                 title: opt(title),

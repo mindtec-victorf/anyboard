@@ -113,7 +113,7 @@ fn found(said: &[(Vec<&str>, bool)], quote: &[String], no: &[String], whole: boo
 }
 
 /// Returns whether the caller is a person at a terminal: input and output are one, and nothing in the environment tells of an agent.
-fn at_terminal() -> bool {
+pub fn at_terminal() -> bool {
     use std::io::IsTerminal;
     let agents = ["CLAUDE", "CODEX", "GEMINI", "CURSOR", "COPILOT", "OPENCODE", "AI_AGENT", "DEVBOARD_AGENT", "DEVBOARD_SESSION"];
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && !std::env::vars_os().any(|(k, v)| !v.is_empty() && agents.iter().any(|a| k.to_string_lossy().starts_with(a)))
