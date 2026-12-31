@@ -63,7 +63,6 @@ pub fn foreign(owner: Option<&str>, me: Option<&str>) -> bool {
     owner.is_some_and(|o| !me.is_some_and(|m| m.eq_ignore_ascii_case(o)))
 }
 
-/// SQL for the owner of event `e` as this connection reads it: the counterpart of `vouched` for a query on `events e` that reads no event of the sync itself.
 pub const OF: &str = "CASE WHEN lower(e.actor) <> lower(COALESCE((SELECT name FROM temp.me), '')) \
      THEN CASE lower(ltrim(e.actor, '@')) WHEN '' THEN '?' WHEN lower((SELECT name FROM temp.me)) THEN e.actor ELSE ltrim(e.actor, '@') END ELSE json_extract(e.line, '$.owner') END";
 

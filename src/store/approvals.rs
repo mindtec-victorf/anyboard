@@ -190,7 +190,6 @@ struct Consent {
     own: Option<String>,
 }
 
-/// What decides whether a card of a board waits for the person's approval, read from its history: an event counts as the person's when nobody else sent it (see `owner::sent_by`), whatever it says.
 struct Lock<'a> {
     b: &'a Board,
     conn: &'a Connection,

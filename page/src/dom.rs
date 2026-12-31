@@ -222,7 +222,6 @@ fn label_of(e: &Element) -> String {
     e.get_attribute("aria-label").or_else(|| e.text_content()).unwrap_or_default().trim().to_string()
 }
 
-/// The place of the focus on the page, which outlives a redraw: the element that had it and how to find the one drawn in its place.
 #[derive(Clone)]
 pub struct Spot {
     node: Element,

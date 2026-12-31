@@ -307,7 +307,6 @@ async fn to_agent() {
     }
 }
 
-/// A field of the drawer the person was typing in: how to find it, its text, and, when it had the focus, its selection.
 struct Typed {
     at: String,
     value: String,

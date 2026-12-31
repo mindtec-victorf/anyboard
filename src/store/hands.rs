@@ -9,12 +9,10 @@ use std::collections::{HashMap, HashSet};
 
 const FIELDS: [&str; 6] = ["title", "brief", "next", "situation", "blocked", "waiting"];
 
-/// SQL for whether the event of a query on `events` is of somebody other than `?2`, the person here, null while there is none: the counterpart of `owner::sent_by`.
 pub const OTHERS: &str = "((kind = 'create' AND by_ = 'sync') OR (actor IS NOT NULL AND (?2 IS NULL OR lower(actor) <> lower(?2))) \
      OR (instr(line, '\"owner\"') > 0 AND instr(line, '\"owner\":\"' || COALESCE(?2, '') || '\"') = 0 \
      AND CASE WHEN ?2 IS NULL THEN json_extract(line, '$.owner') GLOB '[@?]*' ELSE lower(json_extract(line, '$.owner')) <> lower(?2) END))";
 
-/// Who wrote what one reads of a card, for a card with something another person wrote.
 #[derive(Default)]
 pub struct Hands {
     fields: HashMap<String, String>,

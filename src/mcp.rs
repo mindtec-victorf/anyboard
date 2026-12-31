@@ -237,7 +237,6 @@ fn need(a: &Map<String, Value>, k: &str) -> Result<String, String> {
     text(a, k).filter(|s| !s.is_empty()).ok_or_else(|| format!("missing argument {k}"))
 }
 
-/// A command line being built for `args::parse_from`: the command, its options and its positional values, which `done` puts after `--`.
 struct Line {
     opts: Vec<String>,
     rest: Vec<String>,

@@ -27,7 +27,6 @@ pub struct WriteCtx<'a> {
     token: &'a str,
 }
 
-/// How to undo a change to a file: a text goes back to its previous bytes (None: it did not exist), which are also kept on disk until the commit in the file named last (see `undo::keep`), a moved file goes back from where it is now (first) to where it was.
 enum Undo {
     Text(PathBuf, Option<Vec<u8>>, Option<PathBuf>),
     Move(PathBuf, PathBuf),
