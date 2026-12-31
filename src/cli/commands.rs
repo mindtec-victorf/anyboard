@@ -2032,7 +2032,7 @@ pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
             "OPEN".to_string()
         } else {
             let a = crate::cli::answers::standing(&m);
-            let who = a.as_object().filter(|a| crate::store::owner::theirs(a).is_some()).map(|a| format!(" by {}", crate::store::owner::signed(a, "by"))).unwrap_or_default();
+            let who = a.as_object().filter(|a| crate::store::owner::theirs(a).is_some() || a.contains_key("via")).map(|a| format!(" by {}", crate::store::owner::signed(a, "by"))).unwrap_or_default();
             format!("answered{who}: {}", flat(&a["text"]))
         };
         let back = m.get("back").and_then(Value::as_str).map(|b| format!(" (back: {b})")).unwrap_or_default();

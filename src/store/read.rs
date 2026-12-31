@@ -59,7 +59,7 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                 m.insert("open".into(), json!(true));
                 m.insert("reply".into(), Value::Null);
                 m.insert("replies".into(), json!([]));
-                for k in ["prev_assignee", "session", "host", "options", "suggest", "meanwhile", "for", "for_session", "owner", "theirs", "unverified"] {
+                for k in ["prev_assignee", "session", "host", "options", "suggest", "meanwhile", "for", "for_session", "owner", "theirs", "unverified", "via"] {
                     if let Some(v) = ev.get(k) {
                         m.insert(k.into(), v.clone());
                     }
@@ -113,7 +113,7 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                 let Some(n) = ev.get("reply_to").and_then(Value::as_i64) else { continue };
                 if let Some((_, m)) = pointed(&out, ev, n).map(|i| &mut out[i]) {
                     let mut r = json!({"ts": ev.get("ts").cloned().unwrap_or(Value::Null), "by": ev.get("by").cloned().unwrap_or(Value::Null), "text": ev.get("note").cloned().unwrap_or(json!(""))});
-                    for k in ["session", "host", "owner", "theirs", "unverified"] {
+                    for k in ["session", "host", "owner", "theirs", "unverified", "via"] {
                         if let Some(v) = ev.get(k) {
                             r[k] = v.clone();
                         }

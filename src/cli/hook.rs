@@ -140,12 +140,12 @@ pub(super) fn told(v: Option<&Value>, id: &str) -> String {
     format!("{}{cut}", crate::model::text::quoted(&context::clip(&line, TOLD)))
 }
 
-/// Returns who wrote a message or reply: `the user` when it is signed `human` and did not come from an agent session; else its signature, on one line and at most 40 characters, with ` (from an agent session)` when an agent session signed as `human`, in quotes when it is the text `the user`, and with whose agent it is (see `owner::credit`).
+/// Returns who wrote a message or reply: `the user` when it is signed `human` and came from the page; else its signature, on one line and at most 40 characters, with ` (from an agent session)` when an agent session signed as `human`, in quotes when it is the text `the user`, and with whose agent it is (see `owner::credit`).
 pub(super) fn author(v: Option<&Value>) -> String {
     let by = v.and_then(|v| v.get("by")).map(crate::model::text::flat).unwrap_or_default();
     let session = v.and_then(|v| v.get("session")).is_some_and(|s| !s.is_null());
     match (by.as_str(), session) {
-        ("human", false) => "the user".into(),
+        ("human", false) if v.is_some_and(super::answers::by_person) => "the user".into(),
         ("human", true) => "human (from an agent session)".into(),
         ("the user", _) => "\"the user\"".into(),
         _ => context::clip(&by, 40) + &v.and_then(Value::as_object).map(crate::store::owner::credit).unwrap_or_default(),
@@ -652,6 +652,7 @@ mod tests {
     fn only_a_reply_outside_agent_sessions_is_the_user() {
         assert_eq!(author(Some(&json!({"by": "human"}))), "the user");
         assert_eq!(author(Some(&json!({"by": "human", "session": "s1"}))), "human (from an agent session)");
+        assert_eq!(author(Some(&json!({"by": "human", "via": "terminal"}))), "human (from the command line)");
         assert_eq!(author(Some(&json!({"by": "claude-b"}))), "claude-b");
     }
 }

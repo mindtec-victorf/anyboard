@@ -339,7 +339,7 @@ impl<'a> Sheet<'a> {
         self.detail.get("messages").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
     }
 
-    /// Returns one line per question to the person that has an answer, `#<n> "<question, cut to 120>": <the answer that stands, whole>`, with ` (recorded by <agent>)` when an agent wrote it.
+    /// Returns one line per question to the person that has an answer, `#<n> "<question, cut to 120>": <the answer that stands, whole>`, with ` (recorded by <agent>)` when an agent wrote it or it came from the command line.
     fn answered(&self) -> Vec<String> {
         self.messages()
             .iter()
@@ -347,7 +347,7 @@ impl<'a> Sheet<'a> {
             .map(|m| (m, answers::standing(m)))
             .filter(|(_, a)| truthy(a.get("text")))
             .map(|(m, a)| {
-                let who = if a["by"] == "human" { String::new() } else { format!(" (recorded by {})", a.as_object().map(|a| crate::store::owner::signed(a, "by")).unwrap_or_default()) };
+                let who = if a["by"] == "human" && a["via"].is_null() { String::new() } else { format!(" (recorded by {})", a.as_object().map(|a| crate::store::owner::signed(a, "by")).unwrap_or_default()) };
                 format!("  #{} \"{}\": {}{who}", plain(&m["n"]), clip(&plain(&m["text"]), 120), flat(&a["text"]))
             })
             .collect()

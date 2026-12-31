@@ -326,7 +326,7 @@ impl Board {
         Ok(())
     }
 
-    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, the agent session, owner (whose computer writes, see `owner`; not for `OUTSIDE` nor `sync`), src (when given), and updates the message, claim and file projections from it. The agent session is added when an agent writes (`WriteCtx::person` false), `by` is not `OUTSIDE`, the extra keys carry no `session` and `DEVBOARD_SESSION` is set: `session` from it, and `host` as `host_session` gives it.
+    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, the agent session, owner (whose computer writes, see `owner`; not for `OUTSIDE` nor `sync`), src (when given), and updates the message, claim and file projections from it. The agent session is added when an agent writes (`WriteCtx::person` false), `by` is not `OUTSIDE`, the extra keys carry no `session` and `DEVBOARD_SESSION` is set: `session` from it, and `host` as `host_session` gives it. What is signed as the person (`human` or `user`) from there with no session gets `via: terminal`: only the page proves who writes.
     #[allow(clippy::too_many_arguments)]
     pub fn append_event(
         &self,
@@ -358,6 +358,8 @@ impl Board {
                 if let Some(h) = host_session() {
                     ev.insert("host".into(), json!(h));
                 }
+            } else if matches!(by, "human" | "user") {
+                ev.insert("via".into(), json!("terminal"));
             }
         }
         if let Some(o) = crate::store::owner::me(&ctx.tx).filter(|_| by != OUTSIDE && by != "sync") {
