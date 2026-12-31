@@ -1855,7 +1855,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
         Cmd::Version { c: _ } => out(&format!("devboard {}\n", env!("CARGO_PKG_VERSION"))),
         Cmd::Serve { c: _, port, open, behind } => {
             let token = if behind {
-                if crate::model::paths::home_dir().is_some_and(|h| h.join(".devboard") == ctx.home) {
+                if crate::server::is_of_person(&ctx.home) {
                     return Err(BoardError::Usage("--behind serves the data of AnyBoard Cloud, not the boards of this person: set DEVBOARD_HOME".into()));
                 }
                 let t = std::env::var("DEVBOARD_BEHIND_TOKEN").unwrap_or_default();

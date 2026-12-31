@@ -49,7 +49,7 @@ devboard replaces that with a board:
 - 🧾 **Full history.** Every change records who made it and when; `devboard audit` checks nothing was edited by hand
 - 🏠 **All your projects on one screen,** grouped by repository, with archiving
 - 🔒 **Local and private.** One SQLite file plus plain card texts in `~/.devboard`, a page on `127.0.0.1`, no account; AnyBoard Cloud is optional. The only thing the page downloads is the background photo you pick, from Pexels or the address you give
-- 🌍 **In your language:** English, Portuguese, Spanish, French, German, Italian, Japanese, Simplified Chinese
+- 🌍 **In your language:** English and Portuguese in full; the main words also in Spanish, French, German, Italian, Japanese and Simplified Chinese
 - 🪶 **One binary.** Written in Rust, no runtime to install; data in one SQLite file
 
 ## Getting started

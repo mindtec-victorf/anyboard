@@ -466,6 +466,7 @@ pub fn serve(home: PathBuf, port: u16, open: Option<&str>, behind: Option<String
         }
         crate::backup::watch(home.clone());
         if behind.is_none() {
+            mark_person(&home)?;
             crate::sync::pump(home.clone());
         }
         let app = Router::new().fallback(handle).with_state(Arc::new(App::new(home, port, behind)?));
@@ -474,11 +475,32 @@ pub fn serve(home: PathBuf, port: u16, open: Option<&str>, behind: Option<String
     })
 }
 
+/// Returns whether the page or the app of the person of this computer was served from the data folder `home` (see `mark_person`).
+fn is_marked(home: &std::path::Path) -> bool {
+    crate::store::db::Db::open_ro(home).ok().flatten().is_some_and(|db| db.conn.query_row("SELECT 1 FROM meta WHERE key = 'person'", [], |_| Ok(())).is_ok())
+}
+
+/// Returns whether data folder `home` holds the boards of the person of this computer: it is the `.devboard` of their home folder, however either path is written, or it is marked as theirs (see `mark_person`).
+pub fn is_of_person(home: &std::path::Path) -> bool {
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    crate::model::paths::home_dir().is_some_and(|h| real(&h.join(".devboard")) == real(home)) || is_marked(home)
+}
+
+/// Marks the data folder `home` as the one of the person of this computer, so it is never served as the data of AnyBoard Cloud (see `is_of_person`).
+fn mark_person(home: &std::path::Path) -> Result<()> {
+    if is_marked(home) {
+        return Ok(());
+    }
+    let mut db = crate::store::db::Db::open_rw(home)?;
+    db.write(|ctx| ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('person', '1')", []).map(|_| ()).map_err(crate::store::db::sql_err))
+}
+
 /// Serves the page and the JSON API for the data root `home` on a free port of 127.0.0.1 from a thread of its own, for an app that embeds the board, keeping the git backup current (`backup::watch`): returns the port once it listens and the key its window sends in `X-Board-Window` (see `App::by_window`), which the app hands to that window alone, and the server runs until the process ends. Fails when no runtime can start or no port can be bound.
 pub fn spawn(home: PathBuf) -> Result<(u16, String)> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
     let port = listener.local_addr()?.port();
+    mark_person(&home)?;
     let state = Arc::new(App::new(home.clone(), port, None)?);
     let window = state.window.clone();
     crate::backup::watch(home.clone());

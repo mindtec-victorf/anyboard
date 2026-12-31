@@ -494,7 +494,7 @@ impl Board {
                 .map(|(k, v)| (k.clone(), json!([null, v])))
                 .collect();
             self.append_event(ctx, cid, &by, "create", Some(created), None, vec![], src)?;
-            self.require_new_yes(ctx, cid)
+            self.require_new_yes(ctx, cid, &by)
         })?;
         self.reopen_column_of(db, cid, None, &by)?;
         if data.get("assignee").and_then(Value::as_str) == Some("user") {
@@ -575,7 +575,7 @@ impl Board {
             self.append_event(ctx, cid, &by, kind, Some(diff.clone()), note.as_deref(), vec![], src)?;
             self.log_pin(ctx, cid, pin, &by, src)?;
             self.carry_next(ctx, cid, before.as_deref(), &by, src)?;
-            self.require_yes(ctx, cid, wait)?;
+            self.require_yes(ctx, cid, wait, &by)?;
             Ok(diff)
         })?;
         self.reopen_column_of(db, cid, was.as_deref(), &by)?;
@@ -1030,7 +1030,7 @@ impl Board {
             self.log_ticks(ctx, cid, ticks, done, &by, src)?;
             self.log_pin(ctx, cid, pin, &by, src)?;
             self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
-            self.require_yes(ctx, cid, wait)
+            self.require_yes(ctx, cid, wait, &by)
         })?;
         self.view(&db.conn, cid)
     }

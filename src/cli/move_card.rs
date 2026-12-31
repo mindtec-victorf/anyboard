@@ -105,6 +105,12 @@ pub fn move_cards(db: &mut Db, from: &Board, cards: &[String], to: &str, by: &st
             }
         }
     }
+    for (cid, _) in &moved {
+        db.write(|ctx| match from.before_yes(ctx, cid)? {
+            Some((Some(why), _)) => Err(from.needs_yes(ctx.tx, cid, &why)?),
+            _ => Ok(()),
+        })?;
+    }
     let here = |id: &str| moved.iter().find(|m| m.0 == id).map(|m| m.1.clone());
     for (cid, nid) in &moved {
         if landed(db, &from.id, cid, to)?.is_none() {
@@ -209,7 +215,8 @@ fn copy(db: &mut Db, from: &Board, dest: &Board, cid: &str, nid: &str, here: &dy
         }
         dest.append_event(ctx, nid, by, "set", Some(changes), Some(&format!("moved from {}/{cid}", from.id)), vec![], None)?;
         dest.store_card(ctx, &card)?;
-        dest.write_card_md(ctx, nid, &md.replace(&old, &new))
+        dest.write_card_md(ctx, nid, &md.replace(&old, &new))?;
+        if from.id == dest.id { Ok(()) } else { dest.require_new_yes(ctx, nid, by) }
     })
 }
 

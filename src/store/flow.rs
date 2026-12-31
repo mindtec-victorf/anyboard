@@ -123,7 +123,7 @@ impl Board {
                 self.store_test(ctx, cid, before.as_deref(), had_open, ticks, next.clone(), &agent, src)?;
                 self.write_step(ctx, cid, &agent, step, src)?;
                 self.append_event(ctx, cid, &agent, "release", None, note, vec![("agent", json!(agent))], src)?;
-                return self.require_yes(ctx, cid, wait);
+                return self.require_yes(ctx, cid, wait, &agent);
             }
             let full = !did.is_empty() && self.complete(&ctx.tx, cid)?;
             if full && before.as_deref() != Some("done") && step.proof.is_empty() && !self.proven(&ctx.tx, cid)? {
@@ -160,7 +160,7 @@ impl Board {
             }
             self.write_step(ctx, cid, &agent, step, src)?;
             self.append_event(ctx, cid, &agent, "release", None, handoff.as_deref(), vec![("agent", json!(agent))], src)?;
-            self.require_yes(ctx, cid, wait)
+            self.require_yes(ctx, cid, wait, &agent)
         })?;
         self.view(&db.conn, cid)
     }

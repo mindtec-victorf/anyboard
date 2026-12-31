@@ -275,8 +275,8 @@ impl Board {
     fn claim_want(&self, db: &mut Db, cid: &str, agent: &str, ttl: &str, note: Option<&str>, want: Want, src: Option<&str>) -> Result<Map<String, Value>> {
         let session = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty());
         db.write(|ctx| match self.before_yes(ctx, cid)? {
-            Some((why, _)) => Err(self.needs_yes(ctx.tx, cid, &why)?),
-            None => self.claim_on(ctx, cid, agent, ttl, note, want, false, src, session.as_deref()),
+            Some((Some(why), _)) => Err(self.needs_yes(ctx.tx, cid, &why)?),
+            _ => self.claim_on(ctx, cid, agent, ttl, note, want, false, src, session.as_deref()),
         })?;
         self.view(&db.conn, cid)
     }

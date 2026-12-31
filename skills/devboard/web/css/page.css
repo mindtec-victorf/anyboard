@@ -1279,7 +1279,7 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 :is(button,label,a).chip::before,.see::before,.opcl button::before,.cl button::before,.tlink::before,.rxe::before,.rxa::before,.rxr::before,.pen::before,.showarch::before,.more::before{content:"";position:absolute;left:50%;top:50%;width:max(100%,44px);height:44px;translate:-50% -50%}
 .chips,.rx:not(.fpanel .rx){row-gap:16px}.cl li{min-height:44px}.td-r .pz-t b[role=button]{min-height:44px}}
 @media (max-width:600px){.drawer{left:8px;right:8px;bottom:8px;width:auto}.compose>.jump{left:auto;right:0;translate:none}}
-@media (max-width:360px){.db:has(.appr) .jump{display:none}}
+@media (max-width:600px){.db:has(.appr) .jump{display:none}}
 @media (max-width:480px){.top>.search,.top #fbtn{display:none}.top>.logo:has(+#tb-name){display:none}.top>.pill.pill:is(#tb-name,:nth-child(2)){margin-right:auto}.fpanel .fg{grid-template-columns:1fr}}
 .edited{padding:0;color:inherit;text-decoration:underline;text-underline-offset:2px;position:relative}
 .edited::before{content:"";position:absolute;inset:-6px}
