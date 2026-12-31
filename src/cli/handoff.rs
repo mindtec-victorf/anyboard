@@ -470,7 +470,7 @@ fn bloated(md: &str, cid: &str, bid: &str) -> Option<String> {
     let size = md.chars().count();
     let all = sections(md);
     let (name, len) = all.iter().filter(|(n, b)| checklist(b).is_empty() && !is_summary(n)).map(|(n, b)| (*n, b.chars().count())).max_by_key(|s| s.1).filter(|_| size > LARGE)?;
-    Some(format!("the card has {size} characters in {} sections, too much to read; when it holds more than one front, give each its own subcard and write there: add {} \"<front>\" --parent {} --board {}; take the old sections out, the largest first ({len}): text {} --section {} --move-to {} --board {}", all.len(), arg(&format!("{cid}-<front>")), arg(cid), arg(bid), arg(cid), arg(name), arg(&format!("{cid}-old")), arg(bid)))
+    Some(format!("the card has {size} characters in {} sections, too much to read; when it holds more than one front, give each its own subcard and write there: add {} --title \"<front>\" --parent {} --board {}; take the old sections out, the largest first ({len}): text {} --section {} --move-to {} --board {}", all.len(), arg(&format!("{cid}-<front>")), arg(cid), arg(bid), arg(cid), arg(name), arg(&format!("{cid}-old")), arg(bid)))
 }
 
 /// Runs `text --section <name> --move-to <to>`: appends the section to card `to` of the same board, created archived and related to this one when there is none, with what another person wrote told as `Hands::text` tells it, then leaves a line with its link in its place. The copy is written first, so a
