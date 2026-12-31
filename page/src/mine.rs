@@ -174,6 +174,11 @@ pub fn keep_draft(key: &str, text: Option<String>) {
     });
 }
 
+/// Drops every draft, as when the person signs out: the next one to use this tab does not find them.
+pub fn forget_drafts() {
+    drafts(|d| d.clear());
+}
+
 /// Opens or closes the text box of row `key`, focused when it opens.
 fn toggle_box(key: &str) {
     let opened = drafts(|d| {

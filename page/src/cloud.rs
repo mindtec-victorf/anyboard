@@ -278,6 +278,7 @@ fn act(action: String, body: Value) {
         let before = if last { BEFORE.with(|b| b.borrow_mut().take()) } else { None };
         match answer {
             Ok(_) if action == "logout" && crate::behind() => {
+                crate::mine::forget_drafts();
                 let _ = window().location().set_href("/cloud/");
             }
             Ok(v) => {
