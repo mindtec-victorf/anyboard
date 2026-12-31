@@ -9,7 +9,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
-use web_sys::{Element, HtmlInputElement};
+use web_sys::{Element, Event, HtmlInputElement};
+
+type Done = Rc<dyn Fn(&Value) -> (String, Option<String>)>;
 
 const ROLES: [&str; 4] = ["admin", "editor", "commenter", "viewer"];
 const AGENT_RULES: [&str; 3] = ["editor", "commenter", "viewer"];
@@ -20,6 +22,7 @@ struct Pop {
     data: Value,
     msg: String,
     invite: Option<String>,
+    ask: Option<(String, Value, Done)>,
 }
 
 enum Target {
@@ -223,11 +226,32 @@ async fn load() {
     paint();
 }
 
-/// Sends `body` to the Cloud route `/cloud/api/<route>`, puts in the status line what `done` says of the answer (its text and, for a pending invite, the invite link to copy), or why it did not save (403: only the owner changes who gets in), and reads the list again (see `load`).
-fn save(route: String, body: Value, done: impl FnOnce(&Value) -> (String, Option<String>) + 'static) {
+/// Sends `body` to the Cloud route `/cloud/api/<route>`, puts in the status line what `done` says of the answer (its text and, for a pending invite, the invite link to copy), or why it did not save (403: only the owner changes who gets in), and reads the list again (see `load`). When the Cloud asks for a code, as it does to make somebody an admin, one goes to the person's e-mail and the popover keeps the change to send it again with the code typed (see `paint`); any other change gives that up.
+fn save(route: String, body: Value, done: impl Fn(&Value) -> (String, Option<String>) + 'static) {
+    send(route, body, Rc::new(done));
+}
+
+/// Asks the Cloud for a code to the person's e-mail and returns what the status line says: where it went, or why it did not.
+async fn send_code() -> String {
+    let answer = api::cloud_post("me/code", &json!({})).await;
+    let me = me().await;
+    match answer {
+        Ok(_) => tf("share.code_sent", &[("email", &s(get(&me, "user"), "email"))]),
+        Err(e) if e.status == 429 => t("share.code_wait"),
+        Err(e) => e.msg(),
+    }
+}
+
+/// Does what `save` says, with `done` shared so the change can be sent again.
+fn send(route: String, body: Value, done: Done) {
     spawn(async move {
-        let (msg, invite) = match api::cloud_post(&route, &body).await {
+        let answer = api::cloud_post(&route, &body).await;
+        let code = answer.as_ref().err().map(|e| s(&e.body, "code")).unwrap_or_default();
+        let ask = matches!(code.as_str(), "needs_code" | "wrong_code").then(|| (route, body, done.clone()));
+        let (msg, invite) = match answer {
             Ok(v) => done(&v),
+            Err(_) if code == "needs_code" => (send_code().await, None),
+            Err(_) if code == "wrong_code" => (t("share.code_wrong"), None),
             Err(e) if e.status == 403 => (t("share.only_owner"), None),
             Err(_) => (t("share.save_fail"), None),
         };
@@ -235,6 +259,7 @@ fn save(route: String, body: Value, done: impl FnOnce(&Value) -> (String, Option
             let mut p = p.borrow_mut();
             p.msg = msg;
             p.invite = invite;
+            p.ask = ask;
         });
         load().await;
     });
@@ -250,7 +275,7 @@ fn set_role(path: &str, target: &Target, role: Option<&str>) {
         Some(r) => tf("share.role_done", &[("role", &role_label(r, false))]),
         None => t("share.removed"),
     };
-    save(route, body, move |_| (done, None));
+    save(route, body, move |_| (done.clone(), None));
 }
 
 /// Tells whom the text typed in the search names, with what the status line calls it, case and surrounding spaces aside. A well-formed e-mail is matched only against the e-mail of the space's members and is otherwise someone outside the space (lowercased); any other text names the one member whose name or handle it is, else the one team with that name. Errors give the text key to show: `share.ambiguous` when more than one member, or more than one team, has that name, so the person writes the e-mail; `share.nobody` when nothing matches.
@@ -320,7 +345,7 @@ fn role_menu(path: &str, role: &str, target: Rc<Target>, agents: Option<(i64, St
                     Some(r) => tf("share.rule_done", &[("role", &role_label(r, false))]),
                     None => t("share.rule_same_done"),
                 };
-                save(format!("{path}/agents"), json!({"person": pid, "rule": value}), move |_| (done, None));
+                save(format!("{path}/agents"), json!({"person": pid, "rule": value}), move |_| (done.clone(), None));
             }))
         };
         items.push(Item::Sep);
@@ -407,12 +432,17 @@ fn invite(path: &str, text: String, space: &Value) {
     });
 }
 
-/// Draws the Share popover from the last read of the board: for the board's admins, the search "Person, team or e-mail" (members and teams of the space suggested) with Invite (see `invite`); then the people (the person on the page marked "(you)", a guest with the tag Guest, under the e-mail how many of their agents reach the board), the teams ("the agents follow each person") and the pending e-mail invites (tag Pending), each with its role (see `role_cell`; only the admins may change a role, never their own); the status line; the board's access, Only people invited or Whole space, with Change for the admins (its menu sets it through `POST boards/<b>`); and Copy link beside the reminder that each person's agents follow that person and never go past them. Before the board is read only the status line shows. The focus stays in the popover.
+/// Returns the text in the field of the form that sent `e`.
+fn typed(e: &Event) -> String {
+    e.current_target().and_then(|f| f.dyn_into::<Element>().ok()).and_then(|f| q(&f, "input")).and_then(|i| i.dyn_into::<HtmlInputElement>().ok()).map(|i| i.value()).unwrap_or_default()
+}
+
+/// Draws the Share popover from the last read of the board: for the board's admins, the search "Person, team or e-mail" (members and teams of the space suggested) with Invite (see `invite`); while a change waits for the code of the e-mail (see `save`), its field with Confirm, which takes the focus, and Send the code again in the status line; then the people (the person on the page marked "(you)", a guest with the tag Guest, under the e-mail how many of their agents reach the board), the teams ("the agents follow each person") and the pending e-mail invites (tag Pending), each with its role (see `role_cell`; only the admins may change a role, never their own); the status line; the board's access, Only people invited or Whole space, with Change for the admins (its menu sets it through `POST boards/<b>`); and Copy link beside the reminder that each person's agents follow that person and never go past them. Before the board is read only the status line shows. The focus stays in the popover.
 fn paint() {
     let Some(pop) = by_id("share") else { return };
-    let (board, d, msg, invite_url) = POP.with(|p| {
+    let (board, d, msg, invite_url, ask) = POP.with(|p| {
         let p = p.borrow();
-        (p.board.clone(), p.data.clone(), p.msg.clone(), p.invite.clone())
+        (p.board.clone(), p.data.clone(), p.msg.clone(), p.invite.clone(), p.ask.clone())
     });
     let ctx = CTX.with(|c| c.borrow().clone());
     let me = n(&ctx, "me");
@@ -423,6 +453,14 @@ fn paint() {
             if let Some(last) = e.current_target().and_then(|x| x.dyn_into::<Element>().ok()).and_then(|b| b.last_element_child()) {
                 last.set_text_content(Some(&t("share.copied")));
             }
+        })
+    })).c(ask.is_some().then(|| {
+        el("button.btn.sm").a("type", "button").c(t("share.code_again")).on("click", |_| {
+            spawn(async {
+                let msg = send_code().await;
+                POP.with(|p| p.borrow_mut().msg = msg);
+                paint();
+            });
         })
     }));
     pop.replace_children_with_node_0();
@@ -472,12 +510,22 @@ fn paint() {
         el("form.add")
             .on("submit", move |e| {
                 e.prevent_default();
-                let text = e.current_target().and_then(|f| f.dyn_into::<Element>().ok()).and_then(|f| q(&f, "input")).and_then(|i| i.dyn_into::<HtmlInputElement>().ok()).map(|i| i.value()).unwrap_or_default();
-                invite(&path, text, &space);
+                invite(&path, typed(&e), &space);
             })
             .c(el("label.in").c(icon("search")).c(el("input").a("name", "q").a("list", "share-list").a("placeholder", t("share.search")).a("aria-label", t("share.search")).a("autocomplete", "off")))
             .c(el("datalist#share-list").c(options))
             .c(el("button.btn").a("type", "submit").c(t("share.invite")))
+    });
+    let code = ask.map(|(route, body, done)| {
+        el("form.add")
+            .on("submit", move |e| {
+                e.prevent_default();
+                let mut body = body.clone();
+                body["code"] = json!(typed(&e).split_whitespace().collect::<String>());
+                send(route.clone(), body, done.clone());
+            })
+            .c(el("label.in").c(icon("padlock")).c(el("input").a("name", "code").a("inputmode", "numeric").a("autocomplete", "one-time-code").a("placeholder", t("share.code")).a("aria-label", t("share.code")).flag("required", true)))
+            .c(el("button.btn").a("type", "submit").c(t("share.confirm")))
     });
     let invited = s(&d, "access") == "invited";
     let change = edit.then(|| {
@@ -487,7 +535,7 @@ fn paint() {
                 let path = path.clone();
                 Some(Rc::new(move || {
                     let done = t(if access == "invited" { "share.now_invited" } else { "share.now_space" });
-                    save(path.clone(), json!({"access": access}), move |_| (done, None));
+                    save(path.clone(), json!({"access": access}), move |_| (done.clone(), None));
                 }))
             };
             vec![
@@ -510,9 +558,9 @@ fn paint() {
         }
     });
     let foot = el("div.ft").c(icon("info")).c(el("span").c(t("share.foot"))).c(copied);
-    crate::dom::add(&pop, vec![add, Some(el("div.pp").c(rows)), Some(status), Some(gen), Some(foot)].into());
+    crate::dom::add(&pop, vec![add, code, Some(el("div.pp").c(rows)), Some(status), Some(gen), Some(foot)].into());
     let inside = doc().active_element().is_some_and(|a| !pop.is_same_node(Some(a.as_ref())) && pop.contains(Some(a.as_ref())));
     if !inside {
-        focus(&q(&pop, "form.add input").unwrap_or(pop.into()));
+        focus(&q(&pop, "input[name=code]").or_else(|| q(&pop, "form.add input")).unwrap_or(pop.into()));
     }
 }
