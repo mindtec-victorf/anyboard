@@ -498,6 +498,7 @@
  "req.send": "Responder",
  "resp.working": "{agent} · trabalhando",
  "resp.you": "Com você",
+ "resp.person": "Com {name}",
  "resp.none": "Sem dono",
  "rich.bar": "Formatação",
  "rich.board": "Mencionar quadro",

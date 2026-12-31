@@ -104,7 +104,7 @@ pub fn status_of(c: &Value) -> (&'static str, String) {
     if has(c, "claimed_by") {
         return ("work", t("st.working"));
     }
-    if val::n(c, "requests_open").unwrap_or(0.0) > 0.0 || a == "user" || a.starts_with("user:") {
+    if val::n(c, "requests_open").unwrap_or(0.0) > 0.0 || (a == "user" && !has(c, "for_person")) || a.starts_with("user:") {
         return ("you", t("st.for_you"));
     }
     if has(c, "waiting") {

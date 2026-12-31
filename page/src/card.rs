@@ -152,6 +152,8 @@ fn holder(c: &Value) -> El {
         t("for.agent")
     } else if status_of(c).0 == "you" {
         t("resp.you")
+    } else if has(c, "for_person") {
+        tf("resp.person", &[("name", &s(c, "for_person"))])
     } else {
         t("resp.none")
     };
@@ -252,7 +254,7 @@ fn people(c: &Value, asker: Option<&str>) -> El {
         list.push(plain("agent", t("for.agent")));
     }
     let asking = asker.is_some_and(|q| !q.is_empty());
-    let you = (asking || status_of(c).0 == "you" || a == "user" || a.starts_with("user:")).then(|| {
+    let you = (asking || status_of(c).0 == "you" || (a == "user" && !has(c, "for_person")) || a.starts_with("user:")).then(|| {
         let mut tip = json!({"b": t("for.you")});
         if asking {
             tip["t"] = json!(t("crew.you_asked"));

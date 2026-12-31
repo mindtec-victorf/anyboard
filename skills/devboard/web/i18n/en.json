@@ -498,6 +498,7 @@
  "req.send": "Answer",
  "resp.working": "{agent} · working",
  "resp.you": "With you",
+ "resp.person": "With {name}",
  "resp.none": "No owner",
  "rich.bar": "Formatting",
  "rich.board": "Mention a board",
