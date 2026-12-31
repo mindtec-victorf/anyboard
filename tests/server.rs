@@ -278,7 +278,8 @@ fn upload_range_types_and_detach() {
     for (name, sandboxed) in [("a.pdf", false), ("b.html", true)] {
         upload(&s, name, b"x", true);
         let r = raw(s.port, "GET", &format!("/api/b/p/cards/1/files/{name}"), &[], b"", None);
-        assert_eq!(r.header("content-security-policy").is_some_and(|c| c.contains("sandbox")), sandboxed, "{name}");
+        let policy = r.header("content-security-policy").unwrap_or_default().to_string();
+        assert_eq!((policy.contains("sandbox"), policy.contains("default-src 'none'")), (sandboxed, !sandboxed), "{name}");
     }
     let body = "# PRD ç".as_bytes();
     upload(&s, "prd.md", body, true);
