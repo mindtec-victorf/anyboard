@@ -43,10 +43,18 @@ fn write(id: i64, name: &str, args: Value) -> Value {
     call(id, "run", json!({"board": args["board"], "steps": [{"tool": name, "arguments": args}]}))
 }
 
-/// Returns the entry of write step `name` in the `steps` schema of `run`, from the `tools` of `tools/list`: {description, properties: {tool, arguments}}.
-fn step(tools: &[Value], name: &str) -> Value {
+/// Returns the line of write step `name` in the description of `run`, from the `tools` of `tools/list`.
+fn step(tools: &[Value], name: &str) -> String {
     let run = tools.iter().find(|t| t["name"] == "run").unwrap();
-    run["inputSchema"]["properties"]["steps"]["items"]["anyOf"].as_array().unwrap().iter().find(|e| e["properties"]["tool"]["const"] == name).unwrap().clone()
+    assert!(run["inputSchema"]["properties"]["steps"]["items"]["properties"]["tool"]["enum"].as_array().unwrap().contains(&json!(name)), "{name}");
+    run["description"].as_str().unwrap().lines().find(|l| l.starts_with(&format!("- {name}("))).unwrap().to_string()
+}
+
+/// Returns what the guide says about write step `name`: its section, up to the next one.
+fn guided(name: &str) -> String {
+    let a = session(&[], &[json!({"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": {"uri": "anyboard://guide"}})]);
+    let guide = a[0]["result"]["contents"][0]["text"].as_str().unwrap().to_string();
+    guide.split("## Steps of run").nth(1).unwrap().split("\n### ").find(|s| s.starts_with(&format!("{name}\n"))).unwrap().to_string()
 }
 
 /// Returns the text of a tool result.
@@ -144,7 +152,7 @@ fn an_agent_sets_up_columns_and_advances_a_card() {
 fn every_op_the_update_tool_describes_applies() {
     let list = session(&[], &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
     let tools = list[0]["result"]["tools"].as_array().unwrap();
-    let desc = step(tools, "update")["description"].as_str().unwrap().to_string();
+    let desc = step(tools, "update");
     let shapes = [
         ("add", json!({"op": "add", "card": "2", "title": "Two", "fields": {"priority": 2}})),
         ("set", json!({"op": "set", "card": "1", "changes": {"status": "doing"}, "note": "moved", "item_text": {"1": "the first step"}})),
@@ -172,15 +180,11 @@ fn every_op_the_update_tool_describes_applies() {
     assert!(a[..shapes.len()].iter().all(|r| r["result"]["isError"] == false), "{a:?}");
 }
 
-/// Checks that the schemas carry `color` for a column and a card, that `column` and `update` apply it, and that a subcard of a subcard goes through `update`.
+/// Checks that the guide carries `color` for a column and a card, that `column` and `update` apply it, and that a subcard of a subcard goes through `update`.
 #[test]
 fn an_agent_colors_a_column_and_nests_subcards() {
-    let list = session(&[], &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
-    let tools = list[0]["result"]["tools"].as_array().unwrap();
-    let args = |n: &str| step(tools, n)["properties"]["arguments"].clone();
-    assert!(args("column")["properties"]["color"].is_object());
-    assert!(args("update")["properties"]["ops"]["items"]["properties"]["changes"]["properties"]["color"].is_object());
-    assert!(!step(tools, "update")["description"].as_str().unwrap().contains("one level"));
+    assert!(guided("column").contains("- `color` (string): #rrggbb"));
+    assert!(guided("update").contains("color (#rrggbb stripe of the card") && !guided("update").contains("one level"));
     let a = session(
         &[&["init", "m", "--title", "M"], &["add", "1", "--title", "Module", "--board", "m"]],
         &[
@@ -199,9 +203,7 @@ fn an_agent_colors_a_column_and_nests_subcards() {
 /// Checks that `update` describes and adds divider and link cards.
 #[test]
 fn an_agent_adds_a_divider_and_a_link() {
-    let list = session(&[], &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
-    let update = step(list[0]["result"]["tools"].as_array().unwrap(), "update");
-    assert!(update["properties"]["arguments"]["properties"]["ops"]["items"]["properties"]["fields"]["properties"]["kind"].is_object());
+    assert!(guided("update").contains("kind (divider:"));
     let a = session(
         &[&["init", "m", "--title", "M"]],
         &[
@@ -406,12 +408,20 @@ fn a_removed_tool_points_to_run() {
     assert!(text(&a[removed.len() + 2]).contains("unknown tool teleport"));
 }
 
-/// Checks that the schema of a write step lets a scalar argument be a `{"$ref", "path"}`, so a client that validates the input keeps the documented chaining, while `ops` stays a list.
+/// Checks that the tool list stays short, names every write step with its required arguments first, leaves the arguments of a step open, so a client that validates the input keeps the `$ref` chaining, and that a step with a wrong argument answers with its shape.
 #[test]
-fn a_step_argument_may_be_a_ref() {
+fn the_tool_list_is_short_and_a_wrong_step_teaches_its_shape() {
     let list = session(&[], &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
     let tools = list[0]["result"]["tools"].as_array().unwrap();
-    let card = step(tools, "claim")["properties"]["arguments"]["properties"]["card"].clone();
-    assert!(card["anyOf"].as_array().is_some_and(|a| a.iter().any(|s| s["properties"]["$ref"].is_object())), "{card}");
-    assert_eq!(step(tools, "update")["properties"]["arguments"]["properties"]["ops"]["type"], "array");
+    assert!(list[0].to_string().chars().count() < 20_000, "{}", list[0].to_string().chars().count());
+    assert!(step(tools, "claim").starts_with("- claim(card, ") && step(tools, "ask").starts_with("- ask(card, text, "), "{}", step(tools, "ask"));
+    let run = tools.iter().find(|t| t["name"] == "run").unwrap();
+    assert_eq!(run["inputSchema"]["properties"]["steps"]["items"]["properties"]["arguments"], json!({"type": "object"}));
+    let a = session(
+        &[&["init", "p", "--title", "P"], &["add", "1", "--title", "One", "--board", "p"]],
+        &[write(1, "ask", json!({"board": "p", "card": "1"})), write(2, "teleport", json!({"board": "p"})), write(3, "update", json!({"board": "p", "ops": [{"op": "note", "card": "1", "text": "x"}], "colour": 1}))],
+    );
+    assert!(text(&a[0]).contains("missing argument text. The step is ask(card, text, "), "{}", text(&a[0]));
+    assert!(text(&a[1]).contains("unknown tool teleport; the write steps are "), "{}", text(&a[1]));
+    assert!(a[2]["result"]["isError"] == false && text(&a[2]).contains("ignored, as update does not take it: \"colour\""), "{}", text(&a[2]));
 }
