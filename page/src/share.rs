@@ -513,6 +513,6 @@ fn paint() {
     crate::dom::add(&pop, vec![add, Some(el("div.pp").c(rows)), Some(status), Some(gen), Some(foot)].into());
     let inside = doc().active_element().is_some_and(|a| pop.contains(Some(a.as_ref())));
     if !inside {
-        focus(&q(&pop, "form.add input").unwrap_or(pop));
+        focus(&q(&pop, "form.add input").unwrap_or(pop.into()));
     }
 }
