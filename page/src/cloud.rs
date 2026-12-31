@@ -371,7 +371,7 @@ pub fn avatar() -> El {
     }
 }
 
-/// Returns the entries of the avatar menu for Cloud status `c`, in order, as `profile_items` draws them: the head, then, signed in, My account, Connected agents, Spaces and teams and, when the Cloud gave its address (owners and admins), the management panel, then My deadlines, the theme, Settings and Sign out; signed out, My deadlines, Connect to the Cloud in place of everything that needs the Cloud, the theme and Settings.
+/// Returns the entries of the avatar menu for Cloud status `c`, in order, as `profile_items` draws them: the head, then, signed in, My account, Computers and platforms, Spaces and teams and, when the Cloud gave its address (owners and admins), the management panel, then My deadlines, the theme, Settings and Sign out; signed out, My deadlines, Connect to the Cloud in place of everything that needs the Cloud, the theme and Settings.
 fn entries(c: &Value) -> Vec<&'static str> {
     if !has(c, "signed") {
         return vec!["head", "sep", "deadlines", "connect", "sep", "theme", "settings"];
@@ -416,7 +416,7 @@ fn settings_from_menu(tab: &'static str) {
     open_settings(tab);
 }
 
-/// Returns the items of the avatar menu, the same as the AnyBoard Cloud one, in the order of `entries`: the head (see `head`); My account, Connected agents (with how many the Cloud counts), Spaces and teams and the management panel, each opening its Cloud address from `links` of the status in a new tab; `deadlines`; Connect to the Cloud, which opens Settings on Cloud and starts the sign-in there (see `act`); the theme, Light or Dark, switched in place; Settings, on the tab last open; and Sign out, which disconnects.
+/// Returns the items of the avatar menu, the same as the AnyBoard Cloud one, in the order of `entries`: the head (see `head`); My account, Computers and platforms (with how many the Cloud counts), Spaces and teams and the management panel, each opening its Cloud address from `links` of the status in a new tab; `deadlines`; Connect to the Cloud, which opens Settings on Cloud and starts the sign-in there (see `act`); the theme, Light or Dark, switched in place; Settings, on the tab last open; and Sign out, which disconnects.
 pub fn profile_items(deadlines: Item) -> Vec<Item> {
     let c = status();
     let a = account(&c);
@@ -435,8 +435,8 @@ pub fn profile_items(deadlines: Item) -> Vec<Item> {
                 "head" => head(&c),
                 "account" => menu::icon_act("user", t("avatar.account"), open("account")),
                 "agents" => match n(&a, "agents") {
-                    Some(k) => menu::kbd_act("bot", t("avatar.agents"), (k as i64).to_string(), open("agents")),
-                    None => menu::icon_act("bot", t("avatar.agents"), open("agents")),
+                    Some(k) => menu::kbd_act("monitor", t("avatar.agents"), (k as i64).to_string(), open("agents")),
+                    None => menu::icon_act("monitor", t("avatar.agents"), open("agents")),
                 },
                 "teams" => menu::icon_act("teams", t("avatar.teams"), open("teams")),
                 "panel" => menu::icon_act("sliders", t("avatar.panel"), open("panel")),

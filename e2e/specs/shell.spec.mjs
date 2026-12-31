@@ -50,14 +50,14 @@ test('the avatar menu with an account lists the Cloud items', async ({ open, pag
   await page.route('**/api/cloud', (r) => r.fulfill({ json: {
     cloud: 'https://c.example.test', signed: true, connecting: false, start: null, opens: false, error: null, failed: 0, key: '', boards: [],
     account: { name: 'Ana Souza', email: 'ana@example.test', photo: null, space: 'Casa', role: 'owner', agents: 2 },
-    links: { account: 'https://c.example.test/cloud/#/conta', agents: 'https://c.example.test/cloud/#/agentes', teams: 'https://c.example.test/cloud/#/times', panel: 'https://c.example.test/cloud/#/pessoas' },
+    links: { account: 'https://c.example.test/cloud/#/conta', agents: 'https://c.example.test/cloud/#/conta', teams: 'https://c.example.test/cloud/#/times', panel: 'https://c.example.test/cloud/#/pessoas' },
   } }));
   await open('#/');
   await expect(page.locator('#profile .mav b')).toHaveText('AS');
   await page.click('#profile');
   await expect(page.locator('#ctx-menu .mwho > div > b')).toHaveText('Ana Souza');
   await expect(page.locator('#ctx-menu .mwho small')).toHaveText('Casa · Owner');
-  await expect(page.locator(ITEMS)).toHaveText(['My account', /^Connected agents\s*2$/, 'Spaces and teams', 'Management panel', /^My deadlines/, 'Settings', 'Sign out']);
+  await expect(page.locator(ITEMS)).toHaveText(['My account', /^Computers and platforms\s*2$/, 'Spaces and teams', 'Management panel', /^My deadlines/, 'Settings', 'Sign out']);
   await expect(page.locator('#ctx-menu .mtheme')).toContainText('Theme');
 });
 

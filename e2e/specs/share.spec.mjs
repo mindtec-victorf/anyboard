@@ -207,7 +207,7 @@ async function account(page) {
   await page.route('**/api/cloud', (r) => r.fulfill({ json: {
     signed: true,
     account: { name: 'Ana Souza', email: 'ana@x.test', photo: null, space: 'Casa', role: 'owner', agents: 2 },
-    links: { account: 'https://c.example.test/cloud/#/conta', agents: 'https://c.example.test/cloud/#/agentes', teams: 'https://c.example.test/cloud/#/times', panel: 'https://c.example.test/cloud/#/pessoas' },
+    links: { account: 'https://c.example.test/cloud/#/conta', agents: 'https://c.example.test/cloud/#/conta', teams: 'https://c.example.test/cloud/#/times', panel: 'https://c.example.test/cloud/#/pessoas' },
   } }));
   await page.route('**/api/cloud/logout', (r) => r.fulfill({ json: { signed: false } }));
   await page.route('**/cloud/', (r) => r.fulfill({ contentType: 'text/html', body: '<title>AnyBoard Cloud</title>' }));

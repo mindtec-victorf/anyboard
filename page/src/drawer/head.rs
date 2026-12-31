@@ -43,7 +43,7 @@ pub(super) fn chips() -> El {
     if !to.is_empty() && to != "user" && to != "agent" {
         choices.push((to.clone(), for_label(&to)));
     }
-    let you = to == "user" || to.starts_with("user:");
+    let you = to == "user";
     let who = crate::ui::dropdown(&t("f.for"), &to, choices, |v| save("assignee", if v.is_empty() { Value::Null } else { Value::String(v) })).cls("for").cls(if you { "you" } else { "" });
     let _ = who.0.prepend_with_node_1(&crate::dom::icon(crate::board::who_icon(&to)));
     out = out.c(who);
