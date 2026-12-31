@@ -208,7 +208,7 @@ body:is(.idle,.idle-input) .dots i.live::after,body:is(.idle,.idle-input) .held:
 .menu .mh{padding:6px 10px;color:var(--muted);font-size:12px}
 .menu button{display:block;width:100%;text-align:left;padding:7px 10px;border-radius:7px}
 .menu button:hover{background:var(--hover)}
-.menu button:focus-visible{background:var(--hover);outline:none}
+.menu button:focus-visible{background:var(--hover);outline:2px solid var(--focus);outline-offset:-2px}
 #ctx-menu{z-index:1000;min-width:180px}
 .menu button.mi{display:flex;align-items:center;gap:10px;width:100%}
 .menu .mi-i{color:var(--muted);display:grid;place-items:center;flex:none}
@@ -1269,15 +1269,17 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 #share-btn .l{display:none}
 .top #fbtn{font-size:0;gap:0;padding:0;position:relative}.top #fbtn .cnt{position:absolute;top:-2px;right:-2px}
 .top .foryou-pill{font-size:0;gap:0;position:relative}.foryou-pill b{position:absolute;top:-2px;right:-2px;font-size:11px;padding:1px 6px}
-#tb-more.dot{position:relative}#tb-more.dot::after{content:"";position:absolute;top:3px;right:3px;width:10px;height:10px;border-radius:50%;background:var(--focus);box-shadow:0 0 0 2px var(--card)}
+#tb-more.dot{position:relative}#tb-more.dot::after{content:"";position:absolute;top:3px;right:3px;width:10px;height:10px;border-radius:50%;background:var(--focus);box-shadow:0 0 0 2px var(--card)}}
+@media (max-width:900px),(pointer:coarse){
 :is(#ctx-menu,.menu) button,.dialog button:not(.sw),.fpanel .fo,.share button:not(.x),.pal .it,.tabs button,.addr button,.addf button,.qa .acts button{min-height:44px}
 .menu,#ctx-menu{max-height:calc(100dvh - 16px);overflow:auto}
 .ib,.compose .quote .ib,.ch .dots{width:44px;height:44px;padding:0;display:grid;place-items:center}
 .fpanel .rx,.fpanel .fq input{height:44px}.share .in,.share .btn.sm,.share .sel{height:44px}.dialog :is(input:not([type=checkbox],[type=radio],[type=color]),select){min-height:44px}
-:is(button,label,a).chip,.see,.opcl button,.cl button,.tlink,.rxe,.rxa,.rxr,.pen,.showarch{position:relative}
-:is(button,label,a).chip::before,.see::before,.opcl button::before,.cl button::before,.tlink::before,.rxe::before,.rxa::before,.rxr::before,.pen::before,.showarch::before{content:"";position:absolute;left:50%;top:50%;width:max(100%,44px);height:44px;translate:-50% -50%}
-.chips,.rx:not(.fpanel .rx){row-gap:16px}.cl li{min-height:44px}}
+:is(button,label,a).chip,.see,.opcl button,.cl button,.tlink,.rxe,.rxa,.rxr,.pen,.showarch,.more{position:relative}
+:is(button,label,a).chip::before,.see::before,.opcl button::before,.cl button::before,.tlink::before,.rxe::before,.rxa::before,.rxr::before,.pen::before,.showarch::before,.more::before{content:"";position:absolute;left:50%;top:50%;width:max(100%,44px);height:44px;translate:-50% -50%}
+.chips,.rx:not(.fpanel .rx){row-gap:16px}.cl li{min-height:44px}.td-r .pz-t b[role=button]{min-height:44px}}
 @media (max-width:600px){.drawer{left:8px;right:8px;bottom:8px;width:auto}.compose>.jump{left:auto;right:0;translate:none}}
+@media (max-width:360px){.db:has(.appr) .jump{display:none}}
 @media (max-width:480px){.top>.search,.top #fbtn{display:none}.top>.logo:has(+#tb-name){display:none}.top>.pill.pill:is(#tb-name,:nth-child(2)){margin-right:auto}.fpanel .fg{grid-template-columns:1fr}}
 .edited{padding:0;color:inherit;text-decoration:underline;text-underline-offset:2px;position:relative}
 .edited::before{content:"";position:absolute;inset:-6px}
@@ -1294,9 +1296,9 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 .ap{margin:8px 0 0;padding:0 0 0 32px;font-size:13px;line-height:1.7}
 .qa .acts{flex-wrap:wrap}
 @media (hover:none){.bub .tools,.rep .tools{opacity:1}.bub .tools .rq{display:none}}
-@media (max-width:760px) and (hover:none){.compose .tb{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.compose .tb i{flex:none}.compose .tb .tbb{flex:none;width:44px;height:44px}}
+@media (max-width:760px) and (hover:none),(pointer:coarse){.compose .tb{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.compose .tb i{flex:none}.compose .tb .tbb{flex:none;width:44px;height:44px}}
 @media (max-width:600px){.dbar>.ib:nth-last-child(2){display:none}}
-@media (max-width:760px){.rep .m{flex-wrap:wrap}.bub .tools{flex-wrap:wrap}.bub .tools button,.rep .tools .q,.qa .acts .btn{min-height:44px;min-width:44px}.edited::before{inset:-14px -6px}
+@media (max-width:760px),(pointer:coarse){.rep .m{flex-wrap:wrap}.bub .tools{flex-wrap:wrap}.bub .tools button,.rep .tools .q,.qa .acts .btn{min-height:44px;min-width:44px}.edited::before{inset:-14px -6px}
 .compose textarea,.qa textarea{font-size:16px}.compose .btn,.flt button,.mb,.tablewrap th button{min-height:44px}.share .in input{min-height:42px}.qa textarea{scroll-margin-bottom:310px}.compose>.jump{height:44px;border-radius:22px}
 .chip .x{position:relative}.chip .x::before{content:"";position:absolute;left:50%;top:50%;width:44px;height:44px;translate:-50% -50%}}
 #title{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
