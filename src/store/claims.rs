@@ -270,11 +270,14 @@ impl Board {
         self.claim_want(db, cid, agent, ttl, note, Want::Item(n), src)
     }
 
-    /// Writes a claim (see `claim_on`) in a transaction of its own, from the agent session of `DEVBOARD_SESSION` when set, and returns the card's view.
+    /// Writes a claim (see `claim_on`) in a transaction of its own, from the agent session of `DEVBOARD_SESSION` when set, and returns the card's view. Fails for a card that waits for a yes (see `needs_yes`).
     #[allow(clippy::too_many_arguments)]
     fn claim_want(&self, db: &mut Db, cid: &str, agent: &str, ttl: &str, note: Option<&str>, want: Want, src: Option<&str>) -> Result<Map<String, Value>> {
         let session = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty());
-        db.write(|ctx| self.claim_on(ctx, cid, agent, ttl, note, want, false, src, session.as_deref()))?;
+        db.write(|ctx| match self.before_yes(ctx, cid)? {
+            Some((why, _)) => Err(self.needs_yes(ctx.tx, cid, &why)?),
+            None => self.claim_on(ctx, cid, agent, ttl, note, want, false, src, session.as_deref()),
+        })?;
         self.view(&db.conn, cid)
     }
 

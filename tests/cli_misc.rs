@@ -257,7 +257,8 @@ fn a_divergence_and_a_missing_proof_hold_the_card_on_every_way_in() {
     assert_eq!(run(&["column", "review", "--title", "Review", "--free"]).2, 0);
     assert_eq!(run(&["move", "1", "review"]).2, 0);
     assert_ne!(run(&["column", "review", "--status", "done"]).2, 0);
-    assert_eq!(run(&["reply", "1", "1", "aceito"]).2, 0);
+    devboard::cli::heard::keep(&home, "s1", "aceito entregar sem isso").unwrap();
+    assert_eq!(run(&["reply", "1", "1", "aceito entregar sem isso"]).2, 0);
     let (out, err, code) = run(&["column", "review", "--status", "done"]);
     assert_eq!(code, 0, "{out}{err}");
 }

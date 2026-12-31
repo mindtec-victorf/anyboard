@@ -487,7 +487,7 @@ impl Board {
                 .map(|(k, v)| (k.clone(), json!([null, v])))
                 .collect();
             self.append_event(ctx, cid, &by, "create", Some(created), None, vec![], src)?;
-            Ok(())
+            self.require_new_yes(ctx, cid)
         })?;
         self.reopen_column_of(db, cid, None, &by)?;
         if data.get("assignee").and_then(Value::as_str) == Some("user") {
@@ -515,6 +515,7 @@ impl Board {
         let was = self.view(&db.conn, cid).ok().and_then(|v| v.get("column").and_then(Value::as_str).map(str::to_string));
         let diff = db.write(|ctx| {
             self.guard(&ctx.tx, cid, etag)?;
+            let wait = self.before_yes(ctx, cid)?;
             let before = self.state(&ctx.tx, cid)?;
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
             if !is_nothing(changes.get("progress")) && !derive::checklist(&md).is_empty() {
@@ -564,6 +565,7 @@ impl Board {
             self.append_event(ctx, cid, &by, kind, Some(diff.clone()), note.as_deref(), vec![], src)?;
             self.log_pin(ctx, cid, pin, &by, src)?;
             self.carry_next(ctx, cid, before.as_deref(), &by, src)?;
+            self.require_yes(ctx, cid, wait)?;
             Ok(diff)
         })?;
         self.reopen_column_of(db, cid, was.as_deref(), &by)?;
@@ -717,14 +719,16 @@ impl Board {
         self.require_proven(&ctx.tx, cid, &after)
     }
 
-    /// Fails with `card <cid> has a divergence waiting for the person: #<n> (they accept or refuse it on the card)` while one of the divergences of card `cid` is unanswered.
+    /// Fails with `card <cid> has a divergence waiting for the person: #<n> (they accept or refuse it on the card)` while one of the divergences of card `cid` is unanswered and, for one they refused, with what to do next (see `divergences`).
     pub(super) fn require_answered(&self, conn: &Connection, cid: &str) -> Result<()> {
-        let open = self.open_divergences(conn, cid)?;
-        if open.is_empty() {
-            return Ok(());
+        let held = self.divergences(conn, cid)?;
+        let ns: Vec<String> = held.iter().filter(|d| !d.1).map(|d| format!("#{}", d.0)).collect();
+        if !ns.is_empty() {
+            return Err(BoardError::Usage(format!("card {cid} has a divergence waiting for the person: {} (they accept or refuse it on the card)", ns.join(", "))));
         }
-        let ns: Vec<String> = open.iter().map(|n| format!("#{n}")).collect();
-        Err(BoardError::Usage(format!("card {cid} has a divergence waiting for the person: {} (they accept or refuse it on the card)", ns.join(", "))))
+        let Some((n, _, item)) = held.last() else { return Ok(()) };
+        let item = item.as_i64().map(|i| format!(" --item {i}")).unwrap_or_default();
+        Err(BoardError::Usage(format!("the person refused divergence #{n} of card {cid}: deliver what they asked for, or change it, and ask again with devboard diverge {cid}{item} \"<what you deliver now>\"; only their yes releases the card")))
     }
 
     /// Fails with `card <cid> needs proof before <after>: <references> (run devboard verify <cid>)` when a reference of card `cid` has no proof (see `unproven`).
@@ -777,17 +781,28 @@ impl Board {
         })
     }
 
-    /// Returns the numbers of the divergences of card `cid` whose question to the person is still open: the messages its `diverged` events name, by who asked and when (`of`), else by number. One asked here that other people answered (see `owner::theirs`) is open until the person here answers it too.
-    pub(crate) fn open_divergences(&self, conn: &Connection, cid: &str) -> Result<Vec<i64>> {
+    /// Returns the divergences of card `cid` that hold it, the messages its `diverged` events name, by who asked and when (`of`), else by number, as (number, whether the person refused it, its item or null). What counts is the last answer of the person (see `talk::person`) or, without one, the last answer that is not `to_confirm`, as versions that did not check it recorded; one asked here that other people answered (see `owner::theirs`) waits for the person here. Without an answer it waits; an answer that is a no (see `talk::refuses`) holds the card until the person says yes to it or to a later divergence on the same item.
+    pub(crate) fn divergences(&self, conn: &Connection, cid: &str) -> Result<Vec<(i64, bool, Value)>> {
         let evs = self.events(conn, cid)?;
         let diverged: Vec<&Map<String, Value>> = evs.iter().filter(|e| e.get("kind").is_some_and(|k| k == "diverged")).collect();
-        let named = |m: &Map<String, Value>| diverged.iter().any(|e| e.get("of").map_or_else(|| e.get("n") == m.get("n"), |of| m["ts"] == of["ts"] && m["by"] == of["by"]));
-        let mine = |v: &Map<String, Value>| crate::store::owner::theirs(v).is_none();
-        let waits = |m: &Map<String, Value>| {
-            let said: Vec<bool> = m["replies"].as_array().into_iter().flatten().filter_map(Value::as_object).map(mine).collect();
-            if mine(m) && said.contains(&false) { !said.contains(&true) } else { m["open"] == true }
-        };
-        Ok(crate::store::read::messages_of(&evs).iter().filter(|m| waits(m) && named(m)).filter_map(|m| m["n"].as_i64()).collect())
+        let mine = |v: &Value| v.as_object().is_none_or(|v| crate::store::owner::theirs(v).is_none());
+        let mut held: Vec<(i64, bool, Value)> = Vec::new();
+        for m in crate::store::read::messages_of(&evs) {
+            let Some(e) = diverged.iter().find(|e| e.get("of").map_or_else(|| e.get("n") == m.get("n"), |of| m["ts"] == of["ts"] && m["by"] == of["by"])) else { continue };
+            let own = crate::store::owner::theirs(&m).is_none();
+            let said: Vec<&Value> = m["replies"].as_array().into_iter().flatten().filter(|r| r["to_confirm"] != true && (!own || mine(r))).collect();
+            let item = e.get("item").cloned().unwrap_or(Value::Null);
+            match said.iter().rfind(|r| crate::store::talk::person(r)).or(said.last()).map(|r| crate::store::talk::refuses(r["text"].as_str().unwrap_or(""))) {
+                Some(false) => held.retain(|(_, refused, i)| !(*refused && *i == item)),
+                no => held.push((m["n"].as_i64().unwrap_or(0), no.is_some(), item)),
+            }
+        }
+        Ok(held)
+    }
+
+    /// Returns the numbers of the divergences that hold card `cid` (see `divergences`).
+    pub(crate) fn open_divergences(&self, conn: &Connection, cid: &str) -> Result<Vec<i64>> {
+        Ok(self.divergences(conn, cid)?.into_iter().map(|d| d.0).collect())
     }
 
     /// Returns the numbers of the open questions of card `cid` to the person, in order.
@@ -982,7 +997,7 @@ impl Board {
         self.check_all(db, cid, &[n], done, by, etag, src)
     }
 
-    /// Ticks (or unticks) the checklist items `ns` (1-based) in the card text, all of them or none: a number out of range writes nothing. Items that already have that state are left out, and nothing is written when all do; otherwise updates the text and `updated` and logs one `check` event per item changed (see `log_ticks`). An agent's tick that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`).
+    /// Ticks (or unticks) the checklist items `ns` (1-based) in the card text, all of them or none: a number out of range writes nothing. Items that already have that state are left out, and nothing is written when all do; otherwise updates the text and `updated` and logs one `check` event per item changed (see `log_ticks`). An agent's tick that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`). An agent's tick does not start a card that waits for a yes (see `require_yes`).
     #[allow(clippy::too_many_arguments)]
     pub fn check_all(&self, db: &mut Db, cid: &str, ns: &[i64], done: bool, by: &str, etag: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
@@ -994,6 +1009,7 @@ impl Board {
                 return Ok(());
             }
             let was = self.state(&ctx.tx, cid)?;
+            let wait = self.before_yes(ctx, cid)?;
             let had_open = !self.open_items(&ctx.tx, cid)?.is_empty();
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
@@ -1003,7 +1019,7 @@ impl Board {
             self.log_ticks(ctx, cid, ticks, done, &by, src)?;
             self.log_pin(ctx, cid, pin, &by, src)?;
             self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
-            Ok(())
+            self.require_yes(ctx, cid, wait)
         })?;
         self.view(&db.conn, cid)
     }
@@ -1144,7 +1160,7 @@ pub fn retell(conn: &Connection, board: &str, cid: &str) -> Result<()> {
     Ok(())
 }
 
-/// Updates the projections for one event: `message` adds an open message (to the agent unless `to` says otherwise), `reply` closes the message it answers (one marked `reopen` opens it for the agents instead), `unsay` removes the message, `claim` and `release` change the stored claims (see `claims::project`), `attach` stores the file record and `detach` removes it.
+/// Updates the projections for one event: `message` adds an open message (to the agent unless `to` says otherwise), `reply` closes the message it answers, unless it is `to_confirm` (one marked `reopen` opens it for the agents instead), `unsay` removes the message, `claim` and `release` change the stored claims (see `claims::project`), `attach` stores the file record and `detach` removes it.
 pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value>) -> Result<()> {
     let kind = ev.get("kind").and_then(Value::as_str).unwrap_or("");
     match kind {
@@ -1175,7 +1191,7 @@ pub fn project(conn: &Connection, board: &str, cid: &str, ev: &Map<String, Value
             }
         }
         "reply" => {
-            if let Some(n) = ev.get("reply_to").and_then(Value::as_i64) {
+            if let Some(n) = ev.get("reply_to").and_then(Value::as_i64).filter(|_| ev.get("to_confirm") != Some(&Value::Bool(true))) {
                 let sql = if ev.get("reopen") == Some(&Value::Bool(true)) {
                     "UPDATE messages SET open = 1, to_ = 'agent' WHERE board = ?1 AND card = ?2 AND n = ?3"
                 } else {

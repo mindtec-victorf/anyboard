@@ -1122,8 +1122,14 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
-            tb.approve(&mut db, &tc, &quote, covers.as_deref().unwrap_or(""), not.as_deref().unwrap_or(""), withdraw, &by_of(&c))?;
-            let a = tb.approval(&db.conn, &tc)?.map(|a| crate::cli::screen::approval_line(&a)).unwrap_or_default();
+            let place = format!("{}:{tc}", tb.id);
+            let heard = if withdraw || ctx.only.is_some() || crate::store::talk::refuses(&quote) { None } else { crate::cli::heard::heard(&ctx.home, &quote, &place, tb.asked_at(&db.conn, &tc, false)?, tb.asked_at(&db.conn, &tc, true)?) };
+            let asked = tb.approve(&mut db, &tc, &quote, covers.as_deref().unwrap_or(""), not.as_deref().unwrap_or(""), withdraw, heard, &by_of(&c))?;
+            let mut a = tb.approval(&db.conn, &tc)?.map(|a| crate::cli::screen::approval_line(&a)).unwrap_or_default();
+            if !withdraw && heard.is_none() {
+                a.push_str(&asked.map(|n| format!("  #{n} asks them to confirm it on the card\n")).unwrap_or_default());
+                a.push_str("  or quote word for word what they typed after you asked; a short answer counts for one card, when it is their whole last message\n");
+            }
             let open = if withdraw { String::new() } else { unanswered(&tb, &db, &tc)? };
             out(&format!("saved · card {card} · {a}{open}"));
         }
@@ -1144,7 +1150,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let mut list = b.approvals(&db.conn)?;
             if open {
                 let mut left = Vec::new();
-                for (id, title, a) in list.into_iter().rev().filter(|r| r.2.holds()) {
+                for (id, title, a) in list.into_iter().rev().filter(|r| r.2.holds() || (r.2.to_confirm && !r.2.withdrawn)) {
                     if !matches!(crate::store::read::state_of(&b.view(&db.conn, &id)?), Some("final" | "done")) {
                         left.push((id, title, a));
                     }
@@ -1152,7 +1158,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 list = left;
             }
             if c.json {
-                let mut rows: Vec<Value> = list.iter().map(|(id, title, a)| json!({"card": id, "title": title, "ts": a.ts, "by": a.by, "quote": a.quote, "covers": a.covers, "not": a.not, "withdrawn": a.withdrawn, "changed": a.changed, "holds": a.holds()})).collect();
+                let mut rows: Vec<Value> = list.iter().map(|(id, title, a)| json!({"card": id, "title": title, "ts": a.ts, "by": a.by, "quote": a.quote, "covers": a.covers, "not": a.not, "withdrawn": a.withdrawn, "changed": a.changed, "holds": a.holds(), "to_confirm": a.to_confirm, "counts": a.counts})).collect();
                 for (row, (_, _, a)) in rows.iter_mut().zip(&list).filter(|(_, r)| r.2.other.is_some()) {
                     row["other"] = json!(a.other);
                 }
@@ -1418,9 +1424,14 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
-            let m = tb.reply(&mut db, &tc, n, &text, &by_of(&c), None)?;
+            let since = tb.asked_of(&db.conn, &tc, n)?;
+            let heard = since.filter(|_| ctx.only.is_none()).and_then(|t| crate::cli::heard::heard(&ctx.home, &text, &format!("{}:{tc}#{n}", tb.id), t, t));
+            let m = tb.answer(&mut db, &tc, n, &text, &by_of(&c), heard, false, None)?;
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
-            let more = if let Some(q) = ask {
+            let kept = m["replies"].as_array().and_then(|l| l.last()).is_some_and(|r| r["to_confirm"] == true);
+            let more = if kept && ask.is_none() {
+                ", to confirm: only the person's word settles this question, and these words were not found in what they typed here after it. It stays open: they answer on the card, or you quote them word for word".to_string()
+            } else if let Some(q) = ask {
                 let q = tb.ask(&mut db, &tc, &q, Vec::new(), &by_of(&c), None)?;
                 format!("; #{} asks the user, and the card is theirs until they answer", plain(&q["n"]))
             } else if by_of(&c) != "human" && (m["by"] == "human" || m["replies"].as_array().is_some_and(|l| l.iter().any(|r| r["by"] == "human"))) {

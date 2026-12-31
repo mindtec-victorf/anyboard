@@ -86,7 +86,11 @@ fn final_and_done_refuse_open_items_unless_a_divergence_names_them() {
     assert_eq!(dev(h, &["diverge", "1", "b: out of scope", "--item", "2"]).2, 0);
     let (_, err, code) = dev(h, &["move", "1", "final"]);
     assert!(code != 0 && err.contains("divergence waiting for the person"), "the person answers first: {err}");
-    assert_eq!(dev(h, &["reply", "1", "1", "ok", "--by", "human"]).2, 0);
+    let (out, _, code) = dev(h, &["reply", "1", "1", "ok", "--by", "human"]);
+    assert!(code == 0 && out.contains("to confirm"), "{out}");
+    assert_ne!(dev(h, &["move", "1", "final"]).2, 0, "nobody typed that");
+    devboard::cli::heard::keep(h, "s1", "Pode entregar sem o item dois").unwrap();
+    assert_eq!(dev(h, &["reply", "1", "1", "pode entregar sem o item dois"]).2, 0);
     let (_, err, code) = dev(h, &["move", "1", "final"]);
     assert_eq!(code, 0, "{err}");
 }
@@ -214,7 +218,8 @@ fn an_item_is_taken_out_and_the_history_keeps_it() {
     let h = t.path();
     assert_eq!(dev(h, &["item", "1", "a", "b", "c", "d", "e"]).2, 0);
     assert_eq!(dev(h, &["diverge", "1", "e: outra", "--item", "5"]).2, 0);
-    assert_eq!(dev(h, &["reply", "1", "1", "aceito"]).2, 0);
+    devboard::cli::heard::keep(h, "s1", "aceito entregar sem isso").unwrap();
+    assert_eq!(dev(h, &["reply", "1", "1", "aceito entregar sem isso"]).2, 0);
     assert_ne!(dev(h, &["item", "1", "--remove", "2", "9"]).2, 0);
     assert_ne!(dev(h, &["item", "1", "--remove", "1-5"]).2, 0, "a checklist never ends up empty");
     assert!(dev(h, &["show", "1", "--json"]).0.contains("- [ ] b"), "nothing was written");
@@ -425,7 +430,28 @@ fn approvals_open_lists_only_what_was_approved_and_is_not_delivered() {
     }
     assert_eq!(dev(h, &["move", "2", "done"]).2, 0);
     let out = dev(h, &["approvals", "--open"]).0;
-    assert!(out.contains("1 · Login") && !out.contains("Export"), "{out}");
+    assert!(out.contains("1 · Login") && !out.contains("Export") && out.contains("to confirm"), "{out}");
+}
+
+#[test]
+fn an_approval_column_opens_only_with_what_the_person_typed() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["item", "1", "a"]).2, 0);
+    assert_eq!(dev(h, &["column", "todo", "--approval"]).2, 0);
+    for args in [&["claim", "1"][..], &["set", "1", "--start"], &["move", "1", "doing"]] {
+        let (_, err, code) = dev(h, args);
+        assert!(code != 0 && err.contains("waits for the person's yes"), "{args:?}: {err}");
+    }
+    let yes = ["approve", "1", "--quote", "pode fazer o login agora", "--covers", "all"];
+    let (out, _, code) = dev(h, &yes);
+    assert!(code == 0 && out.contains("to confirm") && out.contains("#1 asks them"), "{out}");
+    assert_ne!(dev(h, &["claim", "1"]).2, 0);
+    devboard::cli::heard::keep(h, "s1", "Gostei. Pode fazer o login agora!").unwrap();
+    let (out, _, code) = dev(h, &yes);
+    assert!(code == 0 && out.contains("approved by the person"), "{out}");
+    assert_eq!(dev(h, &["claim", "1"]).2, 0);
+    assert!(!dev(h, &["requests"]).0.contains("Is this your yes"), "the question it replaces is closed");
 }
 
 #[test]

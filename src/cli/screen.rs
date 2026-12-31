@@ -539,20 +539,20 @@ impl<'a> Sheet<'a> {
     }
 }
 
-/// Returns the person's last word on a card as one line: whether it is approved, approved before a change (and what changed) or taken back, when, their words, what the yes covers and what it does not. One of somebody else names them and says it is not the person's.
+/// Returns the last word on a card as one line: whether it is approved, to confirm, approved before a change (and what changed) or taken back, when, the words, what the yes covers and what it does not. One of somebody else names them, and one of who does not manage the board says so.
 pub fn approval_line(a: &crate::store::approvals::Approval) -> String {
-    let state = if let Some(who) = &a.other {
-        match (a.withdrawn, a.changed.is_empty()) {
-            (true, _) => format!("approval taken back by {who}"),
-            (_, true) => format!("approved by {who}, not by the person here"),
-            _ => format!("approved by {who}, not by the person here, before it changed ({})", a.changed.join(", ")),
-        }
-    } else if a.withdrawn {
-        "approval taken back".to_string()
+    let who = a.other.clone().unwrap_or_else(|| "the person".into());
+    let state = if a.withdrawn {
+        a.other.as_ref().map_or("approval taken back".to_string(), |o| format!("approval taken back by {o}"))
+    } else if a.to_confirm {
+        format!("approval by {who}, to confirm: their words were not found in what they typed here, so it opens nothing until they confirm it")
+    } else if !a.counts {
+        format!("approved by {who}, who does not manage this board: it opens nothing")
     } else if a.holds() {
-        "approved by the person".to_string()
+        format!("approved by {who}")
     } else {
-        format!("approved before it changed ({}): ask the person again", a.changed.join(", "))
+        let by = a.other.as_ref().map_or(String::new(), |o| format!(" by {o}"));
+        format!("approved{by} before it changed ({}): ask {who} again", a.changed.join(", "))
     };
     let one = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut s = format!("{state} · {} · \"{}\"", crate::model::time::short_time(&a.ts), one(&a.quote));

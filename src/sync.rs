@@ -681,15 +681,41 @@ struct Peer {
     credential: String,
 }
 
-static KNOWN: std::sync::Mutex<BTreeMap<String, String>> = std::sync::Mutex::new(BTreeMap::new());
+const AGAIN: Duration = Duration::from_secs(600);
 
-/// Returns whom `key` signs for at the Cloud `url`: `mark`, kept as `sync.<board>.with`, names the account and the space, and `credential` names the key or the login; both are SHA-256, with nothing of the key to read back. It is asked once per process (`KNOWN` keeps the mark of each credential) with `GET /api/sync`, whose `space` and `account.id` stay the same in a new sign-in, a renewed token or another agent key. With a Cloud that has no such route (403, 404 or 405) or does not say them, the credential itself is the mark: the agent key or, when `key` is the access token of this machine's login, the client id of that login. Fails like `once` when the Cloud cannot be reached or refuses.
+static KNOWN: std::sync::Mutex<BTreeMap<String, (String, std::time::Instant)>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Keeps in `sync.<board>.role` the role the Cloud `url` says this account has on each board of its list `v` that syncs with no other Cloud, so `approvals::manages` knows whose yes counts; a list without roles changes nothing.
+fn learn(home: &Path, url: &str, v: &Value) -> Result<()> {
+    let roles: Vec<(&str, &str)> = v["boards"].as_array().into_iter().flatten().filter_map(|b| Some((b["id"].as_str()?, b["role"].as_str()?))).collect();
+    if roles.is_empty() {
+        return Ok(());
+    }
+    let mut db = Db::open_rw(home)?;
+    let mut new = Vec::new();
+    for (id, role) in roles {
+        if kept(&db.conn, &format!("sync.{id}.url"))?.is_none_or(|u| u == url) && kept(&db.conn, &format!("sync.{id}.role"))?.as_deref() != Some(role) {
+            new.push((format!("sync.{id}.role"), role));
+        }
+    }
+    if new.is_empty() {
+        return Ok(());
+    }
+    db.write(|ctx| {
+        for (key, role) in &new {
+            ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", [key.as_str(), role]).map_err(sql_err)?;
+        }
+        Ok(())
+    })
+}
+
+/// Returns whom `key` signs for at the Cloud `url`: `mark`, kept as `sync.<board>.with`, names the account and the space, and `credential` names the key or the login; both are SHA-256, with nothing of the key to read back. It is asked once every 10 minutes per process (`KNOWN` keeps the mark of each credential), each time with what `learn` keeps, with `GET /api/sync`, whose `space` and `account.id` stay the same in a new sign-in, a renewed token or another agent key. With a Cloud that has no such route (403, 404 or 405) or does not say them, the credential itself is the mark: the agent key or, when `key` is the access token of this machine's login, the client id of that login. Fails like `once` when the Cloud cannot be reached or refuses.
 fn peer(home: &Path, url: &str, key: &str) -> Result<Peer> {
     let url = url.trim_end_matches('/');
     let login = crate::login::saved(home).ok().flatten().filter(|v| v["access_token"] == key);
     let who = login.as_ref().and_then(|v| v["client_id"].as_str()).unwrap_or(key);
     let credential = crate::login::challenge(&format!("{url}\n{who}"));
-    if let Some(mark) = KNOWN.lock().ok().and_then(|k| k.get(&credential).cloned()) {
+    if let Some(mark) = KNOWN.lock().ok().and_then(|k| k.get(&credential).filter(|(_, at)| at.elapsed() < AGAIN).map(|(m, _)| m.clone())) {
         return Ok(Peer { mark, credential });
     }
     let fail = |e: ureq::Error| BoardError::Io(format!("cloud: {e}"));
@@ -703,8 +729,9 @@ fn peer(home: &Path, url: &str, key: &str) -> Result<Peer> {
         (Some(space), Some(id)) => crate::login::challenge(&format!("{url}\n{space}\n{id}")),
         _ => credential.clone(),
     };
+    learn(home, &url, &v)?;
     if let Ok(mut k) = KNOWN.lock() {
-        k.insert(credential.clone(), mark.clone());
+        k.insert(credential.clone(), (mark.clone(), std::time::Instant::now()));
     }
     Ok(Peer { mark, credential })
 }

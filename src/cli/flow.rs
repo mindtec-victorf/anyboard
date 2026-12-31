@@ -62,7 +62,7 @@ fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&s
         (None, None) if under.is_some() => String::new(),
         (None, None) if !ready.candidates.is_empty() => {
             let why: String = ready.candidates.iter().filter(|c| c.contains_key("waits")).take(3).map(|c| b.signed_view(&db.conn, c)).map(|c| format!("  {} · {}: {}\n", id(&c), clip(&title(&c), 60), c.get("waits").map(plain).unwrap_or_default())).collect();
-            format!("no card is ready: {} are candidates and wait for the person's yes; ask them which ones, then: approve <card> --quote \"<their words>\" --covers \"...\"\n{why}", ready.candidates.len())
+            format!("no card is ready: {} are candidates and wait for the person's yes; ask them which ones, then: approve <card> --quote \"<what they typed, word for word>\" --covers \"...\"\n{why}", ready.candidates.len())
         }
         (None, None) if ready.unplanned > 0 => format!("no card is ready: {} in To do need a checklist first (devboard set <card> --item \"...\")\n", ready.unplanned),
         (None, None) => "no card is ready\n".into(),
