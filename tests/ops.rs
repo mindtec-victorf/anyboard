@@ -50,12 +50,21 @@ fn start() -> Srv {
     Srv { child, port, home, _t: t }
 }
 
-/// Sends one JSON request (with `X-Board: 1` on POST) and returns (status, body as JSON).
+/// Returns the header line with the key the server asks of its writes, as `GET /api/config` gives it, for a POST; empty for the rest.
+fn key_line(s: &Srv, method: &str) -> String {
+    if method == "GET" {
+        return String::new();
+    }
+    format!("X-Board-Key: {}\r\n", req(s, "GET", "/api/config", None).1["key"].as_str().unwrap())
+}
+
+/// Sends one JSON request (with `X-Board: 1` and the key of the server on POST) and returns (status, body as JSON).
 fn req(s: &Srv, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    let key = key_line(s, method);
     let data = body.map(|b| b.to_string().into_bytes()).unwrap_or_default();
     let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
     let head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nX-Board: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nX-Board: 1\r\n{key}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         s.port,
         data.len()
     );
@@ -281,10 +290,11 @@ fn deep_search_api() {
     assert_eq!(code, 400, "{body}");
 }
 
-/// Sends raw bytes as a POST with `X-Board: 1` and an `X-Filename`, returning (status, body bytes).
+/// Sends raw bytes as a POST with `X-Board: 1`, the key of the server and an `X-Filename`, returning (status, body bytes).
 fn post_bytes(s: &Srv, path: &str, name: &str, data: &[u8]) -> (u16, Vec<u8>) {
+    let key = key_line(s, "POST");
     let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
-    let head = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nX-Board: 1\r\nX-Filename: {name}\r\nContent-Length: {}\r\n\r\n", s.port, data.len());
+    let head = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nX-Board: 1\r\n{key}X-Filename: {name}\r\nContent-Length: {}\r\n\r\n", s.port, data.len());
     c.write_all(head.as_bytes()).unwrap();
     c.write_all(data).unwrap();
     let mut buf = Vec::new();

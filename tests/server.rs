@@ -111,12 +111,18 @@ fn dechunk(mut b: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Sends a JSON request (`X-Board: 1` when `board_header`) and returns the response.
+/// Returns the key the server at `port` asks of its writes, as `GET /api/config` gives it.
+fn key_of(port: u16) -> String {
+    raw(port, "GET", "/api/config", &[], b"", None).json()["key"].as_str().unwrap().to_string()
+}
+
+/// Sends a JSON request (`X-Board: 1` and the key of the server when `board_header`) and returns the response.
 fn req(srv: &Srv, method: &str, path: &str, body: Option<Value>, board_header: bool) -> Resp {
     let data = body.map(|b| b.to_string().into_bytes()).unwrap_or_default();
     let mut h: Vec<(&str, String)> = vec![("Content-Length", data.len().to_string()), ("Content-Type", "application/json".into())];
     if board_header {
         h.push(("X-Board", "1".into()));
+        h.push(("X-Board-Key", key_of(srv.port)));
     }
     raw(srv.port, method, path, &h, &data, None)
 }
@@ -126,6 +132,7 @@ fn upload(srv: &Srv, name: &str, data: &[u8], board_header: bool) -> Resp {
     let mut h: Vec<(&str, String)> = vec![("Content-Length", data.len().to_string()), ("X-Filename", name.into())];
     if board_header {
         h.push(("X-Board", "1".into()));
+        h.push(("X-Board-Key", key_of(srv.port)));
     }
     raw(srv.port, "POST", "/api/b/p/cards/1/files", &h, data, None)
 }
@@ -273,8 +280,8 @@ fn upload_range_types_and_detach() {
     assert_eq!((r.status, r.body.as_slice(), r.header("accept-ranges").as_deref()), (200, &data[..], Some("bytes")));
     assert_eq!(req(&s, "POST", "/api/b/p/cards/1/detach", Some(json!({"name": "final video.mp4"})), true).status, 200);
     assert_eq!(req(&s, "GET", "/api/b/p/cards/1/files/final%20video.mp4", None, false).status, 404);
-    assert_eq!(raw(s.port, "POST", "/api/b/p/cards/1/files", &[("X-Board", "1".into()), ("Content-Length", "1".into())], b"x", None).status, 400);
-    assert_eq!(raw(s.port, "POST", "/api/b/p/cards/1/files", &[("X-Board", "1".into()), ("X-Filename", "a".into()), ("Content-Length", "-1".into())], b"", None).status, 400);
+    assert_eq!(raw(s.port, "POST", "/api/b/p/cards/1/files", &[("X-Board", "1".into()), ("X-Board-Key", key_of(s.port)), ("Content-Length", "1".into())], b"x", None).status, 400);
+    assert_eq!(raw(s.port, "POST", "/api/b/p/cards/1/files", &[("X-Board", "1".into()), ("X-Board-Key", key_of(s.port)), ("X-Filename", "a".into()), ("Content-Length", "-1".into())], b"", None).status, 400);
     for (name, sandboxed) in [("a.pdf", false), ("b.html", true)] {
         upload(&s, name, b"x", true);
         let r = raw(s.port, "GET", &format!("/api/b/p/cards/1/files/{name}"), &[], b"", None);
@@ -473,9 +480,32 @@ fn a_batch_with_a_refused_op_writes_nothing() {
 }
 
 #[test]
+fn a_write_needs_the_key_of_this_start_and_no_foreign_origin() {
+    let s = start(|_| {});
+    let key = key_of(s.port);
+    assert!(key.len() >= 32, "{}", key.len());
+    let body = json!({"board": "p", "ops": [{"op": "message", "card": "1", "text": "oi"}]}).to_string().into_bytes();
+    let post = |extra: &[(&str, String)]| {
+        let mut h = vec![("Content-Length", body.len().to_string()), ("Content-Type", "application/json".into()), ("X-Board", "1".into())];
+        h.extend(extra.iter().cloned());
+        raw(s.port, "POST", "/api/ops", &h, &body, None)
+    };
+    for (extra, code) in [(vec![], "key"), (vec![("X-Board-Key", "x".repeat(key.len()))], "key")] {
+        let r = post(&extra);
+        assert_eq!((r.status, r.json()["code"].as_str()), (403, Some(code)));
+    }
+    let own = ("Origin", format!("http://127.0.0.1:{}", s.port));
+    assert_eq!(post(&[("X-Board-Key", key.clone()), ("Origin", "https://example.com".into())]).status, 403);
+    assert_eq!(post(&[("X-Board-Key", key.clone()), ("Origin", "null".into())]).status, 403);
+    assert_eq!(post(&[("X-Board-Key", key.clone()), own]).status, 200);
+    assert_eq!(post(&[("X-Board-Key", key.clone())]).status, 200);
+    assert_ne!(key, key_of(start(|_| {}).port));
+}
+
+#[test]
 fn an_upload_that_does_not_say_its_size_is_refused() {
     let s = start(|_| {});
-    let h = [("Transfer-Encoding", "chunked".to_string()), ("X-Filename", "a.txt".into()), ("X-Board", "1".into())];
+    let h = [("Transfer-Encoding", "chunked".to_string()), ("X-Filename", "a.txt".into()), ("X-Board", "1".into()), ("X-Board-Key", key_of(s.port))];
     let r = raw(s.port, "POST", "/api/b/p/cards/1/files", &h, b"3\r\nabc\r\n0\r\n\r\n", None);
     assert_eq!(r.status, 411);
     assert!(!s.home.join("p/files/1/a.txt").exists());

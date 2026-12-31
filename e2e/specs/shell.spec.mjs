@@ -151,3 +151,24 @@ test('each signal dot of a card says only its own meaning', async ({ open, page 
   await dot.hover();
   await expect(page.locator('[role=tooltip]')).toHaveText('State: Waiting for you');
 });
+
+test('at 320 px the top bar fits, with Today and the profile in sight and targets of 44 px', async ({ open, page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await open('#/b/checkout');
+  expect(await page.evaluate(() => document.querySelector('#top').scrollWidth <= 320)).toBe(true);
+  for (const s of ['#tb-name', '#tb-more', '.foryou-pill', '#profile']) {
+    const box = await page.locator(`#top ${s}`).boundingBox();
+    expect(box.x + box.width).toBeLessThanOrEqual(320);
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  }
+  await page.click('#tb-more');
+  await expect(page.locator('#ctx-menu')).toContainText('Filters');
+});
+
+test('archiving a board offers Undo, which brings it back', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.click('#tb-name');
+  await page.locator('#ctx-menu button', { hasText: 'Archive board' }).click();
+  await page.locator('#toast button', { hasText: 'Undo' }).click();
+  await expect(page.locator('#home')).toContainText('Acme Checkout');
+});

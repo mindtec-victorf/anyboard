@@ -300,24 +300,35 @@ pub(super) fn reactions(v: &Value, n: &str, answer: bool, ro: bool, reply: Rc<dy
     Some(el("div.rx").c(chips).c(add).c(respond))
 }
 
-/// Returns the reply box of message `m`: a text area that offers mentions (see `compose::wire_mentions`), Cancel and Reply; Reply adds the text to the message's thread (an empty text only shows a notice).
+/// Returns the reply box of message `m`: a text area that offers mentions (see `compose::wire_mentions`), Cancel and Reply; Reply adds the text to the message's thread (an empty text only shows a notice). The text typed is kept as a draft (see `mine::keep_draft`) until it is sent or Cancel.
 pub(super) fn reply_box(m: &Value) -> El {
     let area: HtmlTextAreaElement = el("textarea#reply-box").a("aria-label", t("drawer.reply")).a("placeholder", tf("drawer.reply_hint", &[("who", &writer(m))])).e().unchecked_into();
     crate::compose::wire_mentions(&area, Rc::new(mentionable));
-    let (a2, n) = (area.clone(), s(m, "n"));
+    let slot = format!("{}/{}/reply/{}", st().board, st().card, s(m, "n"));
+    area.set_value(&crate::mine::draft(&slot).unwrap_or_default());
+    {
+        let slot = slot.clone();
+        crate::dom::listen(&area, "input", false, move |e| crate::mine::keep_draft(&slot, Some(crate::dom::target_value(&e))));
+    }
+    let (a2, n, sent, dropped) = (area.clone(), s(m, "n"), slot.clone(), slot);
     let send: Rc<dyn Fn()> = Rc::new(move || {
         let txt = a2.value().trim().to_string();
         if txt.is_empty() {
             return toast(&t("req.empty"));
         }
-        let n = n.clone();
+        let (n, slot) = (n.clone(), sent.clone());
+        crate::mine::keep_draft(&slot, None);
         upd(|s| {
             s.replying = None;
             s.threads.insert(n.clone());
         });
         spawn(async move {
             let num: Value = serde_json::from_str(&n).unwrap_or(Value::String(n.clone()));
-            if !write(vec![json!({"op": "reply", "n": num, "text": txt})]).await && drawer_open() {
+            if !write(vec![json!({"op": "reply", "n": num, "text": txt})]).await {
+                crate::mine::keep_draft(&slot, Some(txt.clone()));
+                if !drawer_open() {
+                    return;
+                }
                 upd(|s| s.replying = Some(n));
                 render();
                 if let Some(a) = by_id("reply-box").and_then(|a| a.dyn_into::<HtmlTextAreaElement>().ok()) {
@@ -328,7 +339,8 @@ pub(super) fn reply_box(m: &Value) -> El {
     });
     crate::compose::enter_sends(&area, send.clone());
     el("div.qa").c(Element::from(area)).c(el("div.acts")
-        .c(el("button.btn.g").on("click", |_| {
+        .c(el("button.btn.g").on("click", move |_| {
+            crate::mine::keep_draft(&dropped, None);
             upd(|s| s.replying = None);
             render();
         }).c(t("drawer.cancel")))

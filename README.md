@@ -75,10 +75,11 @@ curl -fsSL https://raw.githubusercontent.com/mindtec-victorf/anyboard/main/insta
 irm https://raw.githubusercontent.com/mindtec-victorf/anyboard/main/install.ps1 | iex
 ```
 
-The installer puts a `devboard` command (and its short name, `anyboard`) on your `PATH` and sets up the agents it finds. Releases ship
-binaries for Linux and Windows. In Claude Code on Windows, the hooks need Git Bash, which comes with Git for Windows.
+The installer puts a `devboard` command (and its short name, `anyboard`) on your `PATH` and sets up the agents it finds. It installs
+the newest published version and checks the binary against the `SHA256SUMS` of that release; `DEVBOARD_VERSION=1.22.1` before
+`sh` (or `$env:DEVBOARD_VERSION = "1.22.1"`) picks one. Releases ship binaries for Linux and Windows. In Claude Code on Windows, the hooks need Git Bash, which comes with Git for Windows.
 
-On a Mac, build it first, then run the Linux line:
+On a Mac, the Linux line works when the release has a Mac binary. Otherwise it says so and installs nothing; build it, then run the line again:
 
 ```bash
 cargo install --git https://github.com/mindtec-victorf/anyboard devboard
@@ -297,6 +298,7 @@ Back it up by copying the folder, or keep a readable copy with `devboard export 
 devboard is a local tool for one person's machine.
 
 - The page only listens on `127.0.0.1` and rejects requests for any other host name.
+- Writing through the page's server needs a key it makes at each start and gives to its own page. This stops other sites and programs that post blindly, not a program running as you: that one can read the key, or the database itself.
 - Changes from the page need a header that other websites cannot send.
 - Attachments open in a sandbox, so an attached HTML file can't act on the board.
 - Attachment names are cleaned of paths and unsafe characters.

@@ -40,6 +40,7 @@ pub fn top(board: &str) -> Vec<El> {
     if !crate::behind() {
         return Vec::new();
     }
+    ask_me();
     let known = PEOPLE.with(|p| p.borrow().get(board).cloned());
     if known.is_none() {
         PEOPLE.with(|p| p.borrow_mut().insert(board.to_string(), Value::Null));
@@ -85,12 +86,14 @@ pub fn top(board: &str) -> Vec<El> {
             .a("type", "button")
             .a("aria-haspopup", "dialog")
             .a("aria-expanded", by_id("share").is_some().to_string())
+            .a("aria-label", t("share.btn"))
+            .a("title", t("share.btn"))
             .on("click", move |e| {
                 e.stop_propagation();
                 o3();
             })
             .c(icon("users"))
-            .c(t("share.btn")),
+            .c(el("span.l").c(t("share.btn"))),
     ]
 }
 
@@ -148,31 +151,47 @@ fn toggle(anchor: Element, board: String) {
     spawn(load());
 }
 
-/// Returns the answer of `GET /cloud/api/me`, read once per page and kept; Null while it has not come or when the read failed (it is not tried again).
+/// Returns the answer of `GET /cloud/api/me`, read once per page and kept; Null while it has not come, an empty object when the read failed (it is not tried again); the home on screen is drawn again when it comes.
 async fn me() -> Value {
     if !ME_ASKED.with(|a| a.replace(true)) {
-        if let Ok(m) = api::get("/cloud/api/me").await {
-            ME.with(|c| *c.borrow_mut() = m);
-        }
+        let m = api::get("/cloud/api/me").await.unwrap_or_else(|_| json!({}));
+        ME.with(|c| *c.borrow_mut() = m);
+        crate::home_again();
     }
     ME.with(|c| c.borrow().clone())
 }
 
-/// Returns the first name of the person behind AnyBoard Cloud, for the greeting of the home: the first word of the name, else the first part of the handle up to a `.`, `_` or `-`, with its first letter in capitals. None on this computer (no Cloud route is called), while `GET /cloud/api/me` has not answered (it is read once per page, and the greeting already drawn gets the name when it comes), when it failed, or when the person has neither a name nor a handle.
+/// Reads the person in the background, once per page (see `me`).
+fn ask_me() {
+    if !ME_ASKED.with(Cell::get) {
+        spawn(async {
+            me().await;
+        });
+    }
+}
+
+/// Returns whether the person may create boards: anyone on this computer; behind AnyBoard Cloud, who is not a guest of the space, known once `GET /cloud/api/me` answered (until then no).
+pub fn creates() -> bool {
+    if !crate::behind() {
+        return true;
+    }
+    ask_me();
+    let m = ME.with(|c| c.borrow().clone());
+    let role = arr(&m, "spaces").iter().find(|x| n(x, "id") == n(&m, "space")).map(|x| s(x, "role"));
+    !m.is_null() && role.as_deref() != Some("guest")
+}
+
+/// Returns whether the person may archive board `board`: anyone on this computer; behind AnyBoard Cloud, who administers it, as `GET /cloud/api/boards/<b>/people` says (no while it has not answered).
+pub fn admin(board: &str) -> bool {
+    !crate::behind() || PEOPLE.with(|p| p.borrow().get(board).is_some_and(|d| s(d, "role") == "admin"))
+}
+
+/// Returns the first name of the person behind AnyBoard Cloud, for the greeting of the home: the first word of the name, else the first part of the handle up to a `.`, `_` or `-`, with its first letter in capitals. None on this computer (no Cloud route is called), while `GET /cloud/api/me` has not answered (it is read once per page, and the home is drawn again when it comes), when it failed, or when the person has neither a name nor a handle.
 pub fn first_name() -> Option<String> {
     if !crate::behind() {
         return None;
     }
-    if !ME_ASKED.with(Cell::get) {
-        spawn(async {
-            if let Some(f) = name_of_me(&me().await) {
-                if let Some(h2) = doc().query_selector("#view .home .hero h2").ok().flatten().filter(|h| !h.text_content().unwrap_or_default().contains(", ")) {
-                    h2.set_text_content(Some(&format!("{}, {f}", h2.text_content().unwrap_or_default())));
-                }
-            }
-        });
-        return None;
-    }
+    ask_me();
     name_of_me(&ME.with(|c| c.borrow().clone()))
 }
 
@@ -189,7 +208,7 @@ fn name_of_me(m: &Value) -> Option<String> {
 async fn load() {
     if CTX.with(|c| c.borrow().is_null()) {
         let me = me().await;
-        if let (false, Ok(space)) = (me.is_null(), api::get("/cloud/api/space").await) {
+        if let (true, Ok(space)) = (crate::val::has(&me, "user"), api::get("/cloud/api/space").await) {
             CTX.with(|c| *c.borrow_mut() = json!({"me": get(get(&me, "user"), "id"), "space": space}));
         }
     }

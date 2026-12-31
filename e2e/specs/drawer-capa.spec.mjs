@@ -1,4 +1,4 @@
-import { test, expect, api } from '../fixtures.mjs';
+import { test, expect, api, writes } from '../fixtures.mjs';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 
@@ -9,7 +9,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
  * @param {string} name
  */
 async function attachPng(base, id, name) {
-  const r = await fetch(`${base}/api/b/checkout/cards/${id}/files`, { method: 'POST', headers: { 'X-Board': '1', 'X-Filename': name }, body: PNG });
+  const r = await fetch(`${base}/api/b/checkout/cards/${id}/files`, { method: 'POST', headers: { ...await writes(base), 'X-Filename': name }, body: PNG });
   expect(r.status).toBe(201);
 }
 

@@ -35,7 +35,38 @@ fn ok(home: &Path, url: &str, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
-/// Starts `devboard serve --port 0` on data root `home` and returns it with its address.
+/// Returns the key the page server at `url` asks of its writes, as `GET /api/config` gives it.
+fn key_of(url: &str) -> String {
+    let text = ureq::get(format!("{url}/api/config")).call().unwrap().body_mut().read_to_string().unwrap();
+    serde_json::from_str::<serde_json::Value>(&text).unwrap()["key"].as_str().unwrap().to_string()
+}
+
+/// Stands for a Cloud in front of the page server at `real`: passes each request on with the key of that server, one per connection, and returns its address.
+fn keyed(real: String) -> String {
+    let key = key_of(&format!("http://{real}"));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let (mut conn, real, key) = (conn.unwrap(), real.clone(), key.clone());
+            std::thread::spawn(move || {
+                let mut from = BufReader::new(conn.try_clone().unwrap());
+                let mut head = String::new();
+                while from.read_line(&mut head).unwrap_or(0) > 2 {}
+                let kept: String = head.trim_end().split("\r\n").filter(|l| !["host:", "connection:"].iter().any(|k| l.to_lowercase().starts_with(k))).map(|l| format!("{l}\r\n")).collect();
+                let Ok(mut up) = std::net::TcpStream::connect(&real) else { return };
+                let _ = write!(up, "{kept}Host: {real}\r\nConnection: close\r\nX-Board-Key: {key}\r\n\r\n");
+                let mut to = up.try_clone().unwrap();
+                std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+                let _ = std::io::copy(&mut up, &mut conn);
+                let _ = conn.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    addr
+}
+
+/// Starts `devboard serve --port 0` on data root `home` to stand for the Cloud and returns it with the address that writes to it (see `keyed`).
 fn serve(home: &Path) -> (Srv, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_devboard"))
         .args(["serve", "--port", "0"])
@@ -49,7 +80,7 @@ fn serve(home: &Path) -> (Srv, String) {
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let port = line.split("127.0.0.1:").nth(1).unwrap().split('/').next().unwrap().to_string();
-    (Srv(child), format!("http://127.0.0.1:{port}"))
+    (Srv(child), keyed(format!("127.0.0.1:{port}")))
 }
 
 #[test]
@@ -331,7 +362,7 @@ fn post_ops(url: &str, board: &str, ops: serde_json::Value) -> String {
     let addr = url.trim_start_matches("http://");
     let body = serde_json::json!({"board": board, "ops": ops}).to_string();
     let mut c = std::net::TcpStream::connect(addr).unwrap();
-    write!(c, "POST /api/ops HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nX-Board: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    write!(c, "POST /api/ops HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nX-Board: 1\r\nX-Board-Key: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", key_of(url), body.len()).unwrap();
     let mut line = String::new();
     BufReader::new(c).read_line(&mut line).unwrap();
     line
@@ -1106,7 +1137,7 @@ fn serve_signed(home: &Path, url: &str) -> (Srv, String) {
 /// Posts `body` to `path` of the page server at `page` as the page does and returns the HTTP status and the answer.
 fn post_cloud(page: &str, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
-    let mut r = agent.post(format!("{page}{path}")).header("Content-Type", "application/json").header("X-Board", "1").send(body.to_string()).unwrap();
+    let mut r = agent.post(format!("{page}{path}")).header("Content-Type", "application/json").header("X-Board", "1").header("X-Board-Key", key_of(page)).send(body.to_string()).unwrap();
     (r.status().as_u16(), serde_json::from_str(&r.body_mut().read_to_string().unwrap()).unwrap_or_default())
 }
 

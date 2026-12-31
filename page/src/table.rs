@@ -49,7 +49,7 @@ fn columns(kind: &str) -> Vec<Col> {
         ("title", t("tbl.card"), |c| Sv::S(s(c, "title").to_lowercase()), |c| s(c, "title").into()),
         ("column", t("tbl.column"), |c| Sv::S(col_name(&s(c, "column")).to_lowercase()), |c| {
             let k = s(c, "column");
-            el("span.colbadge").style(format!("background:{}", col_hex(&k))).c(col_name(&k)).into()
+            el("span.colbadge").style(format!("--cc:{}", col_hex(&k))).c(col_name(&k)).into()
         }),
         ("priority", t("f.priority"), |c| Sv::N(n(c, "priority").filter(|p| *p != 0.0).unwrap_or(99.0)), |c| match n(c, "priority").filter(|p| *p != 0.0) {
             Some(p) => priority_tag(&crate::val::num_text(p)).into(),

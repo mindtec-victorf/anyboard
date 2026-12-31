@@ -446,7 +446,7 @@ fn close_form(form: &Element, row: &Element) {
     }
 }
 
-/// Replaces the add row `row` of column `col` with the card form: title, description, who the card is for (a dropdown, see `ui::dropdown`: you by default; the glyph turns into the robot for an agent), a due date (see `datefield::date_field`) with an optional time and a priority (see `ui::priority_dropdown`; none by default); a date typed but not complete or not real keeps the form open on it. Enter in any field (Shift+Enter breaks a line in the description) or the Create button adds the card through `act.add` with the description as its text, when the title is not empty, and brings the row back, until the server refuses the card (see `reopen`), as Esc does, or leaving the form with title and description empty.
+/// Replaces the add row `row` of column `col` with the card form: title, description, who the card is for (a dropdown, see `ui::dropdown`: you by default; the glyph turns into the robot for an agent), a due date (see `datefield::date_field`) with an optional time and a priority (see `ui::priority_dropdown`; none by default); a date typed but not complete or not real keeps the form open on it. Enter in any field (Shift+Enter breaks a line in the description) or the Create button adds the card through `act.add` with the description as its text, when the title is not empty, and brings the row back, until the server refuses the card (see `reopen`), as Esc does, or leaving the form with title and description empty. The title and the description typed are kept as a draft (see `mine::keep_draft`), so the form opens with them after a reload, until the card is created or Esc.
 fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
     let who_icon_el = icon(who_icon("user"));
     let who = {
@@ -474,9 +474,25 @@ fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
         let f = form.clone();
         Rc::new(move |c| f.query_selector(c).ok().flatten().and_then(|e| prop(e.as_ref(), "value").as_string()).unwrap_or_default().trim().to_string())
     };
+    let slot = format!("{}/add/{col}", crate::board());
+    if let Some([title, text]) = crate::mine::draft(&slot).and_then(|j| serde_json::from_str::<[String; 2]>(&j).ok()) {
+        for (c, v) in [(".at", title), (".ad", text)] {
+            if let Some(i) = q(&form, c) {
+                let _ = js_sys::Reflect::set(&i, &"value".into(), &v.into());
+            }
+        }
+    }
+    {
+        let (get, slot) = (get.clone(), slot.clone());
+        listen(&form, "input", false, move |_| {
+            let v = [get(".at"), get(".ad")];
+            crate::mine::keep_draft(&slot, v.iter().any(|x| !x.is_empty()).then(|| json!(v).to_string()));
+        });
+    }
     let back: Rc<dyn Fn()> = {
         let (form, row) = (form.clone(), row.clone());
         Rc::new(move || {
+            crate::mine::keep_draft(&slot, None);
             close_form(&form, &row);
         })
     };
