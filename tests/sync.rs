@@ -593,7 +593,7 @@ fn fake(real: &str, old: Option<u16>, refuse: Option<&'static str>) -> (String, 
                 let code: u16 = status.split(' ').nth(1).unwrap().parse().unwrap();
                 if let (true, Some(b), 200) = (batch, refuse, code) {
                     let mut v: serde_json::Value = serde_json::from_slice(&back).unwrap();
-                    v["boards"][b] = serde_json::json!({"error": "your role cannot do this on this board", "status": 403});
+                    v["boards"][b] = serde_json::json!({"error": "your role cannot do this on this board", "status": 403, "off": b == "gone"});
                     back = v.to_string().into_bytes();
                 }
                 (code, back)
@@ -656,6 +656,28 @@ fn two_boards_go_in_one_request() {
     for b in ["s", "t"] {
         assert!(bare(&a, &["sync", "--board", b, "--status"]).contains(&format!("{b}: 0 events pending")));
     }
+}
+
+#[test]
+fn a_board_deleted_in_the_cloud_stays_here_and_is_not_sent_again() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let (url, seen) = fake(&real, None, Some("gone"));
+    two_boards(&a);
+    bare(&a, &["init", "gone", "--title", "Gone"]);
+    bare(&a, &["add", "1", "--title", "Kept", "--board", "gone"]);
+    round_on(&a, &url, "s,gone");
+    bare(&a, &["add", "2", "--title", "Later", "--board", "gone"]);
+    bare(&a, &["add", "9", "--title", "Later", "--board", "s"]);
+    round_on(&a, &url, "s,gone");
+    let sent = requests(&seen, "POST /api/sync");
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0]["boards"]["gone"].is_object() && sent[1]["boards"]["gone"].is_null(), "{sent:?}");
+    let sum = bare(&a, &["summary", "--all", "--board", "gone"]);
+    assert!(sum.contains("Kept") && sum.contains("Later"), "{sum}");
+    assert!(bare(&a, &["sync", "--board", "gone", "--status"]).contains("deleted in the Cloud"));
+    assert!(!bare(&cloud, &["boards"]).contains("Gone"));
 }
 
 #[test]

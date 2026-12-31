@@ -1755,6 +1755,9 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                     if crate::sync::error(&db, b)?.as_deref() == Some("account") {
                         out(&format!("{b}: {}\n", crate::sync::HELD));
                     }
+                    if crate::sync::error(&db, b)?.as_deref() == Some("deleted") {
+                        out(&format!("{b}: {}\n", crate::sync::DELETED));
+                    }
                 }
                 return Ok(());
             }

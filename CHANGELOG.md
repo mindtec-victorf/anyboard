@@ -13,6 +13,7 @@
 - **Each field of a card keeps its own newest change.** An older title no longer wins because the same card changed later in another field.
 - **The terminal says when a sync left out a change of yours:** `sync` counts them, `today` lists them, and `history` shows what went.
 - **A guest never sees the name of a board they cannot open** in related cards, links, history, search, sync or MCP, and what they save keeps the links they cannot see.
+- **A board deleted in the Cloud stays whole on this computer.** Its sync stops, one notice says so, and it is never created there again. A space in the trash of the Cloud syncs again on its own once restored.
 - **A new title and a new text on both sides** no longer list the title twice under Changes to check.
 - **Your approval covers what you saw.** When another person changes a card after your yes, or puts a card under one you approved, it waits for you again, and `next`, `show` and `approvals` say why. What you and your agents write does not ask for a new yes. Only you turn an approval column off on your computer. A board with no approval column works as before.
 - **A yes also ends when the link, the references, an attachment or an approved line of the text changes.** New lines, new attachments, ticks and the summary do not end it.

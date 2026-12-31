@@ -37,6 +37,7 @@ const UPLOAD: u64 = 20 << 20;
 pub const ROOM: usize = 4 << 20;
 pub(crate) const FAILED: &str = "sync.failed";
 pub const REFUSED: &str = "cloud: the Cloud refused the key (401)";
+pub const DELETED: &str = "cloud: the board was deleted in the Cloud; the copy on this computer stays whole and no longer syncs";
 pub const HELD: &str = "syncs with another account or another Cloud, so nothing goes on its own; devboard sync --board <board> sends all of it to this one";
 
 /// Returns what changed on board `bid` after event `since`: {contract: `CONTRACT`, seq: the newest event number of the data root, board: the board metadata (without `repos`, the folders of this computer, and, with `db.only`, without its links to other boards), board_events: the lines of its board-level events this reader may see (see `shown`), cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. Lines go in order until they, with the fields and the text of each card they bring, pass `room` bytes, always at least one, and `room` is left with what remains of it; the lines of the board itself all go, even past `room`, so the other side can tell which of its settings changed only there; when some stay out, `more` is true and `seq` is the number of the last one in, so asking again from it gives the rest. A connection that acts as a person (see `owner::admit`) also gets `account`, that person, and `from` in each card and `board_from`: beside each line, the person it came in through (see `owner::sent`) or null. What names a board such a reader may not open stays out of the fields and of the lines (see `Veil`), and `hidden` in the card names the fields that had any. Each card also has `born` (see the function of that name), which tells apart two cards made on two machines with the same number.
@@ -1136,7 +1137,7 @@ fn settle(db: &mut Db, bid: &str, url: &str, push: &Push, back: &Value, expect: 
         for (k, v) in [(&wk, push.with.clone()), (&lk, local.to_string()), (&rk, remote.to_string()), (&uk, url.trim_end_matches('/').to_string()), (&ak, chrono::Utc::now().timestamp().to_string())] {
             ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![k, v]).map_err(sql_err)?;
         }
-        ctx.tx.execute("DELETE FROM meta WHERE key = ?1", [format!("sync.{bid}.error")]).map_err(sql_err)?;
+        ctx.tx.execute("DELETE FROM meta WHERE key IN (?1, ?2)", [format!("sync.{bid}.error"), format!("sync.{bid}.gone")]).map_err(sql_err)?;
         if let Some(board) = Board::open(&ctx.tx, &home, bid).ok().filter(|_| !lost) {
             for (cid, theirs) in back["cards"].as_array().into_iter().flatten().filter_map(|c| Some((c["id"].as_str()?, c["md"].as_str()?))) {
                 let ahead = edited(&ctx.tx, bid, cid)? && decode(&board.read_md(&ctx.tx, cid)) != theirs;
@@ -1161,8 +1162,22 @@ fn once(home: &Path, bid: &str, url: &str, key: &str, asked: bool) -> Result<(us
     let auth = format!("Bearer {key}");
     let http = http();
     let new = out.get("board").is_none();
+    let gone = || BoardError::NotFound(format!("board {bid} is not on this computer, and it was deleted in the Cloud"));
     let nowhere = || BoardError::NotFound(format!("board {bid} is not on this computer, and the Cloud has none with this id that this account opens"));
-    let sent = if new { http.get(&at).header("Authorization", &auth).call() } else { http.post(&at).header("Authorization", &auth).header("X-Board", "1").send_json(&out) };
+    let mut sent = if new {
+        http.get(&at).header("Authorization", &auth).config().http_status_as_error(false).build().call()
+    } else {
+        http.post(&at).header("Authorization", &auth).header("X-Board", "1").config().http_status_as_error(false).build().send_json(&out)
+    };
+    if let Ok(r) = &mut sent {
+        let code = r.status().as_u16();
+        if code == 404 && off(&r.body_mut().with_config().limit(LINE as u64).read_json().unwrap_or_default()) {
+            return Err(if new { gone() } else { end(&mut db, bid, url)? });
+        }
+        if code >= 400 {
+            sent = Err(ureq::Error::StatusCode(code));
+        }
+    }
     let read = !new && matches!(sent, Err(ureq::Error::StatusCode(403)));
     let mut resp = match sent {
         Err(ureq::Error::StatusCode(403 | 404)) if new => return Err(nowhere()),
@@ -1182,6 +1197,27 @@ fn once(home: &Path, bid: &str, url: &str, key: &str, asked: bool) -> Result<(us
     }
     let (got, rest) = settle(&mut db, bid, url, &push, &back, &mut Some(push.local))?;
     Ok((if read { 0 } else { push.cards }, got, rest))
+}
+
+/// Returns whether answer `v` of the Cloud says the board was deleted there.
+fn off(v: &Value) -> bool {
+    v["off"] == json!(true)
+}
+
+/// Takes board `bid`, deleted in the Cloud at `url`, out of every automatic sync with that address (see `settings`), as `sync.<board>.gone` = the address, with its cards, history and positions left as they are; the first time, a desktop notice tells the person. Returns the error of that sync, `DELETED`. The next sync that works, asked by the person after the board is restored there, puts it back (see `settle`).
+fn end(db: &mut Db, bid: &str, url: &str) -> Result<BoardError> {
+    let (key, url) = (format!("sync.{bid}.gone"), url.trim_end_matches('/'));
+    if kept(&db.conn, &key)?.as_deref() != Some(url) {
+        db.write(|ctx| {
+            ctx.tx.execute("DELETE FROM meta WHERE key = ?1", [format!("sync.{bid}.url")]).map_err(sql_err)?;
+            ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![key, url]).map_err(sql_err)?;
+            Ok(())
+        })?;
+        let title = Board::open(&db.conn, &db.home, bid).ok().and_then(|b| b.meta.get("title")?.as_str().map(str::to_string)).unwrap_or_else(|| bid.to_string());
+        let text = if crate::cli::fmt::portuguese() { "Excluído na Nuvem. A cópia deste computador continua inteira e não sincroniza mais." } else { "Deleted in the Cloud. The copy on this computer stays whole and no longer syncs." };
+        crate::notify::user(&title, text);
+    }
+    Ok(BoardError::Io(DELETED.into()))
 }
 
 /// Syncs `boards` of `home` with the Cloud at `url` in one request to `/api/sync` signed with `key`: each board sends what changed here and gets what changed there, like `once`, and a board the Cloud refuses ({error, status} in the answer) gets that error while the others go on. Returns None when the Cloud has no such route (403, 404 or 405), else one result per board in order: (cards sent, events received, whether there is more to sync). Fails like `once` when the request does not get through.
@@ -1208,6 +1244,7 @@ fn post_batch(home: &Path, boards: &[&String], url: &str, key: &str) -> Result<O
     let mut expect = if seqs.len() == 1 { seqs.first().copied() } else { None };
     let done = plan.into_iter().map(|(b, push)| {
         let r = match back["boards"].get(&b) {
+            Some(v) if off(v) => end(&mut db, &b, url).and_then(Err),
             Some(v) if v.get("error").is_some() => Err(fail(format!("{} ({})", v["error"].as_str().unwrap_or("refused"), v["status"]))),
             Some(v) => settle(&mut db, &b, url, &push, v, &mut expect).map(|(got, rest)| (if v["read"] == json!(true) { 0 } else { push.cards }, got, rest)),
             None => Err(fail("no answer for this board".into())),
@@ -1446,11 +1483,14 @@ fn backdrop(home: &Path, bid: &str, url: &str, key: &str) -> Result<()> {
     Ok(())
 }
 
-/// Returns why a sync failed with `e` as one word the page can explain, never the message itself, which may name an address: `login` (the key or the login was refused, or there is none), `account` (see `HELD`), `access` (the Cloud does not let this account open the board), `full` (the space has no room left), `certificate` (the server's certificate was refused), `offline` (the Cloud was not reached), `server` (it answered with an error or something unreadable) or `local` (this computer could not read or write the board).
+/// Returns why a sync failed with `e` as one word the page can explain, never the message itself, which may name an address: `login` (the key or the login was refused, or there is none), `account` (see `HELD`), `deleted` (see `end`), `space` (the space is in the trash of the Cloud, and syncing goes on when it is restored), `access` (the Cloud does not let this account open the board), `full` (the space has no room left), `certificate` (the server's certificate was refused), `offline` (the Cloud was not reached), `server` (it answered with an error or something unreadable) or `local` (this computer could not read or write the board).
 pub(crate) fn why(e: &BoardError) -> &'static str {
     let m = e.message();
     if m == HELD {
         return "account";
+    }
+    if m == DELETED {
+        return "deleted";
     }
     if m.contains("devboard login") {
         return "login";
@@ -1460,6 +1500,7 @@ pub(crate) fn why(e: &BoardError) -> &'static str {
     match status {
         Some(401) => "login",
         Some(403 | 404) => "access",
+        Some(410) => "space",
         Some(507) => "full",
         Some(_) => "server",
         None if m.contains("certificate") => "certificate",
@@ -1506,7 +1547,7 @@ pub fn signed<T>(home: &Path, url: &str, key: Option<&str>, call: impl Fn(&str) 
     }
 }
 
-/// Returns the Cloud settings of data root `home`: (the address of `DEVBOARD_CLOUD_URL`, else of the `devboard login`; the agent key of `DEVBOARD_CLOUD_KEY` when set, else None to sign with the login; the boards of `DEVBOARD_CLOUD_BOARDS` split on commas, else the boards `synced` names; without those of `held_back`). None without boards or an address.
+/// Returns the Cloud settings of data root `home`: (the address of `DEVBOARD_CLOUD_URL`, else of the `devboard login`; the agent key of `DEVBOARD_CLOUD_KEY` when set, else None to sign with the login; the boards of `DEVBOARD_CLOUD_BOARDS` split on commas, else the boards `synced` names; without those of `held_back` and those deleted in that Cloud, see `end`). None without boards or an address.
 pub fn settings(home: &Path) -> Option<(String, Option<String>, Vec<String>)> {
     let get = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     let url = get("DEVBOARD_CLOUD_URL").or_else(|| crate::login::saved(home).ok().flatten().and_then(|v| v["url"].as_str().map(str::to_string)))?;
@@ -1515,8 +1556,10 @@ pub fn settings(home: &Path) -> Option<(String, Option<String>, Vec<String>)> {
         None => synced(home, &url).unwrap_or_default(),
     };
     if !boards.is_empty() {
-        let held = Db::open_ro(home).ok().flatten().and_then(|db| held_back(&db).ok()).unwrap_or_default();
-        boards.retain(|b| !held.contains(b));
+        let db = Db::open_ro(home).ok().flatten();
+        let held = db.as_ref().and_then(|db| held_back(db).ok()).unwrap_or_default();
+        let gone = |b: &str| db.as_ref().and_then(|db| kept(&db.conn, &format!("sync.{b}.gone")).ok().flatten()).is_some_and(|u| u == url.trim_end_matches('/'));
+        boards.retain(|b| !held.contains(b) && !gone(b));
     }
     Some((url, get("DEVBOARD_CLOUD_KEY"), boards)).filter(|s| !s.2.is_empty())
 }
@@ -1575,10 +1618,10 @@ pub fn allow(home: &Path, bid: &str) -> Result<()> {
     })
 }
 
-/// Runs one round of automatic sync: `batch` on the boards of `settings`, sending those with events waiting to go out, and all of them when `pull` is set. A board that fails does not keep the others from syncing, and a round with a failure records its time under `sync.failed` (epoch seconds). Returns false when any failed; true when none did or nothing is configured.
+/// Runs one round of automatic sync: `batch` on the boards of `settings`, sending those with events waiting to go out, and all of them when `pull` is set. A board that fails, or that was deleted in the Cloud (see `end`), does not keep the others from syncing, and a round with a failure records its time under `sync.failed` (epoch seconds). Returns false when any failed; true when none did or nothing is configured.
 pub fn round(home: &Path, pull: bool) -> bool {
     let Some((url, key, boards)) = settings(home) else { return true };
-    let ok = batch(home, &boards, &url, key.as_deref(), pull).iter().all(|(_, r)| r.is_ok());
+    let ok = batch(home, &boards, &url, key.as_deref(), pull).iter().all(|(_, r)| r.as_ref().map_or_else(|e| e.message() == DELETED, |_| true));
     if !ok {
         let now = chrono::Utc::now().timestamp().to_string();
         let _ = Db::open_rw(home).and_then(|mut db| db.write(|ctx| {
@@ -1816,7 +1859,7 @@ fn detach(c: &mut std::process::Command) {
 
 #[cfg(test)]
 mod tests {
-    use super::{left_out, merge, opens, step_aside, why, HELD, REFUSED};
+    use super::{left_out, merge, opens, step_aside, why, DELETED, HELD, REFUSED};
     use crate::error::BoardError;
 
     #[test]
@@ -1834,6 +1877,8 @@ mod tests {
         for (m, word) in [
             (REFUSED, "login"),
             (HELD, "account"),
+            (DELETED, "deleted"),
+            ("cloud: http status: 410", "space"),
             ("cloud: http status: 403", "access"),
             ("cloud: not found (404)", "access"),
             ("cloud: http status: 507", "full"),

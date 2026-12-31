@@ -704,6 +704,8 @@
  "cloud.err_each": "O motivo aparece em cada quadro. Tudo continua salvo neste computador.",
  "cloud.why_login": "acesso recusado, conecte de novo",
  "cloud.why_access": "este quadro não está liberado para a conta conectada; para enviá-lo a ela, desligue e ligue o quadro",
+ "cloud.why_deleted": "excluído na Nuvem; a cópia deste computador continua inteira e não sincroniza mais",
+ "cloud.why_space": "o espaço está na lixeira da Nuvem; volta a sincronizar sozinho se for restaurado",
  "cloud.why_full": "o espaço na Nuvem está cheio; remova anexos ou peça mais espaço a quem cuida dele",
  "cloud.why_certificate": "certificado de segurança recusado",
  "cloud.why_offline": "sem conexão com a Nuvem",
