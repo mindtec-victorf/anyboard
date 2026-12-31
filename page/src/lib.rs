@@ -52,7 +52,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use table::{render_table, TableOpts};
 use timeline::{render_timeline, TimelineOpts};
-use ui::toast;
+use ui::{toast, toast_action};
 use val::{arr, get, has, s};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -973,12 +973,17 @@ async fn show(r: Route) {
     open_route_card(r.card).await;
 }
 
-/// Opens `card` of the current board in the drawer and makes it the selection, or closes the drawer when `card` is None; a card that cannot be opened goes back to its board with a notice.
+/// Opens `card` of the current board in the drawer and makes it the selection, or closes the drawer when `card` is None; a card that cannot be opened goes back to its board with a notice: that it is not there when the server says so, else that it could not be read, with a button that tries again.
 async fn open_route_card(card: Option<String>) {
     if let Some(card) = card {
         upd(|s| s.sel = Some(card.clone()));
-        if open_drawer(&board(), &card, drawer_opts(None, false)).await.is_err() {
-            toast(&tf("drawer.missing", &[("id", &card)]));
+        if let Err(e) = open_drawer(&board(), &card, drawer_opts(None, false)).await {
+            if e.status == 404 {
+                toast(&tf("drawer.missing", &[("id", &card)]));
+            } else {
+                let again = card.clone();
+                toast_action(&format!("{}: {}", t("load.fail"), e.msg()), &t("cloud.retry"), move || open_card(again.clone()));
+            }
             go_to(&without_card());
         }
     } else {
@@ -1308,6 +1313,7 @@ pub fn start() {
         card::install_tips();
         fly::install();
         drawer::install_pop();
+        drawer::install_trap();
         live::subscribe(Rc::new(refresh), Rc::new(|| with(|s| s.route.board.clone().filter(|_| s.route.name != "decision"))));
         on_route(|r| spawn(show(r)));
     });

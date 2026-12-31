@@ -526,7 +526,7 @@ async fn wait(slot: Slot) -> Value {
 pub type Close = Rc<dyn Fn(Value)>;
 
 /// Keeps Tab inside `root` for keydown `e`: from the last control it goes to the first, with Shift from the first to the last, and from outside to the first.
-fn trap(root: &Element, e: &Event) {
+pub fn trap(root: &Element, e: &Event) {
     let all: Vec<Element> = qsa(root, "a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]):not([type=radio]:not(:checked)),select,textarea,[tabindex=\"0\"]").into_iter().filter(|x| x.get_bounding_client_rect().width() > 0.0).collect();
     let (Some(first), Some(last)) = (all.first(), all.last()) else { return e.prevent_default() };
     let back = prop(e, "shiftKey").as_bool().unwrap_or(false);
