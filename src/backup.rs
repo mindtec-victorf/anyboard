@@ -1,5 +1,5 @@
 use crate::error::{BoardError, Result};
-use crate::store::db::Db;
+use crate::store::db::{sql_err, Db};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -50,23 +50,35 @@ pub fn off(home: &Path) -> Result<bool> {
     }
 }
 
-/// Backs up every board to the saved folder: writes them as text files (as `export --to` does), commits when anything changed (as `AnyBoard <git identity>`, or `AnyBoard <anyboard@localhost>` when git has none) and pushes when the folder has a remote. Returns a one-line report: nothing changed, the commit made, and whether the push worked; fails when backups are off or git fails before the commit.
+/// Returns what a backup of `db` writes in folder `to`, as git paths: the folder of each board and the files beside them, those that exist.
+fn written(db: &Db, to: &Path) -> Result<Vec<String>> {
+    let mut st = db.conn.prepare("SELECT id FROM boards ORDER BY id").map_err(sql_err)?;
+    let mut out: Vec<String> = st.query_map([], |r| r.get(0)).map_err(sql_err)?.flatten().collect();
+    out.extend(["_archive.jsonl".into(), "_rollouts.json".into()]);
+    out.retain(|p| to.join(p).exists());
+    Ok(out.into_iter().map(|p| format!(":(literal){p}")).collect())
+}
+
+/// Backs up every board to the saved folder: records the card texts edited without devboard (see `outside::record`), writes the boards as text files (as `export --to` does), commits them, and nothing else that is in the folder or in the repository around it, when anything changed (as `AnyBoard <git identity>`, or `AnyBoard <anyboard@localhost>` when git has none) and pushes when the folder has a remote. Returns a one-line report: nothing changed, the commit made, and whether the push worked; fails when backups are off or git fails before the commit.
 pub fn run(home: &Path) -> Result<String> {
     let to = target(home).ok_or_else(|| BoardError::Usage("backups are off: run devboard backup --to <folder>".into()))?;
+    crate::store::outside::record(home, crate::store::outside::SETTLE)?;
     let Some(db) = Db::open_ro(home)? else { return Ok("backup: no boards yet".into()) };
     crate::migrate::export::export_files(&db, &to, true)?;
+    let ours = written(&db, &to)?;
     drop(db);
-    git(&to, &["add", "-A"])?;
-    if git(&to, &["status", "--porcelain"])?.is_empty() {
+    let with = |args: &[&str]| git(&to, &args.iter().copied().chain(["--"]).chain(ours.iter().map(String::as_str)).collect::<Vec<_>>());
+    if ours.is_empty() || with(&["status", "--porcelain"])?.is_empty() {
         return Ok(format!("backup: nothing changed in {}", to.display()));
     }
+    with(&["add", "-A"])?;
     let msg = format!("AnyBoard backup {}", crate::model::time::now());
     let mut args = vec![];
     if git(&to, &["config", "user.email"]).is_err() {
         args.extend(["-c", "user.name=AnyBoard", "-c", "user.email=anyboard@localhost"]);
     }
     args.extend(["commit", "-q", "-m", &msg]);
-    git(&to, &args)?;
+    with(&args)?;
     let sha = git(&to, &["rev-parse", "--short", "HEAD"])?;
     let mut report = format!("backup: committed {sha} in {}", to.display());
     if !git(&to, &["remote"])?.is_empty() {

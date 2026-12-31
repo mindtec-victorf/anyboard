@@ -7,6 +7,9 @@
   installer puts the files; `DEVBOARD_APP` only names the desktop app now.
 - **Other agents** (Codex, Gemini, Cursor, Copilot) get the same card guide as Claude Code. Run `devboard setup-agent <agent>`
   again to update it.
+- **`devboard backup` keeps the newest card texts and files.** It only updated a card's text the first time; now every backup
+  brings what changed, also what you edited straight in the file. In a folder inside another git repository it commits the
+  boards and nothing else. Run it once after updating.
 - The README says how to update, and `SECURITY.md` where to report a security problem.
 - **What another person wrote never counts as yours.** What comes from another account shows the name of who sent it, with any other name it was signed with marked `unverified`. Approvals, answers, decisions, `next` and the start of a session follow the same rule. What you approved before stays approved.
 - **Every value an agent sends over MCP is taken as text,** even when it begins with `-`, and access is checked on the tool itself.
