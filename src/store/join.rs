@@ -3,17 +3,14 @@ use std::collections::{HashMap, HashSet};
 
 const CELLS: usize = 4 << 20;
 
-/// Who brought or took out each line of one of the versions last, by `bare` line: (epoch seconds, author). The entry of `""` answers for the lines nobody is known for.
 pub type Writers = HashMap<String, (f64, Value)>;
 
-/// Two versions of a text put together (see `join`): `text`, and `clash` when both rewrote the same part.
 #[derive(Debug, PartialEq)]
 pub struct Joined {
     pub text: String,
     pub clash: Option<Clash>,
 }
 
-/// What a clash left out: whether it was the part of the first version (`mine`), `back`, the text with the parts left out in place of the ones that stayed, and the author of each.
 #[derive(Debug, PartialEq)]
 pub struct Clash {
     pub mine: bool,

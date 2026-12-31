@@ -5,7 +5,6 @@ use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
-/// Which boards a reader may know of: None for the owner of the data root, who knows them all.
 #[derive(Clone, Default)]
 pub struct Veil(Option<HashSet<String>>);
 

@@ -316,7 +316,7 @@ pub fn person(r: &Value) -> bool {
     matches!(r["heard"].as_str(), Some("chat" | "terminal")) || (signed && ["session", "via", "theirs", "to_confirm"].iter().all(|k| r[*k].is_null()))
 }
 
-/// Returns whether answer `text` is a no: its first word, case and accents aside, refuses or asks to wait (`não`, `no`, `not`, `never`, `espera`, `wait` and the like), also after `ainda`, `still` or `por enquanto`.
+/// Returns whether answer `text` is a no: its first word, case and accents aside, refuses or asks to wait (`não`, `no`, `not`, `never`, `espera`, `wait` and the like), also after a word that puts it off (`ainda`, `still`).
 pub fn refuses(text: &str) -> bool {
     let text = crate::query::fold(text);
     let mut words = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).skip_while(|w| matches!(*w, "ainda" | "still" | "por" | "enquanto" | "melhor"));
