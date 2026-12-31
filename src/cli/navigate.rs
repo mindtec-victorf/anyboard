@@ -155,7 +155,7 @@ fn last_note(events: Vec<Map<String, Value>>) -> Option<String> {
     let get = |e: &Map<String, Value>, k: &str| e.get(k).map(plain).unwrap_or_default();
     let events = crate::store::read::with_fixes(events);
     let e = events.iter().rev().find(|e| matches!(get(e, "kind").as_str(), "note" | "release") && !e.contains_key("auto") && !matches!(get(e, "note").trim(), "" | "session ended"))?;
-    Some(crate::cli::context::clip(&format!("{} {}: {}", crate::model::time::short_time(&get(e, "ts")), get(e, "by"), get(e, "note")), 160))
+    Some(crate::cli::context::clip(&format!("{} {}: {}", crate::model::time::short_time(&get(e, "ts")), crate::store::owner::signed(e, "by"), get(e, "note")), 160))
 }
 
 /// Returns the cards of a column or the subcards of a card of board `b`, `PAGE` a page. A column (its key or title) also lists the cards of other columns that stand for the same status, like `summary --column`; a card lists its own subcards, not the ones under them, after how many are in each column and in each situation, with the last note of each. JSON has every card, whatever the page: {board, column, cards} or {board, card: {id, title}, cards}. Fails when the name is both a column and a card, saying how to choose, and with `<name> is not a column or a card of board <id>; columns: ...` when it is neither.
@@ -709,8 +709,16 @@ pub fn signer(mut cmd: Cmd) -> String {
     common(&mut cmd).and_then(|c| c.by.clone()).unwrap_or_else(crate::cli::args::default_by)
 }
 
-/// Turns each card `cmd` names as `<board>:<card>` or `<board>/<card>` into the card alone, on that board: the board becomes `--board`. A command with another `--board` stays as it is, since the cards of For you and the linked ones are named so there.
+/// Turns each card `cmd` names as `<board>:<card>` or `<board>/<card>` into the card alone, on that board: the board becomes `--board`. A `move` whose cards are not all named on one board keeps them as they are: each goes on its own (see `move_many`), and with `--to` or `--under` they are refused, a card without a board being on that of the folder. A command with another `--board` stays as it is, since the cards of For you and the linked ones are named so there.
 pub fn addressed(cmd: &mut Cmd) {
+    if let Cmd::Move { at, under, to, .. } = &*cmd {
+        let cards = &at[..at.len().saturating_sub(usize::from(to.is_none()))];
+        let named = |card: &String| crate::special::parse_ref(card).ok().and_then(|r| r.split_once(':').map(|(b, _)| b.to_string()));
+        let boards: std::collections::HashSet<Option<String>> = cards.iter().chain(under).map(named).collect();
+        if boards.len() > 1 {
+            return;
+        }
+    }
     let (c, cards): (&mut Common, Vec<&mut String>) = match cmd {
         Cmd::Show { c, at, .. } if at.len() == 1 => (c, at.iter_mut().collect()),
         Cmd::Move { c, at, under, .. } => (c, at.iter_mut().chain(under.as_mut()).collect()),

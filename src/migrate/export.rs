@@ -46,7 +46,7 @@ pub fn export_files(db: &Db, to: &Path, copy_text: bool) -> Result<usize> {
     Ok(boards.len())
 }
 
-/// Copies the card texts (`cards/*.md`), `card.md.tmpl` and the `files/` folder of one board from the data root into an export folder, leaving alone the files that already are there with the same size and time. A copy gets the time of its original only once it is whole, so one cut short is made again.
+/// Copies the card texts (`cards/*.md`), `card.md.tmpl`, the `files/` and `archived-files/` folders and the background image of one board from the data root into an export folder, leaving alone the files that already are there with the same size and time. A copy gets the time of its original only once it is whole, so one cut short is made again.
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     let mut stack = vec![from.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -59,7 +59,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
                 stack.push(p);
                 continue;
             }
-            let wanted = name == "card.md.tmpl" || (name.starts_with("cards/") && name.ends_with(".md")) || name.starts_with("files/");
+            let wanted = name == "card.md.tmpl" || (name.starts_with("cards/") && name.ends_with(".md")) || ["files/", "archived-files/", "_bg."].iter().any(|p| name.starts_with(p));
             let dest = to.join(&rel);
             let when = |p: &Path| std::fs::metadata(p).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
             let now = when(&p);

@@ -113,7 +113,7 @@ pub fn hint_line(db: &Db, b: &Board, cs: &[Map<String, Value>], cwd: &Path) -> S
     s
 }
 
-/// Returns one of the `count` cards of `cs`, on board `b`, that wait for the person, the first with an open question to them, else the first: `: <board>:<card>`, or `, such as <board>:<card>` when there are more, and in quotes its last open question, else its next step, cut to 100 characters.
+/// Returns one of the `count` cards of `cs`, on board `b`, that wait for the person, the first with an open question to them, else the first: `: <board>:<card>`, or `, such as <board>:<card>` when there are more, and in quotes its last open question, else its next step, cut to 100 characters, after who wrote it when it was another person.
 fn asked_first(db: &Db, b: &Board, cs: &[Map<String, Value>], count: usize) -> String {
     let lanes = b.lanes();
     let mut waits = cs.iter().filter(|c| crate::special::today::for_person(&lanes, c));
@@ -122,8 +122,13 @@ fn asked_first(db: &Db, b: &Board, cs: &[Map<String, Value>], count: usize) -> S
     let id = c.get("id").and_then(Value::as_str).unwrap_or("");
     let detail = b.detail(&db.conn, id, 0).unwrap_or_default();
     let asks = detail.get("messages").and_then(Value::as_array).into_iter().flatten().rfind(|m| m["to"] == "user" && m["open"] == true);
+    let who = match asks {
+        Some(m) => m.as_object().and_then(crate::store::owner::theirs),
+        None => detail.get("written_by").and_then(|w| w["next"].as_str()).map(str::to_string),
+    };
     let said = asks.and_then(|m| m["text"].as_str()).or(c.get("next").and_then(Value::as_str)).unwrap_or("");
-    let said = if said.is_empty() { String::new() } else { format!(" {}", crate::model::text::quoted(&context::clip(said, 100))) };
+    let from = who.map(|w| format!(" written by {w}:")).unwrap_or_default();
+    let said = if said.is_empty() { String::new() } else { format!("{from} {}", crate::model::text::quoted(&context::clip(said, 100))) };
     let name = if id.contains(':') { id.to_string() } else { format!("{}:{id}", b.id) };
     format!("{}{name}{said}", if count > 1 { ", such as " } else { ": " })
 }

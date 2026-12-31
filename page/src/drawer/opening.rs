@@ -364,7 +364,7 @@ fn add_item(text: String) {
     });
 }
 
-/// Creates a subcard of the open card titled `title`, for the person who creates it, with the next free numeric id of the board shown (an empty title only closes the box) and closes the box.
+/// Creates a subcard of the open card titled `title`, for the person who creates it, with the next free numeric id of the board shown (an empty title only closes the box) and closes the box; when the server refuses it, the box opens again with the title.
 pub(super) fn add_subcard(title: String) {
     upd(|s| s.adding = false);
     if title.is_empty() {
@@ -373,7 +373,16 @@ pub(super) fn add_subcard(title: String) {
     let x = st();
     let next = crate::data().map(|b| crate::next_id(&b)).unwrap_or(1);
     let parent = target(&x.board, &x.d).1;
-    write_later(vec![json!({"op": "add", "card": next.to_string(), "title": title, "fields": {"parent": parent, "assignee": "user"}})]);
+    let slot = draft_key(&x.board, &x.d, "subcard");
+    spawn(async move {
+        if !write(vec![json!({"op": "add", "card": next.to_string(), "title": title, "fields": {"parent": parent, "assignee": "user"}})]).await && shows(&slot, "subcard") {
+            upd(|s| s.adding = true);
+            render();
+            if let Some(i) = crate::dom::qs("#drawer [name=\"subcard\"]") {
+                let _ = js_sys::Reflect::set(&i, &"value".into(), &title.into());
+            }
+        }
+    });
 }
 
 #[cfg(test)]

@@ -473,7 +473,7 @@ fn bloated(md: &str, cid: &str, bid: &str) -> Option<String> {
     Some(format!("the card has {size} characters in {} sections, too much to read; take the old ones out, the largest first ({len}): text {} --section {} --move-to {} --board {}", all.len(), arg(cid), arg(name), arg(&format!("{cid}-old")), arg(bid)))
 }
 
-/// Runs `text --section <name> --move-to <to>`: appends the section to card `to` of the same board, created archived and related to this one when there is none, then leaves a line with its link in its place. The copy is written first, so a
+/// Runs `text --section <name> --move-to <to>`: appends the section to card `to` of the same board, created archived and related to this one when there is none, with what another person wrote told as `Hands::text` tells it, then leaves a line with its link in its place. The copy is written first, so a
 /// failure in between leaves the section in both. Refuses a section with checklist items, which count for the card.
 pub fn shed(ctx: &Ctx, c: &Common, card: &str, name: &str, to: &str) -> Result<()> {
     let mut db = ctx.rw()?;
@@ -489,7 +489,7 @@ pub fn shed(ctx: &Ctx, c: &Common, card: &str, name: &str, to: &str) -> Result<(
     }
     let title = fields.get("title").and_then(Value::as_str).unwrap_or(&tc);
     let name = name.trim_start_matches('#').trim();
-    let kept = format!("## {name}\n\n{body}\n");
+    let kept = format!("## {name}\n\n{}\n", by_line(tb.hands(&db.conn, &tc)?.as_ref(), &body));
     if tb.read_card(&db.conn, to).is_ok() {
         tb.rewrite_with(&mut db, to, &by, None, |md| Ok(format!("{}\n\n{kept}", md.trim_end()).trim_start().to_string()))?;
     } else {

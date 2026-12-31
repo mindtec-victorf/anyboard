@@ -33,6 +33,7 @@ fn reason(status: u16, error: &str) -> Option<&'static str> {
         _ if error.contains("sign in to the Cloud first") => "err.sign_in",
         _ if error.contains("turn the Cloud on for this board first") => "err.turn_on",
         _ if error.contains("only admins") => "err.admin",
+        _ if error.contains("changed after that") => "err.moved_on",
         500.. if error.contains("cloud: ") => "err.cloud",
         401 => "err.login",
         403 => "err.role",

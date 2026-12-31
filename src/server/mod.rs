@@ -60,6 +60,23 @@ pub(crate) fn write_background(dir: &std::path::Path, ext: &str, bytes: &[u8]) -
     Ok(())
 }
 
+/// Sets the background image of board folder `dir` aside as `_bg-<id>.<ext>`, the only one kept that way; does nothing without an image.
+pub(crate) fn keep_background(dir: &std::path::Path) -> Result<()> {
+    let Some((old, ext)) = BACKGROUND_EXTS.iter().map(|e| (dir.join(format!("_bg.{e}")), e)).find(|(p, _)| p.is_file()) else { return Ok(()) };
+    let id = background_id(&std::fs::read(&old)?);
+    for e in std::fs::read_dir(dir)?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("_bg-")) {
+        let _ = std::fs::remove_file(e.path());
+    }
+    Ok(std::fs::rename(old, dir.join(format!("_bg-{id}.{ext}")))?)
+}
+
+/// Makes the image with id `id` (see `background_id`) that `keep_background` set aside the background file of board folder `dir` again, setting the present one aside; does nothing when no image with that id is there.
+pub(crate) fn bring_background(dir: &std::path::Path, id: &str) -> Result<()> {
+    let Some((bytes, ext)) = BACKGROUND_EXTS.iter().find_map(|e| Some((std::fs::read(dir.join(format!("_bg-{id}.{e}"))).ok()?, *e))) else { return Ok(()) };
+    keep_background(dir)?;
+    write_background(dir, ext, &bytes)
+}
+
 /// Stores an uploaded background of a regular board as `<board folder>/_bg.<ext>` (replacing any earlier one) and sets the board's background to {kind: upload, id: the first 8 hex digits of the image's sha1} (a new image gets a new id, so pages fetch it again); fails with a usage error for a file name whose extension is not png, jpg, jpeg, webp, gif or avif or whose content is none of them (see `image_ext`; the content decides the extension kept), and with the read-only error for the user and rollout boards. Answers 200 {background}.
 fn save_background(home: &std::path::Path, bid: &str, name: &str, bytes: &[u8], by: &str) -> Result<(u16, Value)> {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();

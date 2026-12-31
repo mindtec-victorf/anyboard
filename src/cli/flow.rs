@@ -210,7 +210,9 @@ pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
     let (_, md, _) = tb.read_card(&db.conn, cid)?;
     let whole = crate::cli::handoff::whole(&md, &v, &tb.render_template(v.get("title").and_then(Value::as_str).unwrap_or("")), tb.hands(&db.conn, cid)?.as_ref());
     let check = if whole.is_empty() { String::new() } else { format!("  every item is ticked; compare what you did with the card, whole:\n{whole}---\n") };
-    let doubts = crate::store::read::doubts(&tb.events(&db.conn, cid)?);
+    let evs = tb.events(&db.conn, cid)?;
+    let from = |t: &str| evs.iter().rfind(|e| e.get("unproven").and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| x == t))).and_then(crate::store::owner::theirs);
+    let doubts: Vec<String> = crate::store::read::doubts(&evs).into_iter().map(|t| crate::store::hands::credited(&t, from(&t).as_deref())).collect();
     let doubts = if doubts.is_empty() { String::new() } else { format!("  not proven yet: {}\n", doubts.iter().enumerate().map(|(i, t)| format!("{}. {t}", i + 1)).collect::<Vec<_>>().join("; ")) };
     Ok(format!("{check}{doubts}  card {cid} is in final, not done{proof}close it: devboard move {id} done {at}\n"))
 }
@@ -320,6 +322,8 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next:
     }
     let mut first = Vec::new();
     let mut s = String::new();
+    let hands = tb.hands(&db.conn, &tc)?;
+    let named = |text: &str, shown: &str| crate::store::hands::item(hands.as_ref(), text, shown);
     let still = tb.open_items(&db.conn, &tc)?;
     let proven = tb.proven(&db.conn, &tc)? && tb.unproven(&db.conn, &tc)?.is_empty();
     let at = placed(&view, proven);
@@ -327,7 +331,7 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next:
     if let Some(t) = test {
         first.extend([format!("card {tc} waits for the user to test it, in {}; released", plain(&view["column"])), told]);
         if !still.is_empty() {
-            first.push(format!("closes after their ok, not counted as behind: {}", some(still.iter().map(|(n, text)| format!("{n}. {}", clip(text, 60))).collect()).join("; ")));
+            first.push(format!("closes after their ok, not counted as behind: {}", some(still.iter().map(|(n, text)| format!("{n}. {}", named(text, &clip(text, 60)))).collect()).join("; ")));
         }
         first.extend(next.map(str::trim).filter(|n| !n.is_empty()).map(|n| format!("after the test: {}", clip(n, 120))));
         let what = t.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -340,7 +344,7 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next:
     } else {
         let left = crew::others(&view, &agent);
         let kept = next.map(str::trim).is_some_and(|n| !n.is_empty() && view.get("next").and_then(Value::as_str) != Some(n));
-        let next = view.get("next").filter(|n| !n.is_null() && left.is_none()).map(|n| format!("next step: {}", clip(&plain(n), 120)));
+        let next = view.get("next").filter(|n| !n.is_null() && left.is_none()).map(|n| format!("next step: {}", crate::store::hands::credited(&clip(&plain(n), 120), hands.as_ref().and_then(|h| h.field("next")))));
         first.push(match (item, left) {
             (Some(n), Some(who)) => format!("card {tc} is in {at}; released item {n}; still on the card: {who}"),
             (None, Some(who)) => format!("card {tc} is in {at}; released; still on the card: {who}"),
@@ -350,6 +354,7 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next:
         first.extend(next);
         first.extend(kept.then(|| format!("next step NOT changed while others hold items; yours is in your release note, and set {} --next \"...\" changes it", arg(&tc))));
         if let Some((n, text)) = tb.open_place(&db.conn, &tc, Some(&agent))? {
+            let text = named(&text, &text);
             s.push_str(&format!("next here: {n}. {text}\n  take it: {} claim {tc} --item {n} --board {}\n", cli_invocation(), tb.id));
         }
     }
@@ -358,7 +363,7 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next:
     }
     if test.is_none() {
         if !still.is_empty() {
-            first.push(format!("still open: {}", some(still.iter().map(|(n, text)| format!("{n}. {}{}", clip(text, 60), crew::owner(&view, *n))).collect()).join("; ")));
+            first.push(format!("still open: {}", some(still.iter().map(|(n, text)| format!("{n}. {}{}", named(text, &clip(text, 60)), crew::owner(&view, *n))).collect()).join("; ")));
         }
         s.push_str(&to_close(&tb, &db, &tc)?);
     }

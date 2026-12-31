@@ -59,7 +59,15 @@ fn written(db: &Db, to: &Path) -> Result<Vec<String>> {
     Ok(out.into_iter().map(|p| format!(":(literal){p}")).collect())
 }
 
-/// Backs up every board to the saved folder: records the card texts edited without devboard (see `outside::record`), writes the boards as text files (as `export --to` does), commits them, and nothing else that is in the folder or in the repository around it, when anything changed (as `AnyBoard <git identity>`, or `AnyBoard <anyboard@localhost>` when git has none) and pushes when the folder has a remote. Returns a one-line report: nothing changed, the commit made, and whether the push worked; fails when backups are off or git fails before the commit.
+/// Pushes the repository of folder `to` and returns how it went, to end a report.
+fn sent(to: &Path) -> String {
+    match git(to, &["push", "-q"]) {
+        Ok(_) => ", pushed".into(),
+        Err(e) => format!(", push failed ({e})"),
+    }
+}
+
+/// Backs up every board to the saved folder: records the card texts edited without devboard (see `outside::record`), writes the boards as text files (as `export --to` does), commits them, and nothing else that is in the folder or in the repository around it, when anything changed (as `AnyBoard <git identity>`, or `AnyBoard <anyboard@localhost>` when git has none) and pushes when the folder has a remote, also a commit an earlier push left behind. Returns a one-line report: nothing changed, the commit made, and whether the push worked; fails when backups are off or git fails before the commit.
 pub fn run(home: &Path) -> Result<String> {
     let to = target(home).ok_or_else(|| BoardError::Usage("backups are off: run devboard backup --to <folder>".into()))?;
     crate::store::outside::record(home, crate::store::outside::SETTLE)?;
@@ -69,7 +77,9 @@ pub fn run(home: &Path) -> Result<String> {
     drop(db);
     let with = |args: &[&str]| git(&to, &args.iter().copied().chain(["--"]).chain(ours.iter().map(String::as_str)).collect::<Vec<_>>());
     if ours.is_empty() || with(&["status", "--porcelain"])?.is_empty() {
-        return Ok(format!("backup: nothing changed in {}", to.display()));
+        let waits = !ours.is_empty() && !git(&to, &["remote"])?.is_empty() && git(&to, &["rev-list", "--count", "@{upstream}..HEAD"]).is_ok_and(|n| n != "0");
+        let sent = if waits { sent(&to) } else { String::new() };
+        return Ok(format!("backup: nothing changed in {}{sent}", to.display()));
     }
     with(&["add", "-A"])?;
     let msg = format!("AnyBoard backup {}", crate::model::time::now());
@@ -82,10 +92,7 @@ pub fn run(home: &Path) -> Result<String> {
     let sha = git(&to, &["rev-parse", "--short", "HEAD"])?;
     let mut report = format!("backup: committed {sha} in {}", to.display());
     if !git(&to, &["remote"])?.is_empty() {
-        match git(&to, &["push", "-q"]) {
-            Ok(_) => report.push_str(", pushed"),
-            Err(e) => report.push_str(&format!(", push failed ({e})")),
-        }
+        report.push_str(&sent(&to));
     }
     Ok(report)
 }

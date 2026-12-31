@@ -143,7 +143,7 @@ fn citing(db: &Db, b: &Board, cid: &str, n: i64) -> Result<Vec<String>> {
         let Ok(other) = Board::open(&db.conn, &db.home, &bid) else { continue };
         for c in other.cards_with(&db.conn, false)? {
             let id = c.get("id").map(plain).unwrap_or_default();
-            let md = String::from_utf8_lossy(&other.read_md(&db.conn, &id)).into_owned();
+            let md = crate::model::text::decode(&other.read_md(&db.conn, &id));
             if !md.contains(&near) {
                 continue;
             }

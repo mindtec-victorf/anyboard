@@ -189,11 +189,16 @@ pub fn saved(home: &Path) -> Result<Option<Value>> {
     }
 }
 
-/// Removes the saved login, after its account is marked on the boards it synced (see `sync::adopt`), and returns the Cloud it was for and whether that Cloud ended the access, None when there was none. The refresh token is then revoked at the Cloud (`POST <url>/oauth/revoke`, RFC 7009), waiting at most 5 s; a Cloud that has no such route, refuses or cannot be reached changes nothing here, and honours the token until it expires or is revoked in the account page.
+/// Removes the saved login, after its account is marked on the boards it synced (see `sync::adopt`), under the data root's lock, so that a renewal in course (see `access`) ends first and does not write the login back, and returns the Cloud it was for and whether that Cloud ended the access, None when there was none. The refresh token is then revoked at the Cloud (`POST <url>/oauth/revoke`, RFC 7009), waiting at most 5 s; a Cloud that has no such route, refuses or cannot be reached changes nothing here, and honours the token until it expires or is revoked in the account page.
 pub fn logout(home: &Path) -> Result<Option<(String, bool)>> {
-    let Some(v) = saved(home)? else { return Ok(None) };
+    if saved(home)?.is_none() {
+        return Ok(None);
+    }
     crate::sync::adopt(home);
+    let lock = HomeLock::acquire(home)?;
+    let Some(v) = saved(home)? else { return Ok(None) };
     std::fs::remove_file(file(home))?;
+    drop(lock);
     let mut ended = false;
     if let (Some(url), Some(token), Some(id)) = (v["url"].as_str().filter(|u| check_url(u).is_ok()), v["refresh_token"].as_str(), v["client_id"].as_str()) {
         tls();

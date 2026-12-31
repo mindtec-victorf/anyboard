@@ -61,14 +61,19 @@ pub fn merge(existing: &str, block: &str) -> String {
     }
 }
 
-/// Writes an agent's instructions (Cursor: the rule file is replaced by its header plus the block; others: merged into the file) and returns the path written.
+/// Writes an agent's instructions (Cursor: the rule file is replaced by its header plus the block; others: merged into the file, whose own text stays whatever encoding it has, see `model::text::decode`, and is written back as UTF-8) and returns the path written. Fails, writing nothing, when the file is there and cannot be read.
 pub fn setup(agent: &str, home: &Path, project: &Path, cli: &str) -> Result<PathBuf> {
     let path = target_path(agent, home, project);
     let block = snippet(cli);
     let text = if agent == "cursor" {
         format!("{CURSOR_HEAD}{block}")
     } else {
-        merge(&std::fs::read_to_string(&path).unwrap_or_default(), &block)
+        let mine = match std::fs::read(&path) {
+            Ok(b) => crate::model::text::decode(&b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.into()),
+        };
+        merge(&mine, &block)
     };
     std::fs::create_dir_all(path.parent().unwrap_or(project))?;
     std::fs::write(&path, text)?;
@@ -78,6 +83,19 @@ pub fn setup(agent: &str, home: &Path, project: &Path, cli: &str) -> Result<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instructions_saved_in_another_encoding_stay() {
+        let home = std::env::temp_dir().join(format!("anyboard-setup-{}", std::process::id()));
+        let path = target_path("codex", &home, &home);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let wide: Vec<u8> = [0xff, 0xfe].into_iter().chain("# Meu\n\nnão apague\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        std::fs::write(&path, wide).unwrap();
+        setup("codex", &home, &home, "devboard").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(text.starts_with("# Meu\n\nnão apague\n") && text.contains(START), "{text}");
+    }
 
     #[test]
     fn merge_replaces_block_and_keeps_text() {

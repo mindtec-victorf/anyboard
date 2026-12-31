@@ -167,7 +167,7 @@ pub fn lost(db: &Db, b: &Board, cid: &str, who: &str, by: &str) -> Result<String
     if new.is_empty() {
         return Ok(String::new());
     }
-    let items = crate::model::derive::checklist(&String::from_utf8_lossy(&b.read_md(&db.conn, cid)));
+    let items = crate::model::derive::checklist(&crate::model::text::decode(&b.read_md(&db.conn, cid)));
     let (cli, id, at) = (cli_invocation(), arg(cid), arg(&b.id));
     let mut s = format!("card {}:{cid}: {} line(s) are no longer in the text since its file was saved, and who saved it had not written them. Taken out on purpose? Nothing to do. If not:", b.id, new.len());
     for l in new.iter().take(5) {

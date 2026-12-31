@@ -133,10 +133,14 @@ impl Board {
         Ok(Hands::of(&self.events(conn, cid)?, me.as_deref()))
     }
 
-    /// Returns card view `v` as a text answer tells it: each of its fields that another person wrote last comes as `credited` gives it, and its next checklist item, `item`, too.
+    /// Returns card view `v` as a text answer tells it: each of its fields that another person wrote last comes as `credited` gives it, and its next checklist item, `item`, and the condition to advance, `when` of `advance` (see `signed_when`), too.
     pub fn signed_view(&self, conn: &Connection, v: &Map<String, Value>) -> Map<String, Value> {
         let mut v = v.clone();
         let id = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        if let Some(w) = v.get("advance").and_then(|a| a["when"].as_str()).map(str::to_string) {
+            let column = v.get("column").and_then(Value::as_str).unwrap_or("").to_string();
+            v["advance"]["when"] = json!(self.signed_when(conn, &column, &w));
+        }
         let Some(h) = self.hands(conn, &id).ok().flatten() else { return v };
         for (k, who) in h.told(&v) {
             let text = v.get(&k).map(crate::model::text::plain).unwrap_or_default();
@@ -146,6 +150,20 @@ impl Board {
             v["item"]["text"] = json!(item(Some(&h), &t, &t));
         }
         v
+    }
+
+    /// Returns `when`, the condition written on column `key`, as a text answer tells it: on one line and, when another person was the first to write it as it is now, as `credited` gives it, by the `columns` events of the board.
+    pub fn signed_when(&self, conn: &Connection, key: &str, when: &str) -> String {
+        let me = me(conn);
+        let read = || -> rusqlite::Result<Vec<(String, Option<String>)>> {
+            let mut st = conn.prepare_cached("SELECT line, actor FROM events WHERE board = ?1 AND card = '' AND kind = 'columns' ORDER BY seq DESC")?;
+            let rows = st.query_map([&self.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        };
+        let events = read().unwrap_or_default().into_iter().filter_map(|(line, actor)| Some((serde_json::from_str::<Map<String, Value>>(&line).ok()?, actor)));
+        let says = |e: &Map<String, Value>| e.get("lanes").and_then(Value::as_array).into_iter().flatten().any(|l| l["key"] == key && l["when"] == when);
+        let first = events.take_while(|(e, _)| says(e)).last();
+        credited(&flat(&json!(when)), first.and_then(|(e, actor)| crate::store::owner::sent_by(&e, actor.as_deref(), me.as_deref())).as_deref())
     }
 
     /// Returns the description of the board as a text answer tells it (see `credited`), by the last `brief` event; None without one.

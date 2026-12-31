@@ -90,11 +90,16 @@ pub fn plan(db: &Db, from: &Board, cards: &[String], to: &str) -> Result<Vec<(St
         .collect())
 }
 
-/// Moves `cards` of board `from`, with their subcards, to board `to` and returns what `plan` returns. Each new card gets the card's fields (`status` only when `to` has that column; `parent` only when it moved too, else the parent stays in `related`), its text, its whole history in order (comments, replies, reactions and attachments included) and the bytes of its copied and detached attachments; links to its attachments in the text and the history point at the new card, and a `set` event says where it came from. Each card on `from` is then archived with the note `moved to <to>/<id>`, and every card and board that named it in `related` or in its links names the new one.
+/// Moves `cards` of board `from`, with their subcards, to board `to` and returns what `plan` returns. Each new card gets the card's fields (`status` only when `to` has that column; `parent` only when it moved too, else the parent stays in `related`), its text, its whole history in order (comments, replies, reactions and attachments included) and the bytes of its copied and detached attachments, the ones not on this computer yet downloaded first (see `sync::fetch`; when one cannot be, nothing moves); links to its attachments in the text and the history point at the new card, and a `set` event says where it came from. Each card on `from` is then archived with the note `moved to <to>/<id>`, and every card and board that named it in `related` or in its links names the new one.
 pub fn move_cards(db: &mut Db, from: &Board, cards: &[String], to: &str, by: &str) -> Result<Vec<(String, String)>> {
     crate::store::outside::record_board(db, &from.id)?;
     let moved = plan(db, from, cards, to)?;
     let dest = Board::open(&db.conn, &db.home, to)?;
+    for (cid, _) in &moved {
+        for name in from.files(&db.conn, cid)?.iter().filter_map(|f| f["name"].as_str()) {
+            crate::sync::fetch(&db.home, &from.id, cid, name).map_err(|e| BoardError::Io(format!("nothing was moved: {name} of card {cid} is not on this computer and could not be downloaded ({})", e.message())))?;
+        }
+    }
     let here = |id: &str| moved.iter().find(|m| m.0 == id).map(|m| m.1.clone());
     for (cid, nid) in &moved {
         if landed(db, &from.id, cid, to)?.is_none() {

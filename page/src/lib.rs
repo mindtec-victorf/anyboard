@@ -621,7 +621,7 @@ fn on_filter(txt: String) {
     upd(|s| s.filter_timer = id);
 }
 
-/// Asks the server which cards of the current board match the filter (the query language, restricted to this board; on For you, to the person's cards, as `board:card`) and keeps their ids; an invalid query keeps the last result and shows the error.
+/// Asks the server which cards of the current board match the filter (the query language, restricted to this board; on For you, to the person's cards, as `board:card`) and keeps their ids; an invalid query keeps the last result and shows the error. An answer that comes after the person went to another board or typed something else is left out.
 async fn run_filter() {
     let q = with(|s| s.filter.trim().to_string());
     if q.is_empty() {
@@ -632,8 +632,14 @@ async fn run_filter() {
         return;
     }
     let user = data().is_some_and(|d| s(&d, "kind") == "user");
+    let asked = q.clone();
     let query = if user { q } else { format!("{q} board:{}", board()) };
-    match api::search(&query).await {
+    let at = board();
+    let found = api::search(&query).await;
+    if board() != at || with(|s| s.filter.trim() != asked) {
+        return;
+    }
+    match found {
         Ok(found) => {
             let only: HashSet<String> = found.iter().map(|r| if user { format!("{}:{}", s(r, "board"), s(get(r, "card"), "id")) } else { s(get(r, "card"), "id") }).collect();
             upd(|s| {
@@ -699,7 +705,7 @@ fn board_actions() -> Rc<BoardAct> {
         fold: Rc::new(|key| toggle_fold(&key)),
         move_to: Rc::new(move_card),
         order: Rc::new(|ids| write("user".into(), vec![json!({"op": "user_order", "cards": ids})], t("toast.reordered"))),
-        add: Rc::new(|col, title, mut fields| {
+        add: Rc::new(|col, title, mut fields, refused| {
             let d = data().expect("board data");
             let n = next_id(&d);
             if col != "todo" {
@@ -712,7 +718,9 @@ fn board_actions() -> Rc<BoardAct> {
             let md = fields.as_object_mut().and_then(|o| o.remove("md")).unwrap_or(Value::Null);
             let msg = tf("toast.added", &[("id", &n)]);
             spawn(async move {
-                if write_now(board(), vec![json!({"op": "add", "card": n.to_string(), "title": title, "fields": fields, "md": md})], msg).await && regular {
+                if !write_now(board(), vec![json!({"op": "add", "card": n.to_string(), "title": title, "fields": fields, "md": md})], msg).await {
+                    refused();
+                } else if regular {
                     open_card(n.to_string());
                 }
             });
@@ -1125,7 +1133,7 @@ fn palette() {
         let mut out = Vec::new();
         if can_add {
             let q = q.to_string();
-            out.push(PalAction { key: "new".into(), writes: true, sub: tf("pal.in_col", &[("col", &col_name("todo"))]), ..act("plus", "#2563eb".into(), tf("pal.new_card", &[("q", &q)]), "Alt N", Rc::new(move || (board_actions().add)("todo".into(), q.clone(), json!({})))) });
+            out.push(PalAction { key: "new".into(), writes: true, sub: tf("pal.in_col", &[("col", &col_name("todo"))]), ..act("plus", "#2563eb".into(), tf("pal.new_card", &[("q", &q)]), "Alt N", Rc::new(move || (board_actions().add)("todo".into(), q.clone(), json!({}), Rc::new(|| {})))) });
         }
         if on_board {
             let q = q.to_string();

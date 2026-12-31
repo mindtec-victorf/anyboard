@@ -317,6 +317,16 @@ fn follows(was: &str, now: &str, evs: &[Value], titles: [&str; 2]) -> bool {
     rest(was) == rest(now)
 }
 
+/// Returns whether `steps`, the texts found and left by the `text` events that came (see `texts_after`), go from text `mine` to text `now` without a gap, by `leads` (see `follows`): one that found another text than the last one left hides who wrote the difference. A step that does not say what it found hides nothing, as all it left counts as its own.
+fn linked(mine: &str, steps: &[(Option<String>, String)], now: &str, leads: impl Fn(&str, &str) -> bool) -> bool {
+    let mut at = mine;
+    steps.iter().all(|(was, left)| {
+        let on = was.as_deref().is_none_or(|w| leads(at, w));
+        at = left;
+        on
+    }) && leads(at, now)
+}
+
 /// Returns the texts that the `text` events of card `cid` after event `seq` found, when known, and left, in order, without the ones that cannot be put together (see `diff::unpack`).
 fn texts_after(conn: &rusqlite::Connection, bid: &str, cid: &str, seq: i64) -> Result<Vec<(Option<String>, String)>> {
     let mut st = conn.prepare_cached("SELECT seq, line FROM events WHERE board = ?1 AND card = ?2 AND kind = 'text' ORDER BY seq").map_err(sql_err)?;
@@ -326,11 +336,11 @@ fn texts_after(conn: &rusqlite::Connection, bid: &str, cid: &str, seq: i64) -> R
     Ok(seqs.into_iter().zip(evs).filter(|(n, _)| *n > seq).filter_map(|(_, e)| Some((e.get("was").and_then(Value::as_str).map(str::to_string), e.get("md")?.as_str()?.to_string()))).collect())
 }
 
-/// Returns whether a `conflict` event of card `cid` already keeps `lost` as what `key` lost.
-fn told(conn: &rusqlite::Connection, bid: &str, cid: &str, key: &str, lost: Option<&Value>) -> Result<bool> {
+/// Returns whether a `conflict` event of card `cid` already keeps `lost`, written at `ts`, as what `key` lost.
+fn told(conn: &rusqlite::Connection, bid: &str, cid: &str, key: &str, lost: Option<&Value>, ts: &Value) -> Result<bool> {
     let mut st = conn.prepare_cached("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND kind = 'conflict'").map_err(sql_err)?;
     let rows: Vec<String> = st.query_map([bid, cid], |r| r.get(0)).map_err(sql_err)?.collect::<rusqlite::Result<_>>().map_err(sql_err)?;
-    Ok(rows.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|e| e["fields"].get(key).is_some_and(|f| same_value(f.get("lost"), lost))))
+    Ok(rows.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|e| e["fields"].get(key).is_some_and(|f| same_value(f.get("lost"), lost) && f["ts"] == *ts)))
 }
 
 /// Merges changes from another copy of board `bid` (in the shape `changes` returns), after recording the card texts edited here without devboard (see `outside::record_board`), in one transaction: creates the board from its metadata when it is missing, never taking its `repos`, which name folders of another computer, takes no value a write here would refuse (see `received`), adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), merges the board metadata key by key (a key only the other side changed, see `board_key`, comes from it; one both sides changed keeps the value of the newer event, the local one on a tie unless the other side already logged the conflict, and the value left out is logged as a `conflict` board event by `sync` with {key: {kept, lost, by, ts}}, that of `links` in an event of its own, see `shown`; every other key stays), archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: what is here stays, unless an event new here explains the other value, by changing the field to it (the text: see `follows`, from the text here or from the one a `text` event left) or by being the `conflict` in which the other side already kept the value here as lost; a field changed here too (see `touched`, over the local events after event `since`) comes from the copy with the newer `updated`, the local one on a tie, a date in the future counting as none (see `past`). The heading of the text follows the merged title (see `derive::retitle`). The value left out of a field both changed, and one that came with no event to explain it, is logged once as a `conflict` event by `sync` with {field: {kept, lost, by, owner, ts, now: the `author` of the one that stayed}}, `by` null when nobody signed it. In a payload with `more`, whose cards may be ahead of its events, a field with no event yet waits for the next part, and a text with only some of its events comes in, with the one here kept as lost unless one of those events was written over it. A payload without cards, events or metadata for a missing board changes nothing, and neither does one with `again` whose `since` is after the newest event here: this copy lost events (it was restored from a backup), and the sender starts over with all of its history, which tells apart what changed here since. Returns (how many events were new, the newest event number before the merge, the newest after it). A card that is another one than the card with its number here (see `another`) is left out whole. Of two versions of a card written in the same second the one here stays, unless a conflict comes logged: then the other side already chose its own. With `renames` in `p`, an attachment with the name of another file of the card here is left out too (see `same_name`), as its machine sends it again under another name. The copy of an attachment detached there leaves the card's files here as well, so a new one of the same name takes its place. A new card that a pull brings with no event gets one here, of an unknown sender, that creates it.
@@ -371,7 +381,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
         let lines = list(p.get("board_events"));
         let (incoming, came): (Vec<&str>, Vec<Option<String>>) = lines.iter().enumerate().filter_map(|(i, l)| Some((l.as_str().filter(portable)?, through(&p["board_from"], i)))).unzip();
         let (mine_keys, my_last) = local_changes(&ctx.tx, bid, "", since, &incoming)?;
-        let (mut their_last, mut logged) = (Map::new(), BTreeSet::new());
+        let (mut their_last, mut logged, mut settled) = (Map::new(), BTreeSet::new(), Vec::new());
         let mut known = known_lines(&ctx.tx, bid, "")?;
         for (line, actor) in incoming.iter().zip(&came) {
             if insert_new(&ctx.tx, bid, "", line, actor.as_deref(), &mut known)? {
@@ -379,6 +389,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                 let ev: Value = serde_json::from_str(line).unwrap_or_default();
                 if ev["kind"] == "conflict" {
                     logged.extend(ev["fields"].as_object().into_iter().flat_map(|m| m.keys().cloned()));
+                    settled.push((max_seq(&ctx.tx)?, ev["fields"].clone()));
                 }
                 let ev = truly(ev, actor.as_deref(), me.as_deref());
                 for k in touched(&ev).into_iter().filter(|k| k != "repos") {
@@ -389,6 +400,11 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
         if let Some(m) = meta.as_ref().filter(|_| exists && !their_last.is_empty()) {
             let theirs: Map<String, Value> = serde_json::from_str(&keep_hidden_links(&ctx.tx, bid, m, only.as_deref())?).unwrap_or_default();
             let mut mine = Board::open(&ctx.tx, &home, bid)?.meta;
+            for (seq, k, x) in settled.iter().flat_map(|(seq, f)| f.as_object().into_iter().flatten().map(move |(k, x)| (*seq, k, x))) {
+                if same_value(x.get("lost"), mine.get(k)) {
+                    crate::store::conflicts::held(ctx, bid, seq, k)?;
+                }
+            }
             let at = |last: &Value| past(last.get("ts"));
             let mut lost = Map::new();
             for (k, their) in &their_last {
@@ -423,7 +439,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             let (incoming, came): (Vec<&str>, Vec<Option<String>>) = lines.iter().enumerate().filter_map(|(i, l)| Some((l.as_str().filter(portable)?, through(&c["from"], i)))).unzip();
             let (mine_keys, my_last) = local_changes(&ctx.tx, bid, &cid, since, &incoming)?;
             let (mut their_keys, mut their_last, mut logged, mut talk) = (BTreeSet::new(), Map::new(), false, false);
-            let (mut left, mut gone, mut fresh) = (HashSet::new(), BTreeSet::new(), Vec::new());
+            let (mut left, mut gone, mut fresh, mut settled) = (HashSet::new(), BTreeSet::new(), Vec::new(), Vec::new());
             let first = max_seq(&ctx.tx)?;
             let mut known = known_lines(&ctx.tx, bid, &cid)?;
             for (line, actor) in incoming.iter().zip(&came) {
@@ -433,7 +449,10 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                 if insert_new(&ctx.tx, bid, &cid, line, actor.as_deref(), &mut known)? {
                     added += 1;
                     let ev: Value = serde_json::from_str(line).unwrap_or_default();
-                    logged |= ev["kind"] == "conflict";
+                    if ev["kind"] == "conflict" {
+                        logged = true;
+                        settled.push((max_seq(&ctx.tx)?, ev["fields"].clone()));
+                    }
                     if let Some(name) = ev["name"].as_str().filter(|n| ev["kind"] == "detach" && crate::model::names::safe_name(n) == **n) {
                         gone.insert(name.to_string());
                     }
@@ -476,7 +495,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             let gave_up = |k: &str| fresh.iter().filter(|e| e["kind"] == "conflict").filter_map(|e| e["fields"].get(k)?.get("lost")).collect::<Vec<_>>();
             let (mut out, mut lost, mut took) = (mine.clone(), Map::new(), !their_keys.is_empty());
             let mut lose = |k: &str, kept: Option<&Value>, gone: Option<&Value>, last: Option<&Value>, now: Option<&Value>| -> Result<()> {
-                if !told(&ctx.tx, bid, &cid, k, gone)? {
+                if !told(&ctx.tx, bid, &cid, k, gone, last.map_or(&Value::Null, |l| &l["ts"]))? {
                     let mut f = json!({"lost": gone, "by": last.map(|l| &l["by"]), "owner": last.map(|l| &l["owner"]), "ts": last.map(|l| &l["ts"]), "now": now});
                     if k != TEXT {
                         f["kept"] = json!(kept);
@@ -508,6 +527,11 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             }
             let title = |c: &Map<String, Value>| c.get("title").and_then(Value::as_str).unwrap_or("").to_string();
             let my_md = decode(&board.read_md(&ctx.tx, &cid));
+            for (seq, k, x) in settled.iter().flat_map(|(seq, f)| f.as_object().into_iter().flatten().map(move |(k, x)| (*seq, k, x))) {
+                if if k == TEXT { x["lost"] == json!(my_md) } else { alike(x.get("lost"), mine.get(k)) } {
+                    crate::store::conflicts::held(ctx, bid, seq, k)?;
+                }
+            }
             let mut from_theirs = false;
             if md != my_md && retitle(&my_md, &title(&mine), &title(&fields)).as_deref() != Some(md) {
                 let (both, wrote) = (mine_keys.contains(TEXT), their_keys.contains(TEXT));
@@ -519,6 +543,8 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                 from_theirs = if both { theirs_win && said } else { said || part || gave_up(TEXT).into_iter().filter_map(Value::as_str).any(|t| leads(t, &my_md)) };
                 let told_whole = part && steps.iter().any(|(was, _)| was.as_deref().is_some_and(|w| leads(&my_md, w)));
                 if from_theirs && (both || (part && !told_whole)) {
+                    lose(TEXT, None, Some(&json!(my_md)), my_last.get(TEXT), their_last.get(TEXT))?;
+                } else if from_theirs && !part && gave_up(TEXT).is_empty() && !leads(&my_md, md) && !linked(&my_md, &steps, md, &leads) {
                     lose(TEXT, None, Some(&json!(my_md)), my_last.get(TEXT), their_last.get(TEXT))?;
                 } else if !from_theirs && if both { wrote } else { !more(p) } {
                     lose(TEXT, None, Some(&json!(md)), their_last.get(TEXT), my_last.get(TEXT))?;
@@ -573,7 +599,7 @@ pub(crate) fn board_key(ev: &Value) -> Option<&'static str> {
 }
 
 /// Returns what event `ev` changed: on a board, the metadata key of `board_key`; on a card, the fields named in its `changes`, plus `TEXT` for the kinds that write the card text (create, check, items, text). A title change is not one of them: the heading follows the title in the merge.
-fn touched(ev: &Value) -> Vec<String> {
+pub(crate) fn touched(ev: &Value) -> Vec<String> {
     let mut keys: Vec<String> = ev["changes"].as_object().into_iter().flat_map(|m| m.keys().cloned()).collect();
     if matches!(ev["kind"].as_str(), Some("create" | "check" | "items" | "text")) {
         keys.push(TEXT.into());
@@ -1116,7 +1142,7 @@ pub fn fetch(home: &Path, bid: &str, cid: &str, name: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Makes the image of board `bid`'s uploaded background the same here and in the Cloud at `url`, signed with `key`: when the Cloud holds the image the board names, it is written here if missing; when it does not and this machine does, it is sent. The address and the id of the image settled are kept in `sync.<board>.bg`, so each image is compared once; an image neither side has yet is tried again on the next sync. Does nothing for a board without an uploaded background or a Cloud that does not serve backgrounds to agents.
+/// Makes the image of board `bid`'s uploaded background the same here and in the Cloud at `url`, signed with `key`: when the Cloud holds the image the board names, it is written here if missing, and the one it replaces is set aside (see `server::keep_background`); when it does not and this machine does, it is sent. The address and the id of the image settled are kept in `sync.<board>.bg`, so each image is compared once; an image neither side has yet is tried again on the next sync. Does nothing for a board without an uploaded background or a Cloud that does not serve backgrounds to agents.
 fn backdrop(home: &Path, bid: &str, url: &str, key: &str) -> Result<()> {
     let db = Db::open_rw(home)?;
     let board = Board::open(&db.conn, &db.home, bid)?;
@@ -1143,7 +1169,10 @@ fn backdrop(home: &Path, bid: &str, url: &str, key: &str) -> Result<()> {
         Err(e) => return Err(fail(e)),
     };
     match (theirs, mine) {
-        (Some((ext, bytes)), None) => crate::server::write_background(&board.dir, ext, &bytes)?,
+        (Some((ext, bytes)), None) => {
+            crate::server::keep_background(&board.dir)?;
+            crate::server::write_background(&board.dir, ext, &bytes)?
+        }
         (None, Some((bytes, ext))) => {
             match http().post(&at).header("Authorization", &auth).header("X-Board", "1").header("X-Filename", &format!("bg.{ext}")).send(&bytes[..]) {
                 Ok(_) | Err(ureq::Error::StatusCode(403)) => {}

@@ -203,3 +203,61 @@ fn show_cuts_a_long_event_to_one_line_and_says_how_to_read_it_whole() {
     let out = run(&["show", "1"]);
     assert!(out.contains("NOVA") && !out.contains("ANTIGA"), "{out}");
 }
+
+#[test]
+fn a_move_of_cards_of_two_boards_takes_each_on_its_own_board() {
+    let t = tempfile::tempdir().unwrap();
+    let (home, a, b) = (t.path().join("home"), t.path().join("a"), t.path().join("b"));
+    for (id, dir) in [("a", &a), ("b", &b)] {
+        std::fs::create_dir_all(dir).unwrap();
+        dev(&home, dir, &["init", id, "--title", id, "--repo", "."], &[]);
+        for card in ["1", "2"] {
+            dev(&home, dir, &["add", card, "--title", card], &[]);
+        }
+    }
+    let status = |id: &str, dir: &Path| dev(&home, dir, &["show", id, "--json"], &[]).0.contains("\"status\": \"doing\"");
+    let (out, err, code) = dev(&home, &a, &["move", "1", "b:2", "doing"], &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!([status("1", &a), status("2", &a), status("1", &b), status("2", &b)], [true, false, false, true], "{out}");
+    assert_ne!(dev(&home, &a, &["move", "2", "b:1", "--to", "b"], &[]).2, 0);
+}
+
+#[test]
+fn a_set_that_fails_keeps_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let (home, repo) = (t.path().join("home"), t.path().to_path_buf());
+    dev(&home, &repo, &["init", "p", "--title", "P", "--repo", "."], &[]);
+    dev(&home, &repo, &["add", "1", "--title", "A"], &[]);
+    let file = home.join("p/cards/1.md");
+    let before = std::fs::read(&file).unwrap();
+    assert_ne!(dev(&home, &repo, &["set", "1", "--item", "x", "--due", "31/12"], &[]).2, 0);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let (out, err, code) = dev(&home, &repo, &["set", "1", "--item", "x", "--due", "2026-12-31"], &[]);
+    assert!(code == 0 && out.contains("new item 1"), "{out}{err}");
+}
+
+#[test]
+fn a_divergence_and_a_missing_proof_hold_the_card_on_every_way_in() {
+    let t = tempfile::tempdir().unwrap();
+    let (home, repo) = (t.path().join("home"), t.path().to_path_buf());
+    let run = |args: &[&str]| dev(&home, &repo, args, &[("DEVBOARD_AGENT", "claude-t")]);
+    run(&["init", "p", "--title", "P", "--repo", "."]);
+    run(&["add", "1", "--title", "A"]);
+    run(&["set", "1", "--item", "a", "--item", "b"]);
+    assert_eq!(run(&["check", "1", "1"]).2, 0);
+    assert_eq!(run(&["diverge", "1", "b: outra", "--item", "2"]).2, 0);
+    assert_ne!(run(&["ask", "1", "outra pergunta", "--instead", "1"]).2, 0);
+    let column = || {
+        let (out, _, _) = run(&["show", "1", "--json"]);
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["column"].as_str().unwrap().to_string()
+    };
+    let (out, err, code) = run(&["text", "1", "--replace", "- [ ] b", "--with", "- [x] b"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(column(), "doing");
+    assert_eq!(run(&["column", "review", "--title", "Review", "--free"]).2, 0);
+    assert_eq!(run(&["move", "1", "review"]).2, 0);
+    assert_ne!(run(&["column", "review", "--status", "done"]).2, 0);
+    assert_eq!(run(&["reply", "1", "1", "aceito"]).2, 0);
+    let (out, err, code) = run(&["column", "review", "--status", "done"]);
+    assert_eq!(code, 0, "{out}{err}");
+}

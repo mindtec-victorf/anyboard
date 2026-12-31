@@ -132,17 +132,23 @@ impl Board {
         Ok(())
     }
 
-    /// Creates, changes or removes column `key` (see `lanes::apply`, which counts the cards sitting in it), stores the columns as `lanes` in the board metadata and logs a `columns` board event with the key and the new columns, in one transaction. Returns the new columns.
+    /// Creates, changes or removes column `key` (see `lanes::apply`, which counts the cards sitting in it), stores the columns as `lanes` in the board metadata and logs a `columns` board event with the key and the new columns, in one transaction. A change that takes the cards of the column into Final or Done checks each one like a move (see `require_proof`), and one that fails keeps the columns as they were. Returns the new columns.
     pub fn set_lane(&mut self, db: &mut Db, key: &str, change: lanes::Change, by: &str) -> Result<Vec<Lane>> {
         let by = check_by(by)?;
-        let cards_in = self.all_cards(&db.conn, false)?.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(key)).count();
+        let (cards, turns) = (self.all_cards(&db.conn, false)?, change.status.is_some());
+        let inside: Vec<&str> = cards.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(key)).filter_map(|c| c.get("id")?.as_str()).collect();
         let (meta, ls) = db.write(|ctx| {
+            let was = if turns { inside.iter().map(|c| self.state(&ctx.tx, c)).collect::<Result<Vec<_>>>()? } else { Vec::new() };
             let (meta, ls) = edit_meta(ctx, &self.id, |meta| {
                 let now = Board { meta: meta.clone(), ..self.clone() };
-                let ls = lanes::apply(now.lanes(), key, change, cards_in)?;
+                let ls = lanes::apply(now.lanes(), key, change, inside.len())?;
                 meta.insert("lanes".into(), lanes::to_meta(&ls));
                 Ok(ls)
             })?;
+            let now = Board { meta: meta.clone(), ..self.clone() };
+            for (cid, before) in inside.iter().zip(&was) {
+                now.require_proof(ctx, cid, before.as_deref())?;
+            }
             let mut payload = Map::new();
             payload.insert("key".into(), json!(key));
             payload.insert("lanes".into(), lanes::to_meta(&ls));
@@ -256,7 +262,7 @@ impl Board {
         Ok(out)
     }
 
-    /// Records the edit the text file of card `cid` got without devboard, as `by` (`OUTSIDE` when nobody knows who), from agent session `session` when given: the event of `log_edit`, then what `rewrite` does after a new text (`updated`, Final instead of Done, `next`). Returns whether there was one; the file is never written. `whole` is as in `log_edit`.
+    /// Records the edit the text file of card `cid` got without devboard, as `by` (`OUTSIDE` when nobody knows who), from agent session `session` when given: the event of `log_edit`, then what `rewrite` does after a new text (`updated`, Final instead of Done or none of them without what they need, `next`). Returns whether there was one; the file is never written. `whole` is as in `log_edit`.
     pub fn record_edit(&self, db: &mut Db, cid: &str, by: &str, session: Option<&str>, whole: bool) -> Result<bool> {
         let by = check_by(by)?;
         db.write(|ctx| {
@@ -268,6 +274,7 @@ impl Board {
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
             let pin = self.hold_final(ctx, cid, before.as_deref())?;
+            let pin = self.hold_back(ctx, cid, before.as_deref(), pin)?;
             self.log_pin(ctx, cid, pin, &by, None)?;
             self.carry_next(ctx, cid, before.as_deref(), &by, None)?;
             Ok(true)
@@ -613,6 +620,20 @@ impl Board {
         Ok(Some(json!([old, new])))
     }
 
+    /// Keeps card `cid` out of the Final that `hold_final` gave it (`pin`, its answer) when a move there would be refused (see `require_proof`), so a new text is always saved and never closes what waits for the person or for a proof: the card stays in the column it was pinned to, or goes to where Doing cards land. Returns the change of `status` as `hold_final` does.
+    fn hold_back(&self, ctx: &mut WriteCtx, cid: &str, before: Option<&str>, pin: Option<Value>) -> Result<Option<Value>> {
+        let Some(held) = pin.as_ref().filter(|p| !p[1].is_null()) else { return Ok(pin) };
+        if self.require_proof(ctx, cid, before).is_ok() {
+            return Ok(pin);
+        }
+        let old = held[0].clone();
+        let to = if old.is_null() { json!(lanes::landing(&self.lanes(), "doing")) } else { old.clone() };
+        let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
+        card.insert("status".into(), to.clone());
+        self.store_card(ctx, &card)?;
+        Ok((old != to).then(|| json!([old, to])))
+    }
+
     /// Logs the change of `status` that `hold_final` returned in a `set` event by `by`, with `held` true when it pinned the card; does nothing for None.
     pub(super) fn log_pin(&self, ctx: &WriteCtx, cid: &str, pin: Option<Value>, by: &str, src: Option<&str>) -> Result<()> {
         let Some(pin) = pin else { return Ok(()) };
@@ -756,16 +777,17 @@ impl Board {
         })
     }
 
-    /// Returns the numbers of the divergences of card `cid` (its `diverged` events) whose question to the person is still open. One asked here that other people answered (see `owner::theirs`) is open until the person here answers it too.
-    fn open_divergences(&self, conn: &Connection, cid: &str) -> Result<Vec<i64>> {
+    /// Returns the numbers of the divergences of card `cid` whose question to the person is still open: the messages its `diverged` events name, by who asked and when (`of`), else by number. One asked here that other people answered (see `owner::theirs`) is open until the person here answers it too.
+    pub(crate) fn open_divergences(&self, conn: &Connection, cid: &str) -> Result<Vec<i64>> {
         let evs = self.events(conn, cid)?;
-        let diverged: Vec<i64> = evs.iter().filter(|e| e.get("kind").is_some_and(|k| k == "diverged")).filter_map(|e| e.get("n")?.as_i64()).collect();
+        let diverged: Vec<&Map<String, Value>> = evs.iter().filter(|e| e.get("kind").is_some_and(|k| k == "diverged")).collect();
+        let named = |m: &Map<String, Value>| diverged.iter().any(|e| e.get("of").map_or_else(|| e.get("n") == m.get("n"), |of| m["ts"] == of["ts"] && m["by"] == of["by"]));
         let mine = |v: &Map<String, Value>| crate::store::owner::theirs(v).is_none();
         let waits = |m: &Map<String, Value>| {
             let said: Vec<bool> = m["replies"].as_array().into_iter().flatten().filter_map(Value::as_object).map(mine).collect();
             if mine(m) && said.contains(&false) { !said.contains(&true) } else { m["open"] == true }
         };
-        Ok(crate::store::read::messages_of(&evs).iter().filter(|m| waits(m)).filter_map(|m| m["n"].as_i64()).filter(|n| diverged.contains(n)).collect())
+        Ok(crate::store::read::messages_of(&evs).iter().filter(|m| waits(m) && named(m)).filter_map(|m| m["n"].as_i64()).collect())
     }
 
     /// Returns the numbers of the open questions of card `cid` to the person, in order.
@@ -790,7 +812,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back, with the names of the sections that changed as its note (see `derive::changed_sections`); an agent's text that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`); writes nothing when the text is the same, and fails like `note` for a missing card.
+    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back, with the names of the sections that changed as its note (see `derive::changed_sections`); an agent's text that completes the card takes it to Final, not Done (see `hold_final`), or leaves it open while Final would be refused (see `hold_back`), and `next` follows Done (see `carry_next`); writes nothing when the text is the same, and fails like `note` for a missing card.
     pub fn rewrite(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         self.rewrite_with(db, cid, by, src, |_| Ok(text.to_string()))?;
         self.view(&db.conn, cid)
@@ -810,6 +832,7 @@ impl Board {
             self.store_card(ctx, &card)?;
             self.write_card_md(ctx, cid, &text)?;
             let pin = self.hold_final(ctx, cid, was.as_deref())?;
+            let pin = self.hold_back(ctx, cid, was.as_deref(), pin)?;
             let parts = derive::changed_sections(&md, &text).join(", ");
             self.append_event(ctx, cid, &by, "text", None, Some(&parts).filter(|p| !p.is_empty()).map(String::as_str), vec![("md", json!(text)), ("was", json!(md))], src)?;
             self.log_pin(ctx, cid, pin, &by, src)?;

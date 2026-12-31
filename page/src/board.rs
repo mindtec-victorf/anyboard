@@ -113,7 +113,7 @@ pub struct BoardAct {
     pub open: Rc<dyn Fn(String)>,
     pub move_to: Rc<dyn Fn(String, String, Option<f64>)>,
     pub order: Rc<dyn Fn(Vec<String>)>,
-    pub add: Rc<dyn Fn(String, String, Value)>,
+    pub add: Rc<dyn Fn(String, String, Value, Rc<dyn Fn()>)>,
     pub move_all: Rc<dyn Fn(String, String)>,
     pub color: Rc<dyn Fn(String, String)>,
     pub fold: Rc<dyn Fn(String)>,
@@ -425,6 +425,18 @@ fn add_menu(btn: &Element, col: &str, act: &Rc<BoardAct>) {
     }
 }
 
+/// Returns what brings form `form` of column `col`, with what was typed in it, back in place of the add row the column shows now, for a card the server refused; nothing when the column has another form open or is gone.
+fn reopen(form: &Element, col: &str) -> Rc<dyn Fn()> {
+    let (form, at) = (form.clone(), format!(".col[data-col=\"{}\"] .addr", css_escape(col)));
+    Rc::new(move || {
+        let Some(row) = crate::dom::qs(&at) else { return };
+        let _ = row.replace_with_with_node_1(&form);
+        if let Some(i) = q(&form, "input") {
+            focus(&i);
+        }
+    })
+}
+
 /// Puts the add row `row` back in place of its open form `form`; a focus that was in the form goes to its button.
 fn close_form(form: &Element, row: &Element) {
     let held = crate::dom::doc().active_element().is_some_and(|a| form.contains(Some(&a)));
@@ -434,7 +446,7 @@ fn close_form(form: &Element, row: &Element) {
     }
 }
 
-/// Replaces the add row `row` of column `col` with the card form: title, description, who the card is for (a dropdown, see `ui::dropdown`: you by default; the glyph turns into the robot for an agent), a due date (see `datefield::date_field`) with an optional time and a priority (see `ui::priority_dropdown`; none by default); a date typed but not complete or not real keeps the form open on it. Enter in any field (Shift+Enter breaks a line in the description) or the Create button adds the card through `act.add` with the description as its text, when the title is not empty, and brings the row back, as Esc does, or leaving the form with title and description empty.
+/// Replaces the add row `row` of column `col` with the card form: title, description, who the card is for (a dropdown, see `ui::dropdown`: you by default; the glyph turns into the robot for an agent), a due date (see `datefield::date_field`) with an optional time and a priority (see `ui::priority_dropdown`; none by default); a date typed but not complete or not real keeps the form open on it. Enter in any field (Shift+Enter breaks a line in the description) or the Create button adds the card through `act.add` with the description as its text, when the title is not empty, and brings the row back, until the server refuses the card (see `reopen`), as Esc does, or leaving the form with title and description empty.
 fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
     let who_icon_el = icon(who_icon("user"));
     let who = {
@@ -495,7 +507,7 @@ fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
                 fields["priority"] = json!(p);
             }
             back();
-            (act.add)(k.clone(), title, fields);
+            (act.add)(k.clone(), title, fields, reopen(&f, &k));
         })
     };
     let (b1, s1) = (back.clone(), submit.clone());
@@ -545,7 +557,7 @@ fn add_form(btn: &Element, col: &str, act: &Rc<BoardAct>, kind: &'static str) {
         })
     };
     for input in &inputs {
-        let (b1, all, act, k) = (back.clone(), inputs.clone(), act.clone(), col.to_string());
+        let (b1, all, act, k, f) = (back.clone(), inputs.clone(), act.clone(), col.to_string(), form.clone());
         listen(input, "keydown", false, move |e| {
             let kk = key(&e);
             if kk == "Escape" {
@@ -565,7 +577,7 @@ fn add_form(btn: &Element, col: &str, act: &Rc<BoardAct>, kind: &'static str) {
                 _ => (v[0].clone(), json!({})),
             };
             b1();
-            (act.add)(k.clone(), title, fields);
+            (act.add)(k.clone(), title, fields, reopen(&f, &k));
         });
         let (b2, all, form) = (back.clone(), inputs.clone(), form.clone());
         listen(input, "blur", false, move |_| {

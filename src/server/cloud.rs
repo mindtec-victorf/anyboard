@@ -302,7 +302,9 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
         ["conflicts", bid, seq, field] => {
             let back = body.get("back").and_then(Value::as_bool).ok_or_else(|| BoardError::Usage("back must be true/false".into()))?;
             let seq = seq.parse().map_err(|_| BoardError::NotFound("not found".into()))?;
-            crate::store::conflicts::settle(&mut Db::open_rw(&home)?, bid, seq, field, back, "human")?;
+            let mut db = Db::open_rw(&home)?;
+            db.person = true;
+            crate::store::conflicts::settle(&mut db, bid, seq, field, back, "human")?;
         }
         _ => return Err(BoardError::NotFound("not found".into())),
     }

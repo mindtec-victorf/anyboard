@@ -14,6 +14,25 @@
 - **`devboard backup` keeps the newest card texts and files.** It only updated a card's text the first time; now every backup
   brings what changed, also what you edited straight in the file. In a folder inside another git repository it commits the
   boards and nothing else. Run it once after updating.
+- **A checklist item, a bookmark or a text edited straight in the file that lost to another computer** also appears under
+  Changes to check, a second loss of the same value too, and a background comes back with its image. A text written again
+  since is not replaced whole: the page says so.
+- **Moving a card takes the attachments this computer had not downloaded yet.** When one cannot come, nothing moves.
+- **`devboard backup` also keeps the background and the removed attachments,** and sends the commit an earlier push left behind.
+- **`setup-agent` keeps your instructions file whatever encoding it has.** One saved as UTF-16 or Windows-1252 was replaced
+  by the AnyBoard block alone; the installer runs it for Codex and Gemini.
+- **`logout` wins over a renewal in course,** which could sign the computer in again.
+- **More places say who wrote it:** the start of a session, the answers of `finish` and `release`, and a section moved to another card.
+  A text that arrives without following from yours appears under Changes to check.
+- **`move` with cards of several boards moves each on its own board.** One card named `<board>:<card>` sent the others to that board too.
+- **`set` saves everything or nothing.** With a wrong value it answered with an error and kept the new items, twice when run again.
+- **A card, a subcard or a field the server refused comes back as you typed it,** and a field someone changed while you typed says so first.
+- **`import` of a `.md` file keeps its accents** in any encoding, and `files` brings the attachments of a linked card.
+- **A divergence stays until the person answers it.** `ask --instead` and a deleted message no longer take it away, also after
+  two computers gave its message the same number.
+- **Ticks written in the text and a column that changes status follow the same checks as a move.** The text is always saved; the
+  card stays open while a divergence or a proof is missing.
+- **The condition of a column says who wrote it** when it came from another person.
 - **A board with a lot of text syncs in parts.** Changing many long cards at once made a request the Cloud refused each time,
   so nothing else from that board went out.
 - **Closing the program in the middle of a sync no longer brings an older card text back.** The texts not yet saved with the

@@ -185,7 +185,7 @@ impl Board {
         self.message_n(db, cid, n)
     }
 
-    /// Deletes message `n` of a card with its thread: an `unsay` event takes it out of the card's messages, the inbox and the requests, while the history keeps what was said; its number is not given to a later message. Fails with `message <n> not found on card <repr>`.
+    /// Deletes message `n` of a card with its thread: an `unsay` event takes it out of the card's messages, the inbox and the requests, while the history keeps what was said; its number is not given to a later message. Fails with `message <n> not found on card <repr>`, and with `message <n> of card <repr> is a divergence waiting for the person: ...` when an agent would take back a divergence nobody answered.
     pub fn unsay(&self, db: &mut Db, cid: &str, n: i64, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         db.write(|ctx| {
@@ -194,6 +194,9 @@ impl Board {
             let Some(m) = msgs.iter().find(|m| m.get("n").and_then(Value::as_i64) == Some(n)) else {
                 return Err(BoardError::NotFound(format!("message {n} not found on card {}", quoted(cid))));
             };
+            if !ctx.person && self.open_divergences(&ctx.tx, cid)?.contains(&n) {
+                return Err(BoardError::Usage(format!("message {n} of card {} is a divergence waiting for the person: it stays until they answer it", quoted(cid))));
+            }
             self.append_event(ctx, cid, &by, "unsay", None, None, vec![("n", json!(n)), ("of", named(m))], src)
         })?;
         Ok(json!({"n": n, "deleted": true}).as_object().cloned().unwrap_or_default())
@@ -260,7 +263,7 @@ pub fn choices(options: &[String], suggest: Option<i64>, meanwhile: Option<&str>
 }
 
 /// Returns {ts, by} of message `m`, which names it on every machine whatever its number: the `of` of the events that point to it.
-fn named(m: &Map<String, Value>) -> Value {
+pub(crate) fn named(m: &Map<String, Value>) -> Value {
     json!({"ts": m.get("ts"), "by": m.get("by")})
 }
 

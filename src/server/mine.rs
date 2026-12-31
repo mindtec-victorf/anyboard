@@ -223,7 +223,7 @@ fn proof(db: &Db, b: &Board, p: &Pending, up: Option<&str>, tags: &[[u64; 3]]) -
             return Some(("solved", json!({"why": "released", "version": show(v), "latest": show(top)})));
         }
     }
-    let md = String::from_utf8_lossy(&b.read_md(&db.conn, text(c, "id"))).into_owned();
+    let md = crate::model::text::decode(&b.read_md(&db.conn, text(c, "id")));
     let bare = md.lines().all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'));
     let alone = p.evs.iter().all(|e| matches!(text(e, "kind"), "create" | "claim" | "release"));
     let empty = !["next", "children", "files_count"].iter().any(|k| truthy(c.get(*k)));
@@ -327,7 +327,7 @@ fn citations(db: &Db, b: &Board, cid: &str, n: i64, t: f64) -> Result<Vec<Value>
     for s in userboard::sources(db)? {
         let refs: Vec<&str> = if s.id == b.id { vec![&full, &short] } else { vec![&full] };
         for id in s.card_ids(&db.conn)? {
-            let md = String::from_utf8_lossy(&s.read_md(&db.conn, &id)).into_owned();
+            let md = crate::model::text::decode(&s.read_md(&db.conn, &id));
             let found = if md.contains(&short) { cited(&md, &refs) } else { Vec::new() };
             let Some(card) = (!found.is_empty()).then(|| s.read_card(&db.conn, &id)).transpose()?.map(|c| c.0).filter(|c| !truthy(c.get("archived"))) else { continue };
             let before = lines_at(&md, &s.events(&db.conn, &id)?, t);
