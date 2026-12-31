@@ -104,7 +104,7 @@ fn hunks(was: &[&str], now: &[&str]) -> Vec<Hunk> {
         }
     }
     same.extend((0..tail).map(|i| (a.len() - tail + i, b.len() - tail + i)));
-    let mut out = Vec::new();
+    let mut out: Vec<Hunk> = Vec::new();
     let (mut x, mut y) = (0, 0);
     for (i, j) in same.into_iter().chain([(a.len(), b.len())]) {
         if i - x == j - y {
@@ -113,7 +113,6 @@ fn hunks(was: &[&str], now: &[&str]) -> Vec<Hunk> {
                 let (alone, line) = (reworded(was[x + k], now[y + k]), now[y + k].to_string());
                 match out.last_mut() {
                     Some(h) if run && !alone => {
-                        let h: &mut Hunk = h;
                         h.to += 1;
                         h.lines.push(line);
                     }

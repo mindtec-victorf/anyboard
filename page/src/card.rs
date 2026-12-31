@@ -153,7 +153,7 @@ fn holder(c: &Value) -> El {
     } else if status_of(c).0 == "you" {
         t("resp.you")
     } else if let Some(name) = a.strip_prefix("user:") {
-        tf("resp.person", &[("name", name)])
+        tf("resp.person", &[("name", &name)])
     } else {
         t("resp.none")
     };
