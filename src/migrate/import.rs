@@ -292,7 +292,13 @@ pub fn import_home(db: &mut Db, fresh: bool) -> Result<Option<String>> {
     let rep = db.write(|ctx| import_into(ctx.tx, &home))?;
     let mut warnings = Vec::new();
     for p in &rep.clashed {
-        let to = home.join(LEGACY).join("conflicts").join(p.strip_prefix(&home).unwrap_or(p));
+        let first = home.join(LEGACY).join("conflicts").join(p.strip_prefix(&home).unwrap_or(p));
+        let mut to = first.clone();
+        let mut k = 2;
+        while to.exists() {
+            to = PathBuf::from(format!("{}.{k}", first.display()));
+            k += 1;
+        }
         if let Err(e) = std::fs::create_dir_all(to.parent().unwrap_or(&home)).and_then(|_| std::fs::rename(p, &to)) {
             warnings.push(format!("warning: could not move {} to {} ({e}); devboard retries on the next command", p.display(), to.display()));
         }
