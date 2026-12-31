@@ -396,6 +396,25 @@ fn ops_unsay_removes_a_message_and_keeps_its_number_taken() {
 }
 
 #[test]
+fn ops_reword_corrects_a_comment_of_the_person_and_nobody_elses() {
+    let s = start();
+    ops(&s, "p", json!([{"op": "message", "card": "2", "text": "one"}, {"op": "reply", "card": "2", "n": 1, "text": "ok"}]));
+    let (code, body) = ops(&s, "p", json!([{"op": "reword", "card": "2", "n": 1, "text": "uno"}]));
+    assert_eq!(code, 200, "{body}");
+    let m = card(&s, "2")["messages"][0].clone();
+    assert_eq!((&m["text"], &m["edited"]["was"], &m["mine"], &m["open"]), (&json!("uno"), &json!("one"), &json!(true), &json!(false)), "{m}");
+    let r = &m["replies"][0];
+    let (code, body) = ops(&s, "p", json!([{"op": "reword", "card": "2", "n": 1, "reply_by": r["by"], "reply_ts": r["ts"], "text": "sure"}]));
+    assert_eq!(code, 200, "{body}");
+    ops(&s, "p", json!([{"op": "reword", "card": "2", "n": 1, "text": "uno"}]));
+    let c = card(&s, "2");
+    assert_eq!((&c["messages"][0]["text"], &c["messages"][0]["replies"][0]["text"]), (&json!("uno"), &json!("sure")), "{c}");
+    assert_eq!(c["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "reword").count(), 2, "{c}");
+    assert_eq!(ops(&s, "p", json!([{"op": "reword", "card": "2", "n": 1, "text": " "}])).0, 400);
+    assert_eq!(ops(&s, "p", json!([{"op": "reword", "card": "2", "n": 9, "text": "x"}])).0, 404);
+}
+
+#[test]
 fn ops_resay_brings_a_deleted_message_back_with_its_thread() {
     let s = start();
     ops(&s, "p", json!([{"op": "message", "card": "2", "text": "one"}, {"op": "message", "card": "2", "text": "two"}, {"op": "reply", "card": "2", "n": 1, "text": "ok"}]));

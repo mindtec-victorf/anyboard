@@ -924,7 +924,9 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
                 return Ok((200, answer));
             }
             crate::sync::merge(&mut db, &bid, &body, since)?;
-            Ok((200, crate::sync::changes(&db, &bid, since, &mut { crate::sync::ROOM })?))
+            let mut answer = crate::sync::changes(&db, &bid, since, &mut { crate::sync::ROOM })?;
+            crate::sync::tell_refused(&db, &bid, &body, &mut answer)?;
+            Ok((200, answer))
         }, true)
         .await;
     }
@@ -953,7 +955,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
                         return err(404, "not found");
                     }
                     let only_comments = body.get("ops").and_then(Value::as_array).is_some_and(|ops| {
-                        ops.iter().all(|o| matches!(o.get("op").and_then(Value::as_str), Some("message" | "reply" | "react")))
+                        ops.iter().all(|o| matches!(o.get("op").and_then(Value::as_str), Some("message" | "reply" | "react" | "reword")))
                     });
                     let archives = body.get("ops").and_then(Value::as_array).into_iter().flatten().any(|o| matches!(o.get("op").and_then(Value::as_str), Some("archive" | "unarchive")));
                     if archives {
@@ -1095,7 +1097,13 @@ fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&G
         }
         let writes = who.is_none_or(|g| g.role == Role::Editor);
         let done = if writes { crate::sync::merge(&mut db, &bid, &push, since).map(|_| ()) } else { Ok(()) };
-        let mut answer = done.and_then(|_| crate::sync::changes(&db, &bid, since, &mut room)).unwrap_or_else(|e| {
+        let told = done.and_then(|_| crate::sync::changes(&db, &bid, since, &mut room)).and_then(|mut a| {
+            if writes {
+                crate::sync::tell_refused(&db, &bid, &push, &mut a)?;
+            }
+            Ok(a)
+        });
+        let mut answer = told.unwrap_or_else(|e| {
             let status = match e {
                 BoardError::NotFound(_) => 404,
                 BoardError::ReadOnly(_) => 405,

@@ -436,6 +436,8 @@ pub enum Cmd {
     },
     #[command(about = "answer message N of a card (the first answer closes it; later ones continue its thread)")]
     Reply { #[command(flatten)] c: Common, card: String, #[arg(allow_negative_numbers = true)] n: i64, #[arg(required_unless_present = "ask")] text: Option<String>, #[arg(long, value_name = "QUESTION", num_args = 0..=1, default_missing_value = "", allow_hyphen_values = true, help = "your answer asks the person something: the card waits for them (alone, the answer is the question)")] ask: Option<String> },
+    #[command(about = "correct the text of a comment you wrote; the history keeps the old one")]
+    Reword { #[command(flatten)] c: Common, card: String, n: i64, text: String, #[arg(long, value_name = "K", help = "the K-th answer to message N (1 = the first), instead of the message itself")] answer: Option<usize> },
     #[command(about = "attach files to a card, all of them or none (copied; --link keeps them in place)")]
     Attach {
         #[command(flatten)] c: Common,

@@ -780,6 +780,27 @@ fn local_changes(conn: &rusqlite::Connection, bid: &str, cid: &str, since: i64, 
     Ok((keys, last))
 }
 
+/// Adds to `answer`, what push `p` of board `bid` gets back once merged, `refused`: [{card, eid, code}] with each `reword` event of the push that has an `eid` and changes no comment, and why (see `read::refusal`), the same whether the line is new or was there already. Leaves out the key when there is none.
+pub fn tell_refused(db: &Db, bid: &str, p: &Value, answer: &mut Value) -> Result<()> {
+    let mut refused = Vec::new();
+    for c in p["cards"].as_array().into_iter().flatten() {
+        let sent: Vec<Map<String, Value>> = c["events"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|l| l.contains("reword")).filter_map(|l| serde_json::from_str(l).ok()).filter(|e: &Map<String, Value>| e.get("kind").is_some_and(|k| k == "reword") && e.get("eid").is_some_and(Value::is_string)).collect();
+        let (Some(cid), false) = (c["id"].as_str(), sent.is_empty()) else { continue };
+        let evs = Board::open(&db.conn, &db.home, bid)?.events(&db.conn, cid)?;
+        let (live, gone) = crate::store::read::said_of(&evs);
+        for e in &sent {
+            let kept = evs.iter().find(|k| ["kind", "eid", "ts", "note", "platform"].iter().all(|f| k.get(*f) == e.get(*f))).unwrap_or(e);
+            if let Some(code) = crate::store::read::refusal(kept, &live, &gone) {
+                refused.push(json!({"card": cid, "eid": e.get("eid"), "code": code}));
+            }
+        }
+    }
+    if !refused.is_empty() {
+        answer["refused"] = json!(refused);
+    }
+    Ok(())
+}
+
 /// Returns the newest event number of the data root, 0 when there is none.
 pub(crate) fn max_seq(conn: &rusqlite::Connection) -> Result<i64> {
     conn.query_row("SELECT coalesce(max(seq), 0) FROM events", [], |r| r.get(0)).map_err(sql_err)

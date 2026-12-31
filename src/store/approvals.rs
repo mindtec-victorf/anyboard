@@ -355,17 +355,18 @@ impl<'a> Lock<'a> {
         if !ask.is_object() {
             return Ok(None);
         }
-        Ok(messages_of(&self.b.events(self.conn, cid)?).into_iter().rfind(|m| m["ts"] == ask["ts"] && m["text"] == ask["text"]))
+        Ok(messages_of(&self.b.events(self.conn, cid)?).into_iter().rfind(|m| m["ts"] == ask["ts"] && *crate::store::read::first_text(&json!(m)) == ask["text"]))
     }
 
-    /// Returns whether the yes `w` on card `cid` still has to be confirmed: it is marked `to_confirm` and the last answer the same person gave to its question (see `talk::person`) is missing or a no (see `talk::refuses`).
+    /// Returns whether the yes `w` on card `cid` still has to be confirmed: it is marked `to_confirm` and the last answer the same person gave to its question (see `talk::person`), after the last correction of it, is missing or a no (see `talk::refused`).
     fn to_confirm(&self, cid: &str, w: &Word) -> Result<bool> {
         if w.ev["approval"]["to_confirm"] != json!(true) {
             return Ok(false);
         }
         let Some(m) = self.question(cid, w)? else { return Ok(true) };
-        let last = m["replies"].as_array().into_iter().flatten().rfind(|r| crate::store::talk::person(r) && same(&r.as_object().and_then(crate::store::owner::theirs), &w.who));
-        Ok(last.is_none_or(|r| crate::store::talk::refuses(r["text"].as_str().unwrap_or(""))))
+        let m = Value::Object(m);
+        let last = m["replies"].as_array().into_iter().flatten().rfind(|r| crate::store::talk::person(r) && crate::store::read::settles(&m, r) && same(&r.as_object().and_then(crate::store::owner::theirs), &w.who));
+        Ok(last.is_none_or(|r| crate::store::talk::refused(r)))
     }
 
     /// Returns the newest yes, or yes taken back, of `words`, the ones on card `cid`, that counts (see `counts`) and has nothing to confirm.

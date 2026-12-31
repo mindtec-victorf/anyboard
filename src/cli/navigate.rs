@@ -617,6 +617,7 @@ pub fn asked(cmd: &Cmd) -> Option<Asked> {
         Cmd::Finish { c, card: Some(card), .. } => make("finish", c, card, false),
         Cmd::Ask { c, card, .. } => make("ask", c, card, false),
         Cmd::Reply { c, card, .. } => make("reply", c, card, false),
+        Cmd::Reword { c, card, .. } => make("reword", c, card, false),
         Cmd::Attach { c, card, .. } => make("attach", c, card, false),
         Cmd::Detach { c, card, .. } => make("detach", c, card, false),
         Cmd::Relate { c, card, .. } => make("relate", c, card, false),
@@ -698,7 +699,7 @@ fn common(cmd: &mut Cmd) -> Option<&mut Common> {
     match cmd {
         Cmd::Show { c, .. } | Cmd::Files { c, .. } | Cmd::Where { c, .. } | Cmd::List { c, .. } | Cmd::Brief { c, .. } | Cmd::Text { c, .. } | Cmd::Set { c, .. } | Cmd::Item { c, .. } | Cmd::Note { c, .. } | Cmd::Check { c, .. }
         | Cmd::Move { c, .. } | Cmd::Advance { c, .. } | Cmd::Approve { c, .. } | Cmd::Diverge { c, .. } | Cmd::Verify { c, .. } | Cmd::Claim { c, .. } | Cmd::Time { what: TimeCmd::Add { c, .. } } | Cmd::Release { c, .. }
-        | Cmd::Finish { c, .. } | Cmd::Ask { c, .. } | Cmd::Reply { c, .. } | Cmd::Attach { c, .. } | Cmd::Detach { c, .. } | Cmd::Relate { c, .. } | Cmd::Unrelate { c, .. } | Cmd::Archive { c, .. }
+        | Cmd::Finish { c, .. } | Cmd::Ask { c, .. } | Cmd::Reply { c, .. } | Cmd::Reword { c, .. } | Cmd::Attach { c, .. } | Cmd::Detach { c, .. } | Cmd::Relate { c, .. } | Cmd::Unrelate { c, .. } | Cmd::Archive { c, .. }
         | Cmd::Restore { c, .. } => Some(c),
         _ => None,
     }
@@ -726,7 +727,7 @@ pub fn addressed(cmd: &mut Cmd) {
         Cmd::List { c, what, column: false, .. } => (c, what.iter_mut().collect()),
         Cmd::Add { c, card, .. } | Cmd::Files { c, card } | Cmd::Text { c, card, .. } | Cmd::Set { c, card, .. } | Cmd::Item { c, card, .. } | Cmd::Note { c, card, .. } | Cmd::Check { c, card, .. }
         | Cmd::Advance { c, card } | Cmd::Approve { c, card, .. } | Cmd::Diverge { c, card, .. } | Cmd::Verify { c, card, .. } | Cmd::Claim { c, card, .. } | Cmd::Time { what: TimeCmd::Add { c, card, .. } } | Cmd::Release { c, card, .. }
-        | Cmd::Ask { c, card, .. } | Cmd::Reply { c, card, .. } | Cmd::Attach { c, card, .. } | Cmd::Detach { c, card, .. } | Cmd::Relate { c, card, .. } | Cmd::Unrelate { c, card, .. } => (c, vec![card]),
+        | Cmd::Ask { c, card, .. } | Cmd::Reply { c, card, .. } | Cmd::Reword { c, card, .. } | Cmd::Attach { c, card, .. } | Cmd::Detach { c, card, .. } | Cmd::Relate { c, card, .. } | Cmd::Unrelate { c, card, .. } => (c, vec![card]),
         _ => return,
     };
     for card in cards {
