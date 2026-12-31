@@ -186,6 +186,10 @@ function __wbg_get_imports() {
             const ret = arg0.defaultPrevented;
             return ret;
         },
+        __wbg_deleteProperty_3ad7a085da623822: function() { return handleError(function (arg0, arg1) {
+            const ret = Reflect.deleteProperty(arg0, arg1);
+            return ret;
+        }, arguments); },
         __wbg_delete_86e78d64bde5e1f1: function(arg0, arg1, arg2) {
             delete arg0[getStringFromWasm0(arg1, arg2)];
         },
