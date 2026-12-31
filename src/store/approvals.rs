@@ -5,6 +5,7 @@ use crate::model::lanes;
 use crate::store::board::{append_board_event, Board};
 use crate::store::db::{sql_err, Db, WriteCtx};
 use crate::store::hands::{known, OTHERS};
+use crate::store::templates::card_texts;
 use crate::store::owner::{me, sent_by};
 use crate::store::read::{files_of, messages_of, state_of};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -83,11 +84,12 @@ fn shown(v: &Value) -> Value {
     v.as_str().map_or(Value::Null, |s| if s.chars().count() > 300 { json!(s.chars().take(299).chain(['…']).collect::<String>()) } else { json!(s) })
 }
 
-/// Returns everything the basis `now` of a card is about, as the `covers` of a new request (see `Board::approval_request`): the parts of the text it has (`title`, `brief`, `text`, which the heading `Checklist` alone does not make), how many checklist items, the link, each reference and each attachment by name.
+/// Returns everything the basis `now` of a card is about, as the `covers` of a new request (see `Board::approval_request`): the parts of the text it has (`title`, `brief`, `text`, which the lines a new card starts with do not make), how many checklist items, the link, each reference and each attachment by name.
 fn whole(now: &Value) -> Vec<Value> {
     let list = |k: &str| now[k].as_array().cloned().unwrap_or_default();
     let mut out: Vec<Value> = ["title", "brief"].iter().filter(|k| now[**k].is_string()).map(|k| json!({"kind": "text", "label": k})).collect();
-    if list("text").iter().any(|l| *l != json!(name(&known("## Checklist")))) {
+    let blank: Vec<String> = card_texts().flat_map(lines).collect();
+    if list("text").iter().any(|l| !blank.iter().any(|b| l == b)) {
         out.push(json!({"kind": "text", "label": "text"}));
     }
     if !list("items").is_empty() {
@@ -941,7 +943,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let mut db = Db::open_rw(t.path()).unwrap();
         let mut b = Board::init(&mut db, "p", "P", &[], None, t.path()).unwrap();
-        b.add(&mut db, "1", "Banner", json!({"url": "https://a.test/1"}).as_object().unwrap().clone(), Some("## Checklist\n\n- [ ] a\n- [ ] b\n".into()), "claude-a", None).unwrap();
+        b.add(&mut db, "1", "Banner", json!({"url": "https://a.test/1"}).as_object().unwrap().clone(), Some("# Banner\n\n## Goal\n\n## Checklist\n\n- [ ] a\n- [ ] b\n".into()), "claude-a", None).unwrap();
         let ask = |b: &Board, db: &Db| b.approval_request(&db.conn, "1").unwrap();
         assert!(ask(&b, &db).is_none(), "no column asks for approval");
         set_gate(&mut db, &mut b, "todo", true, "ana").unwrap();
