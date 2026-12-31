@@ -511,7 +511,7 @@ fn paint() {
     });
     let foot = el("div.ft").c(icon("info")).c(el("span").c(t("share.foot"))).c(copied);
     crate::dom::add(&pop, vec![add, Some(el("div.pp").c(rows)), Some(status), Some(gen), Some(foot)].into());
-    let inside = doc().active_element().is_some_and(|a| pop.contains(Some(a.as_ref())));
+    let inside = doc().active_element().is_some_and(|a| !pop.is_same_node(Some(a.as_ref())) && pop.contains(Some(a.as_ref())));
     if !inside {
         focus(&q(&pop, "form.add input").unwrap_or(pop.into()));
     }
