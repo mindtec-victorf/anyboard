@@ -5,6 +5,7 @@ use crate::model::text::{plain, truthy};
 use crate::query::{candidates, excerpt_of, finish, fold, id_hit, parse, search, search_deep, Query};
 use crate::store::board::Board;
 use crate::store::db::Db;
+use crate::store::hands::{credited, Hands};
 use crate::store::read::state_of;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -49,8 +50,8 @@ fn turn(c: &Card) -> u8 {
     }
 }
 
-/// Returns where a card with text `md` has `words`, as `in <place>[: <excerpt>]`: `in id` or `in title` when these have them all, else the line of the next step (`next`), the situation, the checklist or the text, as `text (<section>)` under a heading, that has the most words; empty when no line has any.
-fn place(c: &Card, md: &str, words: &[String]) -> String {
+/// Returns where a card with text `md` has `words`, as `in <place>[: <excerpt>]`, the excerpt by who wrote it when `hands` says it was another person (see `credited`): `in id` or `in title` when these have them all, else the line of the next step (`next`), the situation, the checklist or the text, as `text (<section>)` under a heading, that has the most words; empty when no line has any.
+fn place(c: &Card, md: &str, words: &[String], hands: Option<&Hands>) -> String {
     match rank(c, words) {
         0 | 1 => return "in id".into(),
         2 => return "in title".into(),
@@ -69,13 +70,14 @@ fn place(c: &Card, md: &str, words: &[String]) -> String {
             best = Some((had.len(), at, l, had[0]));
         }
     }
-    best.map(|(_, at, l, w)| format!("in {at}: {}", excerpt_of(l, w, 60, 240))).unwrap_or_default()
+    let who = |at: &str, l: &str| hands.and_then(|h| if matches!(at, "next" | "situation") { h.field(at) } else { h.line(l) });
+    best.map(|(_, at, l, w)| format!("in {at}: {}", credited(&excerpt_of(l, w, 60, 240), who(&at, l)))).unwrap_or_default()
 }
 
 /// Returns where a deep search found a card, from its `found` list (see `search_deep`): the first two places other than the title with their excerpt, then ` · also in ...` for the others; empty when only the title has the words.
 fn deep_place(found: &[Value]) -> String {
     let rest: Vec<&Value> = found.iter().filter(|f| f["in"] != "title").collect();
-    let mut parts: Vec<String> = rest.iter().take(2).map(|f| format!("in {}: {}", plain(&f["in"]), plain(&f["text"]))).collect();
+    let mut parts: Vec<String> = rest.iter().take(2).map(|f| format!("in {}: {}", plain(&f["in"]), credited(&plain(&f["text"]), f["from"].as_str()))).collect();
     if rest.len() > 2 {
         parts.push(format!("also in {}", rest[2..].iter().map(|f| plain(&f["in"])).collect::<Vec<_>>().join(", ")));
     }
@@ -96,6 +98,11 @@ fn hit_text(n: usize, board: &str, c: &Card, why: &str) -> String {
     let progress = c.get("progress").and_then(Value::as_i64).map(|p| format!(" {p}%")).unwrap_or_default();
     let why = if why.is_empty() { String::new() } else { format!("    {why}\n") };
     format!("{n:>2} {} · {}\n    {board} · {}{progress}\n{why}", text(c, "id"), text(c, "title"), text(c, "column"))
+}
+
+/// Returns card `c` of board `b` with what another person wrote naming them (see `Board::signed_view`).
+fn told_by(db: &Db, b: &str, c: &Card) -> Card {
+    Board::open(&db.conn, &db.home, b).map_or_else(|_| c.clone(), |o| o.signed_view(&db.conn, c))
 }
 
 /// Returns whether `b` is close to `a`, both folded words: it contains `a`, or at most 1 letter (2 when `a` has 6 or more) was added, dropped or changed.
@@ -282,7 +289,11 @@ pub fn run(mut db: Db, a: &Ask) -> Result<String> {
         let mut more = related(&db, &q, &keys(&hits))?;
         finish(&db, more.iter_mut().map(|(b, c, _)| (b.as_str(), c)))?;
         let more = more.into_iter().map(|(b, c, by)| json!({"board": b, "card": c, "related": by}));
-        return Ok(json_out(&Value::Array(hits.into_iter().map(row).chain(more).collect())));
+        let mut out: Vec<Value> = hits.into_iter().map(row).chain(more).collect();
+        for x in &mut out {
+            x["card"] = crate::store::hands::named_rows(&db, x["board"].as_str(), std::slice::from_ref(&x["card"])).remove(0);
+        }
+        return Ok(json_out(&Value::Array(out)));
     }
     let words = q.text_words();
     let wide = q.clone().with_done();
@@ -305,16 +316,18 @@ pub fn run(mut db: Db, a: &Ask) -> Result<String> {
     let mut texts = Texts { db: &db, open: None };
     let mut s = String::new();
     for (i, (b, c, found, by, far)) in hits[shown.clone()].iter().enumerate() {
+        let told = told_by(&db, b, c);
+        let hands = Board::open(&db.conn, &db.home, b).ok().and_then(|o| o.hands(&db.conn, text(c, "id")).ok().flatten());
         let why = if words.is_empty() {
-            standing(c)
+            standing(&told)
         } else if *far {
-            format!("related, by {}: {}", by.join(", "), place(c, &texts.md(b, text(c, "id")), by))
+            format!("related, by {}: {}", by.join(", "), place(c, &texts.md(b, text(c, "id")), by, hands.as_ref()))
         } else if a.deep && rank(c, &words) > 2 {
             deep_place(found)
         } else {
-            place(c, &texts.md(b, text(c, "id")), &words)
+            place(c, &texts.md(b, text(c, "id")), &words, hands.as_ref())
         };
-        s.push_str(&hit_text(shown.start + i + 1, b, c, &why));
+        s.push_str(&hit_text(shown.start + i + 1, b, &told, &why));
     }
     s.push_str(&page_line(&shown, hits.len(), a.page, &format!("search {}{deep}{at}", arg(a.query))));
     if done > 0 {
@@ -327,7 +340,7 @@ pub fn run(mut db: Db, a: &Ask) -> Result<String> {
     }
     let (near, close) = similar(&db, &q)?;
     if !close.is_empty() {
-        let s = close.iter().enumerate().fold("nothing found; similar cards:\n".to_string(), |s, (i, (b, c))| s + &hit_text(i + 1, b, c, ""));
+        let s = close.iter().enumerate().fold("nothing found; similar cards:\n".to_string(), |s, (i, (b, c))| s + &hit_text(i + 1, b, &told_by(&db, b, c), ""));
         return Ok(if near > close.len() { format!("{s}{} less similar left out: search with one of their words\n", near - close.len()) } else { s });
     }
     let mut tries = Vec::new();
@@ -388,11 +401,11 @@ mod tests {
     fn a_result_says_where_the_words_are() {
         let c = card(json!({"id": "seguranca-central", "title": "Segurança", "next": "ver o uso"}));
         let md = "# Segurança\n\nO uso cresce.\n\n- [ ] Limite de uso por conta\n";
-        assert_eq!(place(&c, md, &words("limite de uso")), "in checklist: - [ ] Limite de uso por conta");
-        assert_eq!(place(&c, md, &words("cresce")), "in text: O uso cresce.");
-        assert_eq!(place(&c, &format!("{md}\n## Regras\n\nnunca encolhe\n"), &words("encolhe")), "in text (Regras): nunca encolhe");
-        assert_eq!(place(&c, md, &words("ver")), "in next: ver o uso");
-        assert_eq!(place(&c, md, &words("central")), "in id");
+        assert_eq!(place(&c, md, &words("limite de uso"), None), "in checklist: - [ ] Limite de uso por conta");
+        assert_eq!(place(&c, md, &words("cresce"), None), "in text: O uso cresce.");
+        assert_eq!(place(&c, &format!("{md}\n## Regras\n\nnunca encolhe\n"), &words("encolhe"), None), "in text (Regras): nunca encolhe");
+        assert_eq!(place(&c, md, &words("ver"), None), "in next: ver o uso");
+        assert_eq!(place(&c, md, &words("central"), None), "in id");
         assert_eq!(hit_text(1, "shell", &c, "in id"), " 1 seguranca-central · Segurança\n    shell · \n    in id\n");
     }
 

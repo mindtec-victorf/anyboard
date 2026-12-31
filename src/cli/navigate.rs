@@ -11,6 +11,7 @@ use crate::query::fold;
 use crate::special::{open, AnyBoard};
 use crate::store::board::{Board, USER_BOARD};
 use crate::store::db::{sql_err, Db};
+use crate::store::hands::{named_rows, signed_rows};
 use crate::store::home::{archived, pick, resolve};
 use crate::store::read::{agents_on, state_of};
 use serde_json::{json, Map, Value};
@@ -111,9 +112,9 @@ fn column_named(meta: &Map<String, Value>, what: &str) -> Option<String> {
 }
 
 /// Returns the text of one page of a list: `<head> · <summary>`, the rows (see `rows`) and the page line; `cmd` is the command that lists it.
-fn list_text(head: &str, cards: &[Value], column: &str, page: usize, cmd: &str) -> Result<String> {
+fn list_text(db: &Db, board: &str, head: &str, cards: &[Value], column: &str, page: usize, cmd: &str) -> Result<String> {
     let shown = page_of(cards.len(), page, PAGE)?;
-    Ok(format!("{head}\n{}{}", rows(&cards[shown.clone()], column), page_line(&shown, cards.len(), page, cmd)))
+    Ok(format!("{head}\n{}{}", rows(&signed_rows(db, Some(board), &cards[shown.clone()]), column), page_line(&shown, cards.len(), page, cmd)))
 }
 
 /// Returns how many of `cards` have each value `of` gives them, the most first, as `<value> <n>` joined by ` · `; past `most` values the rest are summed as `other <n>`.
@@ -183,16 +184,16 @@ pub fn list(db: &Db, b: &AnyBoard, l: &Listing) -> Result<String> {
             cards.retain(|c| c.get("column").and_then(Value::as_str) == Some(key.as_str()) || state_of(c) == Some(key.as_str()));
             let cards: Vec<Value> = cards.into_iter().map(Value::Object).collect();
             if l.json {
-                return Ok(json_out(&json!({"board": b.id(), "column": key, "cards": cards})));
+                return Ok(json_out(&json!({"board": b.id(), "column": key, "cards": named_rows(db, Some(&b.id()), &cards)})));
             }
             let title = lanes::lanes(&meta).into_iter().find(|x| x.key == key).and_then(|x| x.title).map(|t| format!(" · {t}")).unwrap_or_default();
             let flag = if l.column { " --column" } else { "" };
-            list_text(&format!("{key}{title} · {} card(s)", cards.len()), &cards, &key, l.page, &format!("list {name}{flag}{at}"))
+            list_text(db, &b.id(), &format!("{key}{title} · {} card(s)", cards.len()), &cards, &key, l.page, &format!("list {name}{flag}{at}"))
         }
         (None, Some(d)) => {
             let kids: Vec<Value> = d["subtasks"].as_array().into_iter().flatten().filter(|k| k["depth"] == 0).cloned().collect();
             if l.json {
-                return Ok(json_out(&json!({"board": b.id(), "card": {"id": d["id"], "title": d["title"]}, "cards": kids})));
+                return Ok(json_out(&json!({"board": b.id(), "card": {"id": d["id"], "title": d["title"]}, "cards": named_rows(db, Some(&b.id()), &kids)})));
             }
             if kids.is_empty() {
                 return Ok(format!("{} · {} · no subcards (show {name}{at} has the card)\n", get(&d, "id"), get(&d, "title")));
@@ -200,12 +201,13 @@ pub fn list(db: &Db, b: &AnyBoard, l: &Listing) -> Result<String> {
             let done = d["children"].get(1).and_then(Value::as_i64).unwrap_or(0);
             let flag = if l.card { " --card" } else { "" };
             let views: Vec<Value> = b.cards_with(db, false)?.into_iter().map(Value::Object).collect();
+            let d = signed_rows(db, Some(&b.id()), &[d]).remove(0);
             let kids: Vec<Value> = kids.into_iter().map(|k| views.iter().find(|v| v["id"] == k["id"]).cloned().unwrap_or(k)).collect();
             let shown = page_of(kids.len(), l.page, PAGE)?;
             let mut s = format!("{} · {} · {} subcard(s), {done} done\n", get(&d, "id"), get(&d, "title"), kids.len());
             s.push_str(&format!("  columns: {}\n  situations: {}\n", tally(&kids, usize::MAX, |k| get(k, "column")), tally(&kids, 6, situation)));
             let own = b.writable().ok();
-            for (row, k) in rows(&kids[shown.clone()], "").lines().zip(&kids[shown.clone()]) {
+            for (row, k) in rows(&signed_rows(db, Some(&b.id()), &kids[shown.clone()]), "").lines().zip(&kids[shown.clone()]) {
                 s.push_str(&format!("{row}\n"));
                 if let Some(note) = own.map(|o| o.events(&db.conn, &get(k, "id"))).transpose()?.and_then(last_note) {
                     s.push_str(&format!("      {note}\n"));
@@ -254,6 +256,7 @@ pub fn overview(db: &Db, b: &AnyBoard, json: bool, at: Option<&str>) -> Result<S
     let keys = lanes::keys(&meta);
     let columns: Vec<lanes::Lane> = lanes::lanes(&meta).into_iter().filter(|l| keys.contains(&l.key)).collect();
     let cards: Vec<Value> = b.cards_with(db, json)?.into_iter().map(Value::Object).collect();
+    let cards = if json { named_rows(db, Some(&b.id()), &cards) } else { signed_rows(db, Some(&b.id()), &cards) };
     let title = |l: &lanes::Lane| l.title.clone().unwrap_or_else(|| l.key.clone());
     let of = |l: &lanes::Lane| cards.iter().filter(|c| get(c, "column") == l.key).collect::<Vec<_>>();
     if json {
@@ -346,9 +349,12 @@ pub fn surroundings(db: &Db, b: &AnyBoard, cid: &str, json: bool) -> Result<Stri
     }).collect();
     if json {
         let cols: Vec<Value> = columns.iter().map(|(title, key, n)| json!({"key": key, "title": title, "cards": n})).collect();
-        return Ok(json_out(&json!({"board": b.id(), "card": d, "parent": parent.first(), "subcards": kids, "related": related, "column": beside, "columns": cols})));
+        let named = |rows: Vec<Value>| named_rows(db, Some(&b.id()), &rows);
+        return Ok(json_out(&json!({"board": b.id(), "card": d, "parent": named(parent.into_iter().take(1).collect()).first(), "subcards": named(kids), "related": named(related), "column": named(beside), "columns": cols})));
     }
     let at = format!(" --board {}", arg(&b.id()));
+    let bid = b.id();
+    let near = |c: &Value| near(&signed_rows(db, Some(&bid), std::slice::from_ref(c))[0]);
     let mut s = near(&d).trim_start().to_string();
     let column = get(&d, "column");
     for (name, list, all) in [("parent", &parent, id.as_str()), ("subcards", &kids, id.as_str()), ("related", &related, id.as_str()), ("same column", &beside, column.as_str())] {
@@ -391,7 +397,7 @@ fn around(db: &Db, card: &OwnCard, agent: Option<&str>) -> Result<Value> {
     Ok(out)
 }
 
-/// Returns the cards of a regular board that agent `agent` in folder `cwd` can take now, as {id, title, column, progress}, the most urgent priority first: cards in a todo column that is not for later, neither blocked, waiting, claimed nor asking the person, and for nobody or for this agent (see `assignee_for`). Other boards have none.
+/// Returns the cards of a regular board that agent `agent` in folder `cwd` can take now, as {id, title, column, progress}, the most urgent priority first: cards in a todo column that is not for later, neither blocked, waiting, claimed, asking the person nor without their approval (see `Board::mark_candidates`), and for nobody or for this agent (see `assignee_for`). Other boards have none.
 fn free(db: &Db, b: &AnyBoard, cwd: &Path, agent: Option<&str>) -> Result<Vec<Value>> {
     let AnyBoard::Board(b) = b else { return Ok(Vec::new()) };
     let later: Vec<String> = b.lanes().into_iter().filter(|l| l.later).map(|l| l.key).collect();
@@ -399,7 +405,7 @@ fn free(db: &Db, b: &AnyBoard, cwd: &Path, agent: Option<&str>) -> Result<Vec<Va
     cards.retain(|c| {
         let who = c.get("assignee").and_then(Value::as_str).filter(|a| !a.is_empty());
         state_of(c) == Some("todo")
-            && !["kind", "blocked", "waiting", "claimed_by", "requests_open"].iter().any(|k| truthy(c.get(*k)))
+            && !["kind", "blocked", "waiting", "claimed_by", "requests_open", "candidate"].iter().any(|k| truthy(c.get(*k)))
             && !c.get("column").and_then(Value::as_str).is_some_and(|k| later.iter().any(|l| l == k))
             && (who.is_none() || assignee_for(who, cwd, agent))
     });
@@ -549,8 +555,20 @@ pub fn where_text(w: &Value, here: Option<&str>, cli: &str) -> String {
 pub fn whereabouts(db: &Db, board: Option<&str>, cwd: &Path, json: bool, as_: Option<&str>) -> Result<String> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let w = gather(db, &env("DEVBOARD_SESSION").unwrap_or_default(), board, cwd, as_.or(env("DEVBOARD_AGENT").as_deref()), as_.is_some())?;
+    let mut w = w;
+    let bid = get(&w["board"], "id");
     if json {
+        for k in ["cards", "free"] {
+            w[k] = Value::Array(named_rows(db, Some(&bid), w[k].as_array().map(Vec::as_slice).unwrap_or_default()));
+        }
         return Ok(json_out(&w));
+    }
+    for k in ["cards", "free"] {
+        let mut list = signed_rows(db, Some(&bid), w[k].as_array().map(Vec::as_slice).unwrap_or_default());
+        for c in list.iter_mut().filter(|c| c["parent"].is_object()) {
+            c["parent"] = signed_rows(db, c["board"].as_str(), std::slice::from_ref(&c["parent"])).remove(0);
+        }
+        w[k] = Value::Array(list);
     }
     let here = if db.only.is_some() { None } else { resolve(Some(db), cwd)? };
     let hint = match w["cards"].as_array().map(Vec::as_slice) {
@@ -756,12 +774,15 @@ mod tests {
 
     #[test]
     fn a_page_says_the_total_and_the_next_command() {
-        let s = list_text("doing · 45 card(s)", &cards(45), "doing", 1, "list doing").unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let db = Db::open_rw(t.path()).unwrap();
+        let list_text = |head: &str, cards: &[Value], page: usize, cmd: &str| super::list_text(&db, "p", head, cards, "doing", page, cmd);
+        let s = list_text("doing · 45 card(s)", &cards(45), 1, "list doing").unwrap();
         assert!(s.starts_with("doing · 45 card(s)\n  c1     1%  Card 1\n"), "{s}");
         assert!(s.ends_with("20 of 45 · more: list doing --page 2\n"), "{s}");
-        assert!(list_text("d", &cards(45), "doing", 3, "list doing").unwrap().ends_with("41-45 of 45\n"));
-        assert!(!list_text("d", &cards(20), "doing", 1, "list doing").unwrap().contains(" of "));
-        assert_eq!(list_text("d", &cards(3), "doing", 2, "x").err().unwrap().message(), "page 2 does not exist: 3 result(s) make 1 page(s)");
+        assert!(list_text("d", &cards(45), 3, "list doing").unwrap().ends_with("41-45 of 45\n"));
+        assert!(!list_text("d", &cards(20), 1, "list doing").unwrap().contains(" of "));
+        assert_eq!(list_text("d", &cards(3), 2, "x").err().unwrap().message(), "page 2 does not exist: 3 result(s) make 1 page(s)");
         assert_eq!(page_of(0, 1, 20).unwrap(), 0..0);
     }
 

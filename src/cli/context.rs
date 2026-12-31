@@ -171,8 +171,9 @@ pub fn capsule(db: &Db, cards: &[OwnCard], held: bool, limit: usize) -> crate::e
     let size = |lines: &[String]| lines.iter().map(|l| l.chars().count() + 1).sum::<usize>();
     let mut out: Vec<String> = Vec::new();
     for c in cards {
-        let get = |k: &str| c.view.get(k).map(plain).unwrap_or_default();
         let b = Board::open(&db.conn, &db.home, &c.board)?;
+        let told = b.signed_view(&db.conn, &c.view);
+        let get = |k: &str| told.get(k).map(plain).unwrap_or_default();
         let detail = b.detail(&db.conn, c.id(), 0)?;
         let sheet = Sheet::new(db, &b, c.id(), &detail);
         let room = OPENING.min(limit) / share;
