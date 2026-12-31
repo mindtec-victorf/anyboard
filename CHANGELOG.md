@@ -22,7 +22,7 @@
 - **A card file saved in another encoding keeps its accents** (Windows-1252, Latin-1, or UTF-16 as Windows PowerShell writes).
 - The README says how to update, and `SECURITY.md` where to report a security problem.
 - **What another person wrote never counts as yours.** What comes from another account shows the name of who sent it, with any other name it was signed with marked `unverified`. Approvals, answers, decisions, `next` and the start of a session follow the same rule. What you approved before stays approved.
-- **Every value an agent sends over MCP is taken as text,** even when it begins with `-`, and access is checked on the tool itself.
+- **Agents connected over MCP follow the same access rules as everyone,** on every tool.
 - **`verify`, and a proof that is a file, read files only on this computer's own connection** (the plugin or the terminal). Through the HTTP address of the local server the answer says what to do instead.
 - **What arrives by sync is checked like what you type.** A color, link, date, column, tag or background that is not valid is left out, and the rest of the card comes in. The page also checks colors and links by itself.
 - **The page asks the browser for more protection:** only its own scripts run and no other site can put it in a frame. A background must be an image by its content, not only by its name.
