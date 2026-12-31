@@ -10,6 +10,7 @@
   installer puts the files; `DEVBOARD_APP` only names the desktop app now.
 - **Other agents** (Codex, Gemini, Cursor, Copilot) get the same card guide as Claude Code. Run `devboard setup-agent <agent>`
   again to update it.
+- **`audit` no longer says a card was edited outside devboard** when an older change made on another computer arrives later and loses.
 - **`devboard backup` keeps the newest card texts and files.** It only updated a card's text the first time; now every backup
   brings what changed, also what you edited straight in the file. In a folder inside another git repository it commits the
   boards and nothing else. Run it once after updating.

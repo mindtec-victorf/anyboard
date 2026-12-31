@@ -259,14 +259,18 @@ impl Board {
         Ok(probs)
     }
 
-    /// Replays every card's `create` and `set` events and compares the result with the stored fields (id and updated excluded, null and empty lists ignored); returns {card: [fields that differ]} for cards changed outside devboard.
+    /// Replays every card's `create` and `set` events and compares the result with the stored fields (id and updated excluded, null and empty lists ignored); a field with the value a `conflict` event of the sync kept, over the one the replay ends in, matches. Returns {card: [fields that differ]} for cards changed outside devboard.
     pub fn audit(&self, conn: &rusqlite::Connection) -> Result<BTreeMap<String, Vec<String>>> {
         let mut drift = BTreeMap::new();
         for cid in self.card_ids(conn)? {
             let (card, _, _) = self.read_card(conn, &cid)?;
             let mut state: Map<String, Value> = Map::new();
             let mut opaque: Vec<String> = Vec::new();
-            for ev in self.events(conn, &cid)? {
+            let mut settled: Vec<Value> = Vec::new();
+            for mut ev in self.events(conn, &cid)? {
+                if ev.get("kind").is_some_and(|k| k == "conflict") {
+                    settled.extend(ev.remove("fields"));
+                }
                 if !matches!(ev.get("kind").and_then(Value::as_str), Some("create") | Some("set")) {
                     continue;
                 }
@@ -288,10 +292,11 @@ impl Board {
             let empty = |v: &Value| v.is_null() || v.as_array().is_some_and(|a| a.is_empty());
             let stored: Map<String, Value> = card.into_iter().filter(|(k, _)| k != "id" && k != "updated").collect();
             let replay: Map<String, Value> = state.into_iter().filter(|(k, v)| !empty(v) || opaque.contains(k)).collect();
+            let stood = |k: &String, now: Option<&Value>, last: Option<&Value>| settled.iter().filter_map(|f| f.get(k)).any(|x| same_value(x.get("kept"), now) && same_value(x.get("lost"), last));
             let mut keys: Vec<String> = stored.keys().chain(replay.keys()).cloned().collect();
             keys.sort();
             keys.dedup();
-            let bad: Vec<String> = keys.into_iter().filter(|k| opaque.contains(k) || !same_value(stored.get(k), replay.get(k))).collect();
+            let bad: Vec<String> = keys.into_iter().filter(|k| opaque.contains(k) || (!same_value(stored.get(k), replay.get(k)) && !stood(k, stored.get(k), replay.get(k)))).collect();
             if !bad.is_empty() {
                 drift.insert(cid, bad);
             }

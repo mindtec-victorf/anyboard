@@ -1696,6 +1696,22 @@ mod tests {
     }
 
     #[test]
+    fn an_older_change_that_arrives_later_is_no_edit_outside_devboard() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut db, card) = stored(t.path());
+        let since = super::max_seq(&db.conn).unwrap();
+        let b = crate::store::board::Board::open(&db.conn, &db.home, "s").unwrap();
+        b.set(&mut db, "1", serde_json::Map::from_iter([("next".to_string(), serde_json::json!("meu"))]), None, "human", None, None).unwrap();
+        let mut old = card.clone();
+        old.as_object_mut().unwrap().extend([("next".to_string(), serde_json::json!("dela")), ("updated".to_string(), serde_json::json!("2026-01-02T10:00:00+00:00"))]);
+        let ev = serde_json::json!({"ts": "2026-01-02T10:00:00+00:00", "by": "bia", "kind": "set", "changes": {"next": [null, "dela"]}}).to_string();
+        merge(&mut db, "s", &serde_json::json!({"cards": [{"id": "1", "card": old, "md": MD, "events": [ev]}]}), since).unwrap();
+        assert_eq!(b.read_card(&db.conn, "1").unwrap().0["next"], "meu");
+        let drift = b.audit(&db.conn).unwrap();
+        assert!(!drift.get("1").is_some_and(|f| f.contains(&"next".to_string())), "{drift:?}");
+    }
+
+    #[test]
     fn a_side_that_lost_takes_what_the_other_kept() {
         let t = tempfile::tempdir().unwrap();
         let (mut db, card) = stored(t.path());
