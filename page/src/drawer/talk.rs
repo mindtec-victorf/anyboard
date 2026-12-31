@@ -352,15 +352,17 @@ fn reword_box(v: &Value, n: &str, reply: Option<&Value>) -> El {
 /// Returns the lines that say what approval `a` covers, one per kind of thing: the parts of the text together with how many checklist items, each link and reference, and the attachments together. When the card changed since the yes, a line per change says what it was and what it is.
 fn covered(a: &Value) -> Vec<String> {
     let all = arr(a, "covers");
+    let capital = |v: String| v.chars().take(1).flat_map(char::to_uppercase).chain(v.chars().skip(1)).collect::<String>();
     if s(a, "state") == "changed" {
         return all.iter().map(|c| {
-            let name = if s(c, "kind") == "text" { t(&format!("ap.text_{}", s(c, "label"))) } else { t(&format!("ap.{}", s(c, "kind"))) };
+            let name = if s(c, "kind") == "text" { capital(t(&format!("ap.text_{}", s(c, "label")))) } else { t(&format!("ap.{}", s(c, "kind"))) };
             let (from, to) = (s(c, "from"), s(c, "to"));
             match (from.is_empty(), to.is_empty()) {
                 (false, false) => tf("ap.was_to", &[("name", &name), ("from", &from), ("to", &to)]),
                 (true, false) => tf("ap.added", &[("name", &name), ("to", &to)]),
                 (false, true) => tf("ap.removed", &[("name", &name), ("from", &from)]),
-                _ => tf("ap.changed_one", &[("name", &name)]),
+                _ if s(c, "kind") == "text" => tf("ap.changed_one", &[("name", &name)]),
+                _ => tf("ap.changed_one", &[("name", &format!("{name} {}", s(c, "label")))]),
             }
         }).collect();
     }
@@ -372,7 +374,7 @@ fn covered(a: &Value) -> Vec<String> {
     }
     let last = head.pop();
     let head = last.map(|l| if head.is_empty() { l.clone() } else { tf("ap.and", &[("list", &head.join(", ")), ("last", &l)]) });
-    let first = head.map(|h| h.chars().take(1).flat_map(char::to_uppercase).chain(h.chars().skip(1)).collect::<String>());
+    let first = head.map(capital);
     let files = of("file");
     let mut out: Vec<String> = first.into_iter().collect();
     out.extend(["link", "ref"].iter().flat_map(|k| of(k).into_iter().map(|l| format!("{}: {l}", t(&format!("ap.{k}")))).collect::<Vec<_>>()));
@@ -412,7 +414,7 @@ fn approval(a: &Value, x: &St) -> El {
         })
     };
     let (no, yes) = (give.clone(), give);
-    let boxed = el("div.qa").c(Element::from(area)).c(el("div.acts")
+    let boxed = el("div.qa").c(Element::from(area.clone())).c(el("div.acts")
         .c(el("button.btn.g#say-no").a("type", "button").on("click", move |_| no(false)).c(t("ap.no")))
         .c(el("button.btn#say-yes").a("type", "button").on("click", move |_| yes(true)).c(t(if again { "ap.yes_again" } else { "ap.yes" }))));
     let says = if again {
@@ -424,8 +426,10 @@ fn approval(a: &Value, x: &St) -> El {
     let known = m.is_object();
     let by = s(m, "by");
     let reply: Rc<dyn Fn()> = {
-        let n = mn.clone();
-        Rc::new(move || start_reply(&n, true))
+        let area = area.clone();
+        Rc::new(move || {
+            let _ = area.focus();
+        })
     };
     let head = el("div.m").c(known.then(|| el("b").c(writer(m)))).c(known.then(|| format!(" · {}", ago(&s(m, "ts"))))).c(crate::session::back_button(m, &by)).c(el("span.tag").c(t(if again { "ap.tag_again" } else { "ap.tag" })));
     let msg = el("div.msg.ask.appr").data("n", &mn).c(known.then(|| face(&by)))
