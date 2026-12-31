@@ -1,7 +1,7 @@
 use crate::api::{create_board, get, set_group};
 use crate::menu::{icon_act, Item};
 use crate::dom::{el, enc, icon, key, modal, set_timeout, spawn, window, El, Kid};
-use crate::i18n::{t, tf};
+use crate::i18n::{counted, t, tf};
 use crate::picker::background_css;
 use crate::ui::{ago, toast};
 use crate::val::{get as field, has, n, s};
@@ -101,7 +101,7 @@ fn last(g: &str) -> &str {
     g.split(['\\', '/']).rfind(|x| !x.is_empty()).unwrap_or(g)
 }
 
-/// Renders the home: a greeting ("Good afternoon, Ana" behind AnyBoard Cloud, with the person's first name; see `share::first_name`) with what waits for the person and how many agents work (while there is no active board, the greeting, "Your space is ready." and the empty state of `welcome`, without the Today tile), the Today tile (see `today::tile`), then the boards grouped by their first repository folder (named by its last folder name, or by the whole path when two groups share that name; "Other" without one), rollouts in their own group, and archived boards behind "Show archived (n)"; a "New board" tile ends the last group that is not the rollouts (see `templates::new_board`). Each tile shows its background, title, counts and badges (agents working, for you, read only); a right click on a regular board's tile asks for its home group.
+/// Renders the home: a greeting ("Good afternoon, Ana" behind AnyBoard Cloud, with the person's first name; see `share::first_name`) with what waits for the person and how many agents work (see `summary`; while there is no active board, the greeting, "Your space is ready." and the empty state of `welcome`, without the Today tile), the Today tile (see `today::tile`), then the boards grouped by their first repository folder (named by its last folder name, or by the whole path when two groups share that name; "Other" without one), rollouts in their own group, and archived boards behind "Show archived (n)"; a "New board" tile ends the last group that is not the rollouts (see `templates::new_board`). Each tile shows its background, title, counts and badges (agents working, for you, read only); a right click on a regular board's tile asks for its home group.
 pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     let boards: Vec<&Value> = d.rows.iter().filter(|r| s(r, "kind") != "user").collect();
     let visible: Vec<&Value> = boards.iter().copied().filter(|r| o.show_archived || !has(r, "archived")).collect();
@@ -129,7 +129,7 @@ pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     let first = !has_board(&d.rows);
     let greet = t(if hour < 12 { "home.morning" } else if hour < 18 { "home.afternoon" } else { "home.evening" });
     let greet = crate::share::first_name().map_or(greet.clone(), |f| format!("{greet}, {f}"));
-    let summary = if first { t("home.ready") } else { tf("home.summary", &[("waiting", &crate::mine::waiting()), ("agents", &working), ("boards", &busy)]) };
+    let summary = if first { t("home.ready") } else { summary(crate::mine::waiting(), working, busy) };
     let names: Rc<Vec<(String, String)>> = Rc::new(keys.iter().filter(|k| **k != rollouts && **k != other).map(|k| (k.clone(), name(k))).collect());
     let mut parts: Vec<Kid> = vec![
         el("div.hero").c(el("h2").c(greet)).c(el("p").c(summary)).into(),
@@ -153,6 +153,15 @@ pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
         parts.push(el("button.showarch").on("click", move |_| f()).c(label).into());
     }
     el("section.home#home").c(parts).e()
+}
+
+/// Returns the line under the greeting: how many things wait for the person and, while agents work, how many on how many boards.
+fn summary(waiting: usize, agents: usize, boards: usize) -> String {
+    let mut parts = vec![if waiting == 0 { t("home.nothing") } else { counted("home.things", waiting) }];
+    if agents > 0 {
+        parts.push(format!("{} {}", counted("home.agents", agents), counted("home.in_boards", boards)));
+    }
+    parts.join(" · ")
 }
 
 /// Returns a board id made from a title: accents dropped, lowercase, every run of other characters turned into `-`, at most 40 characters; `board` when nothing is left.
@@ -198,7 +207,7 @@ fn welcome(open: Rc<dyn Fn(Value)>) -> El {
             let id = slug(&title);
             match create_board(&id, &title, None).await {
                 Ok(_) => open(json!({"id": id, "kind": "board"})),
-                Err(err) => toast(&if s(&err.body, "error").is_empty() { t("welcome.failed") } else { s(&err.body, "error") }),
+                Err(err) => toast(&tf("welcome.failed", &[("err", &err.msg())])),
             }
         });
     }).c(web_sys::Element::from(input.clone())).c(el("button.btn").a("type", "submit").c(t("welcome.create")));
@@ -318,7 +327,7 @@ async fn regroup(id: String, group: Option<String>, changed: Rc<dyn Fn()>) {
     }
     match set_group(&id, group.as_deref()).await {
         Ok(_) => {}
-        Err(e) => toast(&if s(&e.body, "error").is_empty() { e.status.to_string() } else { s(&e.body, "error") }),
+        Err(e) => toast(&tf("toast.fail", &[("err", &e.msg())])),
     }
     changed();
 }
@@ -355,13 +364,13 @@ fn tile(r: &Value, d: &HomeData, o: &HomeOpts, names: Option<Rc<Vec<(String, Str
     let tag = if s(r, "kind") == "rollout" {
         Some(t("home.read_only"))
     } else if claims > 0 {
-        Some(tf("home.agents", &[("n", &claims)]))
+        Some(counted("home.agents", claims as usize))
     } else if count("requests_open") > 0 {
         Some(tf("home.for_you_n", &[("n", &count("requests_open"))]))
     } else {
         None
     };
-    let mut sub = vec![tf("home.n_cards", &[("n", &count("cards"))])];
+    let mut sub = vec![counted("home.n_cards", count("cards") as usize)];
     let doing = n(field(r, "counts"), "doing").unwrap_or(0.0) as i64;
     if doing > 0 {
         sub.push(tf("home.doing", &[("n", &doing)]));

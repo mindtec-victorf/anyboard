@@ -264,8 +264,10 @@ signIn('connecting asks to sync everything', async ({ open, page, context }) => 
   const ask = page.locator('.dialog.pa');
   await expect(ask.locator('h3')).toHaveText('Connected as Ana Souza');
   await expect(ask.locator('.q')).toHaveText('Sync everything?');
-  await expect(ask.locator('.opt.on b')).toHaveText('Sync everything');
-  await expect(ask.locator('.opt.on small')).toContainText('the ones you create later');
+  await expect(ask.locator('.opt', { has: page.locator(':checked') }).locator('b')).toHaveText('Choose board by board');
+  await expect(ask.locator('.opt', { hasText: 'Sync everything' }).locator('small')).toContainText('the ones you create later');
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('radio', { name: /Sync everything/ })).toBeChecked();
   const all = page.waitForRequest((r) => r.url().endsWith('/api/cloud/all'));
   await ask.locator('button', { hasText: 'Continue' }).click();
   expect((await all).postDataJSON()).toEqual({ on: true });

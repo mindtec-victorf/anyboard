@@ -1,4 +1,4 @@
-use crate::dom::{by_id, clear_timeout, el, focus, icon, key, listen, q, set_timeout, window, El};
+use crate::dom::{by_id, clear_timeout, el, focus, icon, key, listen, q, set_timeout, window, El, Spot};
 use std::cell::RefCell;
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue};
@@ -185,15 +185,20 @@ fn dismiss(id: &str) {
     }
 }
 
-/// Puts `node` on the page body as `#<id>`, closing whatever held that id, and returns its close, which removes the node and its outside-click listener. Esc inside the node closes it and focuses `back` when given; closing sets `aria-expanded` false on `back` (or, once a redraw replaced it, on the element with its id) when it carries that attribute; a click inside it stays there and marks it `data-busy` (see `close_idle`), as typing in it does; a click anywhere else closes it.
+/// Puts `node` on the page body as `#<id>`, closing whatever held that id, and returns its close, which removes the node and its outside-click listener. Closing it with the focus inside gives the focus back to `back`, or, without one, to where it was before (see `dom::Spot`); closing sets `aria-expanded` false on `back` (or, once a redraw replaced it, on the element with its id) when it carries that attribute; a click inside it stays there and marks it `data-busy` (see `close_idle`), as typing in it does; a click anywhere else closes it.
 fn mount(node: &Element, id: &str, back: Option<Element>) -> Close {
     dismiss(id);
+    let prior = back.clone().map(Spot::of).or_else(Spot::now);
     let _ = node.set_attribute("id", id);
     let held: Rc<RefCell<JsValue>> = Rc::default();
     let close: Close = {
         let (n, held, b) = (node.clone(), held.clone(), back.clone());
         Rc::new(move || {
+            let inside = window().document().and_then(|d| d.active_element()).is_some_and(|a| n.contains(Some(&a)));
             n.remove();
+            if let Some(p) = prior.as_ref().filter(|_| inside) {
+                p.back();
+            }
             let live = b.as_ref().and_then(|b| if b.is_connected() || b.id().is_empty() { Some(b.clone()) } else { by_id(&b.id()).map(Element::from) });
             if let Some(b) = live.filter(|b| b.has_attribute("aria-expanded")) {
                 let _ = b.set_attribute("aria-expanded", "false");
@@ -211,9 +216,6 @@ fn mount(node: &Element, id: &str, back: Option<Element>) -> Close {
         if key(&e) == "Escape" {
             e.stop_propagation();
             c2();
-            if let Some(b) = &back {
-                focus(b);
-            }
         }
     });
     listen(node, "click", false, |e| e.stop_propagation());

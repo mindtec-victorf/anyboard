@@ -352,7 +352,7 @@ fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>, archive: Option<usize
     }
 }
 
-/// Turns the name in the head of column `key` into a field holding it: Enter or leaving the field saves a changed, non-empty name through `act.rename` (shown at once), Esc puts the name back unchanged.
+/// Turns the name in the head of column `key` into a field holding it: Enter or leaving the field saves a changed, non-empty name through `act.rename` (shown at once), Esc puts the name back unchanged; both keys give the focus to the column's menu button.
 fn rename(key: &str, act: &Rc<BoardAct>) {
     let Some(name) = crate::dom::doc().query_selector(&format!(".col[data-col=\"{key}\"] .ch .cn")).ok().flatten() else { return };
     let old = name.text_content().unwrap_or_default();
@@ -374,13 +374,19 @@ fn rename(key: &str, act: &Rc<BoardAct>) {
         })
     };
     let f1 = finish.clone();
-    listen(&input, "keydown", false, move |e| match key_of(&e).as_str() {
-        "Enter" => f1(true),
-        "Escape" => {
-            e.stop_propagation();
-            f1(false);
+    let dots = format!(".col[data-col=\"{key}\"] .ch .dots");
+    listen(&input, "keydown", false, move |e| {
+        let k = key_of(&e);
+        if k != "Enter" && k != "Escape" {
+            return;
         }
-        _ => {}
+        if k == "Escape" {
+            e.stop_propagation();
+        }
+        f1(k == "Enter");
+        if let Some(b) = crate::dom::qs(&dots) {
+            focus(&b);
+        }
     });
     listen(&input, "blur", false, move |_| finish(true));
     let _ = name.replace_with_with_node_1(&input);
@@ -419,6 +425,15 @@ fn add_menu(btn: &Element, col: &str, act: &Rc<BoardAct>) {
     }
 }
 
+/// Puts the add row `row` back in place of its open form `form`; a focus that was in the form goes to its button.
+fn close_form(form: &Element, row: &Element) {
+    let held = crate::dom::doc().active_element().is_some_and(|a| form.contains(Some(&a)));
+    let _ = form.replace_with_with_node_1(row);
+    if let Some(b) = q(row, "button").filter(|_| held) {
+        focus(&b);
+    }
+}
+
 /// Replaces the add row `row` of column `col` with the card form: title, description, who the card is for (a dropdown, see `ui::dropdown`: you by default; the glyph turns into the robot for an agent), a due date (see `datefield::date_field`) with an optional time and a priority (see `ui::priority_dropdown`; none by default); a date typed but not complete or not real keeps the form open on it. Enter in any field (Shift+Enter breaks a line in the description) or the Create button adds the card through `act.add` with the description as its text, when the title is not empty, and brings the row back, as Esc does, or leaving the form with title and description empty.
 fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
     let who_icon_el = icon(who_icon("user"));
@@ -450,7 +465,7 @@ fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
     let back: Rc<dyn Fn()> = {
         let (form, row) = (form.clone(), row.clone());
         Rc::new(move || {
-            let _ = form.replace_with_with_node_1(&row);
+            close_form(&form, &row);
         })
     };
     let submit: Rc<dyn Fn()> = {
@@ -526,7 +541,7 @@ fn add_form(btn: &Element, col: &str, act: &Rc<BoardAct>, kind: &'static str) {
     let back: Rc<dyn Fn()> = {
         let (form, btn) = (form.clone(), btn.clone());
         Rc::new(move || {
-            let _ = form.replace_with_with_node_1(&btn);
+            close_form(&form, &btn);
         })
     };
     for input in &inputs {

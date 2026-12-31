@@ -39,7 +39,7 @@ mod ui;
 mod val;
 
 use board::{col_name, column_cards, current_lanes, render_board, BoardAct, BoardOpts};
-use dom::{by_id, clear_timeout, css_escape, doc, el, focus, icon, listen, local_get, local_set, modal, qs, qsa, scroll_near, set_timeout, spawn, window};
+use dom::{by_id, clear_timeout, css_escape, doc, el, focus, icon, key, listen, local_get, local_set, modal, qs, qsa, scroll_near, set_timeout, spawn, window};
 use drawer::{close_drawer, drawer_open, open_drawer, DrawerOpts};
 use home::{load_home, render_home, HomeData, HomeOpts};
 use i18n::{t, tf};
@@ -150,7 +150,7 @@ fn without_card() -> Route {
     with(|s| Route { card: None, ..s.route.clone() })
 }
 
-/// Renders the top bar. On the left, what changes what is on screen: home button (the white squares of the logo), the board name, whose menu switches board, starts a new one, saves the board as a template (also behind AnyBoard Cloud, for who can edit it) or archives it (see `templates::name_menu`), the board/table/timeline toggle and the filters (see `filter_bar`; not on For you's list). In the middle, the search, which opens the palette. On the right, information and settings: the sync indicator (when a board syncs with the Cloud), links with their favorites, Archived and background (on a regular board; the home has only the background), sharing (behind AnyBoard Cloud), Today with how many cards wait for the person and the profile menu. Narrow windows show the settings as icons, named by their tooltip. A redraw keeps the focused control of the bar with its caret and the scroll of the filter panel.
+/// Renders the top bar. On the left, what changes what is on screen: home button (the white squares of the logo), the board name, whose menu switches board, starts a new one, saves the board as a template (also behind AnyBoard Cloud, for who can edit it) or archives it (see `templates::name_menu`), the board/table/timeline toggle and the filters (see `filter_bar`; not on For you's list). In the middle, the search, which opens the palette. On the right, information and settings: the sync indicator (when a board syncs with the Cloud), links with their favorites, Archived and background (on a regular board; the home has only the background), sharing (behind AnyBoard Cloud), Today with how many cards wait for the person and the profile menu. Narrow windows show the settings as icons, named by their tooltip, and a phone keeps them and the views in a menu (see `more`). A redraw keeps the focused control of the bar with its caret and the scroll of the filter panel.
 fn render_top() {
     let (route, d, view) = with(|s| (s.route.clone(), s.data.clone(), cur_view(s)));
     let day = in_today(&route.name);
@@ -228,6 +228,9 @@ fn render_top() {
     if d.as_ref().is_some_and(|d| on_board && s(d, "kind") == "board") {
         parts.extend(share::top(&board()));
     }
+    if on_board || dl || route.name == "home" {
+        parts.push(more());
+    }
     parts.push(el("button.pill.foryou-pill").on("click", |_| go("#/hoje")).c(icon("inbox")).c(t("today.title")).c(el("b#tb-waiting").c(today::badge())));
     parts.push(el("button.me#profile").a("aria-label", t("top.profile")).a("aria-haspopup", "menu").on("click", |e| {
         if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
@@ -239,19 +242,47 @@ fn render_top() {
         }
     }).c(cloud::avatar()));
     let Some(top) = by_id("top") else { return };
-    let held = doc().active_element().filter(|e| !e.id().is_empty() && top.contains(Some(e))).map(|e| (e.id(), selection(&e)));
+    let held = doc().active_element().filter(|e| top.contains(Some(e))).map(|e| (selection(&e), dom::Spot::of(e)));
     let scrolled = by_id("fpanel").map_or(0, |p| p.scroll_top());
     top.replace_children_with_node_0();
     dom::add(&top, parts.into());
     if let Some(p) = by_id("fpanel") {
         p.set_scroll_top(scrolled);
     }
-    if let Some((e, range)) = held.and_then(|(id, range)| Some((by_id(&id)?, range))) {
-        focus(&e);
-        if let Some((from, to)) = range {
+    if let Some((range, _)) = held.filter(|(_, spot)| spot.back()) {
+        if let (Some((from, to)), Some(e)) = (range, doc().active_element()) {
             select_text(&e, from, to);
         }
     }
+}
+
+/// Returns the "···" button a phone shows in place of the views, the links, Archived and the background (see `render_top`), which do not fit its bar: a menu with one entry per hidden button, which presses it.
+fn more() -> dom::El {
+    el("button.pill#tb-more").a("aria-haspopup", "menu").a("aria-label", t("capa.more")).a("title", t("capa.more")).on("click", |e| {
+        e.stop_propagation();
+        let (Some(b), Some(top)) = (e.current_target().and_then(|x| x.dyn_into::<Element>().ok()), by_id("top")) else { return };
+        let items = dom::qsa(&top, ".icons button, .cfg:not(.sy)").into_iter().map(|x| {
+            let ic = match x.id().as_str() {
+                "tb-list" => "list",
+                "tb-board" => "board",
+                "tb-table" => "table",
+                "tb-timeline" => "timeline",
+                "links-btn" => "link",
+                "tb-arch" => "archive",
+                _ => "img",
+            };
+            let label = x.get_attribute("title").or_else(|| x.get_attribute("aria-label")).unwrap_or_default();
+            menu::icon_act(ic, label, move || {
+                let x = x.clone();
+                set_timeout(0, move || {
+                    if let Some(x) = x.dyn_ref::<web_sys::HtmlElement>() {
+                        x.click();
+                    }
+                });
+            })
+        }).collect();
+        menu::open_under_end(&b, items);
+    }).c("···")
 }
 
 const BOARD_VIEW: &str = "devboard.view";
@@ -428,7 +459,7 @@ fn select_text(e: &Element, from: u32, to: u32) {
     }
 }
 
-/// Renders the current view into `#view` at once, leaving an open menu as it is, keeping the focused field and its caret and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still). While the data of the current route has not arrived (the route changed during a load), it draws nothing: the load of that route draws it.
+/// Renders the current view into `#view` at once, leaving an open menu as it is, keeping the focus where it was (see `dom::Spot`), with the caret of a field, and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still). While the data of the current route has not arrived (the route changed during a load), it draws nothing: the load of that route draws it.
 fn paint(enter: bool) {
     render_top();
     let active = doc().active_element();
@@ -506,6 +537,7 @@ fn paint(enter: bool) {
         if route.name == "foryou" && view != "list" { today::over(shown) } else { shown }
     };
     let Some(view_el) = by_id("view") else { return };
+    let spot = dom::Spot::now().filter(|p| p.inside(&view_el));
     let mut scrolls: Vec<(String, Option<String>, i32, i32)> = Vec::new();
     if !enter {
         for e in qsa(&view_el, "#board, #table, #timeline, .home, .col[data-col] .cards") {
@@ -559,6 +591,9 @@ fn paint(enter: bool) {
             }
         }
     }
+    if let Some(p) = spot.filter(|_| dom::focus_lost()) {
+        p.back();
+    }
 }
 
 /// Returns the location hash, or `#/` when there is none.
@@ -610,8 +645,11 @@ async fn run_filter() {
     }
 }
 
-/// Moves a card of the current board to a column (and rank), says where it went or why it could not, and refreshes; a For you card is moved on its own board (see `source`).
+/// Moves a card of the current board to a column (and rank), says where it went or why it could not, and refreshes; a For you card is moved on its own board (see `source`), and nothing happens on a read-only board.
 fn move_card(id: String, col: String, rank: Option<f64>) {
+    if readonly() {
+        return;
+    }
     spawn(async move {
         let (b, id) = source(&id);
         match actions::move_card(&b, &id, &col, rank).await {
@@ -836,11 +874,10 @@ fn waiting(r: &Route) {
     let _ = v.remove_attribute("data-ready");
 }
 
-/// Shows in place of the view that it could not be loaded, with the server's message.
+/// Shows in place of the view that it could not be loaded, and why (see `ApiErr::msg`).
 fn failed(e: &api::ApiErr) {
     let Some(v) = by_id("view") else { return };
-    let msg = if s(&e.body, "error").is_empty() { e.status.to_string() } else { s(&e.body, "error") };
-    v.replace_children_with_node_1(&el("div.home").c(el("div.hero").c(el("h2").c(t("load.fail"))).c(el("p").c(msg))).e());
+    v.replace_children_with_node_1(&el("div.home").c(el("div.hero").c(el("h2").c(t("load.fail"))).c(el("p").c(e.msg()))).e());
     let _ = v.set_attribute("data-ready", "1");
     let _ = v.set_attribute("data-route", &hash_or_root());
 }
@@ -1070,7 +1107,7 @@ fn palette() {
         }
     }
     let regular = d.as_ref().is_some_and(|d| s(d, "kind") == "board");
-    if let Some(d) = d.as_ref().filter(|_| regular) {
+    if let Some(d) = d.as_ref().filter(|_| regular && writable) {
         let title = Some(s(get(d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board);
         actions.push(PalAction { writes: true, ..act("inbox", "#8a8f98".into(), tf("pal.archive", &[("title", &title)]), "", Rc::new(|| {
             spawn(async {
@@ -1164,9 +1201,9 @@ async fn assign() {
     }
 }
 
-/// Opens the selected card on its Conversation tab with the writing box focused.
+/// Opens the selected card on its Conversation tab with the writing box focused; nothing on a read-only board, which has no such box.
 fn message() {
-    let Some(sel) = with(|s| s.sel.clone()) else { return };
+    let Some(sel) = with(|s| s.sel.clone()).filter(|_| !readonly()) else { return };
     go_to(&with(|s| Route { card: Some(sel.clone()), ..s.route.clone() }));
     set_timeout(0, move || {
         spawn(async move {
@@ -1192,6 +1229,20 @@ pub fn start() {
         });
         i18n::load(&s(&cfg, "lang")).await;
         load_builtins().await;
+        listen(&window(), "keydown", true, |e| {
+            let field = e.target().and_then(|x| x.dyn_into::<Element>().ok()).filter(|x| x.matches("input:not([type=checkbox],[type=radio],[type=file])").unwrap_or(false));
+            if key(&e) == "Enter" && field.is_some_and(|x| x.closest("form").ok().flatten().is_none()) {
+                e.prevent_default();
+            }
+        });
+        listen(&doc(), "focusin", false, |e| {
+            let card = e.target().and_then(|x| x.dyn_into::<Element>().ok()).filter(|x| x.matches("#view .c[data-id],#view tr.r[data-id]").unwrap_or(false));
+            if let Some(id) = card.and_then(|x| x.get_attribute("data-id")) {
+                set_timeout(0, move || {
+                    mark(&id);
+                });
+            }
+        });
         keys::install_keys(keys::Keys {
             palette: Rc::new(palette),
             close: Rc::new(|| {

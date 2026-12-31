@@ -1,4 +1,5 @@
 use crate::guess;
+use crate::i18n::tf;
 use crate::dom::{enc, now, window};
 use crate::val;
 use serde_json::{json, Value};
@@ -12,11 +13,36 @@ pub struct ApiErr {
 }
 
 impl ApiErr {
-    /// Returns the server's error text (`body.error`), else the status code as text.
+    /// Returns why the request failed and what to do about it, in the page's language (see `reason`); the server's own text (`body.error`), else the status code, for a failure this page has no words for.
     pub fn msg(&self) -> String {
         let e = val::s(&self.body, "error");
-        if e.is_empty() { self.status.to_string() } else { e }
+        match reason(self.status, &e) {
+            Some(k) => tf(k, &[("n", &self.status)]),
+            None if e.is_empty() => self.status.to_string(),
+            None => e,
+        }
     }
+}
+
+/// Returns the text key that explains a failure with HTTP `status` (0 when the server was not reached) and the server's text `error`; None when only that text says what is wrong with the request.
+fn reason(status: u16, error: &str) -> Option<&'static str> {
+    Some(match status {
+        0 => "err.offline",
+        507 => "err.full",
+        _ if error.contains("out of room") => "err.full",
+        _ if error.contains("sign in to the Cloud first") => "err.sign_in",
+        _ if error.contains("turn the Cloud on for this board first") => "err.turn_on",
+        _ if error.contains("only admins") => "err.admin",
+        500.. if error.contains("cloud: ") => "err.cloud",
+        401 => "err.login",
+        403 => "err.role",
+        404 => "err.gone",
+        405 => "err.read_only",
+        413 => "err.big",
+        429 => "err.wait",
+        500.. => "err.server",
+        _ => return None,
+    })
 }
 
 /// Sends a request and returns its JSON body; a 4xx or 5xx answer (or a request that cannot reach the server, status 0) is an `ApiErr` with the parsed body.
@@ -135,4 +161,20 @@ pub async fn deep_search(q: &str) -> Result<Vec<Value>, ApiErr> {
 /// Sends a JSON POST to the AnyBoard Cloud route `/cloud/api/<path>` (only behind the Cloud, which serves it on this page's origin), such as `boards/<b>/people`; returns the JSON answer, null for an empty one (204), or an `ApiErr` with the status (403 when the person is not an admin of the board).
 pub async fn cloud_post(path: &str, body: &Value) -> Result<Value, ApiErr> {
     send("POST", &format!("/cloud/api/{path}"), &[("Content-Type", "application/json")], Some(body.to_string().into())).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reason;
+
+    #[test]
+    fn a_failure_has_words_unless_only_the_server_knows_it() {
+        assert_eq!(reason(0, ""), Some("err.offline"));
+        assert_eq!(reason(403, "your role cannot do this on this board"), Some("err.role"));
+        assert_eq!(reason(403, "only admins of the board archive it"), Some("err.admin"));
+        assert_eq!(reason(403, "this space is out of room"), Some("err.full"));
+        assert_eq!(reason(503, ""), Some("err.server"));
+        assert_eq!(reason(500, "IoError: cloud: io: connection refused"), Some("err.cloud"));
+        assert_eq!(reason(400, "op 1: set needs changes"), None);
+    }
 }

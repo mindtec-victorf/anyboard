@@ -10,11 +10,12 @@ pub(super) fn face(by: &str) -> El {
     if is_me(by) { avatar(None, None) } else if crate::ui::is_person(by, &people()) { crate::compose::person(&who(by)) } else { avatar(Some(by), None) }
 }
 
-/// Returns the display name of a writer: "You" for the person, the name of `user:<name>`, else the agent's name without `agent:`.
+/// Returns the display name of a writer: "You" for the person, the name of `user:<name>`, "Sync" for what a sync itself wrote, else the agent's name without `agent:`.
 pub(super) fn who(by: &str) -> String {
     match by.strip_prefix("user:") {
         Some(name) => name.to_string(),
         None if is_me(by) => t("drawer.you"),
+        None if by == "sync" => t("ev.sync"),
         None => by.strip_prefix("agent:").unwrap_or(by).to_string(),
     }
 }
@@ -51,7 +52,7 @@ pub(super) fn day_of(ms: f64) -> String {
     f.call1(&wasm_bindgen::JsValue::NULL, &js_sys::Date::new(&ms.into())).ok().and_then(|v| v.as_string()).unwrap_or_default()
 }
 
-/// Renders the Conversation tab, which opens at the top: the description as the first post, then messages and history in time order with a line per day (the newest 40 items, "Show N earlier" for the rest), a "Jump to the end" pill with the count of items new since the card was opened while the end is out of view (sitting above the message box, never over it), and the message box with the quoted text, if any.
+/// Renders the Conversation tab, which opens at the top: the open question to the person with its answer box, if any, then the description as the first post, then messages and history in time order with a line per day (the newest 40 items, "Show N earlier" for the rest), a "Jump to the end" pill with the count of items new since the card was opened while the end is out of view (sitting above the message box, never over it), and the message box with the quoted text, if any.
 pub(super) fn conversation() -> Element {
     let x = st();
     let items = timeline(&x.d);
@@ -65,7 +66,8 @@ pub(super) fn conversation() -> Element {
     let mut list: Vec<El> = Vec::new();
     let mut day = String::new();
     let versions: Vec<&Value> = arr(&x.d, "events").iter().filter(|e| s(e, "kind") == "text").collect();
-    for (at, is_msg, v) in shown {
+    let first = req.as_ref().map(|r| bubble(r, Some(r), &x));
+    for (at, is_msg, v) in shown.iter().filter(|(_, is_msg, v)| !is_msg || req.as_ref().is_none_or(|r| s(r, "n") != s(v, "n"))) {
         let dd = day_of(*at);
         if dd != day {
             day = dd.clone();
@@ -98,7 +100,7 @@ pub(super) fn conversation() -> Element {
         render();
     }).c(tf("drawer.older", &[("n", &(total - shown.len()))])));
     let tail: Kid = if x.o.readonly { jump.into() } else { composer().c(jump).into() };
-    let parts: Vec<Kid> = vec![opening(&x).into(), more.into(), list.into(), tail];
+    let parts: Vec<Kid> = vec![first.into(), opening(&x).into(), more.into(), list.into(), tail];
     crate::dom::add(&db, Kid::List(parts));
     let db4 = db.clone();
     next_frame(move || {
@@ -359,11 +361,15 @@ pub(super) fn quote(m: &Value) {
     }
 }
 
-/// Returns the message box to the agents: the quote being answered (removable), the formatting bar (see `compose::toolbar`; its image button uploads a picture to the card and puts it in the text), a text area that offers mentions (see `compose::wire_mentions`) and Send; the message starts with the quote as a markdown quote (an empty text only shows a notice), and the box empties once the message is sent.
+/// Returns the message box to the agents: the quote being answered (removable), the formatting bar (see `compose::toolbar`; its image button uploads a picture to the card and puts it in the text), a text area that offers mentions (see `compose::wire_mentions`) and Send; the message starts with the quote as a markdown quote (an empty text only shows a notice), and the box empties at once; what is typed stays in the box of its card, also after the card is closed (see `mine::draft`), and a message that could not be sent goes back to it.
 pub(super) fn composer() -> El {
     let x = st();
     let area: HtmlTextAreaElement = el("textarea#compose").a("aria-label", t("ask.title")).a("placeholder", t("ask.placeholder")).data("card", format!("{}/{}", x.board, x.card)).e().unchecked_into();
     crate::compose::wire_mentions(&area, Rc::new(mentionable));
+    let slot = draft_key(&x.board, &x.d, "msg");
+    area.set_value(&crate::mine::draft(&slot).unwrap_or_default());
+    let (a2, s2) = (area.clone(), slot.clone());
+    listen(&area, "input", false, move |_| crate::mine::keep_draft(&s2, Some(a2.value())));
     let a2 = area.clone();
     let send: Rc<dyn Fn()> = Rc::new(move || {
         let txt = a2.value().trim().to_string();
@@ -373,18 +379,23 @@ pub(super) fn composer() -> El {
         let q = st().quote;
         upd(|s| s.quote = None);
         a2.set_value("");
+        crate::mine::keep_draft(&slot, None);
+        let slot = slot.clone();
         spawn(async move {
             let body = match &q {
                 Some((by, qt)) => format!("> **{by}**: {qt}\n\n{txt}"),
                 None => txt.clone(),
             };
             if write(vec![json!({"op": "message", "text": body})]).await {
-                toast(&t("toast.sent"));
-            } else if drawer_open() {
+                return toast(&t("toast.sent"));
+            }
+            let back = crate::mine::draft(&slot).map_or(txt.clone(), |now| format!("{txt}\n\n{now}"));
+            crate::mine::keep_draft(&slot, Some(back.clone()));
+            if shows(&slot, "msg") {
                 upd(|s| s.quote = q);
                 render();
                 if let Some(a) = by_id("compose").and_then(|a| a.dyn_into::<HtmlTextAreaElement>().ok()) {
-                    a.set_value(&txt);
+                    a.set_value(&back);
                 }
             }
         });

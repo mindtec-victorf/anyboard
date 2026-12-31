@@ -188,7 +188,7 @@ pub(super) fn files() -> Vec<El> {
     }
 }
 
-/// Describes one history event in words: claims and releases (forced or not), time added, corrected or chosen, attachments, notes, deleted messages, work started without a checklist and why, moves to a column, and the names of the fields an update changed, with its note.
+/// Describes one history event in words: claims and releases (forced or not), time added, corrected or chosen, attachments, notes, deleted messages, work started without a checklist and why, moves to a column, what stayed and what left when two machines changed the same thing at once, and the names of the fields an update changed, with its note.
 pub(super) fn describe(e: &Value) -> String {
     let ch = field(e, "changes");
     let hhmm = |k: &str| s(e, k).chars().skip(11).take(5).collect::<String>();
@@ -212,6 +212,11 @@ pub(super) fn describe(e: &Value) -> String {
         "resay" => tf("ev.resay", &[("n", &s(e, "n"))]),
         "no_checklist" => tf("ev.no_checklist", &[("why", &s(e, "note"))]),
         "text" => t("ev.text"),
+        "conflict" => {
+            let say = |x: &Value, k: &str| x.get(k).map(|v| crate::cloud::said(v, &Value::Null)).unwrap_or_default();
+            let one = |(k, x): (&String, &Value)| if k == "md" { tf("ev.conflict_text", &[("lost", &say(x, "lost"))]) } else { tf("ev.conflict", &[("field", &t(&format!("f.{k}"))), ("kept", &say(x, "kept")), ("lost", &say(x, "lost"))]) };
+            field(e, "fields").as_object().into_iter().flatten().filter(|(k, _)| *k != "rank").map(one).collect::<Vec<_>>().join(" · ")
+        }
         _ => {
             if let Some(st) = ch.get("status") {
                 return tf("ev.moved", &[("col", &col_name(&st.get(1).map(text).unwrap_or_default()))]);
