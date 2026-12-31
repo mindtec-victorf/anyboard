@@ -328,7 +328,7 @@ fn places(d: &Map<String, Value>) -> Vec<(&'static str, String, Value)> {
         }
     }
     for e in d.get("events").and_then(Value::as_array).into_iter().flatten() {
-        if matches!(e.get("kind").and_then(Value::as_str), Some("message" | "reply" | "claim" | "release")) {
+        if matches!(e.get("kind").and_then(Value::as_str), Some("message" | "reply" | "reword" | "claim" | "release")) {
             continue;
         }
         out.push(("event", s(e.get("note").unwrap_or(&Value::Null)), by(e)));

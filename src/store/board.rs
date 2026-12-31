@@ -788,7 +788,7 @@ impl Board {
         })
     }
 
-    /// Returns the divergences of card `cid` that hold it, the messages its `diverged` events name, by who asked and when (`of`), else by number, as (number, whether the person refused it, its item or null). What counts is the last answer of the person (see `talk::person`) or, without one, the last answer that is not `to_confirm`, as versions that did not check it recorded; one asked here that other people answered (see `owner::theirs`) waits for the person here. Without an answer it waits; an answer that is a no (see `talk::refuses`) holds the card until the person says yes to it or to a later divergence on the same item.
+    /// Returns the divergences of card `cid` that hold it, the messages its `diverged` events name, by who asked and when (`of`), else by number, as (number, whether the person refused it, its item or null). What counts is the last answer of the person (see `talk::person`) or, without one, the last answer that is not `to_confirm`, as versions that did not check it recorded; one asked here that other people answered (see `owner::theirs`) waits for the person here. Without an answer, or with none after the last correction of the question, it waits; an answer that is a no (see `talk::refuses`) holds the card until the person says yes to it or to a later divergence on the same item.
     pub(crate) fn divergences(&self, conn: &Connection, cid: &str) -> Result<Vec<(i64, bool, Value)>> {
         let evs = self.events(conn, cid)?;
         let diverged: Vec<&Map<String, Value>> = evs.iter().filter(|e| e.get("kind").is_some_and(|k| k == "diverged")).collect();
@@ -797,9 +797,10 @@ impl Board {
         for m in crate::store::read::messages_of(&evs) {
             let Some(e) = diverged.iter().find(|e| e.get("of").map_or_else(|| e.get("n") == m.get("n"), |of| m["ts"] == of["ts"] && m["by"] == of["by"])) else { continue };
             let own = crate::store::owner::theirs(&m).is_none();
-            let said: Vec<&Value> = m["replies"].as_array().into_iter().flatten().filter(|r| r["to_confirm"] != true && (!own || mine(r))).collect();
+            let whole = json!(m);
+            let said: Vec<&Value> = m["replies"].as_array().into_iter().flatten().filter(|r| r["to_confirm"] != true && crate::store::read::settles(&whole, r) && (!own || mine(r))).collect();
             let item = e.get("item").cloned().unwrap_or(Value::Null);
-            match said.iter().rfind(|r| crate::store::talk::person(r)).or(said.last()).map(|r| crate::store::talk::refuses(r["text"].as_str().unwrap_or(""))) {
+            match said.iter().rfind(|r| crate::store::talk::person(r)).or(said.last()).map(|r| crate::store::talk::refused(r)) {
                 Some(false) => held.retain(|(_, refused, i)| !(*refused && *i == item)),
                 no => held.push((m["n"].as_i64().unwrap_or(0), no.is_some(), item)),
             }

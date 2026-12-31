@@ -1,10 +1,10 @@
 use crate::error::{BoardError, Result};
 use crate::model::ids::check_by;
 use crate::model::text::{mentions, quoted};
-use crate::model::time::{now, parse_ts};
+use crate::model::time::{iso, now, now_ts, parse_ts};
 use crate::store::board::Board;
 use crate::store::db::{sql_err, Db};
-use crate::store::read::{hand_back, messages_of};
+use crate::store::read::{first_text, hand_back, may_reword, messages_of};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Map, Value};
 
@@ -221,6 +221,44 @@ impl Board {
         Ok(json!({"n": n, "deleted": true}).as_object().cloned().unwrap_or_default())
     }
 
+    /// Corrects the text of message `n` of a card, or of its answer `reply` = (writer, time) when given: a `reword` event {n, of, was, note, reply_by, reply_ts} keeps both texts in the history, and the number, the thread and whether it waits for an answer stay as they are (see `read::reword`). Its time is never before that of what it corrects nor that of an earlier correction. The same text again writes nothing. Fails with `message is empty` for blank text, `message <n> not found on card <repr>`, `answer by <writer> at <time> not found on message <n>`, and with `only who wrote it edits a comment` for the words of anyone else (see `read::may_reword`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn reword(&self, db: &mut Db, cid: &str, n: i64, reply: Option<(&str, &str)>, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        let by = check_by(by)?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(BoardError::Usage("message is empty".into()));
+        }
+        db.write(|ctx| {
+            self.read_card(&ctx.tx, cid)?;
+            let msgs = messages_of(&self.events(&ctx.tx, cid)?);
+            let Some(m) = msgs.iter().find(|m| m.get("n").and_then(Value::as_i64) == Some(n)) else {
+                return Err(BoardError::NotFound(format!("message {n} not found on card {}", quoted(cid))));
+            };
+            let of = match reply {
+                Some((rb, rt)) => m["replies"].as_array().into_iter().flatten().filter_map(Value::as_object).find(|r| r["by"] == rb && r["ts"] == rt).ok_or_else(|| BoardError::NotFound(format!("answer by {rb} at {rt} not found on message {n}")))?,
+                None => m,
+            };
+            if of["text"] == text {
+                return Ok(());
+            }
+            let at = |v: Option<&Value>| v.and_then(Value::as_str).and_then(parse_ts).unwrap_or(0.0);
+            let last = of.get("edited").map_or(0.0, |e| at(e.get("ts")) + 1.0);
+            let ts = iso(now_ts().max(at(of.get("ts"))).max(last));
+            let mut fields = vec![("ts", json!(ts)), ("n", json!(n)), ("of", named(m)), ("was", of["text"].clone())];
+            if let Some((rb, rt)) = reply {
+                fields.push(("reply_by", json!(rb)));
+                fields.push(("reply_ts", json!(rt)));
+            }
+            let ev = self.append_event(ctx, cid, &by, "reword", None, Some(text), fields, src)?;
+            if !may_reword(&ev, of) {
+                return Err(BoardError::Usage("only who wrote it edits a comment".into()));
+            }
+            Ok(())
+        })?;
+        self.message_n(db, cid, n)
+    }
+
     /// Brings back deleted message `n` of a card with its thread, as it stood when deleted: a `resay` event {n, to, open} puts it back in the card's messages and, while still open, in the inbox or the requests. Fails with `message <n> of card <repr> was not deleted`.
     pub fn resay(&self, db: &mut Db, cid: &str, n: i64, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
@@ -267,7 +305,7 @@ impl Board {
 fn only_theirs(evs: &[Map<String, Value>], m: &Map<String, Value>) -> bool {
     evs.iter().any(|e| {
         let ask = e.get("approval").map(|a| &a["ask"]).filter(|a| a.is_object());
-        let of = |x: &Value| m["ts"] == x["ts"] && x.get("by").is_none_or(|b| *b == m["by"]) && x.get("text").is_none_or(|t| *t == m["text"]);
+        let of = |x: &Value| m["ts"] == x["ts"] && x.get("by").is_none_or(|b| *b == m["by"]) && x.get("text").is_none_or(|t| t == first_text(&json!(m)));
         ask.is_some_and(of) || (e.get("kind").is_some_and(|k| k == "diverged") && e.get("of").map_or_else(|| e.get("n") == m.get("n"), of))
     })
 }
@@ -283,6 +321,11 @@ pub fn refuses(text: &str) -> bool {
     let text = crate::query::fold(text);
     let mut words = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).skip_while(|w| matches!(*w, "ainda" | "still" | "por" | "enquanto" | "melhor"));
     words.next().is_some_and(|w| matches!(w, "nao" | "n" | "nunca" | "nem" | "negativo" | "recuso" | "recusado" | "espera" | "espere" | "aguarde" | "pare" | "no" | "nope" | "not" | "never" | "wait" | "stop" | "don" | "refuse" | "refused" | "reject" | "rejected"))
+}
+
+/// Returns whether answer `r` is a no (see `refuses`), in the words it was written with or in the ones it was corrected to: a correction never turns a no into a yes.
+pub fn refused(r: &Value) -> bool {
+    [first_text(r), &r["text"]].iter().any(|t| refuses(t.as_str().unwrap_or("")))
 }
 
 /// Returns the keys a question to the person carries besides its text, those that have something: `options`, the answers they can pick, trimmed; `suggest`, the number of the one the asker recommends (1 for the first); `meanwhile`, what holds until they answer. Fails with `an option is empty` for a blank option and with `suggest must be the number of an option, 1 to <k>; got <n>` for any other number.

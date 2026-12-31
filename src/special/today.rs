@@ -257,7 +257,7 @@ fn last_work(db: &Db, board: &str, ids: &[&str]) -> Result<HashMap<String, Strin
         .conn
         .prepare_cached(
             "SELECT card, ts, max(julianday(ts)) FROM events WHERE board = ?1 AND card IN (SELECT value FROM json_each(?2)) \
-             AND kind NOT IN ('claim', 'release', 'message', 'reply', 'react', 'unsay', 'resay') GROUP BY card",
+             AND kind NOT IN ('claim', 'release', 'message', 'reply', 'react', 'unsay', 'resay', 'reword') GROUP BY card",
         )
         .map_err(sql_err)?;
     let rows = st.query_map(params![board, json!(ids).to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default()))).map_err(sql_err)?;

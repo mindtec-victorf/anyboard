@@ -43,6 +43,7 @@ const CODES: &[(&str, &str, &str)] = &[
     ("empty", "reply is empty", ""),
     ("empty", "request is empty", ""),
     ("empty", "note is empty", ""),
+    ("not_author", "only who wrote it", ""),
     ("url", "url must start with", ""),
     ("url", "link ", "must be an http"),
     ("link_name", "link name is longer", ""),

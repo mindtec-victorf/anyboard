@@ -1448,6 +1448,21 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             };
             out(&format!("saved · {card}#{} answered{more}\n", plain(&m["n"])));
         }
+        Cmd::Reword { c, card, n, text, answer } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let (tb, tc, _) = b.target(&db, &card)?;
+            let of = match answer {
+                Some(k) => {
+                    let msgs = crate::store::read::messages_of(&tb.events(&db.conn, &tc)?);
+                    let r = msgs.iter().find(|m| m["n"] == n).and_then(|m| m["replies"].get(k.checked_sub(1)?)).ok_or_else(|| BoardError::NotFound(format!("answer {k} of message {n} not found on card {}", crate::model::text::quoted(&card))))?;
+                    Some((r["by"].as_str().unwrap_or_default().to_string(), r["ts"].as_str().unwrap_or_default().to_string()))
+                }
+                None => None,
+            };
+            tb.reword(&mut db, &tc, n, of.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), &text, &by_of(&c), None)?;
+            out(&format!("saved · {card}#{n} corrected\n"));
+        }
         Cmd::Attach { c, card, paths, link } => {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
