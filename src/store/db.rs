@@ -118,14 +118,23 @@ fn add_claim_columns(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Returns the schema version of the database of `home` open on `conn`, 0 for a new one; fails when it is newer than `schema::VERSION`, since this program could write what the newer one no longer reads.
+fn known(conn: &Connection, home: &Path) -> Result<i64> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(sql_err)?;
+    if version > schema::VERSION {
+        return Err(BoardError::Usage(format!("a newer devboard wrote the data in {} (format {version}; this one, {}, knows up to {}): update devboard to write here, reading still works", home.display(), env!("CARGO_PKG_VERSION"), schema::VERSION)));
+    }
+    Ok(version)
+}
+
 impl Db {
-    /// Opens the database of `home` for writing, creating the folder, the file and the schema when missing; the journal is WAL, or DELETE with the shared-home lock when the folder is on a shared filesystem (see `lock::detect_shared`) or the database is already in DELETE mode because another machine or system detected one (shared mode is sticky unless DEVBOARD_SHARED forces it).
+    /// Opens the database of `home` for writing, creating the folder, the file and the schema when missing; the journal is WAL, or DELETE with the shared-home lock when the folder is on a shared filesystem (see `lock::detect_shared`) or the database is already in DELETE mode because another machine or system detected one (shared mode is sticky unless DEVBOARD_SHARED forces it). Fails, changing nothing in the database, when a newer program wrote it (see `known`).
     pub fn open_rw(home: &Path) -> Result<Db> {
         std::fs::create_dir_all(home)?;
         let conn = Connection::open(db_path(home)).map_err(sql_err)?;
         configure(&conn, BUSY)?;
+        let version = known(&conn, home)?;
         let current: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).map_err(sql_err)?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(sql_err)?;
         let was_shared = version > 0 && current.eq_ignore_ascii_case("delete");
         let shared = crate::store::lock::shared_env().unwrap_or_else(|| was_shared || crate::store::lock::detect_shared(home));
         let _guard = if shared { Some(crate::store::lock::HomeLock::acquire(home)?) } else { None };
@@ -346,5 +355,30 @@ mod undo_tests {
         assert_eq!(left(), 1);
         db.batch(|_| Ok(())).unwrap();
         assert_eq!((read("1.md").as_deref(), left()), (Some("new"), 0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_of_a_newer_format_is_read_and_never_written() {
+        let t = tempfile::tempdir().unwrap();
+        let version = |v: Option<i64>| {
+            let c = Connection::open(db_path(t.path())).unwrap();
+            if let Some(v) = v {
+                c.pragma_update(None, "user_version", v).unwrap();
+            }
+            c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap()
+        };
+        drop(Db::open_rw(t.path()).unwrap());
+        assert!(version(None) == schema::VERSION && Db::open_rw(t.path()).is_ok());
+        version(Some(schema::VERSION + 1));
+        let refused = Db::open_rw(t.path()).err().unwrap().message();
+        assert!(refused.contains("a newer devboard wrote the data") && refused.contains("update devboard"), "{refused}");
+        assert!(version(None) == schema::VERSION + 1 && Db::open_ro(t.path()).unwrap().is_some());
+        version(Some(schema::VERSION - 1));
+        assert!(Db::open_rw(t.path()).is_ok() && version(None) == schema::VERSION);
     }
 }

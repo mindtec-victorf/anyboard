@@ -1,6 +1,6 @@
 use crate::cli::args::{numbers, Common};
 use crate::cli::commands::{agent_name, board_of, brief_levels, require_checklist, require_open, shown, some, step_told, Ctx};
-use crate::cli::fmt::{line, out, plain};
+use crate::cli::fmt::{line, out, plain, portuguese};
 use crate::cli::{crew, handoff};
 use crate::cli::context::clip;
 use crate::cli::hook::{cli_invocation, load_seen, seen_file};
@@ -9,10 +9,10 @@ use crate::cli::screen::{Sheet, OPENING};
 use crate::cli::notice::{caller, held, how_to_watch, lock, once, save, Who};
 use crate::model::derive::checklist;
 use crate::error::{BoardError, Result};
-use crate::model::ids::check_agent;
+use crate::model::ids::{check_agent, is_id};
 use crate::query::fold;
 use crate::store::board::{etag_of, Board};
-use crate::store::db::Db;
+use crate::store::db::{sql_err, Db};
 use crate::store::flow::Step;
 use crate::store::read::state_of;
 use serde_json::{Map, Value};
@@ -36,7 +36,7 @@ fn only_held(db: &Db, board: Option<&str>, as_: Option<&str>) -> Result<(Board, 
     }
 }
 
-/// Returns the lines about the next card of board `b` that `agent` can start, only among the subcards of card `under` when given and leaving out card `but`: its id and title with the command that takes it, else the first free item of a card other agents divided, else, without `under`, the started card nobody holds that changed last (see `hook::left_cards`), or that none is ready, and how many cards wait for a checklist when none is, or for the person's yes, with up to three that wait because of what another person did. Without `under`, a whole card comes with what is next on it (see `screen::upcoming`).
+/// Returns the lines about the next card of board `b` that `agent` can start, only among the subcards of card `under` when given and leaving out card `but`: its id and title with the command that takes it, else the first free item of a card other agents divided, else, without `under`, the started card nobody holds that changed last (see `hook::left_cards`), or that none is ready, and how many cards wait for a checklist when none is, or for the person's yes, with up to three that wait because of what another person did. Without `under`, a whole card comes with what is next on it (see `screen::upcoming`), and the cards of the board that only wait for finished cards come last, each with the command that releases it (see `settled`).
 fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&str>, under: Option<&str>) -> Result<String> {
     let ready = b.ready(&db.conn, agent, &ctx.cwd)?;
     let id = |c: &Map<String, Value>| c.get("id").map(plain).unwrap_or_default();
@@ -49,7 +49,7 @@ fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&s
         let line = if under.is_none() { crate::cli::screen::upcoming(db, b, &id(c)) } else { String::new() };
         if line.is_empty() { line } else { format!("  {line}") }
     };
-    Ok(match (picked, started) {
+    let told = match (picked, started) {
         (Some((c, None)), _) => {
             let take = if under.is_some() { format!("claim {}", arg(&id(&c))) } else { "next --claim".into() };
             format!("next ready card: {} · {}\n{}  start: {} {take} --board {}\n", id(&c), title(&c), ahead(&c), cli_invocation(), b.id)
@@ -66,11 +66,86 @@ fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&s
         }
         (None, None) if ready.unplanned > 0 => format!("no card is ready: {} in To do need a checklist first (devboard set <card> --item \"...\")\n", ready.unplanned),
         (None, None) => "no card is ready\n".into(),
-    })
+    };
+    Ok(told + &if under.is_none() { settled(db, b)? } else { String::new() })
 }
 
-/// Returns the column a card view `v` is in and why, as `<column> (<why>)`: its block or what it waits for, every item ticked (in Final, with what is still missing), how many of its items or subcards are open, or that it was moved there when none of these puts it there.
-fn placed(v: &Map<String, Value>) -> String {
+/// Returns the cards that `text`, what a card of board `bid` waits for, names, as (board, card) that exist: each part between commas or semicolons that is a card id of `bid`, alone or after `#` or `card `, and each word written `<board>:<card>` or `<board>/<card>`.
+fn named(db: &Db, bid: &str, text: &str) -> Result<Vec<(String, String)>> {
+    let ok = |b: &str, c: &str| (is_id(b) && is_id(c)).then(|| (b.to_string(), c.to_string()));
+    let mut out: Vec<(String, String)> = Vec::new();
+    for part in text.split([',', ';']).map(str::trim) {
+        let id = part.strip_prefix("card ").unwrap_or(part).trim().trim_start_matches('#');
+        let far = part.split_whitespace().filter_map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric()).split_once([':', '/'])).filter_map(|(b, c)| ok(b, c));
+        for x in ok(bid, id).into_iter().chain(far) {
+            let there = db.only.as_ref().is_none_or(|o| o.contains(&x.0)) && db.conn.prepare_cached("SELECT 1 FROM cards WHERE board = ?1 AND id = ?2").and_then(|mut st| st.exists([&x.0, &x.1])).map_err(sql_err)?;
+            if there && !out.contains(&x) {
+                out.push(x);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Returns the cards that wait for a card by its id (see `named`), as (board, card view, cards it names), ordered by board and card: those of board `on`, or of every board that is not archived; done and archived cards are left out.
+fn waiting(db: &Db, on: Option<&str>) -> Result<Vec<(Board, Map<String, Value>, Vec<(String, String)>)>> {
+    let mut st = db.conn.prepare_cached("SELECT board, id, json_extract(json, '$.waiting') FROM cards WHERE json_extract(json, '$.waiting') IS NOT NULL AND (?1 IS NULL OR board = ?1) ORDER BY board, id").map_err(sql_err)?;
+    let rows: Vec<(String, String, String)> = st.query_map([on], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql_err)?.flatten().collect();
+    let away = if rows.is_empty() { Default::default() } else { crate::store::home::archived(Some(db))? };
+    let mut out = Vec::new();
+    for (bid, cid, text) in rows {
+        if away.contains(&bid) || db.only.as_ref().is_some_and(|o| !o.contains(&bid)) {
+            continue;
+        }
+        let cards = named(db, &bid, &text)?;
+        if cards.is_empty() {
+            continue;
+        }
+        let b = Board::open(&db.conn, &db.home, &bid)?;
+        let v = b.view(&db.conn, &cid)?;
+        if state_of(&v) != Some("done") && !v.contains_key("archived") {
+            out.push((b, v, cards));
+        }
+    }
+    Ok(out)
+}
+
+/// Returns the line about card `v` of `b`, which waits for `cards`: its id, title and what it waits for, with the command that releases it when every one of them is done, else the ones that are not.
+fn release_line(db: &Db, b: &Board, v: &Map<String, Value>, cards: &[(String, String)]) -> Result<String> {
+    let mut open = Vec::new();
+    for (bid, cid) in cards {
+        if state_of(&Board::open(&db.conn, &db.home, bid)?.view(&db.conn, cid)?) != Some("done") {
+            open.push(format!("{bid}:{cid}"));
+        }
+    }
+    let v = b.signed_view(&db.conn, v);
+    let said = |k: &str| v.get(k).map(plain).unwrap_or_default();
+    let then = if open.is_empty() { format!("release it: {} set {} --unwait --board {}", cli_invocation(), arg(&said("id")), arg(&b.id)) } else { format!("it still waits for {}", open.join(", ")) };
+    Ok(format!("  {}:{} · {} (waiting: {}); {then}\n", b.id, said("id"), clip(&said("title"), 60), clip(&said("waiting"), 80)))
+}
+
+/// Returns, when card `cid` of `tb` is done, one line for each card of any board that waits for it (see `waiting` and `release_line`) under a heading; empty when none does. It never releases a card: who planned the wait may have meant more than the end of the other card.
+pub fn freed(db: &Db, tb: &Board, cid: &str) -> Result<String> {
+    if state_of(&tb.view(&db.conn, cid)?) != Some("done") {
+        return Ok(String::new());
+    }
+    let me = (tb.id.clone(), cid.to_string());
+    let lines = waiting(db, None)?.iter().filter(|(_, _, cards)| cards.contains(&me)).map(|(b, v, cards)| release_line(db, b, v, cards)).collect::<Result<String>>()?;
+    Ok(if lines.is_empty() { lines } else { format!("cards that waited for {}:{cid}, which is done:\n{lines}", tb.id) })
+}
+
+/// Returns the lines of the cards of `b` that still wait although every card they name is done, under a heading; empty when there is none.
+fn settled(db: &Db, b: &Board) -> Result<String> {
+    let mut lines = String::new();
+    for (b, v, cards) in waiting(db, Some(&b.id))? {
+        let line = release_line(db, &b, &v, &cards)?;
+        lines.push_str(if line.contains("; release it: ") { &line } else { "" });
+    }
+    Ok(if lines.is_empty() { lines } else { format!("still marked as waiting for cards that are done:\n{lines}") })
+}
+
+/// Returns the column a card view `v` is in and why, as `<column> (<why>)`: its block or what it waits for, every item ticked (in Final, with the proof as missing unless `proven`), how many of its items or subcards are open, or that it was moved there when none of these puts it there.
+fn placed(v: &Map<String, Value>, proven: bool) -> String {
     let count = |k: &str| v.get(k).and_then(Value::as_array).and_then(|c| Some((c.first()?.as_i64()?, c.get(1)?.as_i64()?)));
     let items = count("checklist");
     let full = items.is_some_and(|(all, done)| all == done);
@@ -79,7 +154,7 @@ fn placed(v: &Map<String, Value>) -> String {
     let why = match state_of(v) {
         Some("blocked") => said("blocked").map(|b| format!("blocked: {b}")).or(said("waiting").map(|w| format!("waiting: {w}"))).unwrap_or("it was moved there".into()),
         Some("done") if full => "every item is ticked".into(),
-        Some("final") if full => "every item is ticked; the proof and the approval are missing".into(),
+        Some("final") if full => (if proven { "every item is ticked; only the move to done is missing" } else { "every item is ticked; the proof is missing" }).into(),
         _ if pinned => "it was moved there".into(),
         _ => match (count("children"), items, v.get("progress").and_then(Value::as_i64)) {
             (Some((all, done)), _, _) => format!("{done} of {all} subcard(s) done"),
@@ -118,7 +193,7 @@ pub fn ticked(was: &str, now: &str, ns: &[i64], done: bool) -> Vec<String> {
     parts
 }
 
-/// Returns what card `cid` of `tb` still needs when every item of its checklist is ticked and it waits in Final: its whole text, to compare the work with, when it says more than its items (see `handoff::whole`), then what nobody proved yet (see `read::doubts`), then a line with the proof (`verify` when a reference of the card has none since its last change, else an attachment) and the move to Done. Returns nothing for any other card.
+/// Returns what card `cid` of `tb` still needs when every item of its checklist is ticked and it waits in Final: its whole text, to compare the work with, when it says more than its items (see `handoff::whole`), then what nobody proved yet (see `read::doubts`), then a line with the proof it lacks (`verify` when a reference of the card has none since its last change, else an attachment when nothing proves the card yet) and the move to Done. Returns nothing for any other card.
 pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
     let v = tb.view(&db.conn, cid)?;
     let full = v.get("checklist").and_then(Value::as_array).is_some_and(|c| c[0] == c[1]);
@@ -127,13 +202,17 @@ pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
     }
     let at = format!("--board {}", arg(&tb.id));
     let id = arg(cid);
-    let proof = if tb.unproven(&db.conn, cid)?.is_empty() { format!("devboard attach {id} <file> {at}") } else { format!("devboard verify {id} --proof <file> {at}") };
+    let proof = match (tb.unproven(&db.conn, cid)?.is_empty(), tb.proven(&db.conn, cid)?) {
+        (false, _) => format!(": add the proof (devboard verify {id} --proof <file> {at}), then "),
+        (true, false) => format!(": add the proof (devboard attach {id} <file> {at}), then "),
+        (true, true) => "; ".into(),
+    };
     let (_, md, _) = tb.read_card(&db.conn, cid)?;
     let whole = crate::cli::handoff::whole(&md, &v, &tb.render_template(v.get("title").and_then(Value::as_str).unwrap_or("")), tb.hands(&db.conn, cid)?.as_ref());
     let check = if whole.is_empty() { String::new() } else { format!("  every item is ticked; compare what you did with the card, whole:\n{whole}---\n") };
     let doubts = crate::store::read::doubts(&tb.events(&db.conn, cid)?);
     let doubts = if doubts.is_empty() { String::new() } else { format!("  not proven yet: {}\n", doubts.iter().enumerate().map(|(i, t)| format!("{}. {t}", i + 1)).collect::<Vec<_>>().join("; ")) };
-    Ok(format!("{check}{doubts}  card {cid} is in final, not done: add the proof ({proof}), then close it: devboard move {id} done {at}\n"))
+    Ok(format!("{check}{doubts}  card {cid} is in final, not done{proof}close it: devboard move {id} done {at}\n"))
 }
 
 /// Claims card `card` of board `b` for `agent` for 2h, as `claim` does, and returns (its board, its id there, whether `agent` was not on it before). Fails, writing nothing, when the card does not exist, is done or has no checklist.
@@ -242,7 +321,8 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next:
     let mut first = Vec::new();
     let mut s = String::new();
     let still = tb.open_items(&db.conn, &tc)?;
-    let at = placed(&view);
+    let proven = tb.proven(&db.conn, &tc)? && tb.unproven(&db.conn, &tc)?.is_empty();
+    let at = placed(&view, proven);
     let told = if did.is_empty() || closed { String::new() } else { format!("ticked: {}", did.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")) };
     if let Some(t) = test {
         first.extend([format!("card {tc} waits for the user to test it, in {}; released", plain(&view["column"])), told]);
@@ -250,7 +330,8 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next:
             first.push(format!("closes after their ok, not counted as behind: {}", some(still.iter().map(|(n, text)| format!("{n}. {}", clip(text, 60))).collect()).join("; ")));
         }
         first.extend(next.map(str::trim).filter(|n| !n.is_empty()).map(|n| format!("after the test: {}", clip(n, 120))));
-        s.push_str(&format!("Mensagem pronta para enviar: {}:{tc} está pronto. Teste: {}\n", tb.id, t.split_whitespace().collect::<Vec<_>>().join(" ")));
+        let what = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        s.push_str(&if portuguese() { format!("Mensagem pronta para enviar: {}:{tc} está pronto. Teste: {what}\n", tb.id) } else { format!("Message ready to send: {}:{tc} is ready. Test: {what}\n", tb.id) });
     } else if closed {
         first.push(format!("card {tc} is already closed, in {at}: nothing to release"));
         first.extend(next.map(|_| "no next step on a closed card".to_string()));
@@ -271,6 +352,9 @@ pub fn finish(ctx: &Ctx, c: &Common, card: Option<String>, did: &[String], next:
         if let Some((n, text)) = tb.open_place(&db.conn, &tc, Some(&agent))? {
             s.push_str(&format!("next here: {n}. {text}\n  take it: {} claim {tc} --item {n} --board {}\n", cli_invocation(), tb.id));
         }
+    }
+    if !closed {
+        s.push_str(&freed(&db, &tb, &tc)?);
     }
     if test.is_none() {
         if !still.is_empty() {

@@ -20,14 +20,24 @@ struct Fact {
     line: String,
 }
 
-/// Returns the answer that stands on message `m`: the person's last one, else the one that closed it.
+/// Returns the answer that stands on message `m`: the person's last one (see `last_word`), else the one that closed it.
 pub fn standing(m: &Value) -> &Value {
-    m["replies"].as_array().and_then(|l| l.iter().rfind(|r| by_person(r))).filter(|_| m.get("prev_assignee").is_some()).unwrap_or(&m["reply"])
+    m["replies"].as_array().and_then(|l| Some(&l[last_word(l)?])).filter(|_| m.get("prev_assignee").is_some()).unwrap_or(&m["reply"])
 }
 
-/// Returns whether event, message or reply `v` was written by the person: signed `human` and from no agent session.
+/// Returns whether event, message or reply `v` was written by the person: signed `human`, from no agent session and not from the command line, which cannot tell who types.
 pub(super) fn by_person(v: &Value) -> bool {
+    as_person(v) && v["via"].is_null()
+}
+
+/// Returns whether `v` is signed `human` from no agent session, on the page or on the command line.
+fn as_person(v: &Value) -> bool {
     v["by"] == "human" && v["session"].is_null()
+}
+
+/// Returns the position in `answers` of the person's last one: the last from the page, else the last signed as the person on the command line.
+fn last_word(answers: &[Value]) -> Option<usize> {
+    answers.iter().rposition(by_person).or_else(|| answers.iter().rposition(as_person))
 }
 
 /// Returns what the person did since agent session `session` last heard, on every board that is not archived: the answers to its questions (see `decisions`) and what became of the cards it created (see `fate`), the oldest question or card first, as (the lines, the keys of the facts left for later). Lines go up to `ROOM` characters in all, the first one always fits, and `seen` gets the keys of the facts told only.
@@ -62,11 +72,11 @@ pub fn untold(db: &Db, session: &str, seen: &mut Vec<String>) -> Result<(Vec<Str
     Ok((lines, left))
 }
 
-/// Returns the answers to question `n` of card `cid` that `seen` does not have: the person's last one, with what it replaces (see `replaced`), and the one that closed the question when somebody else signed it, never one session `session` wrote. Each has the keys the hook and the watch use for it, `<board>/m:<card>:<n>:<position>` and, for the one that closed the question, `<board>/r:<card>:<n>`; the person's last one also has those of their earlier ones.
+/// Returns the answers to question `n` of card `cid` that `seen` does not have: the person's last one, with what it replaces (see `replaced`), and the one that closed the question when somebody else signed it, never one session `session` wrote. One signed as the person on the command line comes too, marked as not signed by them. Each has the keys the hook and the watch use for it, `<board>/m:<card>:<n>:<position>` and, for the one that closed the question, `<board>/r:<card>:<n>`; the person's last one also has those of their earlier ones.
 fn decisions(db: &Db, b: &Board, cid: &str, n: i64, session: &str, seen: &[String]) -> Result<Vec<Fact>> {
     let Some(m) = messages_of(&b.events(&db.conn, cid)?).into_iter().find(|m| m.get("n").and_then(Value::as_i64) == Some(n)) else { return Ok(Vec::new()) };
     let answers = m.get("replies").and_then(Value::as_array).cloned().unwrap_or_default();
-    let last = answers.iter().rposition(by_person);
+    let last = last_word(&answers);
     let (mut out, mut passed) = (Vec::new(), Vec::new());
     for (i, a) in answers.iter().enumerate() {
         let closed = closing(&m, a);
@@ -74,21 +84,21 @@ fn decisions(db: &Db, b: &Board, cid: &str, n: i64, session: &str, seen: &[Strin
         if closed {
             keys.push(format!("{}/r:{cid}:{n}", b.id));
         }
-        let person = by_person(a);
+        let person = as_person(a);
         if keys.iter().any(|k| seen.contains(k)) || a["session"] == session || !(person || closed) {
             continue;
         }
-        if person && last != Some(i) {
+        if person && last.is_some_and(|l| i < l) {
             passed.extend(keys);
             continue;
         }
         let at = format!("{}:{cid}#{n}", b.id);
         let question = quoted(&clip(&m.get("text").map(plain).unwrap_or_default(), 120));
         let answer = told(Some(a), cid);
-        let line = if person {
+        let line = if by_person(a) {
             format!("the user decided {at} {question}: {answer}{}", replaced(db, b, cid, &m, i))
         } else {
-            format!("{} answered your question {at} {question}: {answer}{UNSIGNED}", author(Some(a)))
+            format!("{} answered your question {at} {question}: {answer}{}{UNSIGNED}", author(Some(a)), replaced(db, b, cid, &m, i))
         };
         keys.append(&mut passed);
         out.push(Fact { keys, line });
@@ -101,13 +111,13 @@ fn closing(m: &Map<String, Value>, a: &Value) -> bool {
     m.get("reply").filter(|r| r.is_object()).is_some_and(|r| ["ts", "by", "text"].iter().all(|k| r[*k] == a[*k]))
 }
 
-/// Returns, for the reply at position `i` (0 for the first) of message `m` of card `cid`, the words that say it replaces an earlier answer: that answer, its day and where it is still cited (see `citing`); empty unless `m` is a question to the person, the reply is theirs and an earlier one was theirs or closed the question.
+/// Returns, for the reply at position `i` (0 for the first) of message `m` of card `cid`, the words that say it replaces an earlier answer: that answer, its day and where it is still cited (see `citing`); empty unless `m` is a question to the person, the reply is the one that stands (see `last_word`) and an earlier one was theirs or closed the question.
 pub fn replaced(db: &Db, b: &Board, cid: &str, m: &Map<String, Value>, i: usize) -> String {
     let answers = m.get("replies").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    if !m.contains_key("prev_assignee") || !answers.get(i).is_some_and(by_person) {
+    if !m.contains_key("prev_assignee") || last_word(&answers[..answers.len().min(i + 1)]) != Some(i) {
         return String::new();
     }
-    let Some(old) = answers[..i].iter().rfind(|a| by_person(a) || closing(m, a)) else { return String::new() };
+    let Some(old) = answers[..i].iter().rfind(|a| as_person(a) || closing(m, a)) else { return String::new() };
     let mut places = citing(db, b, cid, m.get("n").and_then(Value::as_i64).unwrap_or(0)).unwrap_or_default();
     let more = places.len().saturating_sub(CITED);
     places.truncate(CITED);
@@ -157,7 +167,8 @@ fn fate(db: &Db, b: &Board, cid: &str, seen: &[String]) -> Result<Vec<Fact>> {
     let Some(last) = b.events(&db.conn, cid)?.into_iter().rfind(|e| moves(e)) else { return Ok(Vec::new()) };
     let key = format!("{}/c:{cid}:{}", b.id, last.get("ts").map(plain).unwrap_or_default());
     let pinned = changes(&last, "status");
-    if !by_person(&Value::Object(last)) || seen.contains(&key) {
+    let last = Value::Object(last);
+    if !as_person(&last) || seen.contains(&key) {
         return Ok(Vec::new());
     }
     let v = b.view(&db.conn, cid)?;
@@ -171,12 +182,23 @@ fn fate(db: &Db, b: &Board, cid: &str, seen: &[String]) -> Result<Vec<Fact>> {
         return Ok(Vec::new());
     };
     let title = quoted(&clip(&v.get("title").map(plain).unwrap_or_default(), 80));
-    Ok(vec![Fact { keys: vec![key], line: format!("your card {}:{cid} {title} was {what} by the user", b.id) }])
+    Ok(vec![Fact { keys: vec![key], line: format!("your card {}:{cid} {title} was {what} by {}", b.id, author(Some(&last))) }])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_answer_from_the_page_stands_over_one_from_the_command_line() {
+        let (page, line) = (json!({"by": "human", "text": "a"}), json!({"by": "human", "via": "terminal", "text": "b"}));
+        let word = |l: &[&Value]| last_word(&l.iter().map(|v| (*v).clone()).collect::<Vec<_>>());
+        assert_eq!((word(&[&page, &line]), word(&[&line, &page]), word(&[&line, &line])), (Some(0), Some(1), Some(1)));
+        assert_eq!(word(&[&json!({"by": "human", "session": "s1"}), &json!({"by": "ana"})]), None);
+        let m = json!({"prev_assignee": null, "replies": [page, line], "reply": line});
+        assert_eq!(standing(&m)["text"], "a");
+    }
 
     #[test]
     fn a_reference_counts_only_on_its_own() {

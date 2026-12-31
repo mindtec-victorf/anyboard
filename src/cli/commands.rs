@@ -192,9 +192,10 @@ pub(super) fn require_checklist(tb: &Board, db: &mut Db, cid: &str, card: &str, 
     }
 }
 
-/// Returns the line that closes the output of every question to the person (`ask`, `diverge`, an `ask` op): `Repita no chat: <question>`, the question trimmed with its line breaks as spaces, so the agent also asks it in its chat answer.
+/// Returns the line that closes the output of every question to the person (`ask`, `diverge`, an `ask` op): `Repeat in the chat: <question>`, in Portuguese when `DEVBOARD_LANG` asks for it (see `fmt::portuguese`), the question trimmed with its line breaks as spaces, so the agent also asks it in its chat answer.
 fn repeat_line(question: &str) -> String {
-    format!("Repita no chat: {}\n", question.split_whitespace().collect::<Vec<_>>().join(" "))
+    let head = if crate::cli::fmt::portuguese() { "Repita no chat" } else { "Repeat in the chat" };
+    format!("{head}: {}\n", question.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// Returns the checklist of card text as `checklist:` and one `  <n> [ ] <item>` line per item (`[x]` when ticked), or an empty text when there is none.
@@ -248,7 +249,7 @@ fn warn_claim(b: &AnyBoard, db: &Db, cid: &str, by: &str) {
         return;
     }
     if let Some(who) = crate::cli::crew::others(&view, by) {
-        let why = claims[0].get("note").map(flat).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
+        let why = claims[0].get("note").filter(|n| !n.is_null()).map(flat).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
         warn(&format!("also on card {cid}: {who}{why}"));
     }
 }
@@ -371,17 +372,18 @@ fn titled(db: &Db, b: &AnyBoard, m: &Map<String, Value>) -> Map<String, Value> {
     m
 }
 
-/// Returns one inbox or requests line: `<card>#<n> <time to the minute> <by>: <text>  (<title>)`, with the time, writer and text of the message's last answer when its thread has any, and then how many entries came before it and the command that shows them, `at` being its ` --board <id>` or nothing.
+/// Returns one inbox or requests line: `<card>#<n> <time to the minute> <by>: <text>  (<title>)`, `<by> to <agent>` when it calls one agent by name, with the time, writer and text of the message's last answer when its thread has any, and then how many entries came before it and the command that shows them, `at` being its ` --board <id>` or nothing.
 fn message_line(m: &Map<String, Value>, at: &str) -> String {
     let replies = m.get("replies").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let last = replies.last().and_then(Value::as_object).unwrap_or(m);
     let before = if replies.is_empty() { String::new() } else { format!("  +{} before it: show {} --events 0{at}", replies.len(), navigate::arg(&plain(&m["card"]))) };
     let ts: String = last.get("ts").and_then(Value::as_str).unwrap_or("").chars().take(16).collect::<String>().replace('T', " ");
     format!(
-        "{}#{} {ts} {}: {}  ({}){before}",
+        "{}#{} {ts} {}{}: {}  ({}){before}",
         plain(&m["card"]),
         plain(&m["n"]),
         crate::store::owner::signed(last, "by"),
+        m.get("for").map(|f| format!(" to {}", flat(f))).unwrap_or_default(),
         last.get("text").map(flat).unwrap_or_default(),
         m.get("title").map(flat).unwrap_or_default()
     )
@@ -437,6 +439,11 @@ pub(super) fn shown(src: &Board, linked: bool, view: Map<String, Value>) -> Map<
 /// Returns the one line a write on a card answers with: what changed from the view `was` to `now` (see `fmt::told`), or the card line with `--json`, as scripts read it.
 fn answer(c: &Common, was: &Map<String, Value>, now: &Map<String, Value>, more: &[String]) -> String {
     if c.json { format!("{}\n", line(now)) } else { format!("{}\n", crate::cli::fmt::told(was, now, more)) }
+}
+
+/// Returns the lines about the cards that waited for card `cid` of `tb` (see `flow::freed`) when a write took it from the view `was` into Done; empty for any other write and with `--json`.
+fn freed(c: &Common, db: &Db, tb: &Board, cid: &str, was: &Map<String, Value>) -> Result<String> {
+    if c.json || crate::store::read::state_of(was) == Some("done") { Ok(String::new()) } else { crate::cli::flow::freed(db, tb, cid) }
 }
 
 /// Imports files written by devboard 0.x before a command runs: the whole data root on first use (no database yet), else any 0.x file written since; prints the one-line report on stderr. Reading the data root is the only cost when there is nothing to import.
@@ -703,7 +710,8 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             }
             more.extend(note.as_deref().filter(|n| !n.trim().is_empty()).map(|_| "note saved".to_string()));
             more.extend(summary.map(|_| "summary saved".to_string()));
-            out(&answer(&c, &old, &shown(&tb, linked, view), &more));
+            let view = shown(&tb, linked, view);
+            out(&(answer(&c, &old, &view, &more) + &freed(&c, &db, &tb, &tc, &old)?));
         }
         Cmd::Todo { board, by, json, text, note } => {
             let c = Common { board, by, json };
@@ -832,7 +840,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 warn(&format!("card {card} was already in {}; it did not move", plain(&view["column"])));
             }
             let told = answer(&c, &old, &view, &[]);
-            out(&if c.json { told } else { told.replacen("saved · ", &format!("saved · card {card} · "), 1) });
+            out(&if c.json { told } else { told.replacen("saved · ", &format!("saved · card {card} · "), 1) + &freed(&c, &db, &tb, &tc, &old)? });
         }
         Cmd::Advance { c, card } => {
             let mut db = ctx.rw()?;
@@ -843,7 +851,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let (view, when) = tb.advance(&mut db, &tc, &by_of(&c), None)?;
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
             let more: Vec<String> = when.map(|w| format!("condition to advance: {w}")).into_iter().collect();
-            out(&answer(&c, &old, &shown(&tb, linked, view), &more));
+            out(&(answer(&c, &old, &shown(&tb, linked, view), &more) + &freed(&c, &db, &tb, &tc, &old)?));
         }
         Cmd::Columns { c } => {
             let db = ctx.ro()?;
@@ -1159,11 +1167,12 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 }
                 extra.push(("item", json!(n)));
             }
-            let m = tb.ask(&mut db, &tc, &format!("Divergência: {}", text.trim()), vec![], &by_of(&c), None)?;
+            let said = format!("{}: {}", if crate::cli::fmt::portuguese() { "Divergência" } else { "Divergence" }, text.trim());
+            let m = tb.ask(&mut db, &tc, &said, vec![], &by_of(&c), None)?;
             extra.insert(0, ("n", m["n"].clone()));
             tb.log(&mut db, &tc, "diverged", &by_of(&c), extra)?;
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
-            out(&format!("{card}#{} asked the person to accept or refuse the divergence; Final and Done wait for their answer\n{}", plain(&m["n"]), repeat_line(&format!("Divergência: {}", text.trim()))));
+            out(&format!("{card}#{} asked the person to accept or refuse the divergence; Final and Done wait for their answer\n{}", plain(&m["n"]), repeat_line(&said)));
         }
         Cmd::Verify { c, card, proof, with, failed } => {
             let mut db = ctx.rw()?;
@@ -1276,7 +1285,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let mut s = String::new();
             for cl in &cs {
                 let wrote = crate::cli::crew::wrote(cl).unwrap_or_default();
-                let why = cl.get("note").map(flat).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
+                let why = cl.get("note").filter(|n| !n.is_null()).map(flat).filter(|n| !n.is_empty()).map(|n| format!(" — {n}")).unwrap_or_default();
                 let id = plain(&cl["card"]);
                 let at = cl.get("n").and_then(Value::as_i64).map(|n| format!(" item {n}")).unwrap_or_default();
                 s.push_str(&format!("{}{id} {}{at} {wrote}{why}  ({})\n", " ".repeat(4usize.saturating_sub(id.chars().count())), crate::store::owner::signed(cl, "agent"), flat(&cl["title"])));
@@ -1576,8 +1585,13 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             }
             let asked: String = ops.iter().filter_map(|o| match o { crate::cli::apply::Op::Ask { text, .. } => Some(repeat_line(text)), _ => None }).collect();
             let ticked: std::collections::BTreeSet<String> = ops.iter().filter(|o| matches!(o, crate::cli::apply::Op::Check { done: true, .. } | crate::cli::apply::Op::Text { .. })).filter_map(|o| o.card()).map(str::to_string).collect();
+            let named: std::collections::BTreeSet<String> = ops.iter().filter(|o| !matches!(o, crate::cli::apply::Op::Add { .. })).filter_map(|o| o.card()).map(str::to_string).collect();
+            let open: Vec<(Board, String, Map<String, Value>)> = named.iter().filter_map(|card| b.target(&db, card).ok()).filter_map(|(tb, tc, _)| tb.view(&db.conn, &tc).ok().map(|v| (tb, tc, v))).collect();
             let n = crate::cli::apply::run(&mut db, &b, ops, Some(&src), &by_of(&c))?;
             let mut left = String::new();
+            for (tb, tc, old) in open {
+                left.push_str(&freed(&c, &db, &tb, &tc, &old)?);
+            }
             for card in ticked {
                 let (tb, tc, _) = b.target(&db, &card)?;
                 left.push_str(&crate::cli::flow::to_close(&tb, &db, &tc)?);
@@ -2032,7 +2046,7 @@ pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
             "OPEN".to_string()
         } else {
             let a = crate::cli::answers::standing(&m);
-            let who = a.as_object().filter(|a| crate::store::owner::theirs(a).is_some()).map(|a| format!(" by {}", crate::store::owner::signed(a, "by"))).unwrap_or_default();
+            let who = a.as_object().filter(|a| crate::store::owner::theirs(a).is_some() || a.contains_key("via")).map(|a| format!(" by {}", crate::store::owner::signed(a, "by"))).unwrap_or_default();
             format!("answered{who}: {}", flat(&a["text"]))
         };
         let back = m.get("back").and_then(Value::as_str).map(|b| format!(" (back: {b})")).unwrap_or_default();

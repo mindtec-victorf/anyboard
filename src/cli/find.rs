@@ -2,7 +2,7 @@ use crate::cli::fmt::json_out;
 use crate::cli::navigate::{arg, page_line, page_of};
 use crate::error::Result;
 use crate::model::text::{plain, truthy};
-use crate::query::{candidates, excerpt_of, finish, fold, id_hit, parse, search, search_deep, Query};
+use crate::query::{candidates, deep, excerpt_of, finish, fold, id_hit, matches, parse, Query, Read};
 use crate::store::board::Board;
 use crate::store::db::Db;
 use crate::store::hands::{credited, Hands};
@@ -221,47 +221,39 @@ impl Texts<'_> {
         if self.open.as_ref().is_none_or(|b| b.id != bid) {
             self.open = Board::open(&self.db.conn, &self.db.home, bid).ok();
         }
-        self.open.as_ref().map(|b| String::from_utf8_lossy(&b.read_md(&self.db.conn, cid)).into_owned()).unwrap_or_default()
+        self.open.as_ref().map(|b| crate::model::text::decode(&b.read_md(&self.db.conn, cid))).unwrap_or_default()
     }
 }
 
-/// Returns how many cards are similar and up to `SIMILAR` of them: cards that fit the filters of `q` and whose words are close to its free-text words of 3 letters or more (see `likeness`), the closest first; none when it has no such word.
-fn similar(db: &Db, q: &Query) -> Result<(usize, Vec<(String, Card)>)> {
+/// Returns how many cards are similar and up to `SIMILAR` of them: cards of `pool` that fit the filters of `q` and whose words are close to its free-text words of 3 letters or more (see `likeness`), the closest first; none when it has no such word.
+fn similar(pool: &[Read], q: &Query) -> (usize, Vec<(String, Card)>) {
     let words: Vec<String> = q.text_words().iter().flat_map(|w| tokens(w)).collect();
     if words.is_empty() {
-        return Ok((0, Vec::new()));
+        return (0, Vec::new());
     }
-    let mut texts = Texts { db, open: None };
-    let mut out = Vec::new();
-    for (bid, c) in candidates(db, &q.filters())? {
-        let md = texts.md(&bid, text(&c, "id"));
-        if let Some(close) = likeness(&c, &md, &words) {
-            out.push((close, bid, c));
-        }
-    }
+    let filters = q.filters();
+    let fit = pool.iter().filter(|(b, c, md)| matches(&filters, b, c, md));
+    let mut out: Vec<_> = fit.filter_map(|(b, c, md)| Some((likeness(c, md, &words)?, b, c))).collect();
     out.sort_by_key(|(close, ..)| std::cmp::Reverse(*close));
-    Ok((out.len(), out.into_iter().take(SIMILAR).map(|(_, b, c)| (b, c)).collect()))
+    (out.len(), out.into_iter().take(SIMILAR).map(|(_, b, c)| (b.clone(), c.clone())).collect())
 }
 
-/// Returns the cards that fit the filters of `q` and answer its free-text words with related ones (see `answers`), with the words they answer by, each once, leaving out those of `but` (found by the words themselves) and, unless the query takes them, the done ones; boards in id order and cards in board order, none when the query has no such words. The views have an empty `etag` and no `time` (see `finish`).
-fn related(db: &Db, q: &Query, but: &HashSet<(String, String)>) -> Result<Vec<(String, Card, Vec<String>)>> {
+/// Returns the cards of `pool`, which fit the filters of `q`, that answer its free-text words with related ones (see `answers`), with the words they answer by, each once, leaving out those of `but` (found by the words themselves) and, unless the query takes them, the done ones; boards in id order and cards in board order, none when the query has no such words. The views have an empty `etag` and no `time` (see `finish`).
+fn related(pool: &[Read], q: &Query, but: &HashSet<(String, String)>) -> Vec<(String, Card, Vec<String>)> {
     let words = q.text_words();
     if words.is_empty() {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     let families: Vec<(&String, Vec<&str>)> = words.iter().map(|w| (w, family(w))).collect();
-    let mut texts = Texts { db, open: None };
     let mut out = Vec::new();
-    for (bid, c) in candidates(db, &q.filters())? {
-        let cid = text(&c, "id").to_string();
-        let md = texts.md(&bid, &cid);
-        if let Some(mut by) = answers(&c, &md, &families).filter(|_| !but.contains(&(bid.clone(), cid))) {
+    for (bid, c, md) in pool.iter().filter(|(b, c, _)| !but.contains(&(b.clone(), text(c, "id").to_string()))) {
+        if let Some(mut by) = answers(c, md, &families) {
             let mut told = HashSet::new();
             by.retain(|w| told.insert(w.clone()));
-            out.push((bid, c, by));
+            out.push((bid.clone(), c.clone(), by));
         }
     }
-    Ok(out)
+    out
 }
 
 pub struct Ask<'a> {
@@ -279,14 +271,16 @@ pub fn run(mut db: Db, a: &Ask) -> Result<String> {
         let seen = db.only.as_ref().is_none_or(|o| o.iter().any(|x| x == b));
         db.only = Some(if seen { vec![b.to_string()] } else { Vec::new() });
     }
-    let find = |q: &Query| -> Result<Vec<(String, Card, Vec<Value>)>> {
-        if a.deep { search_deep(&db, q) } else { Ok(search(&db, q)?.into_iter().map(|(b, c)| (b, c, Vec::new())).collect()) }
+    let find = |q: &Query, pool: &[Read]| -> Result<Vec<(String, Card, Vec<Value>)>> {
+        if a.deep { deep(&db, q, pool) } else { Ok(pool.iter().filter(|(b, c, md)| matches(q, b, c, md)).map(|(b, c, _)| (b.clone(), c.clone(), Vec::new())).collect()) }
     };
     let keys = |hits: &[(String, Card, Vec<Value>)]| hits.iter().map(|(b, c, _)| (b.clone(), text(c, "id").to_string())).collect::<HashSet<_>>();
     if a.json {
         let row = |(b, c, f): (String, Card, Vec<Value>)| if a.deep { json!({"board": b, "card": c, "found": f}) } else { json!({"board": b, "card": c}) };
-        let hits = find(&q)?;
-        let mut more = related(&db, &q, &keys(&hits))?;
+        let pool = candidates(&db, &q.filters())?;
+        let mut hits = find(&q, &pool)?;
+        let mut more = related(&pool, &q, &keys(&hits));
+        finish(&db, hits.iter_mut().map(|(b, c, _)| (b.as_str(), c)))?;
         finish(&db, more.iter_mut().map(|(b, c, _)| (b.as_str(), c)))?;
         let more = more.into_iter().map(|(b, c, by)| json!({"board": b, "card": c, "related": by}));
         let mut out: Vec<Value> = hits.into_iter().map(row).chain(more).collect();
@@ -297,8 +291,9 @@ pub fn run(mut db: Db, a: &Ask) -> Result<String> {
     }
     let words = q.text_words();
     let wide = q.clone().with_done();
-    let exact = find(&wide)?;
-    let more = related(&db, &wide, &keys(&exact))?;
+    let pool = candidates(&db, &wide.filters())?;
+    let exact = find(&wide, &pool)?;
+    let more = related(&pool, &wide, &keys(&exact));
     let own = exact.into_iter().map(|(b, c, f)| (b, c, f, words.clone(), false));
     let mut hits: Vec<(String, Card, Vec<Value>, Vec<String>, bool)> = own.chain(more.into_iter().map(|(b, c, by)| (b, c, Vec::new(), by, true))).collect();
     let all = hits.len();
@@ -338,7 +333,7 @@ pub fn run(mut db: Db, a: &Ask) -> Result<String> {
     if !s.is_empty() {
         return Ok(s + &searched_too(&words));
     }
-    let (near, close) = similar(&db, &q)?;
+    let (near, close) = similar(&pool, &q);
     if !close.is_empty() {
         let s = close.iter().enumerate().fold("nothing found; similar cards:\n".to_string(), |s, (i, (b, c))| s + &hit_text(i + 1, b, &told_by(&db, b, c), ""));
         return Ok(if near > close.len() { format!("{s}{} less similar left out: search with one of their words\n", near - close.len()) } else { s });

@@ -226,7 +226,7 @@ fn comments(db: &Db, h: &Held, seen: &[String]) -> Result<Vec<Comment>> {
                 h.board,
                 h.card,
                 quoted(&clip(&title, TITLE)),
-                clip(&get(c, "by"), 40),
+                clip(&get(c, "by"), 40) + &crate::store::owner::credit(c),
                 quoted(&clip(&get(c, "text"), TEXT)),
                 cli_invocation(),
                 h.card,

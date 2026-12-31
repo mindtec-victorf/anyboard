@@ -173,7 +173,7 @@ pub enum Cmd {
         #[arg(long, required_unless_present = "said")] title: Option<String>,
         #[arg(long, help = "initial .md (default: the board's card template)")] md_file: Option<String>,
         #[arg(long = "item", value_name = "TEXT", help = "a checklist item: what delivery means and how to check it (repeatable)")] items: Vec<String>,
-        #[arg(long = "sem-checklist", value_name = "REASON", help = "create a started card with no checklist, logging why it needs none")] no_checklist: Option<String>,
+        #[arg(long = "sem-checklist", visible_alias = "no-checklist", value_name = "REASON", help = "create a started card with no checklist, logging why it needs none")] no_checklist: Option<String>,
         #[command(flatten)] f: Fields,
     },
     #[command(about = "change card fields", visible_aliases = ["update", "edit"])]
@@ -184,7 +184,7 @@ pub enum Cmd {
         #[arg(long)] note: Option<String>,
         #[arg(long = "item", value_name = "TEXT", help = "add a checklist item: what delivery means and how to check it (repeatable)")] items: Vec<String>,
         #[arg(long = "item-text", num_args = 2, value_names = ["N", "TEXT"], allow_hyphen_values = true, help = "correct the text of checklist item N (1-based); its tick stays and the history keeps both texts (repeatable)")] item_text: Vec<String>,
-        #[arg(long = "sem-checklist", value_name = "REASON", help = "start a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
+        #[arg(long = "sem-checklist", visible_alias = "no-checklist", value_name = "REASON", help = "start a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
         #[arg(long, help = "the summary of its text, up to 600 characters, like text --summary")] summary: Option<String>,
         #[command(flatten)] f: Fields,
     },
@@ -285,7 +285,7 @@ pub enum Cmd {
         #[arg(long, help = "what you are doing, for the others")] note: Option<String>,
         #[arg(long, hide = true, help = "accepted and without effect: a claim never needs it")] force: bool,
         #[arg(long, value_name = "N", help = "take only checklist item N (1-based), so other agents can take the rest of the card")] item: Option<i64>,
-        #[arg(long = "sem-checklist", value_name = "REASON", help = "claim a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
+        #[arg(long = "sem-checklist", visible_alias = "no-checklist", value_name = "REASON", help = "claim a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
     },
     #[command(about = "time spent on a card besides what claims measure: add what you typed, or import what other programs recorded")]
     Time { #[command(subcommand)] what: TimeCmd },

@@ -1160,6 +1160,7 @@ async fn upload(home: PathBuf, bid: String, cid: String, n: u64, req: Request, b
     let mut sync = tokio_util::io::SyncIoBridge::new(reader);
     blocking(move || {
         let mut db = Db::open_rw(&home)?;
+        db.person = true;
         admit(&mut db, who.as_ref().map(|g| g.caller()).as_ref())?;
         let b = crate::special::open(&db, &bid)?;
         let (tb, tc, _) = b.target(&db, &cid)?;

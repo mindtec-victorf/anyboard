@@ -123,12 +123,12 @@ fn writes() -> Vec<Value> {
     let by = json!({"type": "string", "description": "who writes (default: DEVBOARD_AGENT, else the MCP client's name)"});
     let tool = |name: &str, desc: &str, props: Value, req: &[&str]| json!({"name": name, "description": desc, "inputSchema": {"type": "object", "properties": props, "required": req.iter().filter(|k| **k != "board").collect::<Vec<_>>()}});
     vec![
-        tool("update", "Write to a board in one batch: all ops apply or none do. Ops: {op:add, card, title, fields, md?, no_checklist?}, {op:set, card, changes, note?, items?, item_text?, no_checklist?}, {op:move, card, status}, {op:note, card, text}, {op:check, card, item (1-based)}, {op:ask, card, text}, {op:relate, card, to: <board>/<card>} and {op:unrelate, card, to} (relate the card to a card of any board, or undo it), {op:text, card, add, section?, after? or before?} (add lines at the end of the card text, or of that section, created when missing, or by the line that has the text of after or before: decisions, rules and values go there as you work, each with why) or {op:text, card, md} (replace the whole text; the history keeps the old one). Ticking the last item takes the card to Final, where it keeps next and your claim: add the proof, then close it with set of status done, or with finish. Fields (in add, and as changes in set): status (todo, blocked, doing, final, done or a column of the board; moves the card), progress, priority (1-4), next, situation, due (YYYY-MM-DD), estimate, spent, tags, started, block, wait, for, color (#rrggbb stripe of the card on the board; empty clears), kind (divider: a title that splits the column into sections, no text; link: a card that opens url; empty: a regular card; neither counts in the column or the progress), url (where a link card points: http(s)://... or #/b/<board> or #/b/<board>/c/<card>), parent (makes the card a subtask of that card; a subtask can have subtasks of its own, at any depth, but never one of its ancestors; progress climbs the tree), brief (what delivery means and the points that matter, about 800 characters; give every new card one). items (in set) adds checklist items, each saying what delivery means and how to check it; item_text (in set) corrects the text of items by their number from 1, such as {\"2\": \"new text\"}, keeping their tick, with both texts in the history; starting a card (started, in add or set) with no checklist is refused (in add, give md with - [ ] items; no_checklist gives the reason a card needs none), and Final or Done is refused while an item is open unless diverge names it. refs (list of <kind>:<approved screen>@<url>, the approved screens the real pages must match before Final or Done).", json!({"board": board, "ops": {"type": "array", "items": {"type": "object", "properties": {"fields": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}, "kind": {"type": "string", "enum": ["divider", "link", ""], "description": "divider or link; empty = a regular card"}, "url": {"type": "string", "description": "where a link card points: http(s)://... or #/b/<board>[/c/<card>]"}}}, "changes": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}}}}}}, "by": by}), &["board", "ops"]),
+        tool("update", "Write to a board in one batch: all ops apply or none do. Ops: {op:add, card, title, fields, md?, no_checklist?}, {op:set, card, changes, note?, items?, item_text?, no_checklist?}, {op:move, card, status}, {op:note, card, text}, {op:check, card, item (1-based)}, {op:ask, card, text}, {op:relate, card, to: <board>/<card>} and {op:unrelate, card, to} (relate the card to a card of any board, or undo it), {op:text, card, add, section?, after? or before?} (add lines at the end of the card text, or of that section, created when missing, or by the line that has the text of after or before: decisions, rules and values go there as you work, each with why) or {op:text, card, md} (replace the whole text; the history keeps the old one). Ticking the last item takes the card to Final, where it keeps next and your claim: add the proof, then close it with set of status done, or with finish. Fields (in add, and as changes in set): status (todo, blocked, doing, final, done or a column of the board; moves the card), progress, priority (1-4), next, situation, due (YYYY-MM-DD), estimate, spent, tags, started, blocked, waiting, assignee, color (#rrggbb stripe of the card on the board; empty clears), kind (divider: a title that splits the column into sections, no text; link: a card that opens url; empty: a regular card; neither counts in the column or the progress), url (where a link card points: http(s)://... or #/b/<board> or #/b/<board>/c/<card>), parent (makes the card a subtask of that card; a subtask can have subtasks of its own, at any depth, but never one of its ancestors; progress climbs the tree), brief (what delivery means and the points that matter, about 800 characters; give every new card one). items (in set) adds checklist items, each saying what delivery means and how to check it; item_text (in set) corrects the text of items by their number from 1, such as {\"2\": \"new text\"}, keeping their tick, with both texts in the history; starting a card (started, in add or set) with no checklist is refused (in add, give md with - [ ] items; no_checklist gives the reason a card needs none), and Final or Done is refused while an item is open unless diverge names it. refs (list of <kind>:<approved screen>@<url>, the approved screens the real pages must match before Final or Done).", json!({"board": board, "ops": {"type": "array", "items": {"type": "object", "properties": {"fields": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}, "kind": {"type": "string", "enum": ["divider", "link", ""], "description": "divider or link; empty = a regular card"}, "url": {"type": "string", "description": "where a link card points: http(s)://... or #/b/<board>[/c/<card>]"}}}, "changes": {"type": "object", "properties": {"color": {"type": "string", "description": "#rrggbb stripe of the card; empty clears"}}}}}}, "by": by}), &["board", "ops"]),
         tool("claim", "Tell the other agents you are working on a card for the next 2 hours; claim again to renew. With item, take one checklist item and leave the others free; a refusal lists the free items. Refused on a card that is done (to reopen it: update, op set with status doing) and on one with no checklist: first write what delivery means as items (update, op set with items), or pass no_checklist with why the card needs none. Returns the briefs of the board, the parents and the card, and its checklist: read them before you work.", json!({"board": board, "card": card, "item": {"type": "integer", "description": "take only this checklist item (1-based), so other agents can take the others"}, "note": {"type": "string"}, "no_checklist": {"type": "string", "description": "why this card needs no checklist (logged)"}, "by": by}), &["board", "card"]),
         tool("release", "Drop your claim on a card, with a note on what is done and what is next.", json!({"board": board, "card": card, "note": {"type": "string"}, "by": by}), &["board", "card"]),
         tool("finish", "End your work on a card in one step, all or nothing: tick the checklist items done, save the next step and drop your claim. When did leaves every item ticked, the card is Done if it has a proof (here or already on it), else it waits in Final. Give did, next or both. Returns the column the card is in and why, what is still open and the next card ready under the same parent.", json!({"board": board, "card": card, "did": {"type": "array", "items": {"type": "integer"}, "description": "checklist items done (1-based)"}, "proof": {"type": "array", "items": {"type": "string"}, "description": "what proves the step: a command and its result, or a commit"}, "unproven": {"type": "array", "items": {"type": "string"}, "description": "what nobody proved; it shows on the card until a proof covers it"}, "proves": {"type": "array", "items": {"type": "integer"}, "description": "with proof: the numbers of the points not proven yet that it covers"}, "next": {"type": "string", "description": "the next step of the card"}, "note": {"type": "string", "description": "handoff note for whoever picks it up"}, "by": by}), &["board", "card"]),
         tool("next", "The next card ready to start: in to do with a checklist, free, not blocked and not for the person. With claim, takes it for 2 hours, and two agents never get the same card.", json!({"board": board, "claim": {"type": "boolean", "description": "take it"}, "by": by}), &["board"]),
-        tool("ask", "Ask the person something on a card; the card waits for them until they answer. The result ends with 'Repita no chat: <question>': end your chat answer with that question too, because a question only on the card does not reach the person.", json!({"board": board, "card": card, "text": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}, "description": "answers the person can pick with one click"}, "suggest": {"type": "integer", "description": "the option you recommend (1 = the first)"}, "meanwhile": {"type": "string", "description": "what holds until they answer"}, "to": {"type": "string", "description": "another agent, by its name, instead of the person: you stopped and need it; it is told at once"}, "by": by}), &["board", "card", "text"]),
+        tool("ask", "Ask the person something on a card; the card waits for them until they answer. The result ends with 'Repeat in the chat: <question>': end your chat answer with that question too, because a question only on the card does not reach the person.", json!({"board": board, "card": card, "text": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}, "description": "answers the person can pick with one click"}, "suggest": {"type": "integer", "description": "the option you recommend (1 = the first)"}, "meanwhile": {"type": "string", "description": "what holds until they answer"}, "to": {"type": "string", "description": "another agent, by its name, instead of the person: you stopped and need it; it is told at once"}, "by": by}), &["board", "card", "text"]),
         tool("reply", "Answer message number n of a card: the first answer closes it, later answers continue its thread.", json!({"board": board, "card": card, "n": {"type": "integer"}, "text": {"type": "string"}, "by": by}), &["board", "card", "n", "text"]),
         tool("diverge", "Declare one point where the delivery differs from the brief or a reference, as '<item>: <why>'. It asks the person to accept or refuse it, and the card cannot enter Final or Done until they answer. With item, the checklist item it leaves open: Final and Done then accept that item open.", json!({"board": board, "card": card, "text": {"type": "string"}, "item": {"type": "integer", "description": "checklist item (1-based) the delivery leaves open"}, "by": by}), &["board", "card", "text"]),
         tool("brief", "Read the briefs to work from (the board's, the parents' and the card's), or write one: set = a whole brief, replace + with = change only that part (it must occur once). No card = the board's brief.", json!({"board": board, "card": card, "set": {"type": "string"}, "replace": {"type": "string"}, "with": {"type": "string"}, "by": by}), &["board"]),
@@ -144,25 +144,63 @@ fn writes() -> Vec<Value> {
     ]
 }
 
-/// Returns the tool list: the reads (one call each, they never write), `run` (every write, as steps; its `steps` schema offers each write step of `writes` with its arguments, each argument that is not a list or an object also taking a `{"$ref", "path"}`, and the reads) and `create_board`.
+const RUN: &str = "Every write, in one call: steps run in order, each {tool, arguments}. A step argument written {\"$ref\": n, \"path\": \"/json/pointer\"} takes the value step n (0-based) returned: reads answer in JSON inside run (whole lists, never a page: summary {board, cards: [...]}, list {board, column or card, cards: [...]}, show the card with every event, search [{board, card}], with deep also found), writes answer with their text. It stops at the first step that fails, says which and how many did not run; the steps before stay done. board, when given, is the board of every step (required over a remote connection). A typical round: summary, then run [claim, update note, update set status done]. The resource anyboard://guide, section Steps of run, says what each step does and what each argument takes; a step that fails for its arguments answers with its shape.";
+
+const FIELDS: &str = " fields and changes take status, progress, priority, next, situation, due, estimate, tags, started, blocked, waiting, assignee, parent, brief, color, kind, url and refs.";
+
+/// Returns the shape of write step `w` (see `writes`) in one line: `<name>(<arguments>): <first sentence of its description>`, the required arguments first and `?` after each of the others, `board` and `by` left out as the run gives them; `update` has the shape of its ops and the names of the fields.
+fn shape(w: &Value) -> String {
+    let (name, desc) = (w["name"].as_str().unwrap_or(""), w["description"].as_str().unwrap_or(""));
+    let needed: Vec<&str> = w["inputSchema"]["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let more = w["inputSchema"]["properties"].as_object().into_iter().flat_map(|p| p.keys()).filter(|k| !matches!(k.as_str(), "board" | "by") && !needed.contains(&k.as_str())).map(|k| format!("{k}?"));
+    let args = needed.iter().map(|k| k.to_string()).chain(more).collect::<Vec<_>>().join(", ");
+    let (end, fields) = if name == "update" { (desc.find(" Ticking the last item"), FIELDS) } else { (desc.find(". ").map(|i| i + 1), "") };
+    format!("{name}({args}): {}{fields}", &desc[..end.unwrap_or(desc.len())])
+}
+
+/// Returns what a write step got wrong in its arguments, `why`, with its shape (see `shape`) when `name` is one of `writes`, or the names of the steps when it is no tool at all.
+fn taught(name: &str, why: &str) -> String {
+    let all = writes();
+    match all.iter().find(|w| w["name"] == name) {
+        Some(w) => format!("{why}. The step is {}", shape(w)),
+        None if why.starts_with("unknown tool") => format!("{why}; the write steps are {}, and every read is one too", all.iter().filter_map(|w| w["name"].as_str()).collect::<Vec<_>>().join(", ")),
+        None => why.to_string(),
+    }
+}
+
+/// Returns the names of the arguments in `a` that write step `name` does not take (see `writes`), in quotes and joined by commas; None when it takes them all or is no write step.
+fn strange(name: &str, a: &Map<String, Value>) -> Option<String> {
+    let all = writes();
+    let takes = all.iter().find(|w| w["name"] == name)?["inputSchema"]["properties"].as_object()?;
+    let odd: Vec<String> = a.keys().filter(|k| !takes.contains_key(*k)).map(|k| format!("{k:?}")).collect();
+    (!odd.is_empty()).then(|| odd.join(", "))
+}
+
+/// Returns the agent guide with a section at its end on the steps of `run`: what each one does and what each argument takes, from `writes`.
+fn guide() -> String {
+    let mut s = format!("{GUIDE}\n## Steps of run\n\nEach step is `{{\"tool\": <name>, \"arguments\": {{...}}}}`; `board` and `by` come from the run.\n");
+    for w in writes() {
+        s.push_str(&format!("\n### {}\n\n{}\n\n", w["name"].as_str().unwrap_or(""), w["description"].as_str().unwrap_or("")));
+        let needed = w["inputSchema"]["required"].as_array().cloned().unwrap_or_default();
+        for (k, p) in w["inputSchema"]["properties"].as_object().into_iter().flatten().filter(|(k, _)| !matches!(k.as_str(), "board" | "by")) {
+            let kind = p["type"].as_str().map(str::to_string).unwrap_or_else(|| p["type"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" or "));
+            let one = p["enum"].as_array().map(|l| format!("one of {}. ", l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))).unwrap_or_default();
+            let must = if needed.contains(&json!(k)) { ", required" } else { "" };
+            s.push_str(format!("- `{k}` ({kind}{must}): {one}{}", p["description"].as_str().unwrap_or("")).trim_end_matches([' ', ':']));
+            s.push('\n');
+        }
+    }
+    s
+}
+
+/// Returns the tool list: the reads (one call each, they never write), `run` (every write, as steps; its description has the `shape` of each write step of `writes`, and its `steps` schema their names and those of the reads, so the list stays short: `guide` has the rest) and `create_board`.
 fn tools() -> Value {
     let board = json!({"type": "string", "description": "board id, as `boards` lists it"});
     let card = json!({"type": ["string", "integer"], "description": "card id"});
     let by = json!({"type": "string", "description": "who writes (default: DEVBOARD_AGENT, else the MCP client's name)"});
     let tool = |name: &str, desc: &str, props: Value, req: &[&str]| json!({"name": name, "description": desc, "inputSchema": {"type": "object", "properties": props, "required": req}});
-    let refable = json!({"type": "object", "description": "the value an earlier step returned", "properties": {"$ref": {"type": "integer", "description": "step number, from 0"}, "path": {"type": "string", "description": "JSON pointer into what it returned"}}, "required": ["$ref"]});
-    let mut steps: Vec<Value> = writes()
-        .into_iter()
-        .map(|mut w| {
-            for p in w["inputSchema"]["properties"].as_object_mut().into_iter().flat_map(|ps| ps.values_mut()) {
-                if !matches!(p["type"].as_str(), Some("array" | "object")) {
-                    *p = json!({"anyOf": [p.clone(), refable]});
-                }
-            }
-            json!({"type": "object", "description": w["description"], "properties": {"tool": {"const": w["name"]}, "arguments": w["inputSchema"]}, "required": ["tool"]})
-        })
-        .collect();
-    steps.push(json!({"type": "object", "description": "a read, answering in JSON", "properties": {"tool": {"enum": READS}, "arguments": {"type": "object"}}, "required": ["tool"]}));
+    let steps: Vec<Value> = writes().iter().map(|w| w["name"].clone()).chain(READS.iter().map(|r| json!(r)).filter(|r| !matches!(r.as_str(), Some("brief" | "bookmarks")))).collect();
+    let runs = format!("{RUN} The steps (? marks an optional argument):\n{}", writes().iter().map(|w| format!("- {}", shape(w))).collect::<Vec<_>>().join("\n"));
     json!([
         tool("boards", "List the boards: id, title, card counts and who is working where.", json!({"all": {"type": "boolean", "description": "include archived boards"}}), &[]),
         tool("summary", "The cards in progress on a board, one line each (id, column, priority, title and next action), and how many are in the other columns; all gives every card.", json!({"board": board, "all": {"type": "boolean", "description": "every card of the board"}, "column": {"type": "string", "description": "only this column: one of the board's columns, or a status (todo, blocked, doing, final, done) for every column that stands for it"}}), &["board"]),
@@ -180,7 +218,7 @@ fn tools() -> Value {
         tool("tags", "The board's tags in name order, each with its color (#rrggbb: the one chosen for the board, or auto, derived from the name) and how many cards carry it.", json!({"board": board}), &["board"]),
         tool("bookmarks", "The board's links: addresses the team keeps on the board (a folder, a design file, a chat group), favorites first on the page. Add one with the bookmarks step of run.", json!({"board": board}), &["board"]),
         tool("column_templates", "The column templates of every board: a column with its cards, saved on one board and offered on all. Each shows its name, the board that keeps it and its card titles.", json!({}), &[]),
-        tool("run", "Every write, in one call: steps run in order, each {tool, arguments}, with tool one of update, claim, release, finish, next, ask, reply, diverge, brief (set or replace), bookmarks (add), column, advance, tag, archive, restore, column_template, import, verify, or a read of this list. The steps schema says what each one takes and does. A step argument written {\"$ref\": n, \"path\": \"/json/pointer\"} takes the value step n (0-based) returned: reads answer in JSON inside run (whole lists, never a page: summary {board, cards: [...]}, list {board, column or card, cards: [...]}, show the card with every event, search [{board, card}], with deep also found), writes answer with their text. It stops at the first step that fails, says which and how many did not run; the steps before stay done. board, when given, is the board of every step (required over a remote connection). A typical round: summary, then run [claim, update note, update set status done].", json!({"board": board, "steps": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"anyOf": steps}}, "by": by}), &["steps"]),
+        tool("run", &runs, json!({"board": board, "steps": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"type": "object", "properties": {"tool": {"type": "string", "enum": steps}, "arguments": {"type": "object"}}, "required": ["tool"]}}, "by": by}), &["steps"]),
         tool("create_board", "Create a board.", json!({"board": {"type": "string", "description": "new board id (letters, digits, - and _)"}, "title": {"type": "string"}, "repo": {"type": "array", "items": {"type": "string"}, "description": "folders linked to the board"}, "template": {"type": "string", "description": "board template (default: stages)"}, "by": by}), &["board", "title"]),
     ])
 }
@@ -414,7 +452,7 @@ fn resolve(v: &Value, done: &[Value]) -> Result<Value, String> {
     }
 }
 
-/// Runs the `steps` of a `run` in order and returns one result with each answer under `[i] <tool>` (i from 0). Each step's arguments first have their `$ref`s replaced (see `resolve`) by what the steps before returned: a read (one of `READS`) returns its JSON, any other tool its text (as a JSON string when it is not JSON). The `board` and `by` of the run replace those of every step. Every step runs as `call` runs a tool, so a remote caller is checked on each one. Stops at the first step that fails, saying `stopped at step <i> (<tool>): <k> step(s) not run`, with `isError` set; the steps before it stay done. Refuses `run` and `create_board` as steps, arguments that are not an object (absent ones count as empty), and a list that is empty or has more than 50 steps.
+/// Runs the `steps` of a `run` in order and returns one result with each answer under `[i] <tool>` (i from 0). Each step's arguments first have their `$ref`s replaced (see `resolve`) by what the steps before returned: a read (one of `READS`) returns its JSON, any other tool its text (as a JSON string when it is not JSON). The `board` and `by` of the run replace those of every step. Every step runs as `call` runs a tool, so a remote caller is checked on each one. An argument a write step does not take is ignored and named in the answer (see `strange`). Stops at the first step that fails, saying `stopped at step <i> (<tool>): <k> step(s) not run`, with `isError` set; the steps before it stay done. Refuses `run` and `create_board` as steps, arguments that are not an object (absent ones count as empty), and a list that is empty or has more than 50 steps.
 fn run(a: &Map<String, Value>, session: &Session) -> Value {
     let steps = a.get("steps").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     if steps.is_empty() || steps.len() > 50 {
@@ -425,6 +463,7 @@ fn run(a: &Map<String, Value>, session: &Session) -> Value {
     for (i, st) in steps.iter().enumerate() {
         let name = st["tool"].as_str().unwrap_or("");
         let given = st.get("arguments").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!({}));
+        let odd = given.as_object().and_then(|g| strange(name, g));
         let r = match (name, resolve(&given, &done)) {
             ("run" | "create_board", _) => result(format!("board: {name} cannot be a step of run"), true),
             (_, Err(m)) => result(format!("board: {m}"), true),
@@ -436,6 +475,9 @@ fn run(a: &Map<String, Value>, session: &Session) -> Value {
         };
         let text = r["content"][0]["text"].as_str().unwrap_or("").trim_end().to_string();
         out.push_str(&format!("[{i}] {name}\n{text}\n"));
+        if let Some(odd) = odd {
+            out.push_str(&format!("ignored, as {name} does not take it: {odd}\n"));
+        }
         if r["isError"] == true {
             out.push_str(&format!("stopped at step {i} ({name}): {} step(s) not run\n", steps.len() - i - 1));
             return result(out, true);
@@ -523,7 +565,7 @@ fn call_as(name: &str, a: &Map<String, Value>, session: &Session, json: bool) ->
             }
             ran
         }
-        Err(m) => (Err(crate::error::BoardError::Usage(m)), String::new()),
+        Err(m) => (Err(crate::error::BoardError::Usage(taught(name, &m))), String::new()),
     };
     let failed = match r {
         Ok(()) | Err(crate::error::BoardError::Findings) => false,
@@ -570,7 +612,7 @@ pub fn handle(msg: &Value, session: &mut Session) -> Option<Value> {
             }
         }
         "resources/list" => json!({"resources": [{"uri": "anyboard://guide", "name": "guide", "title": "How agents use AnyBoard", "mimeType": "text/markdown"}]}),
-        "resources/read" if p.get("uri").and_then(Value::as_str) == Some("anyboard://guide") => json!({"contents": [{"uri": "anyboard://guide", "mimeType": "text/markdown", "text": GUIDE}]}),
+        "resources/read" if p.get("uri").and_then(Value::as_str) == Some("anyboard://guide") => json!({"contents": [{"uri": "anyboard://guide", "mimeType": "text/markdown", "text": guide()}]}),
         "resources/read" => return Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "unknown resource"}})),
         _ => return Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("method not found: {method}")}})),
     };
