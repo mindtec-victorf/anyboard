@@ -191,13 +191,14 @@ struct Guest {
     agent: bool,
     role: Role,
     boards: Vec<String>,
+    manages: Vec<String>,
     people: Vec<String>,
 }
 
 impl Guest {
     /// Returns the guest as the store sees who asks (see `owner::admit`).
     fn caller(&self) -> Caller {
-        Caller { person: self.person.clone(), boards: self.boards.clone(), agent: self.agent }
+        Caller { person: self.person.clone(), boards: self.boards.clone(), manages: self.manages.clone(), agent: self.agent }
     }
 
     /// Returns whether the guest may open board `bid`: one of the ids of its `X-AnyBoard-Boards` header, or `user`, which for a guest is built from those boards alone (see `ro_as`).
@@ -206,7 +207,7 @@ impl Guest {
     }
 }
 
-/// Reads who a request comes from when the server runs behind AnyBoard Cloud with `token`: the `Authorization: Bearer <token>` header must match (compared in constant time) or the answer is 401; `X-AnyBoard-User` (the author of the writes, at most 40 characters), `X-AnyBoard-Role` (`viewer`, `commenter` or `editor`, the role on the board of the request) and `X-AnyBoard-Boards` (the board ids the user may open, separated by commas, possibly none) must be present or the answer is 400; `X-AnyBoard-People` (the handles of the space's members, separated by commas) is optional and, absent, leaves the list empty; `X-AnyBoard-Person` (the handle of the person, when the user is one of their keys) is optional too and, absent, is the user; `X-AnyBoard-Agent: 1` says a program of the person asks, and not the page.
+/// Reads who a request comes from when the server runs behind AnyBoard Cloud with `token`: the `Authorization: Bearer <token>` header must match (compared in constant time) or the answer is 401; `X-AnyBoard-User` (the author of the writes, at most 40 characters), `X-AnyBoard-Role` (`viewer`, `commenter` or `editor`, the role on the board of the request) and `X-AnyBoard-Boards` (the board ids the user may open, separated by commas, possibly none) must be present or the answer is 400; `X-AnyBoard-Manages` (the ids of the boards the person manages, where they may approve cards) is optional and, absent, says none; `X-AnyBoard-People` (the handles of the space's members, separated by commas) is optional and, absent, leaves the list empty; `X-AnyBoard-Person` (the handle of the person, when the user is one of their keys) is optional too and, absent, is the user; `X-AnyBoard-Agent: 1` says a program of the person asks, and not the page.
 fn guest(token: &str, h: &HeaderMap) -> std::result::Result<Guest, Response> {
     let header = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::trim);
     let sent = header("authorization").and_then(|a| a.strip_prefix("Bearer ")).unwrap_or("");
@@ -223,10 +224,11 @@ fn guest(token: &str, h: &HeaderMap) -> std::result::Result<Guest, Response> {
     };
     let Some(list) = header("x-anyboard-boards") else { return Err(err(400, "X-AnyBoard-Boards required")) };
     let boards = list.split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).collect();
+    let manages = header("x-anyboard-manages").unwrap_or("").split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).collect();
     let people = header("x-anyboard-people").unwrap_or("").split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect();
     let person = header("x-anyboard-person").filter(|p| !p.is_empty()).map_or_else(|| Ok(user.clone()), crate::model::ids::check_by);
     let Ok(person) = person else { return Err(err(400, "bad X-AnyBoard-Person")) };
-    Ok(Guest { user, person, agent: header("x-anyboard-agent") == Some("1"), role, boards, people })
+    Ok(Guest { user, person, agent: header("x-anyboard-agent") == Some("1"), role, boards, manages, people })
 }
 
 /// Returns the embedded page file name and content type for a static path: `/` and `/index.html` give `index.html`; `/favicon.svg` and any file under `/pkg/` (the page compiled to WebAssembly), `/css/`, `/fonts/` or `/backgrounds/` give that file, typed by its extension (text types in UTF-8); anything else is None.
@@ -689,7 +691,14 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
                         let (tb, tc, _) = b.target(&db, cid)?;
                         mine::decision(&db, &tb, &tc, n.parse().unwrap_or(0), who.as_ref().map(|g| g.user.as_str()))?
                     }
-                    ["cards", cid] => Value::Object(b.detail(&db, cid, events)?),
+                    ["cards", cid] => {
+                        let mut v = b.detail(&db, cid, events)?;
+                        if v.contains_key("candidate") && who.as_ref().is_none_or(|g| !g.agent) {
+                            let (tb, tc) = crate::cli::apply::locate(&db, &b, cid)?;
+                            v.extend(tb.approval_request(&db.conn, &tc)?.map(|r| ("approval_request".to_string(), r)));
+                        }
+                        Value::Object(v)
+                    }
                     _ => return Err(BoardError::NotFound("not found".into())),
                 }))
             }, false)

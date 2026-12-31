@@ -949,3 +949,27 @@ fn an_event_of_an_unknown_kind_is_kept_and_given_back_as_it_came() {
     assert!(card["events"].as_array().unwrap().contains(&json!(line)), "{card}");
     assert_eq!(call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None).0, 200);
 }
+
+#[test]
+fn only_who_manages_the_board_approves_on_the_page_and_never_an_agent() {
+    let s = start();
+    dev(&s._home, &["column", "todo", "--approval", "--board", "p"]);
+    let ask = |user: &str, manages: &str, agent: &str, method: &str, path: &str, body: Option<Value>| {
+        let mut h = who(user, "editor", "p,q");
+        h.extend([("X-AnyBoard-Manages", manages.to_string()), ("X-AnyBoard-Agent", agent.to_string())]);
+        raw(s.port, method, path, &h, &body.map(|b| b.to_string().into_bytes()).unwrap_or_default())
+    };
+    let seen = |user: &str, manages: &str, agent: &str| ask(user, manages, agent, "GET", "/api/b/p/cards/1", None).1["approval_request"].clone();
+    assert!(seen("bia", "", "0").is_null() && seen("bia", "q", "0").is_null() && seen("ana", "p", "1").is_null());
+    let etag = seen("ana", "p", "0")["etag"].clone();
+    let yes = |user: &str, manages: &str, agent: &str, etag: &Value| ask(user, manages, agent, "POST", "/api/ops", Some(json!({"board": "p", "ops": [{"op": "approve", "card": "1", "yes": true, "etag": etag}]})));
+    for (user, manages) in [("bia", ""), ("bia", "q")] {
+        assert_eq!(yes(user, manages, "0", &etag).1["code"], "admin");
+    }
+    assert_eq!(yes("ana", "p", "1", &etag).0, 400);
+    let (code, r) = yes("ana", "p", "0", &json!("old"));
+    assert_eq!((code, &r["code"]), (409, &json!("stale")));
+    assert_eq!(yes("ana", "p", "0", &etag).0, 200);
+    assert!(seen("ana", "p", "0").is_null());
+    assert!(ask("bia", "", "0", "GET", "/api/b/p/cards/1", None).1["candidate"].is_null());
+}

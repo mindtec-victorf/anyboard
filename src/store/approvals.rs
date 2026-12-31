@@ -25,6 +25,7 @@ pub struct Approval {
     pub other: Option<String>,
     pub counts: bool,
     pub to_confirm: bool,
+    pub refused: bool,
 }
 
 impl Approval {
@@ -77,6 +78,76 @@ fn changed(was: &Value, now: &Value) -> Vec<String> {
     out
 }
 
+/// Returns text `v` as the request of an approval shows it, at most 300 characters; null for anything else.
+fn shown(v: &Value) -> Value {
+    v.as_str().map_or(Value::Null, |s| if s.chars().count() > 300 { json!(s.chars().take(299).chain(['…']).collect::<String>()) } else { json!(s) })
+}
+
+/// Returns everything the basis `now` of a card is about, as the `covers` of a new request (see `Board::approval_request`): the parts of the text it has (`title`, `brief`, `text`), how many checklist items, the link, each reference and each attachment by name.
+fn whole(now: &Value) -> Vec<Value> {
+    let list = |k: &str| now[k].as_array().cloned().unwrap_or_default();
+    let mut out: Vec<Value> = ["title", "brief"].iter().filter(|k| now[**k].is_string()).map(|k| json!({"kind": "text", "label": k})).collect();
+    if !list("text").is_empty() {
+        out.push(json!({"kind": "text", "label": "text"}));
+    }
+    if !list("items").is_empty() {
+        out.push(json!({"kind": "items", "label": list("items").len().to_string()}));
+    }
+    if now["url"].is_string() {
+        out.push(json!({"kind": "link", "label": shown(&now["url"])}));
+    }
+    out.extend(list("refs").iter().map(|r| json!({"kind": "ref", "label": shown(r)})));
+    out.extend(list("files").iter().map(|f| json!({"kind": "file", "label": shown(&f[0])})));
+    out
+}
+
+/// Returns every difference between the basis `was` of an approval and the one of now, additions included, as the `covers` of a request for a new yes (see `Board::approval_request`): each has `from`, what it was, and `to`, what it is, one of them alone for what was added or removed. The text of the card, of which an approval keeps no words, and an attachment replaced under the same name have neither. What the approval does not say it knew is left out.
+fn between(was: &Value, now: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut tell = |kind: &str, label: &Value, from: &Value, to: &Value| {
+        let mut e = json!({"kind": kind, "label": shown(label)});
+        for (k, v) in [("from", from), ("to", to)] {
+            if v.is_string() {
+                e[k] = shown(v);
+            }
+        }
+        out.push(e);
+    };
+    let none = Value::Null;
+    for (k, kind) in [("title", "text"), ("brief", "text"), ("url", "link")] {
+        if let Some(old) = was.get(k).filter(|v| **v != now[k]) {
+            let label = if kind == "text" { json!(k) } else if now[k].is_string() { now[k].clone() } else { old.clone() };
+            tell(kind, &label, old, &now[k]);
+        }
+    }
+    for (k, kind) in [("items", "items"), ("refs", "ref"), ("files", "file")] {
+        let Some(old) = was.get(k) else { continue };
+        let missing = |x: &Value, y: &Value| -> Vec<Value> {
+            let there = y.as_array().map(Vec::as_slice).unwrap_or_default();
+            x.as_array().into_iter().flatten().filter(|i| !there.contains(i)).map(|i| if k == "files" { i[0].clone() } else { i.clone() }).collect()
+        };
+        let (mut gone, mut new) = (missing(old, &now[k]), missing(&now[k], old));
+        if k == "files" {
+            for name in gone.clone().iter().filter(|n| new.contains(n)) {
+                tell(kind, name, &none, &none);
+            }
+            let both: Vec<Value> = gone.iter().filter(|n| new.contains(n)).cloned().collect();
+            gone.retain(|n| !both.contains(n));
+            new.retain(|n| !both.contains(n));
+        }
+        if gone.len() == new.len() {
+            gone.iter().zip(&new).for_each(|(g, n)| tell(kind, n, g, n));
+        } else {
+            gone.iter().for_each(|g| tell(kind, g, g, &none));
+            new.iter().for_each(|n| tell(kind, n, &none, n));
+        }
+    }
+    if was.get("text").is_some_and(|t| *t != now["text"]) {
+        tell("text", &json!("text"), &none, &none);
+    }
+    out
+}
+
 /// Returns whether `a` and `b` name the same person, None being the person here, letter case aside.
 fn same(a: &Option<String>, b: &Option<String>) -> bool {
     match (a, b) {
@@ -94,6 +165,14 @@ fn behind(conn: &Connection) -> bool {
 pub fn manages(conn: &Connection, bid: &str) -> Result<bool> {
     let role: Option<String> = conn.query_row("SELECT r.value FROM meta r JOIN meta u ON u.key = 'sync.' || ?1 || '.url' WHERE r.key = 'sync.' || ?1 || '.role'", [bid], |r| r.get(0)).optional().map_err(sql_err)?;
     Ok(behind(conn) || role.is_none_or(|r| r == "admin"))
+}
+
+/// Returns whether the person this connection answers may approve the cards of board `bid` on the page: who manages it (see `manages`) and, behind AnyBoard Cloud, only who the Cloud said does (see `owner::Caller`).
+fn decides(conn: &Connection, bid: &str) -> Result<bool> {
+    if !behind(conn) {
+        return manages(conn, bid);
+    }
+    Ok(conn.prepare_cached("SELECT 1 FROM temp.managed WHERE board = ?1").and_then(|mut st| st.exists([bid])).unwrap_or(false))
 }
 
 /// Returns the columns that the metadata `meta` of a board marks as waiting for the person's approval.
@@ -221,6 +300,7 @@ struct Past {
 
 struct Consent {
     holds: bool,
+    no: bool,
     why: Option<String>,
     own: Option<String>,
 }
@@ -509,6 +589,7 @@ impl<'a> Lock<'a> {
             other: w.who.clone(),
             counts,
             to_confirm: self.to_confirm(cid, w)?,
+            refused: a["refused"] == json!(true),
         }))
     }
 
@@ -524,7 +605,7 @@ impl<'a> Lock<'a> {
                 let put = links.iter().find(|(_, p)| !same(&p.link, &w.who)).map(|(up, p)| format!("put under card {up} by {}", p.link.as_deref().unwrap_or("you")));
                 let own = self.since(cid, Some(w).filter(|_| put.is_none()), cid != at, true)?;
                 if w.ev["approval"]["withdrawn"] == json!(true) {
-                    return Ok(Consent { holds: false, why: put, own });
+                    return Ok(Consent { holds: false, no: w.ev["approval"]["refused"] == json!(true), why: put, own });
                 }
                 let mut why = None;
                 for id in &path {
@@ -536,17 +617,17 @@ impl<'a> Lock<'a> {
                 let now = changed(&w.ev["approval"]["of"], &self.basis(&at, &card, &md)?);
                 let on = if at == cid { String::new() } else { format!(" on card {at}") };
                 let why = why.or(put).or((!now.is_empty()).then(|| format!("{}{on} after {}", now.join(", "), whose(w))));
-                return Ok(Consent { holds: why.is_none(), why, own });
+                return Ok(Consent { holds: why.is_none(), no: false, why, own });
             }
             refused = refused.or(self.refused(&at, &words)?);
             let Some(up) = card.get("parent").and_then(Value::as_str) else { break };
             links.push((up.to_string(), self.past(&at)?));
             at = up.to_string();
         }
-        Ok(Consent { holds: false, why: refused, own: self.since(cid, None, false, true)? })
+        Ok(Consent { holds: false, no: false, why: refused, own: self.since(cid, None, false, true)? })
     }
 
-    /// Returns None when the card of view `v` may be offered, else why it waits for the person's yes, `Some(None)` when they just have not given one. Without a yes that holds (see `consent`), a card waits when its column asks for approval, now or as the person here left the card and the columns, and, in any other column, when another person created it, changed what it says, or made it work to do by moving it or changing the columns; one that is done or archived waits for nothing there. In a column that asks for approval only the yes of who manages the board counts (see `counts`).
+    /// Returns None when the card of view `v` may be offered, else why it waits for the person's yes, `Some(None)` when they just have not given one. Without a yes that holds (see `consent`), a card waits when its column asks for approval, now or as the person here left the card and the columns, and, in any other column, when another person created it, changed what it says, or made it work to do by moving it or changing the columns; one that is done or archived waits for nothing there. In a column that asks for approval only the yes of who manages the board counts (see `counts`). A no the person gave on the page (see `Board::decide`) holds the card in any column until a yes.
     fn waits(&mut self, v: &Map<String, Value>) -> Result<Option<Option<String>>> {
         let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
         let state = crate::store::read::state_of(v).map(str::to_string);
@@ -577,6 +658,8 @@ impl<'a> Lock<'a> {
             Some(c.why.or(c.own))
         } else if gone {
             Some(c.why.or(shifted))
+        } else if c.no {
+            Some(None)
         } else {
             None
         })
@@ -584,7 +667,7 @@ impl<'a> Lock<'a> {
 }
 
 impl Board {
-    /// Records that the person approved card `cid`: a `note` event whose text is their words `quote`, what the yes `covers` and what it does `not`, and which carries them as `approval` with what the card was then (see `basis`) and, in `seen` and `saw`, the changes other people had made on it and on the cards under it (see `Lock::seen`), so a later change shows. `heard` says how the words are known to be theirs: `chat`, typed to an agent on this computer, or `terminal`, typed by them in the command. Without it the yes is only `to_confirm`, and holds nothing open; when the card waits for one (see `waits_for_yes`), the person is asked on the card, and their answer there confirms it. A question an earlier yes left open is closed first. With `withdrawn`, records that they took it back, which needs no proof. Returns the number of the question asked. Fails with `quote what the person said` for a blank quote and with `say what the approval covers` for a blank `covers` on an approval.
+    /// Records that the person approved card `cid`: a `note` event whose text is their words `quote`, what the yes `covers` and what it does `not`, and which carries them as `approval` with what the card was then (see `basis`) and, in `seen` and `saw`, the changes other people had made on it and on the cards under it (see `Lock::seen`), so a later change shows. `heard` says how the words are known to be theirs: `chat`, typed to an agent on this computer, or `terminal`, typed by them in the command. Without it the yes is only `to_confirm`, and holds nothing open; when the card waits for one (see `waits_for_yes`), the person is asked on the card, and their answer there confirms it. A question an earlier yes left open is closed first. With `withdrawn`, records that they took it back, which needs no proof. Returns the number of the question asked. Fails with `quote what the person said` for a blank quote and with `say what the approval covers` for a blank `covers` on an approval. On the page `heard` is `page` (see `Board::decide`), and there `withdrawn` is a no, kept as `refused`; behind AnyBoard Cloud such a word says who gave it and that they manage the board (`admin`), as the Cloud signs the ones it receives.
     #[allow(clippy::too_many_arguments)]
     pub fn approve(&self, db: &mut Db, cid: &str, quote: &str, covers: &str, not: &str, withdrawn: bool, heard: Option<&str>, by: &str) -> Result<Option<i64>> {
         let by = check_by(by)?;
@@ -596,6 +679,9 @@ impl Board {
             return Err(BoardError::Usage("say what the approval covers: --covers \"...\"".into()));
         }
         let pt = crate::cli::fmt::portuguese();
+        let page = heard == Some("page");
+        let signer = if page && behind(&db.conn) { me(&db.conn) } else { None };
+        let quote = signer.as_ref().map_or_else(|| quote.to_string(), |n| format!("{n}: {quote}"));
         db.batch(|db| {
             let lock = Lock::new(self, &db.conn, Vec::new(), false)?;
             let mut open = Vec::new();
@@ -605,7 +691,7 @@ impl Board {
             drop(lock);
             open.dedup();
             for n in open {
-                self.answer(db, cid, n, if pt { "substituída pelo registro mais novo" } else { "replaced by a newer record" }, &by, None, true, None)?;
+                self.answer(db, cid, n, if pt { "não vale mais: há um registro mais novo" } else { "no longer counts: there is a newer record" }, &by, None, true, None)?;
             }
             let mut asked = None;
             if !withdrawn && heard.is_none() && self.waits_for_yes(&db.conn, cid)?.is_some() {
@@ -614,11 +700,14 @@ impl Board {
                 asked = Some(self.ask(db, cid, &text, crate::store::talk::choices(&[yes.into(), no.into()], None, None)?, &by, None)?);
             }
             let to_confirm = !withdrawn && heard.is_none();
-            let mut note = format!("{}: \"{quote}\"", if withdrawn { "Approval taken back by the person" } else if to_confirm { "Approval by the person, to confirm" } else { "Approved by the person" });
+            let mut note = format!("{}: \"{quote}\"", if withdrawn && page { "Not approved by the person" } else if withdrawn { "Approval taken back by the person" } else if to_confirm { "Approval by the person, to confirm" } else { "Approved by the person" });
             for (k, v) in [("covers", covers), ("does not cover", not)] {
                 if !v.is_empty() {
                     note.push_str(&format!(" · {k}: {v}"));
                 }
+            }
+            if let Some(n) = &signer {
+                note = note.replacen("by the person", &format!("by {n}"), 1);
             }
             db.write(|ctx| {
                 let (card, md, _) = self.read_card(ctx.tx, cid)?;
@@ -634,10 +723,75 @@ impl Board {
                     if let Some(m) = &asked {
                         a["ask"] = json!({"ts": m["ts"], "text": m["text"]});
                     }
+                } else if page {
+                    a["refused"] = json!(true);
+                    a["heard"] = json!("page");
+                }
+                if signer.is_some() {
+                    a["admin"] = json!(true);
                 }
                 self.append_event(ctx, cid, &by, "note", None, Some(&note), vec![("approval", a)], None)
             })?;
             Ok(asked.and_then(|m| m["n"].as_i64()))
+        })
+    }
+
+    /// Returns what the page asks who reads card `cid` to approve; None when the card waits for no yes or they may not give it (see `decides`). `state` is `new`, or `changed` when their own last yes no longer holds. `covers` is a list of {kind: text, items, link, ref or file, label, from?, to?}: all the yes will cover (see `whole`) or, when `changed`, what changed since the last one (see `between`), then with `approved_at` and, when known, `by`, who wrote the last change. `etag` names all of that as it is now, with the attachments, the words already given and what other people changed on the card and the ones under it, so an answer to an older request is told apart (see `decide`). `n` is the number of the open question that asks to confirm an approval, when there is one.
+    pub fn approval_request(&self, conn: &Connection, cid: &str) -> Result<Option<Value>> {
+        if !decides(conn, &self.id)? || self.waits_for_yes(conn, cid)?.is_none() {
+            return Ok(None);
+        }
+        let (card, md, etag) = self.read_card(conn, cid)?;
+        let mut lock = Lock::new(self, conn, Vec::new(), false)?;
+        let now = lock.basis(cid, &card, &md)?;
+        let words = lock.words(cid)?;
+        let mut out = json!({"state": "new", "covers": whole(&now)});
+        let last = lock.newest(cid, &words, true)?.filter(|w| w.who.is_none() && w.ev["approval"]["of"].is_object());
+        if let Some(w) = last {
+            let mut covers = between(&w.ev["approval"]["of"], &now);
+            if covers.is_empty() {
+                covers.push(json!({"kind": "text", "label": "text"}));
+            }
+            out = json!({"state": "changed", "covers": covers, "approved_at": w.ev.get("ts")});
+            let evs = self.events(conn, cid)?;
+            let after = evs.iter().rposition(|e| e.contains_key("approval") && e.get("ts") == w.ev.get("ts")).map_or(0, |i| i + 1);
+            let by = evs[after..].iter().rev().find(|e| content(e).is_some()).and_then(|e| e.get("by").cloned());
+            let other = lock.past(cid)?.marks.iter().find(|m| m.who.is_some() && !m.covered(w, false)).map(|m| json!(m.who));
+            if let Some(b) = by.or(other) {
+                out["by"] = b;
+            }
+        }
+        for w in words.iter().rev() {
+            if let Some(m) = lock.question(cid, w)?.filter(|m| m["open"] == json!(true)) {
+                out["n"] = m["n"].clone();
+                break;
+            }
+        }
+        let given: Vec<&Map<String, Value>> = words.iter().map(|w| &w.ev).collect();
+        out["etag"] = json!(name(&json!([etag, now, given, lock.seen(cid)?]).to_string()));
+        Ok(Some(out))
+    }
+
+    /// Records the answer a person gave on the page to the approval request of card `cid`, `yes` or no, with what they wrote along in `text`: a yes approves the card as it is, and a no holds it until a yes. Only the question that asks to confirm an approval closes. Fails, writing nothing, when it is not a person who writes (`Db::person`, and `by` is `human` or their own name), when they do not manage the board (see `decides`), and, with a conflict, when `etag` is not the one of the request as it is now (see `approval_request`): the answer counts only for what they saw.
+    pub fn decide(&self, db: &mut Db, cid: &str, yes: bool, text: &str, etag: &str, by: &str) -> Result<()> {
+        db.batch(|db| {
+            if !db.person || !(by == "human" || me(&db.conn).is_some_and(|m| m.eq_ignore_ascii_case(by))) {
+                return Err(BoardError::Usage("only a person approves a card, on the page".into()));
+            }
+            if !decides(&db.conn, &self.id)? {
+                return Err(BoardError::Usage("only admins of the board approve its cards".into()));
+            }
+            if self.approval_request(&db.conn, cid)?.is_none_or(|r| r["etag"] != json!(etag)) {
+                return Err(BoardError::Conflict("card changed since you read it; reload and retry".into(), Value::Object(self.view(&db.conn, cid)?)));
+            }
+            let pt = crate::cli::fmt::portuguese();
+            let said = match (text.trim(), yes) {
+                ("", true) => if pt { "Sim" } else { "Yes" },
+                ("", false) => if pt { "Não" } else { "No" },
+                (t, _) => t,
+            };
+            let covers = if !yes { "" } else if pt { "o card como estava na página" } else { "the card as the page showed it" };
+            self.approve(db, cid, said, covers, "", !yes, Some("page"), by).map(|_| ())
         })
     }
 
@@ -779,6 +933,49 @@ mod tests {
         assert_eq!((ready(&b, &db), b.approvals(&db.conn).unwrap().len()), (0, 1));
         set_gate(&mut db, &mut b, "todo", false, "ana").unwrap();
         assert!(ready(&b, &db) == 1 && !b.meta.contains_key(GATES));
+    }
+
+    #[test]
+    fn the_answer_of_the_page_counts_for_what_the_person_saw_and_only_theirs() {
+        let t = tempfile::tempdir().unwrap();
+        let mut db = Db::open_rw(t.path()).unwrap();
+        let mut b = Board::init(&mut db, "p", "P", &[], None, t.path()).unwrap();
+        b.add(&mut db, "1", "Banner", json!({"url": "https://a.test/1"}).as_object().unwrap().clone(), Some("- [ ] a\n- [ ] b\n".into()), "claude-a", None).unwrap();
+        let ask = |b: &Board, db: &Db| b.approval_request(&db.conn, "1").unwrap();
+        assert!(ask(&b, &db).is_none(), "no column asks for approval");
+        set_gate(&mut db, &mut b, "todo", true, "ana").unwrap();
+        let r = ask(&b, &db).unwrap();
+        assert_eq!((&r["state"], &r["covers"]), (&json!("new"), &json!([{"kind": "text", "label": "title"}, {"kind": "items", "label": "2"}, {"kind": "link", "label": "https://a.test/1"}])));
+        assert!(b.decide(&mut db, "1", true, "", r["etag"].as_str().unwrap(), "human").is_err(), "an agent");
+        db.person = true;
+        assert!(b.decide(&mut db, "1", true, "", r["etag"].as_str().unwrap(), "claude-a").is_err(), "signed by an agent");
+        assert!(matches!(b.decide(&mut db, "1", true, "", "old", "human"), Err(BoardError::Conflict(..))));
+        assert!(b.waits_for_yes(&db.conn, "1").unwrap().is_some());
+
+        let other = b.ask(&mut db, "1", "Which color?", vec![], "claude-a", None).unwrap()["n"].clone();
+        let n = b.approve(&mut db, "1", "go on", "all", "", false, None, "claude-a").unwrap();
+        let r = ask(&b, &db).unwrap();
+        assert_eq!(r["n"], json!(n.unwrap()));
+        b.decide(&mut db, "1", false, "", r["etag"].as_str().unwrap(), "human").unwrap();
+        assert!(b.waits_for_yes(&db.conn, "1").unwrap().is_some(), "the no does not confirm what the agent recorded");
+        let open: Vec<Value> = messages_of(&b.events(&db.conn, "1").unwrap()).iter().filter(|m| m["open"] == true).map(|m| m["n"].clone()).collect();
+        assert_eq!(open, [other]);
+        assert!(b.approval(&db.conn, "1").unwrap().unwrap().refused);
+
+        let r = ask(&b, &db).unwrap();
+        assert!(r.get("n").is_none());
+        b.decide(&mut db, "1", true, "with care", r["etag"].as_str().unwrap(), "human").unwrap();
+        assert!(ask(&b, &db).is_none() && b.approval(&db.conn, "1").unwrap().unwrap().holds());
+        b.set(&mut db, "1", json!({"url": "https://a.test/2"}).as_object().unwrap().clone(), None, "claude-a", None, None).unwrap();
+        let r = ask(&b, &db).unwrap();
+        assert_eq!((&r["state"], &r["by"], &r["covers"]), (&json!("changed"), &json!("claude-a"), &json!([{"kind": "link", "label": "https://a.test/2", "from": "https://a.test/1", "to": "https://a.test/2"}])));
+    }
+
+    #[test]
+    fn what_changed_since_a_yes_names_what_came_and_what_went() {
+        let was = json!({"title": "A", "items": ["a", "b"], "files": [["x.png", "1"], ["y.png", "1"]], "refs": null, "text": ["l1"]});
+        let now = json!({"title": "A", "items": ["a", "c"], "files": [["x.png", "2"]], "refs": ["r"], "text": ["l1", "l2"], "url": "https://a.test"});
+        assert_eq!(json!(between(&was, &now)), json!([{"kind": "items", "label": "c", "from": "b", "to": "c"}, {"kind": "ref", "label": "r", "to": "r"}, {"kind": "file", "label": "x.png"}, {"kind": "file", "label": "y.png", "from": "y.png"}, {"kind": "text", "label": "text"}]));
     }
 
     #[test]

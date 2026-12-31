@@ -172,6 +172,13 @@ the card's `messages` (and their `replies`) then list `reactions: [{emoji, by: [
 mentions someone with `@[label](user:<name>)`, `@[label](agent:<name>)` or `@[label](board:<id>)`; one an agent
 writes that mentions a person shows the person a desktop notice.
 
+A card that waits for a yes, read by a person who manages the board, has `approval_request: {state: new|changed, covers:
+[{kind: text|items|link|ref|file, label, from?, to?}], by?, approved_at?, etag, n?}`: what the yes covers or, when `changed`,
+what changed since the last one and who changed it; `n` is the open question that asks to confirm an approval. The page answers with
+`{"op": "approve", "card": "30", "yes": true, "etag": "...", "text"?}`, the `etag` being the one of the request: 409 with code
+`stale` when anything it names changed. `"yes": false` holds the card until a yes. The op is refused to agents, to who does not
+manage the board (code `admin`), in `devboard apply` and in MCP.
+
 A card one agent holds whole has it in `claimed_by` (`{agent, since, until, note, session?, host?}`). When several agents are
 on the card, or one holds a checklist item, the card also has `claims`: one entry per agent with the same fields plus `item`
 (the item's text), `n` (its number, missing once the text left the checklist) or `presence: true` for an agent that wrote on the
@@ -279,6 +286,7 @@ stays out of the process list. Every request then needs these headers, set by th
 | `X-AnyBoard-User` | Who is acting; writes are signed with it (400 when missing) |
 | `X-AnyBoard-Role` | `viewer`, `commenter` or `editor` on the board of the request (400 otherwise) |
 | `X-AnyBoard-Boards` | Comma list of the boards this person may open |
+| `X-AnyBoard-Manages` | Comma list of the boards this person manages, where they may approve cards on the page; without it, none |
 
 A board outside the list answers 404, and `/api/boards`, `/api/today`, search and `/api/events` leave it out. For you (`user`) is
 open to every guest and built only from the boards of the list; a For you card of another board answers 404, and a

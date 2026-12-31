@@ -547,7 +547,7 @@ fn call_as(name: &str, a: &Map<String, Value>, session: &Session, json: bool) ->
         .or_else(|| std::env::var("DEVBOARD_AGENT").ok().filter(|v| !v.is_empty()))
         .or_else(|| session.by.clone())
         .unwrap_or_else(|| "agent".into());
-    let only = session.remote.as_ref().map(|r| crate::store::owner::Caller { person: r.person.clone(), boards: r.boards.clone(), agent: true });
+    let only = session.remote.as_ref().map(|r| crate::store::owner::Caller { person: r.person.clone(), boards: r.boards.clone(), manages: Vec::new(), agent: true });
     let (r, mut out) = match command(name, a, &by, json) {
         Ok((mut cmd, file)) => {
             if session.web && name == "finish" {

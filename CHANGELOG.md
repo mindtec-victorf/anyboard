@@ -19,6 +19,7 @@
 - **A yes also ends when the link, the references, an attachment or an approved line of the text changes.** New lines, new attachments, ticks and the summary do not end it.
 - **`approve` checks the quote.** It must be what the person typed to an agent on this computer after being asked; only salted marks of the words stay, here, for 24 hours. Any other quote is to confirm: it opens nothing, and the card asks the person.
 - **In an approval column only the yes of who manages the board counts,** on every computer and in the Cloud. The yes of an editor shows with their name.
+- **A card that waits for your yes asks for it on the page,** with what the yes covers or what changed since the last one. Approve or Do not approve counts only for what you saw: when the card changed meanwhile, nothing is recorded. Only a person who manages the board answers, and a no holds the card until a yes.
 - **An agent cannot start a card that waits for a yes** with `claim`, `set --start`, `move`, `finish`, `apply` or MCP; the message says how to ask. A person still can, on the page.
 - **A no to a divergence holds the card** until the person says yes to it or to a new one on the same item, and an agent no longer answers its own divergence.
 - **What you read says who wrote it, right beside it.** In `next`, `claim`, `show`, `brief`, lists and the start of a session, what another person wrote comes after `written by <name>`. Your own text looks the same as before.

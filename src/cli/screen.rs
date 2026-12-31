@@ -539,10 +539,12 @@ impl<'a> Sheet<'a> {
     }
 }
 
-/// Returns the last word on a card as one line: whether it is approved, to confirm, approved before a change (and what changed) or taken back, when, the words, what the yes covers and what it does not. One of somebody else names them, and one of who does not manage the board says so.
+/// Returns the last word on a card as one line: whether it is approved, refused, to confirm, approved before a change (and what changed) or taken back, when, the words, what the yes covers and what it does not. One of somebody else names them, and one of who does not manage the board says so.
 pub fn approval_line(a: &crate::store::approvals::Approval) -> String {
     let who = a.other.clone().unwrap_or_else(|| "the person".into());
-    let state = if a.withdrawn {
+    let state = if a.refused {
+        format!("not approved by {who}: it waits for their yes")
+    } else if a.withdrawn {
         a.other.as_ref().map_or("approval taken back".to_string(), |o| format!("approval taken back by {o}"))
     } else if a.to_confirm {
         format!("approval by {who}, to confirm: their words were not found in what they typed here, so it opens nothing until they confirm it")

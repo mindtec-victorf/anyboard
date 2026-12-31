@@ -48,6 +48,7 @@ pub enum Op {
     NewColumn { title: Option<String>, from: Option<(String, String)> },
     SaveTemplate { key: String, name: String, content: bool },
     SaveBoardTemplate { name: String, keep: String, background: bool, auto: Option<String> },
+    Approve { card: String, yes: bool, text: String, etag: String },
 }
 
 impl Op {
@@ -59,6 +60,7 @@ impl Op {
             Op::TypeTime { card, .. } | Op::FixTime { card, .. } | Op::UseTime { card, .. } | Op::Free { card, .. } => Some(card),
             Op::Archive { .. } | Op::Background { .. } | Op::Column { .. } | Op::TagColor { .. } | Op::UserOrder { .. } | Op::Bookmark { .. } | Op::Unbookmark { .. } => None,
             Op::NewColumn { .. } | Op::SaveTemplate { .. } | Op::SaveBoardTemplate { .. } => None,
+            Op::Approve { card, .. } => Some(card),
         }
     }
 }
@@ -74,7 +76,7 @@ fn need_text(o: &Map<String, Value>, kind: &str, key: &str) -> Result<String> {
 }
 
 /// Returns the source board and card id a page op writes on: `<board>:<card>` on the `user` board, a linked id on a regular board, else the board's own card; fails with `card <repr> not found` for an unknown card.
-fn locate(db: &Db, board: &AnyBoard, cid: &str) -> Result<(Board, String)> {
+pub(crate) fn locate(db: &Db, board: &AnyBoard, cid: &str) -> Result<(Board, String)> {
     let (tb, tc) = match board {
         AnyBoard::User => crate::special::userboard::split(db, cid)?,
         _ => {
@@ -86,9 +88,9 @@ fn locate(db: &Db, board: &AnyBoard, cid: &str) -> Result<(Board, String)> {
     Ok((tb, tc))
 }
 
-/// Checks the rules of an op on an existing card that need the stored card: a given `etag` must equal the card's current etag, and, on the page (`page`), a `move` to done of a card an agent holds needs `force`, which the page sends once the person confirms; both fail with a conflict carrying the card view.
+/// Checks the rules of an op on an existing card that need the stored card: a given `etag` must equal the card's current etag, but for `approve`, whose etag is of its request and is checked as it runs (see `Board::decide`), and, on the page (`page`), a `move` to done of a card an agent holds needs `force`, which the page sends once the person confirms; both fail with a conflict carrying the card view.
 fn guard_page(db: &Db, tb: &Board, tc: &str, o: &Map<String, Value>, page: bool) -> Result<()> {
-    if let Some(e) = o.get("etag").and_then(Value::as_str) {
+    if let Some(e) = o.get("etag").and_then(Value::as_str).filter(|_| o.get("op") != Some(&json!("approve"))) {
         let (_, _, current) = tb.read_card(&db.conn, tc)?;
         if e != current {
             return Err(BoardError::Conflict("card changed since you read it; reload and retry".into(), Value::Object(tb.view(&db.conn, tc)?)));
@@ -343,6 +345,10 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
     if set != OpSet::Page && o.contains_key("etag") && board.read_card(&db.conn, &cid).is_ok() {
         guard_page(db, board, &cid, o, false)?;
     }
+    if kind.as_str() == Some("approve") && set == OpSet::Page {
+        let Some(yes) = o.get("yes").and_then(Value::as_bool) else { return Err(BoardError::Usage("yes must be true/false".into())) };
+        return Ok(Op::Approve { card: cid, yes, text: o.get("text").and_then(Value::as_str).unwrap_or_default().to_string(), etag: need_text(o, "approve", "etag")? });
+    }
     if kind.as_str() == Some("move_board") && (set == OpSet::Page || db.only.is_none()) {
         if !known.contains_key(&cid) {
             return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
@@ -595,6 +601,9 @@ fn step(db: &mut Db, board: &AnyBoard, op: Op, src: Option<&str>, by: &str) -> R
         }
         (Op::MoveBoard { to, .. }, Some((tb, tc))) => {
             crate::cli::move_card::move_cards(db, &tb, &[tc], &to, by)?;
+        }
+        (Op::Approve { yes, text, etag, .. }, Some((tb, tc))) => {
+            tb.decide(db, &tc, yes, &text, &etag, by)?;
         }
         (Op::Message { text, .. }, Some((tb, tc))) => {
             tb.message(db, &tc, &text, by, src)?;
