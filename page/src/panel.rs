@@ -1,4 +1,4 @@
-use crate::dom::{by_id, doc, el, focus, icon, key, listen, qsa, window, El};
+use crate::dom::{by_id, doc, el, focus, icon, key, listen, qsa, window, El, Spot};
 use crate::i18n::t;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -20,7 +20,7 @@ pub struct Tab {
 }
 
 thread_local! {
-    static OPEN: RefCell<Option<(String, JsValue, Option<Element>)>> = const { RefCell::new(None) };
+    static OPEN: RefCell<Option<(String, JsValue, Option<Spot>)>> = const { RefCell::new(None) };
 }
 
 /// Returns the one-line bar of a side panel: a back button when `h.back` is set, the icon, the title (cut with an ellipsis, its full text on hover), the actions, a button that toggles full width on the panel holding the bar, and the close button that calls `h.on_close`.
@@ -59,8 +59,8 @@ pub fn tabs(list: Vec<Tab>, on: &str, pick: Rc<dyn Fn(&'static str)>) -> El {
 /// Opens side panel `aside.drawer.side#<id>` labelled `label` and returns it, creating it at the end of the page the first time. Any other open side panel closes, and an open card leaves its route (see `drawer::leave`), so only one side panel shows at a time. A panel that was closed takes the focus and remembers the element that had it (when that element sat in a panel or in the drawer, the one the panel it replaces remembered); while it is open, Escape anywhere on the page that no dialog or menu stopped closes it.
 pub fn open(id: &str, label: &str) -> Element {
     let prior = OPEN.with(|o| o.borrow().as_ref().and_then(|(_, _, t)| t.clone()));
-    let active = doc().active_element();
-    let trigger = if active.as_ref().is_some_and(|a| a.closest(".drawer").ok().flatten().is_some()) { prior } else { active };
+    let in_panel = doc().active_element().is_some_and(|a| a.closest(".drawer").ok().flatten().is_some());
+    let trigger = if in_panel { prior } else { Spot::now() };
     for p in qsa(&doc().into(), "aside.side.on") {
         if p.id() != id {
             close(&p.id());
@@ -108,7 +108,7 @@ pub fn close(id: &str) {
     if let Some((_, on_key, trigger)) = slot {
         let _ = window().remove_event_listener_with_callback("keydown", on_key.unchecked_ref());
         if let Some(t) = trigger {
-            focus(&t);
+            t.back();
         }
     }
 }

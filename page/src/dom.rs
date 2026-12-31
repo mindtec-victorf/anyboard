@@ -197,6 +197,110 @@ pub fn focus(e: &Element) {
     }
 }
 
+/// Focuses an element when it can take focus, without scrolling to it.
+pub fn focus_still(e: &Element) {
+    let still = js_sys::Object::new();
+    let _ = Reflect::set(&still, &"preventScroll".into(), &JsValue::TRUE);
+    call(e, "focus", &[still.into()]);
+}
+
+/// Returns whether nothing on the page has the focus, as after a redraw takes away the element that had it.
+pub fn focus_lost() -> bool {
+    doc().active_element().is_none_or(|e| e.tag_name() == "BODY")
+}
+
+/// Returns how `e` is told from others by what it stands for, as an attribute selector: its id, else its card, message, column or tab.
+fn identity(e: &Element) -> Option<String> {
+    ["id", "data-id", "data-n", "data-col", "data-tab"].iter().find_map(|k| {
+        let v = e.get_attribute(k).filter(|v| !v.is_empty())?;
+        Some(format!("[{k}=\"{}\"]", css_escape(&v)))
+    })
+}
+
+/// Returns what a control is called: its `aria-label`, else its text.
+fn label_of(e: &Element) -> String {
+    e.get_attribute("aria-label").or_else(|| e.text_content()).unwrap_or_default().trim().to_string()
+}
+
+/// The place of the focus on the page, which outlives a redraw: the element that had it and how to find the one drawn in its place.
+#[derive(Clone)]
+pub struct Spot {
+    node: Element,
+    name: String,
+    own: bool,
+    area: String,
+    label: String,
+    alike: usize,
+    order: usize,
+    near: Vec<String>,
+}
+
+impl Spot {
+    /// Returns the place of the focus now, None when nothing has it.
+    pub fn now() -> Option<Self> {
+        doc().active_element().filter(|e| e.tag_name() != "BODY").map(Self::of)
+    }
+
+    /// Returns the place of element `node`.
+    pub fn of(node: Element) -> Self {
+        let tag = node.tag_name().to_lowercase();
+        let class = |e: &Element| e.class_list().item(0).map(|c| format!(".{}", css_escape(&c)));
+        let own = identity(&node);
+        let name = own.clone().map(|i| format!("{tag}{i}")).unwrap_or_else(|| match (class(&node), node.get_attribute("role"), node.parent_element()) {
+            (Some(c), _, _) => format!("{tag}{c}"),
+            (None, Some(r), _) => format!("{tag}[role=\"{r}\"]"),
+            (None, None, Some(p)) => format!("{}{} > {tag}", p.tag_name().to_lowercase(), class(&p).unwrap_or_default()),
+            _ => tag.clone(),
+        });
+        let up = |e: &Element| std::iter::successors(e.parent_element(), |p| p.parent_element()).find_map(|p| identity(&p));
+        let area = up(&node).unwrap_or_else(|| "body".into());
+        let label = label_of(&node);
+        let list = qs(&area).map(|a| qsa(&a, &name)).unwrap_or_default();
+        let order = list.iter().position(|e| *e == node).unwrap_or(0);
+        let alike = list.iter().take(order).filter(|e| label_of(e) == label).count();
+        let row = node.closest("[data-id]").ok().flatten();
+        let near = row.map(|r| [r.next_element_sibling(), r.previous_element_sibling()].into_iter().flatten().filter(|e| e.has_attribute("data-id")).filter_map(|e| identity(&e)).collect()).unwrap_or_default();
+        Spot { node, name, own: own.is_some(), area, label, alike, order, near }
+    }
+
+    /// Returns whether the place is inside `root`.
+    pub fn inside(&self, root: &Element) -> bool {
+        root.contains(Some(&self.node))
+    }
+
+    /// Returns the element that stands at this place now: the same one while it is on the page; the one with its id, card, message, column or tab; in the same area, the control with the same name, else, for anything but a text button, the one in the same order; and, when its row is gone, the first control of the row next to it.
+    fn find(&self) -> Option<Element> {
+        if self.node.is_connected() {
+            return Some(self.node.clone());
+        }
+        if self.own {
+            if let Some(e) = qs(&self.name) {
+                return Some(e);
+            }
+        } else if let Some(area) = qs(&self.area) {
+            let list = qsa(&area, &self.name);
+            let same: Vec<&Element> = list.iter().filter(|e| label_of(e) == self.label).collect();
+            if let Some(e) = same.get(self.alike).or(same.last()) {
+                return Some((*e).clone());
+            }
+            if !self.node.class_list().contains("btn") {
+                if let Some(e) = list.get(self.order).or(list.last()) {
+                    return Some(e.clone());
+                }
+            }
+        }
+        let row = self.near.iter().find_map(|r| qs(&format!("#view {r}")))?;
+        if row.has_attribute("tabindex") || row.tag_name() == "BUTTON" { Some(row) } else { q(&row, "button,a,[tabindex]") }
+    }
+
+    /// Gives the focus back to this place without scrolling; returns whether something took it.
+    pub fn back(&self) -> bool {
+        let Some(e) = self.find() else { return false };
+        focus_still(&e);
+        doc().active_element().as_ref() == Some(&e)
+    }
+}
+
 /// Scrolls an element into view at the nearest edge, in both directions.
 pub fn scroll_near(e: &Element) {
     let o = web_sys::ScrollIntoViewOptions::new();
@@ -419,11 +523,25 @@ async fn wait(slot: Slot) -> Value {
 
 pub type Close = Rc<dyn Fn(Value)>;
 
-/// Shows a modal over the page and returns the value its content passes to `close`; Esc or a click outside gives `null`, and focus returns to where it was.
+/// Keeps Tab inside `root` for keydown `e`: from the last control it goes to the first, with Shift from the first to the last, and from outside to the first.
+fn trap(root: &Element, e: &Event) {
+    let all: Vec<Element> = qsa(root, "a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select,textarea,[tabindex=\"0\"]").into_iter().filter(|x| x.get_bounding_client_rect().width() > 0.0).collect();
+    let (Some(first), Some(last)) = (all.first(), all.last()) else { return e.prevent_default() };
+    let back = prop(e, "shiftKey").as_bool().unwrap_or(false);
+    let at = doc().active_element();
+    let out = !at.as_ref().is_some_and(|a| root.contains(Some(a)) && a != root);
+    let edge = if back { first } else { last };
+    if out || at.as_ref() == Some(edge) {
+        e.prevent_default();
+        focus(if back { last } else { first });
+    }
+}
+
+/// Shows a modal over the page and returns the value its content passes to `close`; Esc or a click outside gives `null`. The focus starts on the option already picked, else on the first field or button, stays inside with Tab (see `trap`), and returns to where it was (see `Spot`).
 pub async fn modal(build: impl FnOnce(Close) -> Element) -> Value {
     let veil = by_id("veil").expect("veil");
     let slot: Slot = Rc::new(RefCell::new((None, None)));
-    let prev = doc().active_element();
+    let prev = Spot::now();
     let on_key: Rc<RefCell<JsValue>> = Rc::new(RefCell::new(JsValue::UNDEFINED));
     let close: Close = {
         let (veil, slot, on_key) = (veil.clone(), slot.clone(), on_key.clone());
@@ -436,13 +554,16 @@ pub async fn modal(build: impl FnOnce(Close) -> Element) -> Value {
             let f = on_key.borrow().clone();
             let _ = window().remove_event_listener_with_callback_and_bool("keydown", f.unchecked_ref(), true);
             if let Some(p) = &prev {
-                focus(p);
+                p.back();
             }
             settle(&slot, v);
         })
     };
-    let c2 = close.clone();
+    let (c2, v3) = (close.clone(), veil.clone());
     *on_key.borrow_mut() = listen(&window(), "keydown", true, move |e| {
+        if key(&e) == "Tab" {
+            return trap(&v3, &e);
+        }
         if key(&e) == "Escape" {
             e.prevent_default();
             e.stop_propagation();
@@ -460,7 +581,7 @@ pub async fn modal(build: impl FnOnce(Close) -> Element) -> Value {
     .into_js_value();
     veil.set_onclick(Some(click.unchecked_ref()));
     let _ = veil.class_list().add_1("on");
-    if let Some(f) = q(&veil, "input,button.btn,button") {
+    if let Some(f) = q(&veil, "input:checked").or_else(|| q(&veil, "input,button.btn,button")) {
         focus(&f);
     }
     wait(slot).await

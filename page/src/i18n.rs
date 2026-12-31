@@ -34,6 +34,11 @@ pub fn tf(key: &str, vars: &[(&str, &dyn Display)]) -> String {
     fill(&raw, vars)
 }
 
+/// Returns the text of `key` for `count` things: `<key>_one` for exactly one, else `key` with its `{n}`.
+pub fn counted(key: &str, count: usize) -> String {
+    if count == 1 { t(&format!("{key}_one")) } else { tf(key, &[("n", &count)]) }
+}
+
 /// Replaces each `{word}` in `s` whose word is a key of `vars` with its value.
 fn fill(s: &str, vars: &[(&str, &dyn Display)]) -> String {
     let mut out = String::with_capacity(s.len());

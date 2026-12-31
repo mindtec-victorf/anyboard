@@ -2,7 +2,7 @@ use crate::compose::enter_sends;
 use crate::datefield::{date_field, page_iso};
 use crate::deadlines::open;
 use crate::dom::{by_id, el, enc, focus, icon, listen, now, spawn, target_value, today_iso, El, Kid};
-use crate::i18n::{t, tf};
+use crate::i18n::{counted, t, tf};
 use crate::router::go;
 use crate::today::{board_cell, filters, gobs, head, plain};
 use crate::ui::toast;
@@ -127,11 +127,6 @@ fn when(ts: &str) -> String {
 /// Returns how many whole days ago `ts` was, at least 1.
 fn days(ts: &str) -> i64 {
     ((now() - crate::dom::parse_date(ts)) / DAY).floor().max(1.0) as i64
-}
-
-/// Returns the text of `key` for `count` things: `<key>_one` for exactly one, else `key` with its `{n}`.
-fn counted(key: &str, count: usize) -> String {
-    if count == 1 { t(&format!("{key}_one")) } else { tf(key, &[("n", &count)]) }
 }
 
 /// Returns a small button with `label`, `main` for the one the row suggests, that runs `run`.

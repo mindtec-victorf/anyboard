@@ -3,7 +3,7 @@ use crate::api::{get, ops, send_to_agent, upload, ApiErr};
 use crate::board::{col_name, current_lanes};
 use crate::card::avatar;
 use crate::guess;
-use crate::dom::{by_id, el, enc, focus, key, listen, next_frame, parse_date, prop, q, session_get, session_set, set_timeout, spawn, target_value, El, Kid};
+use crate::dom::{by_id, el, enc, focus, focus_lost, focus_still, key, listen, next_frame, parse_date, prop, q, session_get, session_set, set_timeout, spawn, target_value, El, Kid, Spot};
 use crate::i18n::{t, tf};
 use crate::md::{checklist, render_md};
 use crate::ui::{ago, confirm_dialog, for_label, toast};
@@ -66,6 +66,7 @@ type Wanted = (String, Rc<dyn Fn()>);
 thread_local! {
     static STATE: RefCell<Option<St>> = const { RefCell::new(None) };
     static WANTED: RefCell<Option<Wanted>> = const { RefCell::new(None) };
+    static OPENER: RefCell<Option<Spot>> = const { RefCell::new(None) };
 }
 
 /// Returns a copy of the open card's drawer state; panics when no card is open.
@@ -87,7 +88,7 @@ fn target(board: &str, d: &Value) -> (String, String) {
     if has(d, "source_board") { (s(d, "source_board"), s(d, "source_id")) } else { (board.to_string(), s(d, "id")) }
 }
 
-/// Opens (or refreshes) the drawer for a card of a board (`user` for For you); it slides in at once with gray blocks while the card loads (or the card shown before, dimmed), and the answer is dropped when another card was asked for or the drawer was closed meanwhile, closing any open side panel (see `panel::close_all`), on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the description editor, the card search of Links, the quote, the open threads, the reply box, the open agents or time panel with what was typed in it and the count of items already seen.
+/// Opens (or refreshes) the drawer for a card of a board (`user` for For you); it slides in at once with gray blocks while the card loads (or the card shown before, dimmed), and the answer is dropped when another card was asked for or the drawer was closed meanwhile, closing any open side panel (see `panel::close_all`), on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the description editor, the card search of Links, the quote, the open threads, the reply box, the open agents or time panel with what was typed in it and the count of items already seen. Opening another card gives the panel the focus (the message box with `o.compose`), which `close_drawer` gives back.
 pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), ApiErr> {
     let prev = STATE.with(|s| s.borrow().clone()).filter(|p| p.board == board && p.card == card);
     let want = format!("{board}/{card}");
@@ -97,6 +98,10 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
             drawer.replace_children_with_node_1(&el("div.skel.dw").a("role", "status").a("aria-label", t("load.wait")).c((0..5).map(|_| el("i")).collect::<Vec<_>>()).e());
         }
         let _ = drawer.class_list().add_2("on", "wait");
+        if !inside(&drawer) {
+            OPENER.with(|o| *o.borrow_mut() = Spot::now());
+        }
+        focus_still(&drawer);
     }
     let mark = guess::mark();
     let got = get(&format!("/api/b/{}/cards/{}?events=0", enc(board), enc(card))).await;
@@ -155,12 +160,27 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
     Ok(())
 }
 
-/// Closes the drawer without changing the route, when it shows a card or waits for one; the answer of a card still loading is dropped.
+/// Returns whether the drawer or something in it has the focus.
+fn inside(drawer: &Element) -> bool {
+    crate::dom::doc().active_element().is_some_and(|a| drawer.contains(Some(&a)))
+}
+
+/// Closes the drawer without changing the route, when it shows a card or waits for one; the answer of a card still loading is dropped. A focus that was in it goes to the card in the view, else to what had it when the drawer opened.
 pub fn close_drawer() {
+    let card = WANTED.with(|w| w.borrow_mut().take()).and_then(|(asked, _)| asked.split_once('/').map(|x| x.1.to_string()));
     STATE.with(|s| *s.borrow_mut() = None);
-    WANTED.with(|w| *w.borrow_mut() = None);
-    if let Some(d) = by_id("drawer") {
-        let _ = d.class_list().remove_3("on", "wide", "wait");
+    let Some(d) = by_id("drawer") else { return };
+    let held = inside(&d);
+    let _ = d.class_list().remove_3("on", "wide", "wait");
+    let opener = OPENER.with(|o| o.borrow_mut().take());
+    if held {
+        let shown = card.and_then(|c| crate::dom::qs(&format!("#view .c[data-id=\"{0}\"],#view .r[data-id=\"{0}\"]", crate::dom::css_escape(&c))));
+        match shown {
+            Some(e) => focus_still(&e),
+            None => {
+                opener.map(|o| o.back());
+            }
+        }
     }
 }
 
@@ -308,7 +328,7 @@ fn put_back(drawer: &Element, f: Typed) {
     }
 }
 
-/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent (not drawn behind AnyBoard Cloud: it opens a terminal on the person's own machine, which the server does not have), full width, cover and ··· (see `bar_actions`), close), over the card's cover when it has one (see `dress_bar`), the field chips, the next step, the Conversation and Files tabs (no counts), and the open tab, keeping, for the same card, what was being typed in any field of it, with the focus and the selection, and the answer to a question with its files.
+/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent (not drawn behind AnyBoard Cloud: it opens a terminal on the person's own machine, which the server does not have), full width, cover and ··· (see `bar_actions`), close), over the card's cover when it has one (see `dress_bar`), the field chips, the next step, the Conversation and Files tabs (no counts), and the open tab, keeping, for the same card, what was being typed in any field of it, with the focus and the selection, and the answer to a question with its files. A control that had the focus gives it to the one drawn in its place (see `dom::Spot`), a closed editor to its button, and anything else that is gone to the drawer itself.
 fn render() {
     let x = st();
     let d = x.d.clone();
@@ -339,12 +359,25 @@ fn render() {
     };
     let here = format!("{}/{}", x.board, x.card);
     let held = pop::held_focus();
+    let spot = Spot::now().filter(|p| p.inside(&drawer));
     let same = drawer.get_attribute("data-card").as_deref() == Some(here.as_str());
     let typed = if same { typed(&drawer) } else { Vec::new() };
     let answer = q(&drawer, ".qa[data-n]").filter(|_| same);
+    let home = if q(&drawer, "#text-box").is_some() && !x.writing {
+        Some("edit-text".to_string())
+    } else {
+        spot.as_ref().and_then(|_| crate::dom::doc().active_element()).and_then(|e| e.get_attribute("name")).map(|n| match n.as_str() {
+            "tags" => "add-tag".into(),
+            "due_time" => "chip-due".into(),
+            "subcard" => "add-sub".into(),
+            "item" => "add-item".into(),
+            n => format!("chip-{n}"),
+        })
+    };
     drawer.replace_children_with_node_0();
     crate::dom::add(&drawer, Kid::List(vec![head.into(), body]));
     let _ = drawer.set_attribute("data-card", &here);
+    let _ = drawer.set_attribute("aria-label", &s(&d, "title"));
     if let (Some(old), Some(new)) = (answer, q(&drawer, ".qa[data-n]")) {
         if old.get_attribute("data-n") == new.get_attribute("data-n") {
             let _ = new.replace_with_with_node_1(&old);
@@ -354,6 +387,11 @@ fn render() {
         put_back(&drawer, f);
     }
     pop::settle(held);
+    if let Some(p) = spot.filter(|_| focus_lost()) {
+        if !p.back() {
+            focus_still(&home.and_then(|h| by_id(&h)).map(Element::from).unwrap_or_else(|| drawer.clone().into()));
+        }
+    }
 }
 
 #[cfg(test)]

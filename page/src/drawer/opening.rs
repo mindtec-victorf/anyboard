@@ -65,7 +65,7 @@ pub(super) fn opening(x: &St) -> El {
                 _ => {}
             })));
     } else if can_add {
-        sub_items.push(el("li.add").c(el("button").on("click", |_| {
+        sub_items.push(el("li.add").c(el("button#add-sub").on("click", |_| {
             upd(|s| s.adding = true);
             render();
             if let Some(i) = crate::dom::qs("#drawer [name=\"subcard\"]") {

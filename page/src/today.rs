@@ -1,6 +1,6 @@
 use crate::deadlines::{board_dot, open, with};
 use crate::dom::{by_id, el, icon, key, now, parse_date, set_timeout, spawn, El, Kid};
-use crate::i18n::{t, tf};
+use crate::i18n::{counted, t, tf};
 use crate::md::{inline_tokens, Tok};
 use crate::router::go;
 use crate::card::robot;
@@ -37,11 +37,6 @@ pub async fn load() -> bool {
 /// Returns whether Today was loaded since the page opened.
 pub fn loaded() -> bool {
     DAY_DATA.with(|x| !x.borrow().is_null())
-}
-
-/// Returns the text of `key` for `count` things: `<key>_one` for exactly one, else `key` with its `{n}`.
-fn counted(key: &str, count: usize) -> String {
-    if count == 1 { t(&format!("{key}_one")) } else { tf(key, &[("n", &count)]) }
 }
 
 /// Returns how many rows each group of Today has, in the order of `GROUPS`.

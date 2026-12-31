@@ -265,7 +265,7 @@ body:is(.idle,.idle-input) .dots i.live::after,body:is(.idle,.idle-input) .held:
 .dh{padding:0 22px;border-bottom:1px solid var(--line)}
 .dbar{display:flex;align-items:center;gap:2px;height:52px;margin:0 -22px 12px;padding:0 10px 0 22px;border-bottom:1px solid var(--line);position:relative}
 .dbar .ttl{flex:1;min-width:0;margin:0 8px 0 0;font-size:15px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.side:focus{outline:none}
+.drawer:focus{outline:none}
 .dbar .back{margin-left:-12px}
 .dbar .back svg{transform:rotate(90deg)}
 .dbar .pico{display:grid;place-items:center;width:26px;height:26px;margin-right:10px;flex:none}
@@ -969,10 +969,12 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 .dialog.pa .fld .v{flex:1;min-width:0;font-family:ui-monospace,Consolas,monospace;font-size:13px;color:#2563eb;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dialog.pa .fld button{display:inline-flex;align-items:center;gap:6px;border:0;border-radius:6px;padding:5px 10px;font:inherit;font-size:12.5px;font-weight:600;background:var(--chip);color:var(--text)}
 .dialog.pa .fld button.p{background:#2563eb;color:#fff}
-.dialog.pa .opt{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;padding:11px 12px;margin-top:8px;cursor:pointer}
-.dialog.pa .opt.on{border:2px solid #2563eb;padding:10px 11px}
+.dialog.pa .opt{position:relative;display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;padding:11px 12px;margin-top:8px;cursor:pointer}
+.dialog.pa .opt:has(:checked){border:2px solid #2563eb;padding:10px 11px}
 .dialog.pa .opt i{flex:none;width:16px;height:16px;border-radius:50%;border:2px solid #b8bec8;margin-top:2px;box-sizing:border-box}
-.dialog.pa .opt.on i{border:5px solid #2563eb}
+.dialog.pa .opt input{position:absolute;opacity:0;width:16px;height:16px;margin:2px 0 0}
+.dialog.pa .opt:has(:focus-visible){outline:2px solid var(--focus);outline-offset:2px}
+.dialog.pa .opt:has(:checked) i{border:5px solid #2563eb}
 .dialog.pa .opt b{display:block}
 .dialog.pa .opt small{display:block;color:var(--muted);font-size:12px}
 #settings .adv{margin-top:18px}

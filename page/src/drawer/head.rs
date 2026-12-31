@@ -77,9 +77,9 @@ pub(super) fn chips() -> El {
         } else if has(&d, k) {
             let v = if k == "due" { s(&d, k).replacen('T', " ", 1) } else { s(&d, k) };
             let full = format!("{}: {v}", t(&format!("f.{k}")));
-            out = out.c(el("button.chip").flag("disabled", ro).a("title", &full).on("click", move |_| edit_field(k)).c(el("span.cv").c(full)));
+            out = out.c(el("button.chip").a("id", format!("chip-{k}")).flag("disabled", ro).a("title", &full).on("click", move |_| edit_field(k)).c(el("span.cv").c(full)));
         } else if !ro && k == "due" {
-            out = out.c(el("button.chip.ghost").on("click", move |_| edit_field(k)).c(format!("+ {}", t(&format!("f.{k}")))));
+            out = out.c(el("button.chip.ghost").a("id", format!("chip-{k}")).on("click", move |_| edit_field(k)).c(format!("+ {}", t(&format!("f.{k}")))));
         }
     }
     for tag in arr(&d, "tags").iter().map(text) {

@@ -239,16 +239,15 @@ fn render_top() {
         }
     }).c(cloud::avatar()));
     let Some(top) = by_id("top") else { return };
-    let held = doc().active_element().filter(|e| !e.id().is_empty() && top.contains(Some(e))).map(|e| (e.id(), selection(&e)));
+    let held = doc().active_element().filter(|e| top.contains(Some(e))).map(|e| (selection(&e), dom::Spot::of(e)));
     let scrolled = by_id("fpanel").map_or(0, |p| p.scroll_top());
     top.replace_children_with_node_0();
     dom::add(&top, parts.into());
     if let Some(p) = by_id("fpanel") {
         p.set_scroll_top(scrolled);
     }
-    if let Some((e, range)) = held.and_then(|(id, range)| Some((by_id(&id)?, range))) {
-        focus(&e);
-        if let Some((from, to)) = range {
+    if let Some((range, _)) = held.filter(|(_, spot)| spot.back()) {
+        if let (Some((from, to)), Some(e)) = (range, doc().active_element()) {
             select_text(&e, from, to);
         }
     }
@@ -428,7 +427,7 @@ fn select_text(e: &Element, from: u32, to: u32) {
     }
 }
 
-/// Renders the current view into `#view` at once, leaving an open menu as it is, keeping the focused field and its caret and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still). While the data of the current route has not arrived (the route changed during a load), it draws nothing: the load of that route draws it.
+/// Renders the current view into `#view` at once, leaving an open menu as it is, keeping the focus where it was (see `dom::Spot`), with the caret of a field, and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still). While the data of the current route has not arrived (the route changed during a load), it draws nothing: the load of that route draws it.
 fn paint(enter: bool) {
     render_top();
     let active = doc().active_element();
@@ -506,6 +505,7 @@ fn paint(enter: bool) {
         if route.name == "foryou" && view != "list" { today::over(shown) } else { shown }
     };
     let Some(view_el) = by_id("view") else { return };
+    let spot = dom::Spot::now().filter(|p| p.inside(&view_el));
     let mut scrolls: Vec<(String, Option<String>, i32, i32)> = Vec::new();
     if !enter {
         for e in qsa(&view_el, "#board, #table, #timeline, .home, .col[data-col] .cards") {
@@ -558,6 +558,9 @@ fn paint(enter: bool) {
                 }
             }
         }
+    }
+    if let Some(p) = spot.filter(|_| dom::focus_lost()) {
+        p.back();
     }
 }
 
