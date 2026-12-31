@@ -401,6 +401,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
             let _ = if on { l.disable() } else { l.enable() };
             let _ = auto.set_checked(l.is_enabled().unwrap_or(!on));
         }
+        "update" => devboard::server::open_browser(devboard::release::PAGE),
         "quit" => app.exit(0),
         _ => {}
     })
@@ -410,5 +411,22 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
         }
     })
     .build(app)?;
+    let app = app.clone();
+    std::thread::spawn(move || announce(&app, &menu));
     Ok(())
+}
+
+/// Puts "Get version …" under the first line of the tray menu, which opens the page of the release, once a version newer than this one is published (see `devboard::release::newer`): it looks a minute after the start and then once a day, until it finds one.
+fn announce(app: &AppHandle, menu: &Menu<tauri::Wry>) {
+    std::thread::sleep(Duration::from_secs(60));
+    let version = loop {
+        if let Some(v) = devboard::release::newer() {
+            break v;
+        }
+        std::thread::sleep(Duration::from_secs(24 * 60 * 60));
+    };
+    let label = if labels()[0].starts_with("Abrir") { format!("Baixar a versão {version}") } else { format!("Get version {version}") };
+    if let Ok(item) = MenuItem::with_id(app, "update", label, true, None::<&str>) {
+        let _ = menu.insert(&item, 1);
+    }
 }

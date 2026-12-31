@@ -14,6 +14,7 @@
 - **Approve a card on the card itself.** The box says what your yes covers, or what changed since the last one, and a card that changes while you decide is not approved.
 - **What you type survives a reload:** new cards, answers, comments and descriptions, until the tab closes.
 - **The page's server asks a key of every write over HTTP,** new at each start, given to its own page. A program that posts to `/api/` reads it from `GET /api/config` first (see `docs/api.md`).
+- **The desktop app tells of a new version** in the menu of its tray icon (`DEVBOARD_NO_UPDATE=1` turns it off), and the files of a release carry a signed record of their build.
 - **The installers bring the newest published version,** not the code of `main`, and check it against the `SHA256SUMS` of the release. `DEVBOARD_VERSION` picks one; a Mac binary is used when the release has it.
 - **Two people can edit the text of a card at the same time.** Lines, items, ticks and sections that do not overlap all stay; only the lines both rewrote keep the newest and list the other under Changes to check.
 - **Each field of a card keeps its own newest change.** An older title no longer wins because the same card changed later in another field.

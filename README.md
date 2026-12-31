@@ -351,7 +351,10 @@ Put it in `~/.devboard/rollouts/<name>/STATUS.json`, or run `devboard link-rollo
   - Claude Code: `/plugin marketplace update devboard`, then `/plugin update devboard@devboard` and a new session.
   - Installer: run the same install line again, then close and open the page.
   - Desktop app: download the newest installer from the [release page](https://github.com/mindtec-victorf/anyboard/releases) and run it over the old one.
-  - Nothing announces a new version yet: watch the repository's releases to hear about them.
+  - The desktop app looks once a day for a new version and shows it in the menu of its tray icon. It sends nothing about
+    you or your boards; `DEVBOARD_NO_UPDATE=1` turns it off.
+  - Files of the releases after 1.22 carry a signed record of where they were built. To check one:
+    `gh attestation verify <file> --repo mindtec-victorf/anyboard`.
 - **Going back to 0.7:** `devboard export --format files` writes the 0.7 files back into the data folder and
   moves the database aside. `--to <folder>` writes a copy somewhere else instead, which also works as a backup.
 - **Backup in git:** `devboard backup --to <folder>` writes every board as text into a git folder (created and
