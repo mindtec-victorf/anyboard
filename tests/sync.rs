@@ -35,7 +35,38 @@ fn ok(home: &Path, url: &str, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
-/// Starts `devboard serve --port 0` on data root `home` and returns it with its address.
+/// Returns the key the page server at `url` asks of its writes, as `GET /api/config` gives it.
+fn key_of(url: &str) -> String {
+    let text = ureq::get(format!("{url}/api/config")).call().unwrap().body_mut().read_to_string().unwrap();
+    serde_json::from_str::<serde_json::Value>(&text).unwrap()["key"].as_str().unwrap().to_string()
+}
+
+/// Stands for a Cloud in front of the page server at `real`: passes each request on with the key of that server, one per connection, and returns its address.
+fn keyed(real: String) -> String {
+    let key = key_of(&format!("http://{real}"));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let (mut conn, real, key) = (conn.unwrap(), real.clone(), key.clone());
+            std::thread::spawn(move || {
+                let mut from = BufReader::new(conn.try_clone().unwrap());
+                let mut head = String::new();
+                while from.read_line(&mut head).unwrap_or(0) > 2 {}
+                let kept: String = head.trim_end().split("\r\n").filter(|l| !["host:", "connection:"].iter().any(|k| l.to_lowercase().starts_with(k))).map(|l| format!("{l}\r\n")).collect();
+                let Ok(mut up) = std::net::TcpStream::connect(&real) else { return };
+                let _ = write!(up, "{kept}Host: {real}\r\nConnection: close\r\nX-Board-Key: {key}\r\n\r\n");
+                let mut to = up.try_clone().unwrap();
+                std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+                let _ = std::io::copy(&mut up, &mut conn);
+                let _ = conn.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    addr
+}
+
+/// Starts `devboard serve --port 0` on data root `home` to stand for the Cloud and returns it with the address that writes to it (see `keyed`).
 fn serve(home: &Path) -> (Srv, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_devboard"))
         .args(["serve", "--port", "0"])
@@ -49,7 +80,7 @@ fn serve(home: &Path) -> (Srv, String) {
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let port = line.split("127.0.0.1:").nth(1).unwrap().split('/').next().unwrap().to_string();
-    (Srv(child), format!("http://127.0.0.1:{port}"))
+    (Srv(child), keyed(format!("127.0.0.1:{port}")))
 }
 
 #[test]
@@ -331,7 +362,7 @@ fn post_ops(url: &str, board: &str, ops: serde_json::Value) -> String {
     let addr = url.trim_start_matches("http://");
     let body = serde_json::json!({"board": board, "ops": ops}).to_string();
     let mut c = std::net::TcpStream::connect(addr).unwrap();
-    write!(c, "POST /api/ops HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nX-Board: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    write!(c, "POST /api/ops HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nX-Board: 1\r\nX-Board-Key: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", key_of(url), body.len()).unwrap();
     let mut line = String::new();
     BufReader::new(c).read_line(&mut line).unwrap();
     line
@@ -562,7 +593,7 @@ fn fake(real: &str, old: Option<u16>, refuse: Option<&'static str>) -> (String, 
                 let code: u16 = status.split(' ').nth(1).unwrap().parse().unwrap();
                 if let (true, Some(b), 200) = (batch, refuse, code) {
                     let mut v: serde_json::Value = serde_json::from_slice(&back).unwrap();
-                    v["boards"][b] = serde_json::json!({"error": "your role cannot do this on this board", "status": 403});
+                    v["boards"][b] = serde_json::json!({"error": "your role cannot do this on this board", "status": 403, "off": b == "gone"});
                     back = v.to_string().into_bytes();
                 }
                 (code, back)
@@ -625,6 +656,28 @@ fn two_boards_go_in_one_request() {
     for b in ["s", "t"] {
         assert!(bare(&a, &["sync", "--board", b, "--status"]).contains(&format!("{b}: 0 events pending")));
     }
+}
+
+#[test]
+fn a_board_deleted_in_the_cloud_stays_here_and_is_not_sent_again() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let (url, seen) = fake(&real, None, Some("gone"));
+    two_boards(&a);
+    bare(&a, &["init", "gone", "--title", "Gone"]);
+    bare(&a, &["add", "1", "--title", "Kept", "--board", "gone"]);
+    round_on(&a, &url, "s,gone");
+    bare(&a, &["add", "2", "--title", "Later", "--board", "gone"]);
+    bare(&a, &["add", "9", "--title", "Later", "--board", "s"]);
+    round_on(&a, &url, "s,gone");
+    let sent = requests(&seen, "POST /api/sync");
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0]["boards"]["gone"].is_object() && sent[1]["boards"]["gone"].is_null(), "{sent:?}");
+    let sum = bare(&a, &["summary", "--all", "--board", "gone"]);
+    assert!(sum.contains("Kept") && sum.contains("Later"), "{sum}");
+    assert!(bare(&a, &["sync", "--board", "gone", "--status"]).contains("deleted in the Cloud"));
+    assert!(!bare(&cloud, &["boards"]).contains("Gone"));
 }
 
 #[test]
@@ -1106,7 +1159,7 @@ fn serve_signed(home: &Path, url: &str) -> (Srv, String) {
 /// Posts `body` to `path` of the page server at `page` as the page does and returns the HTTP status and the answer.
 fn post_cloud(page: &str, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
-    let mut r = agent.post(format!("{page}{path}")).header("Content-Type", "application/json").header("X-Board", "1").send(body.to_string()).unwrap();
+    let mut r = agent.post(format!("{page}{path}")).header("Content-Type", "application/json").header("X-Board", "1").header("X-Board-Key", key_of(page)).send(body.to_string()).unwrap();
     (r.status().as_u16(), serde_json::from_str(&r.body_mut().read_to_string().unwrap()).unwrap_or_default())
 }
 
@@ -1360,17 +1413,120 @@ fn a_long_history_goes_in_parts_and_arrives_whole() {
 }
 
 #[test]
+fn what_two_machines_add_to_a_text_at_the_same_time_all_stays() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b, c) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"), t.path().join("c"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--item", "base", "--board", "s"]);
+    for h in [&a, &b, &c] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", "1", "--title", "Hero A", "--item", "from a", "--by", "ana", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", "1", "--item", "from b", "--by", "bia", "--board", "s"]);
+    at(&c, &url, "2026-01-01T13:00:00+00:00", &["check", "1", "1", "--by", "cau", "--board", "s"]);
+    for h in [&c, &b, &a, &c, &b, &a] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    let read = |h: &Path| -> serde_json::Value { serde_json::from_str(&ok(h, &url, &["show", "1", "--board", "s", "--events", "0", "--json"])).unwrap() };
+    let md = read(&cloud)["md"].as_str().unwrap().to_string();
+    assert!(md.starts_with("# Hero A\n") && md.contains("- [x] base\n- [ ] from a\n- [ ] from b\n"), "{md}");
+    for h in [&a, &b, &c, &cloud] {
+        let v = read(h);
+        assert_eq!(v["md"], md.as_str());
+        assert!(!v.to_string().contains("\"conflict\""), "{v}");
+        assert!(ok(h, &url, &["today", "--board", "s"]).lines().all(|l| !l.contains("lost to a newer one")));
+    }
+    assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
+}
+
+/// Returns card `card` of board `s` on data root `h`, its events included.
+fn whole(h: &Path, url: &str, card: &str) -> serde_json::Value {
+    serde_json::from_str(&ok(h, url, &["show", card, "--board", "s", "--events", "0", "--json"])).unwrap()
+}
+
+#[test]
+fn each_field_keeps_its_own_newest_change() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    for (card, order) in [("1", [&a, &b, &a, &b]), ("2", [&b, &a, &b, &a])] {
+        at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", card, "--title", "Hero", "--board", "s"]);
+        for h in [&a, &b] {
+            ok(h, &url, &["sync", "--board", "s"]);
+        }
+        at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", card, "--title", "Hero A", "--by", "ana", "--board", "s"]);
+        at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", card, "--title", "Hero B", "--by", "bia", "--board", "s"]);
+        at(&a, &url, "2026-01-01T13:00:00+00:00", &["set", card, "--priority", "1", "--by", "ana", "--board", "s"]);
+        for h in order {
+            ok(h, &url, &["sync", "--board", "s"]);
+        }
+        for h in [&a, &b, &cloud] {
+            let v = whole(h, &url, card);
+            assert_eq!((&v["title"], &v["priority"]), (&"Hero B".into(), &1.into()), "{v}");
+        }
+    }
+}
+
+#[test]
+fn a_title_and_a_text_changed_on_both_sides_list_the_title_once() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--item", "base", "--board", "s"]);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", "1", "--title", "Hero A", "--item-text", "1", "from a", "--by", "ana", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", "1", "--title", "Hero B", "--item-text", "1", "from b", "--by", "bia", "--board", "s"]);
+    for h in [&a, &b, &a] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for h in [&a, &b, &cloud] {
+        let v = whole(h, &url, "1");
+        let lost: Vec<&serde_json::Value> = v["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "conflict").map(|e| &e["fields"]).collect();
+        assert_eq!(lost.len(), 1, "{v}");
+        assert_eq!(lost[0]["title"]["lost"], "Hero A");
+        assert_eq!(lost[0]["md"]["gone"], serde_json::json!(["- [ ] from a"]));
+    }
+}
+
+#[test]
+fn a_line_taken_out_on_one_side_does_not_come_back() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--item", "one", "--item", "two", "--item", "three", "--board", "s"]);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["item", "1", "--remove", "1", "--by", "ana", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["item", "1", "four", "--by", "bia", "--board", "s"]);
+    for h in [&a, &b, &a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for h in [&a, &b, &cloud] {
+        let v = whole(h, &url, "1");
+        assert!(v["md"].as_str().unwrap().ends_with("- [ ] two\n- [ ] three\n- [ ] four\n") && !v["md"].as_str().unwrap().contains("one"), "{v}");
+    }
+    assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
+}
+
+#[test]
 fn a_text_both_sides_changed_keeps_the_one_that_lost() {
     let t = tempfile::tempdir().unwrap();
     let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
     let (_srv, url) = serve(&cloud);
     ok(&a, &url, &["init", "s", "--title", "Site"]);
-    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--board", "s"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--item", "base", "--board", "s"]);
     for h in [&a, &b] {
         ok(h, &url, &["sync", "--board", "s"]);
     }
-    at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", "1", "--item", "from a", "--by", "ana", "--board", "s"]);
-    at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", "1", "--item", "from b", "--by", "bia", "--board", "s"]);
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", "1", "--item-text", "1", "from a", "--by", "ana", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", "1", "--item-text", "1", "from b", "--by", "bia", "--board", "s"]);
     for h in [&a, &b, &a] {
         ok(h, &url, &["sync", "--board", "s"]);
     }

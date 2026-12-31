@@ -107,6 +107,7 @@ impl Board {
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
             let last = !claims_of(&self.events(&ctx.tx, cid)?).iter().any(|c| c.agent != agent && c.item.is_some());
             let before = self.state(&ctx.tx, cid)?;
+            let wait = self.before_yes(ctx, cid)?;
             if test && before.as_deref() == Some("done") {
                 return Err(BoardError::Usage(format!("card {cid} is done: there is nothing left to test")));
             }
@@ -122,7 +123,7 @@ impl Board {
                 self.store_test(ctx, cid, before.as_deref(), had_open, ticks, next.clone(), &agent, src)?;
                 self.write_step(ctx, cid, &agent, step, src)?;
                 self.append_event(ctx, cid, &agent, "release", None, note, vec![("agent", json!(agent))], src)?;
-                return Ok(());
+                return self.require_yes(ctx, cid, wait);
             }
             let full = !did.is_empty() && self.complete(&ctx.tx, cid)?;
             if full && before.as_deref() != Some("done") && step.proof.is_empty() && !self.proven(&ctx.tx, cid)? {
@@ -159,7 +160,7 @@ impl Board {
             }
             self.write_step(ctx, cid, &agent, step, src)?;
             self.append_event(ctx, cid, &agent, "release", None, handoff.as_deref(), vec![("agent", json!(agent))], src)?;
-            Ok(())
+            self.require_yes(ctx, cid, wait)
         })?;
         self.view(&db.conn, cid)
     }

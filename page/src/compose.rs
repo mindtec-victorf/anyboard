@@ -187,7 +187,7 @@ fn mark(a: &HtmlTextAreaElement, k: Option<&str>) {
 pub fn person(name: &str) -> El {
     let hue = name.encode_utf16().fold(7u32, |n, ch| (n * 31 + ch as u32) % 360);
     let first: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-    el("span.av.pp").style(format!("background:hsl({hue} 55% 52%)")).a("title", name).a("aria-label", name).a("role", "img").c(el("b").c(first))
+    el("span.av.pp").style(format!("background:hsl({hue} 55% 32%)")).a("title", name).a("aria-label", name).a("role", "img").c(el("b").c(first))
 }
 
 /// Opens a mention list over text area `a` while an `@` is being typed (see `mention_at`): the matches among `all()` (see `matches`, limited to the kind in the area's `data-only` when the bar's board button opened it), each with its face or glyph and its kind, while the bar's mention button that fits stays pressed (see `mark`). Arrow keys move, Enter or Tab or a click puts the mention (`mention_md`) in place of what was typed, Escape or leaving the area closes it. The list hangs from the area's parent, anchored to the area, with no overlay.

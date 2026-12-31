@@ -20,6 +20,11 @@ pub fn default_template() -> String {
     if lang.starts_with("pt") { "etapas".into() } else { "stages".into() }
 }
 
+/// Returns the text a new card starts with, in each template.
+pub fn card_texts() -> impl Iterator<Item = &'static str> {
+    CARDS.iter().map(|(_, t)| *t)
+}
+
 /// Returns (columns, card text) of a board template; fails with `unknown template <repr>; available: etapas, stages` for any other name.
 pub fn board_template(name: &str) -> Result<(Map<String, Value>, String)> {
     let Some((_, text)) = BOARDS.iter().find(|(n, _)| *n == name) else {

@@ -63,6 +63,12 @@ fn rewritten(db: &Db, bid: &str, cid: &str, ts: &Value) -> Result<bool> {
     Ok(all.iter().flatten().any(|t| at(t) > at(ts.as_str().unwrap_or_default())))
 }
 
+/// Returns the text that taking back what `x`, the text a conflict left out, brings: with `back`, only the parts that lost, in the text the sync put together (see `diff::cut`), else the whole of it.
+fn text_back(x: &Value) -> Option<String> {
+    let lost = x["lost"].as_str()?;
+    Some(x.get("back").and_then(|c| crate::store::diff::apply(lost, c)).unwrap_or_else(|| lost.to_string()))
+}
+
 /// Returns the lines of card text `md` that have words, as a list.
 fn text_lines(md: &str) -> Value {
     md.lines().map(str::trim).filter(|l| !l.is_empty()).collect()
@@ -93,7 +99,7 @@ pub fn open(db: &Db, bid: &str, meta: &Value) -> Result<Vec<Value>> {
         };
         for (field, x) in ev["fields"].as_object().into_iter().flatten() {
             let text = !cid.is_empty() && field == TEXT;
-            let (kept, lost) = if text { (text_lines(&md), text_lines(x["lost"].as_str().unwrap_or_default())) } else { (x["kept"].clone(), x["lost"].clone()) };
+            let (kept, lost) = if text { (text_lines(&md), text_lines(&text_back(x).unwrap_or_default())) } else { (x["kept"].clone(), x["lost"].clone()) };
             let stands = if text { kept != lost } else { now[field.as_str()] == kept && (cid.is_empty() || field != "rank") };
             let seen = db.conn.query_row("SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)", [seen_key(bid, seq, field)], |r| r.get::<_, bool>(0)).map_err(sql_err)?;
             let by_hand = x["owner"].is_null() && x["by"] == OUTSIDE;
@@ -121,6 +127,11 @@ pub fn open(db: &Db, bid: &str, meta: &Value) -> Result<Vec<Value>> {
     Ok(out)
 }
 
+/// Returns how many changes `open` lists for board `bid`, 0 when it cannot be read.
+pub fn count(db: &Db, bid: &str) -> usize {
+    Board::open(&db.conn, &db.home, bid).and_then(|b| open(db, bid, &Value::Object(b.meta))).map_or(0, |l| l.len())
+}
+
 /// Returns the kind and the payload of the board event that says `field` became `value`, None for a setting no event tells.
 fn event_of(field: &str, value: &Value) -> Option<(&'static str, Map<String, Value>)> {
     let with = |k: &str, v: Value| Map::from_iter([(k.to_string(), v)]);
@@ -146,7 +157,7 @@ fn with_columns_of(lost: Value, kept: &Value) -> Value {
     Value::Array(out)
 }
 
-/// Closes what `field` lost in conflict `seq` of board `bid`, so `open` no longer lists it. With `back`, the lost value becomes the setting again (columns keep the ones added since, see `with_columns_of`) or the field or the text of its card, signed by `by`, with its event, which the next sync takes to the other machines; an uploaded background comes back with its image (see `server::bring_background`). Fails with `NotFound` when `open` does not list it, with a usage error for a text written again since, which taking the whole old one back would undo, and like `Board::set` for a card value a write here refuses.
+/// Closes what `field` lost in conflict `seq` of board `bid`, so `open` no longer lists it. With `back`, the lost value becomes the setting again (columns keep the ones added since, see `with_columns_of`) or the field or the text of its card (of a text the sync put together, only the parts that lost, see `text_back`), signed by `by`, with its event, which the next sync takes to the other machines; an uploaded background comes back with its image (see `server::bring_background`). Fails with `NotFound` when `open` does not list it, with a usage error for a text written again since, which taking the whole old one back would undo, and like `Board::set` for a card value a write here refuses.
 pub fn settle(db: &mut Db, bid: &str, seq: i64, field: &str, back: bool, by: &str) -> Result<()> {
     let board = Board::open(&db.conn, &db.home, bid)?;
     let gone = || BoardError::NotFound("this change was already settled".into());
@@ -158,7 +169,7 @@ pub fn settle(db: &mut Db, bid: &str, seq: i64, field: &str, back: bool, by: &st
             if rewritten(db, bid, cid, &ev["ts"])? {
                 return Err(BoardError::Usage("the text of this card changed after that".into()));
             }
-            board.rewrite(db, cid, ev["fields"][TEXT]["lost"].as_str().ok_or_else(gone)?, by, None)?;
+            board.rewrite(db, cid, &text_back(&ev["fields"][TEXT]).ok_or_else(gone)?, by, None)?;
         } else if back {
             board.set(db, cid, Map::from_iter([(field.to_string(), found["lost"].clone())]), None, by, None, None)?;
         }

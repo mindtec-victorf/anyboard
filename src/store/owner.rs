@@ -7,14 +7,18 @@ use serde_json::{json, Map, Value};
 pub struct Caller {
     pub person: String,
     pub boards: Vec<String>,
+    pub manages: Vec<String>,
     pub agent: bool,
 }
 
-/// Limits `db` to what `who` may open (see `Db::only`) and makes it read and write as that person (see `act_as`); with None, `db` stays that of the owner of the data root.
+/// Limits `db` to what `who` may open (see `Db::only` and `Veil`) and makes it read and write as that person (see `act_as`), who manages the boards of its temporary view `managed`; with None, `db` stays that of the owner of the data root.
 pub fn admit(db: &mut Db, who: Option<&Caller>) -> Result<()> {
     if let Some(w) = who {
         db.only = Some(w.boards.clone());
+        crate::store::veil::Veil::of(Some(&w.boards)).lay(&db.conn)?;
         act_as(&db.conn, &w.person)?;
+        let list = json!(w.manages).to_string().replace('\'', "''");
+        db.conn.execute_batch(&format!("DROP VIEW IF EXISTS temp.managed; CREATE TEMP VIEW managed AS SELECT value AS board FROM json_each('{list}')")).map_err(sql_err)?;
     }
     Ok(())
 }

@@ -137,11 +137,18 @@ what another person wrote is signed `user:<name>`.
 
 ### Write
 
-`POST /api/ops` with the header `X-Board: 1` (it keeps web pages of other sites out) runs a batch. Its answer has
+Every `POST` under `/api/` needs two headers: `X-Board: 1` and `X-Board-Key`, with the `key` that `GET /api/config` of the same
+server gives. The key is new each time the server starts: on a 403 with `"code": "key"`, read it again and repeat. An `Origin`
+that is not the server's own page is refused. This keeps out web pages of other sites and programs that post without reading.
+It does not keep out a program running as you, which can read the key, use `/mcp` or open the database. Behind AnyBoard Cloud
+the sign-in takes the place of the key.
+
+`POST /api/ops` runs a batch. Its answer has
 `warnings` when a write passed with a notice, such as a card moved to Final or Done with open checklist items:
 
 ```bash
-curl -s http://127.0.0.1:8765/api/ops -H 'X-Board: 1' -H 'Content-Type: application/json' -d '{
+KEY=$(curl -s http://127.0.0.1:8765/api/config | sed -n 's/.*"key": *"\([^"]*\)".*/\1/p')
+curl -s http://127.0.0.1:8765/api/ops -H 'X-Board: 1' -H "X-Board-Key: $KEY" -H 'Content-Type: application/json' -d '{
   "board": "anyboard", "by": "cerne",
   "ops": [
     {"op": "add", "card": "30", "title": "Weekly report", "fields": {"priority": 2}},
@@ -164,6 +171,13 @@ answer, aim at that answer);
 the card's `messages` (and their `replies`) then list `reactions: [{emoji, by: [writers]}]`. A message or answer
 mentions someone with `@[label](user:<name>)`, `@[label](agent:<name>)` or `@[label](board:<id>)`; one an agent
 writes that mentions a person shows the person a desktop notice.
+
+A card that waits for a yes, read by a person who manages the board, has `approval_request: {state: new|changed, covers:
+[{kind: text|items|link|ref|file, label, from?, to?}], by?, approved_at?, etag, n?}`: what the yes covers or, when `changed`,
+what changed since the last one and who changed it; `n` is the open question that asks to confirm an approval. The page answers with
+`{"op": "approve", "card": "30", "yes": true, "etag": "...", "text"?}`, the `etag` being the one of the request: 409 with code
+`stale` when anything it names changed. `"yes": false` holds the card until a yes. The op is refused to agents, to who does not
+manage the board (code `admin`), in `devboard apply` and in MCP.
 
 A card one agent holds whole has it in `claimed_by` (`{agent, since, until, note, session?, host?}`). When several agents are
 on the card, or one holds a checklist item, the card also has `claims`: one entry per agent with the same fields plus `item`
@@ -252,10 +266,10 @@ card's title and column, the cards get the board's default text) or `full` (also
 built-in photo the page shows for it, which the template then keeps as the background. `POST /api/boards` with `{"id", "title", "template": "<template>"}` creates a
 board from it with those columns and one new card per template card (ids 1, 2…).
 
-`POST /api/boards/<board>/group` (same `X-Board: 1` header) with `{"group": "Clients"}` puts the board in that group on the home
+`POST /api/boards/<board>/group` (same headers) with `{"group": "Clients"}` puts the board in that group on the home
 page; `{"group": ""}` returns it to the automatic group (its repository folder).
 
-`POST /api/b/<board>/cards/<card>/agent` (same header, no body) opens a new terminal in the board's
+`POST /api/b/<board>/cards/<card>/agent` (same headers, no body) opens a new terminal in the board's
 repository folder running the agent (`DEVBOARD_AGENT_CMD`, default `claude`) with the card as its request.
 It answers 202 `{dir, prompt}`, 409 when the board has no repository folder on this machine and 404 for an
 unknown card.
@@ -272,6 +286,7 @@ stays out of the process list. Every request then needs these headers, set by th
 | `X-AnyBoard-User` | Who is acting; writes are signed with it (400 when missing) |
 | `X-AnyBoard-Role` | `viewer`, `commenter` or `editor` on the board of the request (400 otherwise) |
 | `X-AnyBoard-Boards` | Comma list of the boards this person may open |
+| `X-AnyBoard-Manages` | Comma list of the boards this person manages, where they may approve cards on the page; without it, none |
 
 A board outside the list answers 404, and `/api/boards`, `/api/today`, search and `/api/events` leave it out. For you (`user`) is
 open to every guest and built only from the boards of the list; a For you card of another board answers 404, and a
@@ -358,7 +373,7 @@ They use these routes of the local server, which never answer behind a gateway a
 | `POST /api/cloud/sync` | Sends what waits and brings what changed, for every board in the automatic sync; the status |
 | `POST /api/cloud/boards/<board>` with `{"on": true}` or `{"on": false}` | Syncs the board now and keeps it syncing, or takes it out; the status |
 
-The POST routes need the `X-Board: 1` header, like every write.
+The POST routes need the headers of every write (see [Write](#write)).
 
 A board that has synced once keeps syncing on its own with that same address, signed in the same way (`DEVBOARD_CLOUD_BOARDS=site,app`
 names the boards instead):

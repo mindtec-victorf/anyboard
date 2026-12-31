@@ -77,14 +77,23 @@ export function startServer(env) {
 }
 
 /**
- * Calls the server API (a POST with X-Board when `body` is given) and returns [status, parsed JSON].
+ * Returns the headers a write needs: X-Board and the key of the server at `base`, as `GET /api/config` gives it.
+ * @param {string} base
+ * @returns {Promise<Record<string, string>>}
+ */
+export async function writes(base) {
+  return { 'X-Board': '1', 'X-Board-Key': (await (await fetch(`${base}/api/config`)).json()).key };
+}
+
+/**
+ * Calls the server API (a POST with the headers of `writes` when `body` is given) and returns [status, parsed JSON].
  * @param {string} base
  * @param {string} path
  * @param {unknown} [body]
  * @returns {Promise<[number, any]>}
  */
 export async function api(base, path, body) {
-  const init = body === undefined ? {} : { method: 'POST', headers: { 'X-Board': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const init = body === undefined ? {} : { method: 'POST', headers: { ...await writes(base), 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   const r = await fetch(base + path, init);
   const text = await r.text();
   return [r.status, text ? JSON.parse(text) : null];

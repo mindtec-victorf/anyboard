@@ -4,9 +4,11 @@ use crate::model::derive::{checklist, retitle};
 use crate::model::text::decode;
 use crate::store::board::{append_board_event, insert_event, retell, same_value, Board};
 use crate::store::db::{sql_err, Db};
+use crate::store::join::{bare, join, Writers};
 use crate::store::outside;
 use crate::store::read::same_number;
 use crate::store::talk::next_n;
+use crate::store::veil::Veil;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -27,6 +29,7 @@ const SILENT: Duration = Duration::from_secs(70);
 const TICK: Duration = Duration::from_secs(1);
 const LINE: usize = 64 << 10;
 pub(crate) const TEXT: &str = "md";
+const GONE: usize = 20;
 const CONTRACT: i64 = 1;
 const AHEAD: f64 = 300.0;
 const TURN: Duration = Duration::from_secs(60);
@@ -34,15 +37,16 @@ const UPLOAD: u64 = 20 << 20;
 pub const ROOM: usize = 4 << 20;
 pub(crate) const FAILED: &str = "sync.failed";
 pub const REFUSED: &str = "cloud: the Cloud refused the key (401)";
+pub const DELETED: &str = "cloud: the board was deleted in the Cloud; the copy on this computer stays whole and no longer syncs";
 pub const HELD: &str = "syncs with another account or another Cloud, so nothing goes on its own; devboard sync --board <board> sends all of it to this one";
 
-/// Returns what changed on board `bid` after event `since`: {contract: `CONTRACT`, seq: the newest event number of the data root, board: the board metadata (without `repos`, the folders of this computer, and, with `db.only`, without its links to other boards), board_events: the lines of its board-level events this reader may see (see `shown`), cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. Lines go in order until they, with the fields and the text of each card they bring, pass `room` bytes, always at least one, and `room` is left with what remains of it; the lines of the board itself all go, even past `room`, so the other side can tell which of its settings changed only there; when some stay out, `more` is true and `seq` is the number of the last one in, so asking again from it gives the rest. A connection that acts as a person (see `owner::admit`) also gets `account`, that person, and `from` in each card and `board_from`: beside each line, the person it came in through (see `owner::sent`) or null. Each card also has `born` (see the function of that name), which tells apart two cards made on two machines with the same number.
+/// Returns what changed on board `bid` after event `since`: {contract: `CONTRACT`, seq: the newest event number of the data root, board: the board metadata (without `repos`, the folders of this computer, and, with `db.only`, without its links to other boards), board_events: the lines of its board-level events this reader may see (see `shown`), cards: [{id, card: fields, md: text, events: [lines]}] for every card with a later event}. Lines go in order until they, with the fields and the text of each card they bring, pass `room` bytes, always at least one, and `room` is left with what remains of it; the lines of the board itself all go, even past `room`, so the other side can tell which of its settings changed only there; when some stay out, `more` is true and `seq` is the number of the last one in, so asking again from it gives the rest. A connection that acts as a person (see `owner::admit`) also gets `account`, that person, and `from` in each card and `board_from`: beside each line, the person it came in through (see `owner::sent`) or null. What names a board such a reader may not open stays out of the fields and of the lines (see `Veil`), and `hidden` in the card names the fields that had any. Each card also has `born` (see the function of that name), which tells apart two cards made on two machines with the same number.
 pub fn changes(db: &Db, bid: &str, since: i64, room: &mut usize) -> Result<Value> {
     let mut seq = max_seq(&db.conn)?;
     let meta: Option<String> = db.conn.query_row("SELECT meta_json FROM boards WHERE id = ?1", [bid], |r| r.get(0)).optional().map_err(sql_err)?;
     let Some(meta) = meta else { return Ok(json!({"contract": CONTRACT, "seq": seq, "cards": []})) };
     let board = Board::open(&db.conn, &db.home, bid)?;
-    let guest = db.only.is_some();
+    let (guest, veil) = (db.only.is_some(), Veil::of(db.only.as_deref()));
     let mut st = db.conn.prepare("SELECT card, line, seq FROM events WHERE board = ?1 AND seq > ?2 AND seq <= ?3 ORDER BY seq").map_err(sql_err)?;
     let mut lines: BTreeMap<String, (Vec<String>, Vec<Option<String>>)> = BTreeMap::new();
     let (mut last, mut more) = (None, false);
@@ -71,7 +75,7 @@ pub fn changes(db: &Db, bid: &str, since: i64, room: &mut usize) -> Result<Value
         }
         let of = lines.entry(card).or_default();
         of.1.push(if guest { crate::store::owner::sender(&db.conn, n) } else { None });
-        of.0.push(line);
+        of.0.push(veil.line(&line).unwrap_or(line));
     }
     let (board_events, board_from) = lines.remove("").unwrap_or_default();
     let mut cards = Vec::new();
@@ -80,7 +84,11 @@ pub fn changes(db: &Db, bid: &str, since: i64, room: &mut usize) -> Result<Value
         if guest {
             c["from"] = json!(from);
         }
-        if let Ok((fields, md, _)) = board.read_card(&db.conn, &id) {
+        if let Ok((mut fields, md, _)) = board.read_card(&db.conn, &id) {
+            let hidden = veil.card(&mut fields);
+            if !hidden.is_empty() {
+                c["hidden"] = json!(hidden);
+            }
             c["card"] = Value::Object(fields);
             c["md"] = Value::String(md);
         }
@@ -160,6 +168,13 @@ fn another(conn: &rusqlite::Connection, bid: &str, c: &Value) -> Result<bool> {
     let theirs: Vec<&str> = c["born"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let mine = if theirs.is_empty() { Vec::new() } else { born(conn, bid, c["id"].as_str().unwrap_or_default())? };
     Ok(!mine.is_empty() && !mine.iter().any(|t| theirs.contains(&t.as_str())))
+}
+
+/// Returns the titles in `now` and every one the history of card `cid` of board `bid` tells it had.
+fn titles_of(conn: &rusqlite::Connection, bid: &str, cid: &str, now: &[String]) -> Result<Vec<String>> {
+    let mut st = conn.prepare_cached("SELECT DISTINCT trim(t.value) FROM events e, json_each(e.line, '$.changes.title') t WHERE e.board = ?1 AND e.card = ?2 AND e.kind IN ('create', 'set') AND t.value IS NOT NULL").map_err(sql_err)?;
+    let had = st.query_map([bid, cid], |r| r.get::<_, String>(0)).map_err(sql_err)?;
+    now.iter().cloned().map(Ok).chain(had).collect::<rusqlite::Result<_>>().map_err(sql_err)
 }
 
 /// Returns whether event `line` of card `cid` attaches a copy under the name of another file the card has here (another sha1, ignoring ASCII case), or detaches one that this left out before; `left` keeps the names left out.
@@ -245,6 +260,7 @@ fn step_aside(db: &mut Db, bid: &str, back: &Value) -> Result<bool> {
     let board = Board::open(&db.conn, &db.home, bid)?;
     let there = cards.iter().filter_map(|c| c["id"].as_str()?.parse::<i64>().ok()).max().unwrap_or(0);
     for cid in both {
+        set_base(&db.conn, bid, &cid, None)?;
         crate::cli::move_card::renumber(db, &board, &cid, there, "sync")?;
     }
     Ok(true)
@@ -290,31 +306,33 @@ fn alike(a: Option<&Value>, b: Option<&Value>) -> bool {
     same_value(a, b) || (!full(a) && !full(b))
 }
 
-/// Returns whether events `evs` alone turn card text `was` into `now`: apart from blank lines, spaces around a line, the heading (one of `titles`, or of a title change in `evs`) and the title of the checklist section, both have the same lines in the same order once the items an `items` event names (with the lines under them) are left out and the ticks a `check` event names do not count.
-fn follows(was: &str, now: &str, evs: &[Value], titles: [&str; 2]) -> bool {
+/// Returns the lines of card text `md` that `follows` compares, without the spaces around them: all but the blank ones, the heading, the title of the checklist section and the items an `items` event of `evs` names, each item with its tick unless a `check` event names it.
+fn bare_lines(md: &str, evs: &[Value], titles: &[String]) -> Vec<String> {
     let notes = |kind: &str| evs.iter().filter(|e| e["kind"] == kind).filter_map(|e| e["note"].as_str()).collect::<Vec<_>>();
     let (items, checks) = (notes("items"), notes("check"));
-    let renamed = |t: &str| titles.contains(&t) || evs.iter().any(|e| e["changes"]["title"].as_array().is_some_and(|p| p.iter().any(|x| x == t)));
-    let rest = |md: &str| {
-        let list: BTreeMap<usize, (bool, String)> = checklist(md).into_iter().map(|(i, done, text)| (i, (done, text))).collect();
-        let (mut out, mut under) = (Vec::new(), None);
-        for (i, line) in md.trim_start_matches('\u{feff}').split('\n').enumerate() {
-            let (deep, line) = (line.len() - line.trim_start().len(), line.trim());
-            if let Some((done, text)) = list.get(&i) {
-                under = items.iter().any(|n| n.contains(text.as_str())).then_some(deep);
-                if under.is_none() {
-                    out.push(format!("{} {text}", *done && !checks.iter().any(|n| n.contains(text.as_str()))));
-                }
-            } else if line.is_empty() || under.is_some_and(|d| deep > d) || line.eq_ignore_ascii_case("## checklist") || line.strip_prefix("# ").is_some_and(|t| renamed(t.trim())) {
-                under = under.filter(|_| !line.is_empty());
-            } else {
-                under = None;
-                out.push(line.to_string());
+    let renamed = |t: &str| titles.iter().any(|x| x == t) || evs.iter().any(|e| e["changes"]["title"].as_array().is_some_and(|p| p.iter().any(|x| x == t)));
+    let list: BTreeMap<usize, (bool, String)> = checklist(md).into_iter().map(|(i, done, text)| (i, (done, text))).collect();
+    let (mut out, mut under) = (Vec::new(), None);
+    for (i, line) in md.trim_start_matches('\u{feff}').split('\n').enumerate() {
+        let (deep, line) = (line.len() - line.trim_start().len(), line.trim());
+        if let Some((done, text)) = list.get(&i) {
+            under = items.iter().any(|n| n.contains(text.as_str())).then_some(deep);
+            if under.is_none() {
+                out.push(format!("{} {text}", *done && !checks.iter().any(|n| n.contains(text.as_str()))));
             }
+        } else if line.is_empty() || under.is_some_and(|d| deep > d) || line.eq_ignore_ascii_case("## checklist") || line.strip_prefix("# ").is_some_and(|t| renamed(t.trim())) {
+            under = under.filter(|_| !line.is_empty());
+        } else {
+            under = None;
+            out.push(line.to_string());
         }
-        out
-    };
-    rest(was) == rest(now)
+    }
+    out
+}
+
+/// Returns whether events `evs` alone turn card text `was` into `now`: apart from blank lines, spaces around a line, the heading (one of `titles`, or of a title change in `evs`) and the title of the checklist section, both have the same lines in the same order once the items an `items` event names (with the lines under them) are left out and the ticks a `check` event names do not count.
+fn follows(was: &str, now: &str, evs: &[Value], titles: &[String]) -> bool {
+    bare_lines(was, evs, titles) == bare_lines(now, evs, titles)
 }
 
 /// Returns whether `steps`, the texts found and left by the `text` events that came (see `texts_after`), go from text `mine` to text `now` without a gap, by `leads` (see `follows`): one that found another text than the last one left hides who wrote the difference. A step that does not say what it found hides nothing, as all it left counts as its own.
@@ -325,6 +343,87 @@ fn linked(mine: &str, steps: &[(Option<String>, String)], now: &str, leads: impl
         at = left;
         on
     }) && leads(at, now)
+}
+
+/// Returns whether events `evs` and the texts found and left by the `text` ones, `steps`, tell of every line that tells text `mine` from text `now`: each line that went was taken out by one, as many times as it went, and each that came was brought by one. What `follows` leaves out does not count.
+fn accounted(mine: &str, steps: &[(Option<String>, String)], now: &str, evs: &[Value], titles: &[String]) -> bool {
+    let count = |of: &mut BTreeMap<String, i64>, md: &str, n: i64| bare_lines(md, evs, titles).into_iter().for_each(|l| *of.entry(l).or_default() += n);
+    let mut need = BTreeMap::new();
+    count(&mut need, now, 1);
+    count(&mut need, mine, -1);
+    need.retain(|_, n| *n != 0);
+    let (mut brought, mut gone) = (BTreeMap::<String, i64>::new(), BTreeMap::<String, i64>::new());
+    for (was, left) in steps {
+        let Some(was) = was else { return need.is_empty() };
+        let mut step = BTreeMap::new();
+        count(&mut step, left, 1);
+        count(&mut step, was, -1);
+        for (l, n) in step {
+            *if n > 0 { &mut brought } else { &mut gone }.entry(l).or_default() += n.abs();
+        }
+    }
+    need.iter().all(|(l, n)| if *n > 0 { &brought } else { &gone }.get(l).is_some_and(|m| *m >= n.abs()))
+}
+
+/// Returns the text both copies of card `c` of a payload (see `changes`) were written over: on a computer that gets an answer (`answer`), the one it keeps (see `keep_base`); in the Cloud, the one the sender keeps, which comes as `base`, a cut over its text (see `diff::cut`); from a sender that does not say it, the text its first edit found, when all that `incoming` tells of its text is new here (after event `first`) and starts with a `text` event. None when there is no telling.
+fn ancestor(conn: &rusqlite::Connection, bid: &str, cid: &str, c: &Value, incoming: &[&str], first: i64, answer: bool) -> Result<Option<String>> {
+    if answer {
+        return base_of(conn, bid, cid);
+    }
+    let md = c["md"].as_str().unwrap_or_default();
+    if let Some(cut) = c.get("base") {
+        return Ok(crate::store::diff::apply(md, cut));
+    }
+    let Some(line) = incoming.iter().find(|l| touched(&serde_json::from_str(l).unwrap_or_default()).iter().any(|k| k == TEXT)) else { return Ok(None) };
+    let sql = "SELECT 1 FROM events WHERE board = ?1 AND card = ?2 AND kind = 'text' AND line = ?3 AND seq > ?4";
+    let fresh: Option<i64> = conn.query_row(sql, params![bid, cid, line, first], |r| r.get(0)).optional().map_err(sql_err)?;
+    Ok(if fresh.is_some() { texts_after(conn, bid, cid, first)?.into_iter().next().and_then(|(was, _)| was) } else { None })
+}
+
+/// Returns who brought or took out each line of card `cid` last (see `Writers`): first by the events here, then by the ones of `incoming`, which came after event `first`. The texts the sync itself put together do not count.
+fn writers(conn: &rusqlite::Connection, bid: &str, cid: &str, incoming: &[&str], first: i64) -> Result<[Writers; 2]> {
+    let me = crate::store::owner::me(conn);
+    let mut st = conn.prepare_cached("SELECT seq, line, actor FROM events WHERE board = ?1 AND card = ?2 AND kind IN ('text', 'check', 'items') ORDER BY seq").map_err(sql_err)?;
+    let rows: Vec<(i64, String, Option<String>)> = st.query_map([bid, cid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql_err)?.collect::<rusqlite::Result<_>>().map_err(sql_err)?;
+    let came: HashSet<&str> = incoming.iter().copied().collect();
+    let theirs: Vec<bool> = rows.iter().map(|(n, l, _)| *n > first || came.contains(l.as_str())).collect();
+    let mut evs: Vec<Map<String, Value>> = rows.iter().map(|(_, l, _)| serde_json::from_str(l).unwrap_or_default()).collect();
+    crate::store::diff::unpack(&mut evs);
+    let mut out = [Writers::new(), Writers::new()];
+    for ((ev, theirs), (_, _, actor)) in evs.into_iter().zip(theirs).zip(rows).filter(|((e, _), _)| e.get("by").is_none_or(|b| b != "sync")) {
+        let ev = truly(Value::Object(ev), actor.as_deref(), me.as_deref());
+        let text = |k: &str| ev[k].as_str().unwrap_or_default();
+        let lines: Vec<String> = match text("kind") {
+            "text" => {
+                let (was, now): (HashSet<&str>, HashSet<&str>) = (text("was").split('\n').collect(), text("md").split('\n').collect());
+                was.symmetric_difference(&now).map(|l| bare(l)).collect()
+            }
+            "check" => vec![bare(&format!("- {}", text("note")))],
+            _ => ev["items"].as_array().into_iter().chain(ev["text"].as_array()).flatten().chain([&ev["removed"]]).filter_map(Value::as_str).map(bare).collect(),
+        };
+        let at = past(ev.get("ts"));
+        for l in lines.into_iter().filter(|l| !l.is_empty()).chain([String::new()]) {
+            let e = out[usize::from(theirs)].entry(l).or_insert((at, Value::Null));
+            if e.1.is_null() || at >= e.0 {
+                *e = (at, author(&ev));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Returns texts `[mine, theirs]` of card `cid`, both written over `base`, put together (see `join`) under the heading of the merged title, the last of `titles`; the others are the titles each has. `incoming` and `first` are as in `writers`.
+fn joined(conn: &rusqlite::Connection, bid: &str, cid: &str, base: &str, [mine, theirs]: [&str; 2], [my, their, to]: [&String; 3], incoming: &[&str], first: i64) -> Result<Option<crate::store::join::Joined>> {
+    let named = |md: &str, from: &[&String]| from.iter().find_map(|t| retitle(md, t, to));
+    let (base, mine, theirs) = match (named(mine, &[my]), named(theirs, &[their])) {
+        (Some(m), Some(t)) => {
+            let old = base.lines().find_map(|l| l.trim_start_matches('\u{feff}').strip_prefix("# ")).map(|t| t.trim().to_string());
+            (old.and_then(|o| named(base, &[&o])).unwrap_or_else(|| base.to_string()), m, t)
+        }
+        _ => (base.to_string(), mine.to_string(), theirs.to_string()),
+    };
+    let [here, there] = writers(conn, bid, cid, incoming, first)?;
+    Ok(join(&base, &mine, &theirs, &here, &there))
 }
 
 /// Returns the texts that the `text` events of card `cid` after event `seq` found, when known, and left, in order, without the ones that cannot be put together (see `diff::unpack`).
@@ -343,7 +442,7 @@ fn told(conn: &rusqlite::Connection, bid: &str, cid: &str, key: &str, lost: Opti
     Ok(rows.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|e| e["fields"].get(key).is_some_and(|f| same_value(f.get("lost"), lost) && f["ts"] == *ts)))
 }
 
-/// Merges changes from another copy of board `bid` (in the shape `changes` returns), after recording the card texts edited here without devboard (see `outside::record_board`), in one transaction: creates the board from its metadata when it is missing, never taking its `repos`, which name folders of another computer, takes no value a write here would refuse (see `received`), adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), merges the board metadata key by key (a key only the other side changed, see `board_key`, comes from it; one both sides changed keeps the value of the newer event, the local one on a tie unless the other side already logged the conflict, and the value left out is logged as a `conflict` board event by `sync` with {key: {kept, lost, by, ts}}, that of `links` in an event of its own, see `shown`; every other key stays), archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: what is here stays, unless an event new here explains the other value, by changing the field to it (the text: see `follows`, from the text here or from the one a `text` event left) or by being the `conflict` in which the other side already kept the value here as lost; a field changed here too (see `touched`, over the local events after event `since`) comes from the copy with the newer `updated`, the local one on a tie, a date in the future counting as none (see `past`). The heading of the text follows the merged title (see `derive::retitle`). The value left out of a field both changed, and one that came with no event to explain it, is logged once as a `conflict` event by `sync` with {field: {kept, lost, by, owner, ts, now: the `author` of the one that stayed}}, `by` null when nobody signed it. In a payload with `more`, whose cards may be ahead of its events, a field with no event yet waits for the next part, and a text with only some of its events comes in, with the one here kept as lost unless one of those events was written over it. A payload without cards, events or metadata for a missing board changes nothing, and neither does one with `again` whose `since` is after the newest event here: this copy lost events (it was restored from a backup), and the sender starts over with all of its history, which tells apart what changed here since. Returns (how many events were new, the newest event number before the merge, the newest after it). A card that is another one than the card with its number here (see `another`) is left out whole. Of two versions of a card written in the same second the one here stays, unless a conflict comes logged: then the other side already chose its own. With `renames` in `p`, an attachment with the name of another file of the card here is left out too (see `same_name`), as its machine sends it again under another name. The copy of an attachment detached there leaves the card's files here as well, so a new one of the same name takes its place. A new card that a pull brings with no event gets one here, of an unknown sender, that creates it.
+/// Merges changes from another copy of board `bid` (in the shape `changes` returns), after recording the card texts edited here without devboard (see `outside::record_board`), in one transaction: creates the board from its metadata when it is missing, never taking its `repos`, which name folders of another computer, takes no value a write here would refuse (see `received`), adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), merges the board metadata key by key (a key only the other side changed, see `board_key`, comes from it; one both sides changed keeps the value of the newer event, the local one on a tie unless the other side already logged the conflict, and the value left out is logged as a `conflict` board event by `sync` with {key: {kept, lost, by, ts}}, that of `links` in an event of its own, see `shown`; every other key stays), archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: what is here stays, unless an event new here explains the other value, by changing the field to it (the text: see `follows`, from the text here or from the one a `text` event left) or by being the `conflict` in which the other side already kept the value here as lost; a field changed here too (see `touched`, over the local events after event `since`) comes from the side that changed it last, by the time of the newest event of each that changed that field, the local one on a tie, a date in the future counting as none (see `past`). A text both changed is put together line by line when the text both started from is known (see `ancestor` and `joined`): only the lines both rewrote lose a version, and what neither side had yet is logged as a `text` event by `sync`; otherwise the whole text of one side stays, like a field. What a sender with `db.only` cannot see stays as it is here (see `Veil`). The heading of the text follows the merged title (see `derive::retitle`). The value left out of a field both changed, and one that came with no event to explain it, is logged once as a `conflict` event by `sync` with {field: {kept, lost, by, owner, ts, now: the `author` of the one that stayed}}, `by` null when nobody signed it; that of the text has, instead of `kept`, `gone`, up to `GONE` of the lines that went, and `back`, the cut from `lost` to the text that taking it back gives, when it is not the whole of `lost`. In a payload with `more`, whose cards may be ahead of its events, a field with no event yet waits for the next part, and a text with only some of its events comes in, with the one here kept as lost unless one of those events was written over it. A payload without cards, events or metadata for a missing board changes nothing, and neither does one with `again` whose `since` is after the newest event here: this copy lost events (it was restored from a backup), and the sender starts over with all of its history, which tells apart what changed here since. Returns (how many events were new, the newest event number before the merge, the newest after it). A card that is another one than the card with its number here (see `another`) is left out whole. Of two versions of a field written in the same second the one here stays, unless a conflict over it comes logged: then the other side already chose its own. With `renames` in `p`, an attachment with the name of another file of the card here is left out too (see `same_name`), as its machine sends it again under another name. The copy of an attachment detached there leaves the card's files here as well, so a new one of the same name takes its place. A new card that a pull brings with no event gets one here, of an unknown sender, that creates it.
 pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i64, i64)> {
     crate::model::ids::check_id("board", bid)?;
     if p.get("contract").is_some_and(|c| *c != json!(CONTRACT)) {
@@ -367,6 +466,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
     let empty = Vec::new();
     let list = |v: Option<&Value>| v.and_then(Value::as_array).unwrap_or(&empty).clone();
     let only = db.only.clone();
+    let (veil, answer) = (Veil::of(only.as_deref()), p.get("since").is_none());
     let account = p.get("account").filter(|_| only.is_none()).map(|a| a.as_str().unwrap_or_default().to_string());
     let through = |from: &Value, i: usize| account.as_ref().and_then(|a| crate::store::owner::stranger(from[i].as_str(), a));
     outside::record_board(db, bid)?;
@@ -393,7 +493,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                 }
                 let ev = truly(ev, actor.as_deref(), me.as_deref());
                 for k in touched(&ev).into_iter().filter(|k| k != "repos") {
-                    their_last.insert(k, author(&ev));
+                    keep_last(&mut their_last, k, &ev);
                 }
             }
         }
@@ -435,13 +535,15 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             if another(&ctx.tx, bid, &c)? {
                 continue;
             }
-            let lines = list(c.get("events"));
+            let mine: Option<String> = ctx.tx.query_row("SELECT json FROM cards WHERE board = ?1 AND id = ?2", params![bid, cid], |r| r.get(0)).optional().map_err(sql_err)?;
+            let mine = mine.and_then(|j| serde_json::from_str::<Value>(&j).ok()).and_then(|v| v.as_object().cloned());
+            let mut known = known_lines(&ctx.tx, bid, &cid)?;
+            let lines = veil.lines(list(c.get("events")), &known, mine.as_ref());
             let (incoming, came): (Vec<&str>, Vec<Option<String>>) = lines.iter().enumerate().filter_map(|(i, l)| Some((l.as_str().filter(portable)?, through(&c["from"], i)))).unzip();
             let (mine_keys, my_last) = local_changes(&ctx.tx, bid, &cid, since, &incoming)?;
-            let (mut their_keys, mut their_last, mut logged, mut talk) = (BTreeSet::new(), Map::new(), false, false);
+            let (mut their_keys, mut their_last, mut logged, mut talk) = (BTreeSet::new(), Map::new(), BTreeSet::new(), false);
             let (mut left, mut gone, mut fresh, mut settled) = (HashSet::new(), BTreeSet::new(), Vec::new(), Vec::new());
             let first = max_seq(&ctx.tx)?;
-            let mut known = known_lines(&ctx.tx, bid, &cid)?;
             for (line, actor) in incoming.iter().zip(&came) {
                 if p["renames"] == json!(true) && same_name(&ctx.tx, bid, &cid, line, &mut left)? {
                     continue;
@@ -450,7 +552,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                     added += 1;
                     let ev: Value = serde_json::from_str(line).unwrap_or_default();
                     if ev["kind"] == "conflict" {
-                        logged = true;
+                        logged.extend(ev["fields"].as_object().into_iter().flat_map(|m| m.keys().cloned()));
                         settled.push((max_seq(&ctx.tx)?, ev["fields"].clone()));
                     }
                     if let Some(name) = ev["name"].as_str().filter(|n| ev["kind"] == "detach" && crate::model::names::safe_name(n) == **n) {
@@ -459,7 +561,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                     talk |= matches!(ev["kind"].as_str(), Some("message" | "reply" | "unsay" | "resay" | "renumber"));
                     let ev = truly(ev, actor.as_deref(), me.as_deref());
                     for k in touched(&ev) {
-                        their_last.insert(k.clone(), author(&ev));
+                        keep_last(&mut their_last, k.clone(), &ev);
                         their_keys.insert(k);
                     }
                     fresh.push(ev);
@@ -478,9 +580,14 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             let Some(mut fields) = c.get("card").and_then(Value::as_object).cloned() else { continue };
             fields.insert("id".into(), json!(cid));
             let md = c.get("md").and_then(Value::as_str).unwrap_or("");
-            let mine: Option<String> = ctx.tx.query_row("SELECT json FROM cards WHERE board = ?1 AND id = ?2", params![bid, cid], |r| r.get(0)).optional().map_err(sql_err)?;
-            let mine = mine.and_then(|j| serde_json::from_str::<Value>(&j).ok()).and_then(|v| v.as_object().cloned());
             crate::store::received::card(&mut fields, mine.as_ref(), &cid);
+            if let Some(stored) = mine.as_ref().filter(|_| veil.on()) {
+                let list = veil.whole(fields.get("related").unwrap_or(&Value::Null), stored.get("related"));
+                fields.insert("related".into(), list);
+                if fields.get("url").is_none_or(Value::is_null) && !veil.card(&mut Map::from_iter(stored.get("url").map(|u| ("url".to_string(), u.clone())))).is_empty() {
+                    fields.insert("url".into(), stored["url"].clone());
+                }
+            }
             let Some(mine) = mine else {
                 if account.is_some() && board.events(&ctx.tx, &cid)?.is_empty() {
                     let born = json!({"ts": fields.get("updated"), "by": "sync", "kind": "create"}).to_string();
@@ -491,7 +598,10 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                 continue;
             };
             let (here, there) = (past(mine.get("updated")), past(fields.get("updated")));
-            let theirs_win = here < there || (here == there && logged);
+            let theirs_win = |k: &str| {
+                let (mine, theirs) = (past(my_last.get(k).and_then(|l| l.get("ts"))), past(their_last.get(k).and_then(|l| l.get("ts"))));
+                mine < theirs || (mine == theirs && logged.contains(k))
+            };
             let gave_up = |k: &str| fresh.iter().filter(|e| e["kind"] == "conflict").filter_map(|e| e["fields"].get(k)?.get("lost")).collect::<Vec<_>>();
             let (mut out, mut lost, mut took) = (mine.clone(), Map::new(), !their_keys.is_empty());
             let mut lose = |k: &str, kept: Option<&Value>, gone: Option<&Value>, last: Option<&Value>, now: Option<&Value>| -> Result<()> {
@@ -511,7 +621,10 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                 }
                 let both = mine_keys.contains(k);
                 let said = fresh.iter().any(|e| e["changes"].get(k).is_some_and(|p| alike(p.get(1), their)));
-                let take = if both { said && theirs_win } else { said || gave_up(k).into_iter().any(|v| alike(Some(v), my)) };
+                if !said && c["hidden"].as_array().is_some_and(|h| h.iter().any(|h| h == k)) {
+                    continue;
+                }
+                let take = if both { said && theirs_win(k) } else { said || gave_up(k).into_iter().any(|v| alike(Some(v), my)) };
                 if take {
                     took = true;
                     match their {
@@ -532,19 +645,35 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                     crate::store::conflicts::held(ctx, bid, seq, k)?;
                 }
             }
-            let mut from_theirs = false;
-            if md != my_md && retitle(&my_md, &title(&mine), &title(&fields)).as_deref() != Some(md) {
+            let (mut from_theirs, mut back) = (false, None);
+            let differs = md != my_md && retitle(&my_md, &title(&mine), &title(&fields)).as_deref() != Some(md);
+            let made = if differs && mine_keys.contains(TEXT) && their_keys.contains(TEXT) {
+                let titles = [&title(&mine), &title(&fields), &title(&out)];
+                match ancestor(&ctx.tx, bid, &cid, &c, &incoming, first, answer)? {
+                    Some(base) => joined(&ctx.tx, bid, &cid, &base, [&my_md, md], titles, &incoming, first)?,
+                    None => None,
+                }
+            } else {
+                None
+            };
+            if let Some(j) = &made {
+                if let Some(x) = &j.clash {
+                    lose(TEXT, None, Some(&json!(if x.mine { &my_md } else { md })), Some(&x.lost), Some(&x.kept))?;
+                    back = Some(x.back.clone());
+                }
+                took = true;
+            } else if differs {
                 let (both, wrote) = (mine_keys.contains(TEXT), their_keys.contains(TEXT));
-                let (my_title, their_title) = (title(&mine), title(&fields));
-                let leads = |was: &str, now: &str| follows(was, now, &fresh, [&my_title, &their_title]);
+                let called = titles_of(&ctx.tx, bid, &cid, &[title(&mine), title(&fields)])?;
+                let leads = |was: &str, now: &str| follows(was, now, &fresh, &called);
                 let steps = if wrote { texts_after(&ctx.tx, bid, &cid, first)? } else { Vec::new() };
                 let said = wrote && (both || leads(&my_md, md) || steps.iter().any(|(_, t)| leads(t, md)));
                 let part = wrote && !both && !said && more(p);
-                from_theirs = if both { theirs_win && said } else { said || part || gave_up(TEXT).into_iter().filter_map(Value::as_str).any(|t| leads(t, &my_md)) };
+                from_theirs = if both { theirs_win(TEXT) && said } else { said || part || gave_up(TEXT).into_iter().filter_map(Value::as_str).any(|t| leads(t, &my_md)) };
                 let told_whole = part && steps.iter().any(|(was, _)| was.as_deref().is_some_and(|w| leads(&my_md, w)));
                 if from_theirs && (both || (part && !told_whole)) {
                     lose(TEXT, None, Some(&json!(my_md)), my_last.get(TEXT), their_last.get(TEXT))?;
-                } else if from_theirs && !part && gave_up(TEXT).is_empty() && !leads(&my_md, md) && !linked(&my_md, &steps, md, &leads) {
+                } else if from_theirs && !part && gave_up(TEXT).is_empty() && !leads(&my_md, md) && !linked(&my_md, &steps, md, &leads) && !accounted(&my_md, &steps, md, &fresh, &called) {
                     lose(TEXT, None, Some(&json!(my_md)), my_last.get(TEXT), their_last.get(TEXT))?;
                 } else if !from_theirs && if both { wrote } else { !more(p) } {
                     lose(TEXT, None, Some(&json!(md)), their_last.get(TEXT), my_last.get(TEXT))?;
@@ -556,10 +685,27 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             if canonical(&out) != canonical(&mine) {
                 board.store_card(ctx, &out)?;
             }
-            let (text, from) = if from_theirs { (md, &fields) } else { (my_md.as_str(), &mine) };
-            let renamed = if title(from) == title(&out) { None } else { retitle(text, &title(from), &title(&out)) };
-            if from_theirs || renamed.is_some() {
-                board.write_card_md(ctx, &cid, renamed.as_deref().unwrap_or(text))?;
+            let titled = |text: &str, from: &Map<String, Value>| if title(from) == title(&out) { None } else { retitle(text, &title(from), &title(&out)) }.unwrap_or_else(|| text.to_string());
+            let text = match &made {
+                Some(j) => j.text.clone(),
+                None if from_theirs => titled(md, &fields),
+                None => titled(&my_md, &mine),
+            };
+            if text != my_md {
+                board.write_card_md(ctx, &cid, &text)?;
+            }
+            if made.is_some() && text != titled(&my_md, &mine) && text != titled(md, &fields) {
+                let was = if answer { md } else { &my_md };
+                board.append_event(ctx, &cid, "sync", "text", None, Some(&crate::model::derive::edit_note(was, &text)), vec![("md", json!(text)), ("was", json!(was))], None)?;
+            }
+            if let Some(f) = lost.get_mut(TEXT) {
+                let whole = f["lost"].as_str().unwrap_or_default().to_string();
+                let again = back.unwrap_or_else(|| titled(&whole, if from_theirs { &mine } else { &fields }));
+                let stays: HashSet<&str> = text.lines().map(str::trim).collect();
+                f["gone"] = again.lines().map(str::trim).filter(|l| !l.is_empty() && !stays.contains(l)).take(GONE).collect();
+                if again != whole {
+                    f["back"] = crate::store::diff::cut(&whole, &again);
+                }
             }
             if !lost.is_empty() {
                 board.append_event(ctx, &cid, "sync", "conflict", None, None, vec![("fields", Value::Object(lost))], None)?;
@@ -574,6 +720,14 @@ fn truly(ev: Value, actor: Option<&str>, me: Option<&str>) -> Value {
     match ev {
         Value::Object(o) => Value::Object(crate::store::owner::vouched(o, actor, me)),
         other => other,
+    }
+}
+
+/// Keeps in `last` the `author` of event `ev` as who changed `key` last, unless the one there wrote later; a text the sync itself put together (see `joined`) only counts while nobody else is known.
+fn keep_last(last: &mut Map<String, Value>, key: String, ev: &Value) {
+    let older = |was: &Value| past(ev.get("ts")) >= past(was.get("ts")) && !(ev["kind"] == "text" && ev["by"] == "sync");
+    if last.get(&key).is_none_or(older) {
+        last.insert(key, author(ev));
     }
 }
 
@@ -608,7 +762,7 @@ pub(crate) fn touched(ev: &Value) -> Vec<String> {
     keys
 }
 
-/// Returns what the events of card `cid` (`""` for the board) after event `since`, and the ones before it still to send (see `pending`), changed (see `touched`), leaving out the lines in `skip`, and the `author` of the last event that changed each.
+/// Returns what the events of card `cid` (`""` for the board) after event `since`, and the ones before it still to send (see `pending`), changed (see `touched`), leaving out the lines in `skip`, and the `author` of the newest event that changed each (see `keep_last`).
 fn local_changes(conn: &rusqlite::Connection, bid: &str, cid: &str, since: i64, skip: &[&str]) -> Result<(BTreeSet<String>, Map<String, Value>)> {
     let mut st = conn.prepare(&format!("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND (seq > ?3 OR {UNSENT}) AND {OURS} ORDER BY seq")).map_err(sql_err)?;
     let skip: HashSet<&str> = skip.iter().copied().collect();
@@ -618,12 +772,33 @@ fn local_changes(conn: &rusqlite::Connection, bid: &str, cid: &str, since: i64, 
         if !skip.contains(&line.as_str()) {
             let ev: Value = serde_json::from_str(&line).unwrap_or_default();
             for k in touched(&ev) {
-                last.insert(k.clone(), author(&ev));
+                keep_last(&mut last, k.clone(), &ev);
                 keys.insert(k);
             }
         }
     }
     Ok((keys, last))
+}
+
+/// Adds to `answer`, what push `p` of board `bid` gets back once merged, `refused`: [{card, eid, code}] with each `reword` event of the push that has an `eid` and changes no comment, and why (see `read::refusal`), the same whether the line is new or was there already. Leaves out the key when there is none.
+pub fn tell_refused(db: &Db, bid: &str, p: &Value, answer: &mut Value) -> Result<()> {
+    let mut refused = Vec::new();
+    for c in p["cards"].as_array().into_iter().flatten() {
+        let sent: Vec<Map<String, Value>> = c["events"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|l| l.contains("reword")).filter_map(|l| serde_json::from_str(l).ok()).filter(|e: &Map<String, Value>| e.get("kind").is_some_and(|k| k == "reword") && e.get("eid").is_some_and(Value::is_string)).collect();
+        let (Some(cid), false) = (c["id"].as_str(), sent.is_empty()) else { continue };
+        let evs = Board::open(&db.conn, &db.home, bid)?.events(&db.conn, cid)?;
+        let (live, gone) = crate::store::read::said_of(&evs);
+        for e in &sent {
+            let kept = evs.iter().find(|k| ["kind", "eid", "ts", "note", "platform"].iter().all(|f| k.get(*f) == e.get(*f))).unwrap_or(e);
+            if let Some(code) = crate::store::read::refusal(kept, &live, &gone) {
+                refused.push(json!({"card": cid, "eid": e.get("eid"), "code": code}));
+            }
+        }
+    }
+    if !refused.is_empty() {
+        answer["refused"] = json!(refused);
+    }
+    Ok(())
 }
 
 /// Returns the newest event number of the data root, 0 when there is none.
@@ -675,21 +850,92 @@ pub(crate) fn cursor(db: &Db, key: &str) -> Result<i64> {
     Ok(kept(&db.conn, key)?.and_then(|v| v.parse().ok()).unwrap_or(0))
 }
 
+/// Returns the text card `cid` of board `bid` had when it was last the same here and in the Cloud, None when it is not on record (see `keep_base`) or a version that keeps no such text synced the board since.
+fn base_of(conn: &rusqlite::Connection, bid: &str, cid: &str) -> Result<Option<String>> {
+    let sql = "SELECT t.value FROM meta t JOIN meta m ON m.key = 'base.' || ?1 JOIN meta r ON r.key = 'sync.' || ?1 || '.remote' AND r.value = m.value WHERE t.key = 'base.' || ?1 || '/' || ?2";
+    conn.query_row(sql, [bid, cid], |r| r.get(0)).optional().map_err(sql_err)
+}
+
+/// Keeps `text` as what `base_of` returns for card `cid` of board `bid`, or forgets it with None.
+fn set_base(conn: &rusqlite::Connection, bid: &str, cid: &str, text: Option<&str>) -> Result<()> {
+    let key = format!("base.{bid}/{cid}");
+    match text {
+        Some(t) => conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", [&key, t]),
+        None => conn.execute("DELETE FROM meta WHERE key = ?1", [&key]),
+    }
+    .map(|_| ())
+    .map_err(sql_err)
+}
+
+/// Moves the texts kept for board `bid` from the Cloud position `from` to `to`: the ones kept at another position, and all of them with `clear`, are forgotten.
+fn move_bases(conn: &rusqlite::Connection, bid: &str, from: i64, to: i64, clear: bool) -> Result<()> {
+    if clear || kept(conn, &format!("base.{bid}"))? != Some(from.to_string()) {
+        conn.execute("DELETE FROM meta WHERE key > 'base.' || ?1 || '/' AND key < 'base.' || ?1 || '0'", [bid]).map_err(sql_err)?;
+    }
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('base.' || ?1, ?2)", params![bid, to.to_string()]).map(|_| ()).map_err(sql_err)
+}
+
+/// Returns whether the text of card `cid` of board `bid` has a change still to send.
+fn edited(conn: &rusqlite::Connection, bid: &str, cid: &str) -> Result<bool> {
+    let local = kept(conn, &format!("sync.{bid}.local"))?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM events WHERE board = ?1 AND card = ?2 AND kind IN ('create', 'text', 'check', 'items') AND (seq > ?3 OR {UNSENT}) AND {OURS})");
+    conn.query_row(&sql, params![bid, cid, local], |r| r.get(0)).map_err(sql_err)
+}
+
+/// Before the text of card `cid` of board `bid` changes from `text`, keeps `text` until the next sync as the one both sides had, so that two edits made at the same time can be put together (see `joined`). Does nothing on a board that does not sync, when one is already kept and when the text already changed since the last sync.
+pub(crate) fn keep_base(conn: &rusqlite::Connection, bid: &str, cid: &str, text: &str) -> Result<()> {
+    let Some(remote) = kept(conn, &format!("sync.{bid}.remote"))?.and_then(|v| v.parse::<i64>().ok()).filter(|n| *n > 0) else { return Ok(()) };
+    if kept(conn, &format!("sync.{bid}.url"))?.is_none() || base_of(conn, bid, cid)?.is_some() {
+        return Ok(());
+    }
+    if edited(conn, bid, cid)? {
+        return Ok(());
+    }
+    move_bases(conn, bid, remote, remote, false)?;
+    set_base(conn, bid, cid, Some(text))
+}
+
 #[derive(Clone)]
 struct Peer {
     mark: String,
     credential: String,
 }
 
-static KNOWN: std::sync::Mutex<BTreeMap<String, String>> = std::sync::Mutex::new(BTreeMap::new());
+const AGAIN: Duration = Duration::from_secs(600);
 
-/// Returns whom `key` signs for at the Cloud `url`: `mark`, kept as `sync.<board>.with`, names the account and the space, and `credential` names the key or the login; both are SHA-256, with nothing of the key to read back. It is asked once per process (`KNOWN` keeps the mark of each credential) with `GET /api/sync`, whose `space` and `account.id` stay the same in a new sign-in, a renewed token or another agent key. With a Cloud that has no such route (403, 404 or 405) or does not say them, the credential itself is the mark: the agent key or, when `key` is the access token of this machine's login, the client id of that login. Fails like `once` when the Cloud cannot be reached or refuses.
+static KNOWN: std::sync::Mutex<BTreeMap<String, (String, std::time::Instant)>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Keeps in `sync.<board>.role` the role the Cloud `url` says this account has on each board of its list `v` that syncs with no other Cloud, so `approvals::manages` knows whose yes counts; a list without roles changes nothing.
+fn learn(home: &Path, url: &str, v: &Value) -> Result<()> {
+    let roles: Vec<(&str, &str)> = v["boards"].as_array().into_iter().flatten().filter_map(|b| Some((b["id"].as_str()?, b["role"].as_str()?))).collect();
+    if roles.is_empty() {
+        return Ok(());
+    }
+    let mut db = Db::open_rw(home)?;
+    let mut new = Vec::new();
+    for (id, role) in roles {
+        if kept(&db.conn, &format!("sync.{id}.url"))?.is_none_or(|u| u == url) && kept(&db.conn, &format!("sync.{id}.role"))?.as_deref() != Some(role) {
+            new.push((format!("sync.{id}.role"), role));
+        }
+    }
+    if new.is_empty() {
+        return Ok(());
+    }
+    db.write(|ctx| {
+        for (key, role) in &new {
+            ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", [key.as_str(), role]).map_err(sql_err)?;
+        }
+        Ok(())
+    })
+}
+
+/// Returns whom `key` signs for at the Cloud `url`: `mark`, kept as `sync.<board>.with`, names the account and the space, and `credential` names the key or the login; both are SHA-256, with nothing of the key to read back. It is asked once every 10 minutes per process (`KNOWN` keeps the mark of each credential), each time with what `learn` keeps, with `GET /api/sync`, whose `space` and `account.id` stay the same in a new sign-in, a renewed token or another agent key. With a Cloud that has no such route (403, 404 or 405) or does not say them, the credential itself is the mark: the agent key or, when `key` is the access token of this machine's login, the client id of that login. Fails like `once` when the Cloud cannot be reached or refuses.
 fn peer(home: &Path, url: &str, key: &str) -> Result<Peer> {
     let url = url.trim_end_matches('/');
     let login = crate::login::saved(home).ok().flatten().filter(|v| v["access_token"] == key);
     let who = login.as_ref().and_then(|v| v["client_id"].as_str()).unwrap_or(key);
     let credential = crate::login::challenge(&format!("{url}\n{who}"));
-    if let Some(mark) = KNOWN.lock().ok().and_then(|k| k.get(&credential).cloned()) {
+    if let Some(mark) = KNOWN.lock().ok().and_then(|k| k.get(&credential).filter(|(_, at)| at.elapsed() < AGAIN).map(|(m, _)| m.clone())) {
         return Ok(Peer { mark, credential });
     }
     let fail = |e: ureq::Error| BoardError::Io(format!("cloud: {e}"));
@@ -703,8 +949,9 @@ fn peer(home: &Path, url: &str, key: &str) -> Result<Peer> {
         (Some(space), Some(id)) => crate::login::challenge(&format!("{url}\n{space}\n{id}")),
         _ => credential.clone(),
     };
+    learn(home, &url, &v)?;
     if let Ok(mut k) = KNOWN.lock() {
-        k.insert(credential.clone(), mark.clone());
+        k.insert(credential.clone(), (mark.clone(), std::time::Instant::now()));
     }
     Ok(Peer { mark, credential })
 }
@@ -777,6 +1024,7 @@ struct Push {
     local: i64,
     cards: usize,
     rest: bool,
+    texts: BTreeMap<String, String>,
 }
 
 /// Cloud addresses that answered `POST /api/sync` with 403, 404 or 405 in this process: `batch` sends their boards one request each.
@@ -804,7 +1052,7 @@ fn missing(conn: &rusqlite::Connection, list: Vec<i64>, back: &Value) -> Result<
     Ok(out)
 }
 
-/// Returns the push of board `bid` for `who` at the Cloud `url` and its body, after recording the card texts edited here without devboard, so that each goes with the event that explains it (see `merge`): what changed here since the local position synced up to, or since the first event still to send when that is earlier (see `pending`), in the shape `changes` returns and within `room`, with `since` set to the Cloud position synced up to, without the conflicts over `links` logged here, which may name a board of this machine only. A board that must stay out (see `held`) fails with `HELD`, unless the person `asked` for it; one last synced with another account or another Cloud then goes from the beginning. In the push, `fresh` says it goes to another one than the last; `again`, whether a Cloud behind the position received makes all of it go again: not when a version that kept no mark left the positions and nobody asked for the board, since they may be of another account; the body says it too, under `again` (see `merge`).
+/// Returns the push of board `bid` for `who` at the Cloud `url` and its body, after recording the card texts edited here without devboard, so that each goes with the event that explains it (see `merge`): what changed here since the local position synced up to, or since the first event still to send when that is earlier (see `pending`), in the shape `changes` returns and within `room`, with `since` set to the Cloud position synced up to, without the conflicts over `links` logged here, which may name a board of this machine only, and with, in each card whose text changed here, `base`: the cut that gives back the text both sides had before (see `base_of`). A board that must stay out (see `held`) fails with `HELD`, unless the person `asked` for it; one last synced with another account or another Cloud then goes from the beginning. In the push, `fresh` says it goes to another one than the last; `again`, whether a Cloud behind the position received makes all of it go again: not when a version that kept no mark left the positions and nobody asked for the board, since they may be of another account; the body says it too, under `again` (see `merge`).
 fn outgoing(db: &mut Db, bid: &str, url: &str, who: &Peer, asked: bool, room: &mut usize) -> Result<(Push, Value)> {
     if !asked && held(db, bid, url, who)? {
         return Err(BoardError::Io(HELD.into()));
@@ -820,11 +1068,35 @@ fn outgoing(db: &mut Db, bid: &str, url: &str, who: &Peer, asked: bool, room: &m
         lines.retain(|l| l.as_str().is_some_and(|l| shown(l, Some(&[]))));
     }
     out["renames"] = json!(true);
+    let mut texts = BTreeMap::new();
+    for c in out["cards"].as_array_mut().into_iter().flatten() {
+        let (Some(cid), Some(md)) = (c["id"].as_str().map(str::to_string), c["md"].as_str().map(str::to_string)) else { continue };
+        if let Some(base) = if same { base_of(&db.conn, bid, &cid)? } else { None } {
+            c["base"] = crate::store::diff::cut(&md, &base);
+        }
+        texts.insert(cid, md);
+    }
     out["tail"] = if same { json!(kept(&db.conn, &format!("sync.{bid}.tail"))?) } else { Value::Null };
     let again = asked || kept(&db.conn, &format!("sync.{bid}.with"))?.is_some();
     out["again"] = json!(again);
-    let push = Push { with: who.mark.clone(), fresh: !same, again, since, remote, local: out["seq"].as_i64().unwrap_or(0), cards: out["cards"].as_array().map_or(0, Vec::len), rest: more(&out) };
+    let push = Push { with: who.mark.clone(), fresh: !same, again, since, remote, local: out["seq"].as_i64().unwrap_or(0), cards: out["cards"].as_array().map_or(0, Vec::len), rest: more(&out), texts };
     Ok((push, out))
+}
+
+/// Before the merge of answer `back` to a push of board `bid` that took `texts`, the text of each card, makes each one the text both sides had (see `base_of`) where the card changed here again since: the Cloud wrote its answer over it.
+fn rebase(db: &mut Db, bid: &str, back: &Value, texts: &BTreeMap<String, String>) -> Result<()> {
+    let board = Board::open(&db.conn, &db.home, bid);
+    let ids: Vec<&str> = back["cards"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str()).collect();
+    let Ok(board) = board else { return Ok(()) };
+    let again: Vec<(&str, &String)> = ids.into_iter().filter_map(|id| Some((id, texts.get(id)?))).filter(|(id, t)| decode(&board.read_md(&db.conn, id)) != **t).collect();
+    if again.is_empty() {
+        return Ok(());
+    }
+    let remote = cursor(db, &format!("sync.{bid}.remote"))?;
+    db.write(|ctx| {
+        move_bases(&ctx.tx, bid, remote, remote, false)?;
+        again.iter().try_for_each(|(id, t)| set_base(&ctx.tx, bid, id, Some(t)))
+    })
 }
 
 /// Merges answer `back` of the Cloud at `url` to `push` of board `bid` (see `merge`, with the local position of the push) and remembers the address, the time (`sync.<board>.at`, epoch seconds), whom it synced with and both positions, and clears the failure on record (see `record`). `expect` is the newest event number this sync knows of: while the number before the merge is still `expect`, the local position moves past the merged events and `expect` becomes the number after them; otherwise something else was written meanwhile, the local position moves only to the end of the push so those writes go out next time, and `expect` becomes None. An answer that ends before the Cloud position synced up to comes from a Cloud that lost events (one restored from a backup): both positions go back to the beginning, so all of the history goes and comes again. With another Cloud or account, and after such a restore, attachments and the background are looked at again too. An answer with `read` true means the Cloud took nothing, because the account may only read the board: the local position still moves past the merged events, and what this machine has and the Cloud did not bring stays to be sent (see `pending`). The first push the Cloud takes after that also makes `upload` and `backdrop` look at every file again. Returns how many events were new and whether there is more to sync. First, the cards here whose number the answer uses for other cards get a new one (see `step_aside`). An attachment whose name another machine took first gets another one (see `rename_files`). While something of the answer was left out (see `left_out`), the Cloud position stays and there is more to sync.
@@ -834,16 +1106,19 @@ fn settle(db: &mut Db, bid: &str, url: &str, push: &Push, back: &Value, expect: 
         db.conn.execute("DELETE FROM meta WHERE key = ?1", [&ck]).map_err(sql_err)?;
     }
     let moved = step_aside(db, bid, back)? | rename_files(db, bid, back, push.since)?;
+    let read = back["read"] == json!(true);
+    if !read && !push.rest && !push.fresh {
+        rebase(db, bid, back, &push.texts)?;
+    }
     let (got, before, after) = merge(db, bid, back, push.since)?;
     let skipped = left_out(db, bid, back, push.since)?;
-    let read = back["read"] == json!(true);
     let local = if read || *expect == Some(before) { after } else { push.local.max(push.since) };
     *expect = (*expect == Some(before)).then_some(after);
     let named = back["account"].as_str().filter(|_| crate::store::owner::me(&db.conn).is_none()).map(str::to_string);
     let remote = back["seq"].as_i64().unwrap_or(0);
     let lost = push.again && remote < push.remote;
     let (local, remote) = if lost { (0, 0) } else { (local, if skipped { push.remote } else { remote }) };
-    let wk = format!("sync.{bid}.with");
+    let (wk, home) = (format!("sync.{bid}.with"), db.home.clone());
     let (lk, rk, uk, ak) = (format!("sync.{bid}.local"), format!("sync.{bid}.remote"), format!("sync.{bid}.url"), format!("sync.{bid}.at"));
     db.write(|ctx| {
         let nk = format!("sync.{bid}.unsent");
@@ -865,6 +1140,7 @@ fn settle(db: &mut Db, bid: &str, url: &str, push: &Push, back: &Value, expect: 
         if !came.is_empty() {
             ctx.tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2)", params![ck, json!(came).to_string()]).map_err(sql_err)?;
         }
+        move_bases(&ctx.tx, bid, push.remote, remote, lost || push.fresh)?;
         let tk = format!("sync.{bid}.tail");
         match back["tail"].as_str().filter(|_| !lost) {
             _ if skipped => Ok(0),
@@ -882,7 +1158,13 @@ fn settle(db: &mut Db, bid: &str, url: &str, push: &Push, back: &Value, expect: 
         for (k, v) in [(&wk, push.with.clone()), (&lk, local.to_string()), (&rk, remote.to_string()), (&uk, url.trim_end_matches('/').to_string()), (&ak, chrono::Utc::now().timestamp().to_string())] {
             ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![k, v]).map_err(sql_err)?;
         }
-        ctx.tx.execute("DELETE FROM meta WHERE key = ?1", [format!("sync.{bid}.error")]).map_err(sql_err)?;
+        ctx.tx.execute("DELETE FROM meta WHERE key IN (?1, ?2)", [format!("sync.{bid}.error"), format!("sync.{bid}.gone")]).map_err(sql_err)?;
+        if let Some(board) = Board::open(&ctx.tx, &home, bid).ok().filter(|_| !lost) {
+            for (cid, theirs) in back["cards"].as_array().into_iter().flatten().filter_map(|c| Some((c["id"].as_str()?, c["md"].as_str()?))) {
+                let ahead = edited(&ctx.tx, bid, cid)? && decode(&board.read_md(&ctx.tx, cid)) != theirs;
+                set_base(&ctx.tx, bid, cid, Some(theirs).filter(|_| ahead))?;
+            }
+        }
         if let Some(name) = named {
             ctx.tx.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('me', ?1)", [name]).map_err(sql_err)?;
         }
@@ -901,8 +1183,22 @@ fn once(home: &Path, bid: &str, url: &str, key: &str, asked: bool) -> Result<(us
     let auth = format!("Bearer {key}");
     let http = http();
     let new = out.get("board").is_none();
+    let gone = || BoardError::NotFound(format!("board {bid} is not on this computer, and it was deleted in the Cloud"));
     let nowhere = || BoardError::NotFound(format!("board {bid} is not on this computer, and the Cloud has none with this id that this account opens"));
-    let sent = if new { http.get(&at).header("Authorization", &auth).call() } else { http.post(&at).header("Authorization", &auth).header("X-Board", "1").send_json(&out) };
+    let mut sent = if new {
+        http.get(&at).header("Authorization", &auth).config().http_status_as_error(false).build().call()
+    } else {
+        http.post(&at).header("Authorization", &auth).header("X-Board", "1").config().http_status_as_error(false).build().send_json(&out)
+    };
+    if let Ok(r) = &mut sent {
+        let code = r.status().as_u16();
+        if code == 404 && off(&r.body_mut().with_config().limit(LINE as u64).read_json().unwrap_or_default()) {
+            return Err(if new { gone() } else { end(&mut db, bid, url)? });
+        }
+        if code >= 400 {
+            sent = Err(ureq::Error::StatusCode(code));
+        }
+    }
     let read = !new && matches!(sent, Err(ureq::Error::StatusCode(403)));
     let mut resp = match sent {
         Err(ureq::Error::StatusCode(403 | 404)) if new => return Err(nowhere()),
@@ -922,6 +1218,27 @@ fn once(home: &Path, bid: &str, url: &str, key: &str, asked: bool) -> Result<(us
     }
     let (got, rest) = settle(&mut db, bid, url, &push, &back, &mut Some(push.local))?;
     Ok((if read { 0 } else { push.cards }, got, rest))
+}
+
+/// Returns whether answer `v` of the Cloud says the board was deleted there.
+fn off(v: &Value) -> bool {
+    v["off"] == json!(true)
+}
+
+/// Takes board `bid`, deleted in the Cloud at `url`, out of every automatic sync with that address (see `settings`), as `sync.<board>.gone` = the address, with its cards, history and positions left as they are; the first time, a desktop notice tells the person. Returns the error of that sync, `DELETED`. The next sync that works, asked by the person after the board is restored there, puts it back (see `settle`).
+fn end(db: &mut Db, bid: &str, url: &str) -> Result<BoardError> {
+    let (key, url) = (format!("sync.{bid}.gone"), url.trim_end_matches('/'));
+    if kept(&db.conn, &key)?.as_deref() != Some(url) {
+        db.write(|ctx| {
+            ctx.tx.execute("DELETE FROM meta WHERE key = ?1", [format!("sync.{bid}.url")]).map_err(sql_err)?;
+            ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![key, url]).map_err(sql_err)?;
+            Ok(())
+        })?;
+        let title = Board::open(&db.conn, &db.home, bid).ok().and_then(|b| b.meta.get("title")?.as_str().map(str::to_string)).unwrap_or_else(|| bid.to_string());
+        let text = if crate::cli::fmt::portuguese() { "Excluído na Nuvem. A cópia deste computador continua inteira e não sincroniza mais." } else { "Deleted in the Cloud. The copy on this computer stays whole and no longer syncs." };
+        crate::notify::user(&title, text);
+    }
+    Ok(BoardError::Io(DELETED.into()))
 }
 
 /// Syncs `boards` of `home` with the Cloud at `url` in one request to `/api/sync` signed with `key`: each board sends what changed here and gets what changed there, like `once`, and a board the Cloud refuses ({error, status} in the answer) gets that error while the others go on. Returns None when the Cloud has no such route (403, 404 or 405), else one result per board in order: (cards sent, events received, whether there is more to sync). Fails like `once` when the request does not get through.
@@ -948,6 +1265,7 @@ fn post_batch(home: &Path, boards: &[&String], url: &str, key: &str) -> Result<O
     let mut expect = if seqs.len() == 1 { seqs.first().copied() } else { None };
     let done = plan.into_iter().map(|(b, push)| {
         let r = match back["boards"].get(&b) {
+            Some(v) if off(v) => end(&mut db, &b, url).and_then(Err),
             Some(v) if v.get("error").is_some() => Err(fail(format!("{} ({})", v["error"].as_str().unwrap_or("refused"), v["status"]))),
             Some(v) => settle(&mut db, &b, url, &push, v, &mut expect).map(|(got, rest)| (if v["read"] == json!(true) { 0 } else { push.cards }, got, rest)),
             None => Err(fail("no answer for this board".into())),
@@ -1186,11 +1504,14 @@ fn backdrop(home: &Path, bid: &str, url: &str, key: &str) -> Result<()> {
     Ok(())
 }
 
-/// Returns why a sync failed with `e` as one word the page can explain, never the message itself, which may name an address: `login` (the key or the login was refused, or there is none), `account` (see `HELD`), `access` (the Cloud does not let this account open the board), `full` (the space has no room left), `certificate` (the server's certificate was refused), `offline` (the Cloud was not reached), `server` (it answered with an error or something unreadable) or `local` (this computer could not read or write the board).
+/// Returns why a sync failed with `e` as one word the page can explain, never the message itself, which may name an address: `login` (the key or the login was refused, or there is none), `account` (see `HELD`), `deleted` (see `end`), `space` (the space is in the trash of the Cloud, and syncing goes on when it is restored), `access` (the Cloud does not let this account open the board), `full` (the space has no room left), `certificate` (the server's certificate was refused), `offline` (the Cloud was not reached), `server` (it answered with an error or something unreadable) or `local` (this computer could not read or write the board).
 pub(crate) fn why(e: &BoardError) -> &'static str {
     let m = e.message();
     if m == HELD {
         return "account";
+    }
+    if m == DELETED {
+        return "deleted";
     }
     if m.contains("devboard login") {
         return "login";
@@ -1200,6 +1521,7 @@ pub(crate) fn why(e: &BoardError) -> &'static str {
     match status {
         Some(401) => "login",
         Some(403 | 404) => "access",
+        Some(410) => "space",
         Some(507) => "full",
         Some(_) => "server",
         None if m.contains("certificate") => "certificate",
@@ -1246,7 +1568,7 @@ pub fn signed<T>(home: &Path, url: &str, key: Option<&str>, call: impl Fn(&str) 
     }
 }
 
-/// Returns the Cloud settings of data root `home`: (the address of `DEVBOARD_CLOUD_URL`, else of the `devboard login`; the agent key of `DEVBOARD_CLOUD_KEY` when set, else None to sign with the login; the boards of `DEVBOARD_CLOUD_BOARDS` split on commas, else the boards `synced` names; without those of `held_back`). None without boards or an address.
+/// Returns the Cloud settings of data root `home`: (the address of `DEVBOARD_CLOUD_URL`, else of the `devboard login`; the agent key of `DEVBOARD_CLOUD_KEY` when set, else None to sign with the login; the boards of `DEVBOARD_CLOUD_BOARDS` split on commas, else the boards `synced` names; without those of `held_back` and those deleted in that Cloud, see `end`). None without boards or an address.
 pub fn settings(home: &Path) -> Option<(String, Option<String>, Vec<String>)> {
     let get = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     let url = get("DEVBOARD_CLOUD_URL").or_else(|| crate::login::saved(home).ok().flatten().and_then(|v| v["url"].as_str().map(str::to_string)))?;
@@ -1255,8 +1577,10 @@ pub fn settings(home: &Path) -> Option<(String, Option<String>, Vec<String>)> {
         None => synced(home, &url).unwrap_or_default(),
     };
     if !boards.is_empty() {
-        let held = Db::open_ro(home).ok().flatten().and_then(|db| held_back(&db).ok()).unwrap_or_default();
-        boards.retain(|b| !held.contains(b));
+        let db = Db::open_ro(home).ok().flatten();
+        let held = db.as_ref().and_then(|db| held_back(db).ok()).unwrap_or_default();
+        let gone = |b: &str| db.as_ref().and_then(|db| kept(&db.conn, &format!("sync.{b}.gone")).ok().flatten()).is_some_and(|u| u == url.trim_end_matches('/'));
+        boards.retain(|b| !held.contains(b) && !gone(b));
     }
     Some((url, get("DEVBOARD_CLOUD_KEY"), boards)).filter(|s| !s.2.is_empty())
 }
@@ -1315,10 +1639,10 @@ pub fn allow(home: &Path, bid: &str) -> Result<()> {
     })
 }
 
-/// Runs one round of automatic sync: `batch` on the boards of `settings`, sending those with events waiting to go out, and all of them when `pull` is set. A board that fails does not keep the others from syncing, and a round with a failure records its time under `sync.failed` (epoch seconds). Returns false when any failed; true when none did or nothing is configured.
+/// Runs one round of automatic sync: `batch` on the boards of `settings`, sending those with events waiting to go out, and all of them when `pull` is set. A board that fails, or that was deleted in the Cloud (see `end`), does not keep the others from syncing, and a round with a failure records its time under `sync.failed` (epoch seconds). Returns false when any failed; true when none did or nothing is configured.
 pub fn round(home: &Path, pull: bool) -> bool {
     let Some((url, key, boards)) = settings(home) else { return true };
-    let ok = batch(home, &boards, &url, key.as_deref(), pull).iter().all(|(_, r)| r.is_ok());
+    let ok = batch(home, &boards, &url, key.as_deref(), pull).iter().all(|(_, r)| r.as_ref().map_or_else(|e| e.message() == DELETED, |_| true));
     if !ok {
         let now = chrono::Utc::now().timestamp().to_string();
         let _ = Db::open_rw(home).and_then(|mut db| db.write(|ctx| {
@@ -1556,7 +1880,7 @@ fn detach(c: &mut std::process::Command) {
 
 #[cfg(test)]
 mod tests {
-    use super::{left_out, merge, opens, step_aside, why, HELD, REFUSED};
+    use super::{left_out, merge, opens, step_aside, why, DELETED, HELD, REFUSED};
     use crate::error::BoardError;
 
     #[test]
@@ -1574,6 +1898,8 @@ mod tests {
         for (m, word) in [
             (REFUSED, "login"),
             (HELD, "account"),
+            (DELETED, "deleted"),
+            ("cloud: http status: 410", "space"),
             ("cloud: http status: 403", "access"),
             ("cloud: not found (404)", "access"),
             ("cloud: http status: 507", "full"),

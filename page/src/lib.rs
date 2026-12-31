@@ -126,6 +126,13 @@ pub(crate) fn behind() -> bool {
     with(|s| s.behind)
 }
 
+/// Draws the home again, when it is the view shown.
+pub(crate) fn home_again() {
+    if with(|s| s.route.name == "home" && s.home.is_some()) {
+        draw(false);
+    }
+}
+
 /// Returns whether the current board takes no writes (a read-only board other than For you).
 fn readonly() -> bool {
     data().is_some_and(|d| has(&d, "readonly") && s(&d, "kind") != "user")
@@ -256,12 +263,15 @@ fn render_top() {
     }
 }
 
-/// Returns the "···" button a phone shows in place of the views, the links, Archived and the background (see `render_top`), which do not fit its bar: a menu with one entry per hidden button, which presses it.
+/// Returns the "···" button a phone shows in place of the views, the filters, the search, the links, Archived and the background (see `render_top`), which do not fit its bar: a menu with one entry per hidden button, which presses it. The search and the filters are listed only while the bar hides them, and the button carries a dot, and says so, while a filter is on.
 fn more() -> dom::El {
-    el("button.pill#tb-more").a("aria-haspopup", "menu").a("aria-label", t("capa.more")).a("title", t("capa.more")).on("click", |e| {
+    let filtered = with(|s| !s.filter.trim().is_empty()) && data().is_some();
+    let label = if filtered { format!("{} · {}", t("capa.more"), t("filter.on")) } else { t("capa.more") };
+    el("button.pill#tb-more").cls(if filtered { "dot" } else { "" }).a("aria-haspopup", "menu").a("aria-label", &label).a("title", &label).on("click", |e| {
         e.stop_propagation();
         let (Some(b), Some(top)) = (e.current_target().and_then(|x| x.dyn_into::<Element>().ok()), by_id("top")) else { return };
-        let items = dom::qsa(&top, ".icons button, .cfg:not(.sy)").into_iter().map(|x| {
+        let shown = |x: &Element| x.matches(".search,#fbtn").unwrap_or(false) && x.get_bounding_client_rect().width() > 0.0;
+        let items = dom::qsa(&top, ".search, .icons button, #fbtn, .cfg:not(.sy)").into_iter().filter(|x| !shown(x)).map(|x| {
             let ic = match x.id().as_str() {
                 "tb-list" => "list",
                 "tb-board" => "board",
@@ -269,6 +279,8 @@ fn more() -> dom::El {
                 "tb-timeline" => "timeline",
                 "links-btn" => "link",
                 "tb-arch" => "archive",
+                "fbtn" => "filter",
+                _ if x.class_list().contains("search") => "search",
                 _ => "img",
             };
             let label = x.get_attribute("title").or_else(|| x.get_attribute("aria-label")).unwrap_or_default();
@@ -571,6 +583,7 @@ fn paint(enter: bool) {
             upd(|s| s.entering = dom::now() + ENTRANCE);
         }
     }
+    let _ = view_el.set_attribute("aria-label", &doc().title());
     let draws = view_el.get_attribute("data-draws").and_then(|d| d.parse::<u64>().ok()).unwrap_or(0) + 1;
     let _ = view_el.set_attribute("data-ready", "1");
     let _ = view_el.set_attribute("data-route", &hash_or_root());
@@ -733,12 +746,17 @@ fn board_actions() -> Rc<BoardAct> {
         }),
         archive: Rc::new(|key| {
             let msg = tf("toast.column_archived", &[("col", &col_name(&key))]);
-            write(board(), vec![json!({"op": "column", "key": key, "archived": true})], msg);
+            write_undo(vec![json!({"op": "column", "key": key, "archived": true})], msg, vec![json!({"op": "column", "key": key, "archived": false})], col_name(&key));
         }),
         set: Rc::new(|id, changes| {
             let d = data().expect("board data");
             let etag = arr(&d, "cards").iter().find(|c| s(c, "id") == id).map(|c| s(c, "etag")).unwrap_or_default();
-            write(board(), vec![json!({"op": "set", "card": id, "changes": changes, "etag": etag})], t("toast.saved"));
+            let archives = changes["archived"] == json!(true);
+            let op = vec![json!({"op": "set", "card": id, "changes": changes, "etag": etag})];
+            if !archives {
+                return write(board(), op, t("toast.saved"));
+            }
+            write_undo(op, tf("toast.card_archived", &[("id", &id)]), vec![json!({"op": "set", "card": id, "changes": {"archived": false}})], format!("#{id}"));
         }),
         move_all: Rc::new(|from, to| {
             let d = data().expect("board data");
@@ -831,6 +849,16 @@ pub(crate) fn foresee_row(id: &str, k: &str, v: Value) {
 pub(crate) fn write(b: String, list: Vec<Value>, ok: String) {
     spawn(async move {
         write_now(b, list, ok).await;
+    });
+}
+
+/// Runs `write_now` with `list` on the current board in the background and, once written, says `ok` with Undo (see `ui::toast_undo`), which writes `back` and says that `what` is on the board again.
+fn write_undo(list: Vec<Value>, ok: String, back: Vec<Value>, what: String) {
+    let b = board();
+    spawn(async move {
+        if write_now(b.clone(), list, ok.clone()).await {
+            ui::toast_undo(&ok, move || write(b.clone(), back.clone(), tf("arch.restored", &[("what", &what)])));
+        }
     });
 }
 
@@ -1115,18 +1143,9 @@ fn palette() {
         }
     }
     let regular = d.as_ref().is_some_and(|d| s(d, "kind") == "board");
-    if let Some(d) = d.as_ref().filter(|_| regular && writable) {
+    if let Some(d) = d.as_ref().filter(|_| regular && writable && share::admin(&board())) {
         let title = Some(s(get(d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board);
-        actions.push(PalAction { writes: true, ..act("inbox", "#8a8f98".into(), tf("pal.archive", &[("title", &title)]), "", Rc::new(|| {
-            spawn(async {
-                let b = board();
-                go("#/");
-                toast(&match api::archive_board(&b, true).await {
-                    Ok(_) => t("toast.archived"),
-                    Err(e) => tf("toast.fail", &[("err", &e.msg())]),
-                });
-            })
-        })) });
+        actions.push(PalAction { writes: true, ..act("inbox", "#8a8f98".into(), tf("pal.archive", &[("title", &title)]), "", Rc::new(move || templates::archive(board(), title.clone()))) });
     }
     let can_add = on_board && regular && writable;
     let typed: Rc<dyn Fn(&str) -> Vec<PalAction>> = Rc::new(move |q: &str| {
@@ -1246,9 +1265,7 @@ pub fn start() {
         listen(&doc(), "focusin", false, |e| {
             let card = e.target().and_then(|x| x.dyn_into::<Element>().ok()).filter(|x| x.matches("#view .c[data-id],#view tr.r[data-id]").unwrap_or(false));
             if let Some(id) = card.and_then(|x| x.get_attribute("data-id")) {
-                set_timeout(0, move || {
-                    mark(&id);
-                });
+                mark(&id);
             }
         });
         keys::install_keys(keys::Keys {

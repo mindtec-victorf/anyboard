@@ -1,11 +1,16 @@
 use crate::guess;
-use crate::i18n::tf;
+use crate::i18n::{known, tf};
 use crate::dom::{enc, now, window};
 use crate::val;
 use serde_json::{json, Value};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, Headers, RequestInit, Response};
+use std::cell::RefCell;
+
+thread_local! {
+    static KEY: RefCell<String> = const { RefCell::new(String::new()) };
+}
 
 pub struct ApiErr {
     pub status: u16,
@@ -13,18 +18,25 @@ pub struct ApiErr {
 }
 
 impl ApiErr {
-    /// Returns why the request failed and what to do about it, in the page's language (see `reason`); the server's own text (`body.error`), else the status code, for a failure this page has no words for.
+    /// Returns why the request failed and what to do about it, in the page's language (see `words`).
     pub fn msg(&self) -> String {
-        let e = val::s(&self.body, "error");
-        match reason(self.status, &e) {
-            Some(k) => tf(k, &[("n", &self.status)]),
-            None if e.is_empty() => self.status.to_string(),
-            None => e,
-        }
+        words(self.status, &self.body)
     }
 }
 
-/// Returns the text key that explains a failure with HTTP `status` (0 when the server was not reached) and the server's text `error`; None when only that text says what is wrong with the request.
+/// Returns the words of the page for a failed answer `body` with HTTP `status`: the text of its `code` (`err.<code>`, with `what` it is about), else of its status or text (see `reason`), else a general one. The server's own text goes to the console and is shown only to a page in English that has no words for it.
+pub fn words(status: u16, body: &Value) -> String {
+    let (error, code, what) = (val::s(body, "error"), val::s(body, "code"), val::s(body, "what"));
+    let coded = Some(format!("err.{code}")).filter(|k| !code.is_empty() && known(k));
+    if let Some(k) = coded.or_else(|| reason(status, &error).map(String::from)) {
+        return tf(&k, &[("n", &status), ("what", &what)]);
+    }
+    web_sys::console::warn_1(&format!("{status}: {error}").into());
+    let english = crate::dom::doc().document_element().and_then(|r| r.get_attribute("lang")).is_some_and(|l| l == "en");
+    if english && !error.is_empty() { error } else { tf("err.bad", &[]) }
+}
+
+/// Returns the text key that explains a failure with HTTP `status` (0 when the server was not reached) and the server's text `error`, for an answer without a code this page knows; None when only that text says what is wrong with the request.
 fn reason(status: u16, error: &str) -> Option<&'static str> {
     Some(match status {
         0 => "err.offline",
@@ -34,10 +46,14 @@ fn reason(status: u16, error: &str) -> Option<&'static str> {
         _ if error.contains("turn the Cloud on for this board first") => "err.turn_on",
         _ if error.contains("only admins") => "err.admin",
         _ if error.contains("changed after that") => "err.moved_on",
+        _ if error.contains("board exists") => "err.board_taken",
+        _ if error.contains("bad board id") => "err.board_id",
+        _ if error.contains("cannot create boards") => "err.guest",
         500.. if error.contains("cloud: ") => "err.cloud",
         401 => "err.login",
         403 => "err.role",
         404 => "err.gone",
+        409 => "err.stale",
         405 => "err.read_only",
         413 => "err.big",
         429 => "err.wait",
@@ -46,8 +62,29 @@ fn reason(status: u16, error: &str) -> Option<&'static str> {
     })
 }
 
-/// Sends a request and returns its JSON body; a 4xx or 5xx answer (or a request that cannot reach the server, status 0) is an `ApiErr` with the parsed body.
+/// Returns `headers` with the key of the page's writes, `X-Board-Key`, at the end.
+fn keyed<'a>(headers: &[(&'a str, &'a str)], key: &'a str) -> Vec<(&'a str, &'a str)> {
+    [headers, &[("X-Board-Key", key)]].concat()
+}
+
+/// Sends a request like `fetch`, a write of this computer (a POST to `/api/`) with the key `GET /api/config` gave in `X-Board-Key`. A server that started again has another key and refuses with code `key`: the key is read again and the write sent once more.
 async fn send(method: &str, path: &str, headers: &[(&str, &str)], body: Option<JsValue>) -> Result<Value, ApiErr> {
+    if method == "GET" || !path.starts_with("/api/") {
+        return fetch(method, path, headers, body).await;
+    }
+    let key = KEY.with(|k| k.borrow().clone());
+    match fetch(method, path, if key.is_empty() { headers.to_vec() } else { keyed(headers, &key) }.as_slice(), body.clone()).await {
+        Err(e) if e.status == 403 && val::s(&e.body, "code") == "key" => {
+            get("/api/config").await?;
+            let key = KEY.with(|k| k.borrow().clone());
+            fetch(method, path, &keyed(headers, &key), body).await
+        }
+        answer => answer,
+    }
+}
+
+/// Sends a request and returns its JSON body; a 4xx or 5xx answer (or a request that cannot reach the server, status 0) is an `ApiErr` with the parsed body.
+async fn fetch(method: &str, path: &str, headers: &[(&str, &str)], body: Option<JsValue>) -> Result<Value, ApiErr> {
     let init = RequestInit::new();
     init.set_method(method);
     if method == "GET" {
@@ -74,9 +111,13 @@ async fn send(method: &str, path: &str, headers: &[(&str, &str)], body: Option<J
     Ok(body)
 }
 
-/// Reads a JSON route of the server, such as `/api/b/checkout`.
+/// Reads a JSON route of the server, such as `/api/b/checkout`; the `key` of `/api/config` is kept for the writes (see `send`).
 pub async fn get(path: &str) -> Result<Value, ApiErr> {
-    send("GET", path, &[], None).await
+    let v = fetch("GET", path, &[], None).await?;
+    if path == "/api/config" {
+        KEY.with(|k| *k.borrow_mut() = val::s(&v, "key"));
+    }
+    Ok(v)
 }
 
 /// Sends a JSON POST with the `X-Board` header the server requires for writes.
@@ -176,6 +217,7 @@ mod tests {
         assert_eq!(reason(403, "this space is out of room"), Some("err.full"));
         assert_eq!(reason(503, ""), Some("err.server"));
         assert_eq!(reason(500, "IoError: cloud: io: connection refused"), Some("err.cloud"));
+        assert_eq!(reason(409, "board exists"), Some("err.board_taken"));
         assert_eq!(reason(400, "op 1: set needs changes"), None);
     }
 }

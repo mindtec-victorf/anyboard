@@ -20,6 +20,11 @@ pub async fn load(lang: &str) {
     }
 }
 
+/// Returns whether the page has a text for `key`, in its language or in English.
+pub fn known(key: &str) -> bool {
+    CUR.with(|c| c.borrow().contains_key(key)) || EN.with(|e| e.borrow().contains_key(key))
+}
+
 /// Returns the text of `key` in the page language, else English, else the key itself.
 pub fn t(key: &str) -> String {
     tf(key, &[])

@@ -88,12 +88,22 @@ fn why(b: &Value) -> &'static str {
     match s(b, "error").as_str() {
         "login" => "cloud.why_login",
         "access" => "cloud.why_access",
+        "deleted" => "cloud.why_deleted",
+        "space" => "cloud.why_space",
         "full" => "cloud.why_full",
         "certificate" => "cloud.why_certificate",
         "offline" => "cloud.why_offline",
         "local" => "cloud.why_local",
         _ => "cloud.why_server",
     }
+}
+
+/// Returns why the sign-in of status `c` failed, in the page's language: refused in the browser, not answered in time, or the general reason for the rest.
+fn failure(c: &Value) -> String {
+    let e = s(c, "error");
+    let why = if e.contains("access_denied") { "cloud.why_denied" } else if e.contains("nobody signed in") { "cloud.why_late" } else if e.starts_with("cloud: ") { "cloud.why_offline" } else { "cloud.why_server" };
+    web_sys::console::warn_1(&e.into());
+    t(why)
 }
 
 /// Points the blank tab opened for the sign-in (see `act`) at the consent page once `c` brings its `start`, and closes it when the sign-in ended without one.
@@ -323,7 +333,7 @@ pub fn indicator() -> Option<El> {
         _ => 0,
     };
     let badge = (count > 0).then(|| el("span.n").c(count.to_string()));
-    Some(el("button.pill.sy.cfg").a("title", label.clone()).a("id", "cloud-sync").cls(if cls == "err" { "off" } else { cls }).a("aria-label", t("cloud.label")).a("aria-expanded", (open_now() == "pop").to_string()).on("click", |e| {
+    Some(el("button.pill.sy.cfg").a("title", label.clone()).a("id", "cloud-sync").cls(if cls == "err" { "off" } else { cls }).a("aria-label", format!("{} · {label}", t("cloud.label"))).a("aria-expanded", (open_now() == "pop").to_string()).on("click", |e| {
         e.stop_propagation();
         toggle("pop");
     }).c(icon(ic)).c(el("span.l").c(label)).c(badge))
@@ -602,11 +612,14 @@ fn headline(c: &Value) -> (String, String) {
     }
 }
 
-/// Returns the line under a board: that its cards are being sent right after its switch went on, why its last sync failed (how many changes wait instead, when what failed is the login of the machine), how many changes wait, when it last synced, or that it stays on this computer.
+/// Returns the line under a board: that its cards are being sent right after its switch went on, that it was deleted in the Cloud, why its last sync failed (how many changes wait instead, when what failed is the login of the machine), how many changes wait, when it last synced, or that it stays on this computer.
 fn board_line(b: &Value) -> String {
     let waiting = n(b, "pending").unwrap_or(0.0) as i64;
     if has(b, "sending") {
         return t("cloud.sending");
+    }
+    if s(b, "error") == "deleted" {
+        return t(why(b));
     }
     if has(b, "on") && !s(b, "error").is_empty() && (s(b, "error") != "login" || waiting == 0) {
         return t(why(b));
@@ -807,7 +820,7 @@ fn settings(c: &Value) -> Vec<El> {
         out.push(el("div.stt.in").c(head_icon("cloud", "#2563eb")).c(el("div").c(el("b").c(t("cloud.connect_title"))).c(el("small").c(t("cloud.connect_sub")))));
         out.push(el("div.go").c(btn));
         if !s(c, "error").is_empty() {
-            out.push(el("p.hint.err").a("role", "alert").c(tf("cloud.failed", &[("err", &s(c, "error"))])));
+            out.push(el("p.hint.err").a("role", "alert").c(tf("cloud.failed", &[("err", &failure(c))])));
         }
         out.push(advanced(address()));
         return out;
@@ -826,7 +839,7 @@ fn settings(c: &Value) -> Vec<El> {
         if halt {
             out.push(el("p.hint").c(if waiting > 0 { counted("cloud.stopped_hint", waiting as usize) } else { t("cloud.stopped_hint_none") }));
             if !s(c, "error").is_empty() {
-                out.push(el("p.hint.err").a("role", "alert").c(tf("cloud.failed", &[("err", &s(c, "error"))])));
+                out.push(el("p.hint.err").a("role", "alert").c(tf("cloud.failed", &[("err", &failure(c))])));
             }
         }
     }

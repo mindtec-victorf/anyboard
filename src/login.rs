@@ -30,7 +30,7 @@ pub fn tls() {
 
 /// Returns `n` bytes from the operating system's secure random source as base64url. Fails when that source cannot be read.
 #[allow(deprecated)]
-fn random(n: usize) -> Result<String> {
+pub(crate) fn random(n: usize) -> Result<String> {
     let mut b = vec![0u8; n];
     rustls::crypto::ring::default_provider().secure_random.fill(&mut b).map_err(|_| BoardError::Io("no secure random source".into()))?;
     Ok(b64(&b))

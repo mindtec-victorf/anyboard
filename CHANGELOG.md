@@ -1,7 +1,31 @@
 # Changelog
 
 ## Unreleased
+- **On a phone, the top bar fits.** From 320 px the board's name, Today and your profile stay in sight; Share is an icon, and what does not fit is under "···". Buttons and menus are 44 px to the touch.
+- **Text is easier to read** over background photos and in the dark theme: titles, avatars, the column tags of the table and the state of the sync.
+- **Enter right after Tab opens the card that has the focus,** and Enter on a link follows the link.
+- **Errors of the server show in the page's language,** with what to do next.
+- **Archiving a card, a column or a board offers Undo** for ten seconds. New board and Archive board show only to who may use them.
+- **Edit what you wrote in a card,** also in an answer. "edited" shows what it said before.
+- **Approve a card on the card itself.** The box says what your yes covers, or what changed since the last one, and a card that changes while you decide is not approved.
+- **What you type survives a reload:** new cards, answers, comments and descriptions, until the tab closes.
+- **The page's server asks a key of every write over HTTP,** new at each start, given to its own page. A program that posts to `/api/` reads it from `GET /api/config` first (see `docs/api.md`).
+- **The installers bring the newest published version,** not the code of `main`, and check it against the `SHA256SUMS` of the release. `DEVBOARD_VERSION` picks one; a Mac binary is used when the release has it.
+- **Two people can edit the text of a card at the same time.** Lines, items, ticks and sections that do not overlap all stay; only the lines both rewrote keep the newest and list the other under Changes to check.
+- **Each field of a card keeps its own newest change.** An older title no longer wins because the same card changed later in another field.
+- **The terminal says when a sync left out a change of yours:** `sync` counts them, `today` lists them, and `history` shows what went.
+- **A guest never sees the name of a board they cannot open** in related cards, links, history, search, sync or MCP, and what they save keeps the links they cannot see.
+- **A board deleted in the Cloud stays whole on this computer.** Its sync stops, one notice says so, and it is never created there again. A space in the trash of the Cloud syncs again on its own once restored.
+- **`devboard reword <card> <n> "<text>"` corrects a comment you wrote,** or an answer to it with `--answer`. The history keeps the old text. Every computer ends with the same one, and a correction never gives nor renews an approval.
+- **A sync answers which corrections of comments it did not apply, and why,** in `refused`, and takes the rest. A comment that came from a platform is corrected only through that same platform.
+- **A new title and a new text on both sides** no longer list the title twice under Changes to check.
 - **Your approval covers what you saw.** When another person changes a card after your yes, or puts a card under one you approved, it waits for you again, and `next`, `show` and `approvals` say why. What you and your agents write does not ask for a new yes. Only you turn an approval column off on your computer. A board with no approval column works as before.
+- **A yes also ends when the link, the references, an attachment or an approved line of the text changes.** New lines, new attachments, ticks and the summary do not end it.
+- **`approve` checks the quote.** It must be what the person typed to an agent on this computer after being asked; only salted marks of the words stay, here, for 24 hours. Any other quote is to confirm: it opens nothing, and the card asks the person.
+- **In an approval column only the yes of who manages the board counts,** on every computer and in the Cloud. The yes of an editor shows with their name.
+- **A card that waits for your yes asks for it on the page,** with what the yes covers or what changed since the last one. Approve or Do not approve counts only for what you saw: when the card changed meanwhile, nothing is recorded. Only a person who manages the board answers, and a no holds the card until a yes.
+- **An agent cannot start a card that waits for a yes** with `claim`, `set --start`, `move`, `finish`, `apply` or MCP; the message says how to ask. A person still can, on the page.
+- **A no to a divergence holds the card** until the person says yes to it or to a new one on the same item, and an agent no longer answers its own divergence.
 - **What you read says who wrote it, right beside it.** In `next`, `claim`, `show`, `brief`, lists and the start of a session, what another person wrote comes after `written by <name>`. Your own text looks the same as before.
 - **A setting listed as replaced by someone else** is yours only when the history on this computer has it.
 - **Every installer is in `SHA256SUMS`.** Without a checksum for your system, the launcher downloads nothing and says so.

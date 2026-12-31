@@ -442,7 +442,7 @@ fn page_with(home: &Path, url: &str, browser: &str, embedded: bool) -> Page {
     Page(child, port)
 }
 
-/// Sends a request to the page server (POST as the page does, with `X-Board: 1` when `board_header`) and returns (status, raw body).
+/// Sends a request to the page server (POST as the page does, with `X-Board: 1` and the key of the server when `board_header`) and returns (status, raw body).
 fn ask(p: &Page, method: &str, path: &str, body: Value, board_header: bool) -> (u16, String) {
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let url = format!("http://127.0.0.1:{}{path}", p.1);
@@ -451,7 +451,8 @@ fn ask(p: &Page, method: &str, path: &str, body: Value, board_header: bool) -> (
     } else {
         let mut req = agent.post(&url).header("Content-Type", "application/json");
         if board_header {
-            req = req.header("X-Board", "1");
+            let c: Value = serde_json::from_str(&ask(p, "GET", "/api/config", Value::Null, false).1).unwrap();
+            req = req.header("X-Board", "1").header("X-Board-Key", c["key"].as_str().unwrap());
         }
         req.send(body.to_string())
     }

@@ -1,7 +1,7 @@
 use crate::compose::enter_sends;
 use crate::datefield::{date_field, page_iso};
 use crate::deadlines::open;
-use crate::dom::{by_id, el, enc, focus, icon, listen, now, spawn, target_value, today_iso, El, Kid};
+use crate::dom::{by_id, el, enc, focus, icon, listen, now, session_get, session_set, spawn, target_value, today_iso, El, Kid};
 use crate::i18n::{counted, t, tf};
 use crate::router::go;
 use crate::today::{board_cell, filters, gobs, head, plain};
@@ -15,6 +15,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlTextAreaElement};
 
 const DAY: f64 = 86_400_000.0;
+const DRAFTS_AT: &str = "devboard.drafts";
 const SHOWN: usize = 3;
 const GROUPS: [&str; 3] = ["answer", "test", "do"];
 const OLD_GROUPS: [&str; 3] = ["solved", "idle", "open"];
@@ -25,7 +26,7 @@ thread_local! {
     static MADE: RefCell<(String, Value)> = const { RefCell::new((String::new(), Value::Null)) };
     static HIDDEN: RefCell<HashSet<String>> = RefCell::default();
     static WHOLE: RefCell<HashSet<&'static str>> = RefCell::default();
-    static DRAFTS: RefCell<HashMap<String, String>> = RefCell::default();
+    static DRAFTS: RefCell<HashMap<String, String>> = RefCell::new(session_get(DRAFTS_AT).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default());
     static PICKED: RefCell<HashMap<String, bool>> = RefCell::default();
     static ARCHIVED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
 }
@@ -109,7 +110,7 @@ fn act_on(keys: Vec<String>, act: impl std::future::Future<Output = bool> + 'sta
     crate::draw(false);
     spawn(async move {
         if act.await {
-            return DRAFTS.with(|d| d.borrow_mut().retain(|k, _| !keys.contains(k)));
+            return drafts(|d| d.retain(|k, _| !keys.contains(k)));
         }
         HIDDEN.with(|h| h.borrow_mut().retain(|k| !keys.contains(k)));
         crate::draw(false);
@@ -156,18 +157,26 @@ pub fn draft(key: &str) -> Option<String> {
     DRAFTS.with(|d| d.borrow().get(key).cloned())
 }
 
-/// Keeps `text` as draft `key` until the page closes, or drops the draft with None or an empty text.
+/// Changes the drafts with `f` and saves them in `sessionStorage`, so they outlive a reload of the page but not its tab.
+fn drafts<R>(f: impl FnOnce(&mut HashMap<String, String>) -> R) -> R {
+    DRAFTS.with(|d| {
+        let r = f(&mut d.borrow_mut());
+        session_set(DRAFTS_AT, &json!(*d.borrow()).to_string());
+        r
+    })
+}
+
+/// Keeps `text` as draft `key` until the tab closes, or drops the draft with None or an empty text.
 pub fn keep_draft(key: &str, text: Option<String>) {
-    DRAFTS.with(|d| match text.filter(|x| !x.is_empty()) {
-        Some(x) => d.borrow_mut().insert(key.to_string(), x),
-        None => d.borrow_mut().remove(key),
+    drafts(|d| match text.filter(|x| !x.is_empty()) {
+        Some(x) => d.insert(key.to_string(), x),
+        None => d.remove(key),
     });
 }
 
 /// Opens or closes the text box of row `key`, focused when it opens.
 fn toggle_box(key: &str) {
-    let opened = DRAFTS.with(|d| {
-        let mut d = d.borrow_mut();
+    let opened = drafts(|d| {
         if d.remove(key).is_some() {
             return false;
         }
@@ -187,7 +196,7 @@ fn writer(key: &str, hint: String, label: String, send: Rc<dyn Fn(String)>) -> O
     area.set_value(&draft);
     let k = key.to_string();
     listen(&area, "input", false, move |e| {
-        DRAFTS.with(|d| d.borrow_mut().insert(k.clone(), target_value(&e)));
+        drafts(|d| d.insert(k.clone(), target_value(&e)));
     });
     let a = area.clone();
     let go: Rc<dyn Fn()> = Rc::new(move || {
@@ -533,7 +542,7 @@ fn decide(text: String) {
     let (key, before) = MADE.with(|m| m.borrow().clone());
     let ts = format!("{}T{}", today_iso(), js_sys::Date::new_0().to_time_string().as_string().unwrap_or_default().get(..8).unwrap_or("00:00:00"));
     MADE.with(|m| m.borrow_mut().1 = decided(&before, &text, &ts));
-    let draft = DRAFTS.with(|d| d.borrow_mut().remove(&key));
+    let draft = drafts(|d| d.remove(&key));
     let going = crate::guess::begin();
     crate::draw(false);
     spawn(async move {
@@ -548,7 +557,7 @@ fn decide(text: String) {
                 m.borrow_mut().1 = before;
             }
         });
-        DRAFTS.with(|d| draft.map(|x| d.borrow_mut().insert(key, x)));
+        drafts(|d| draft.map(|x| d.insert(key, x)));
         crate::draw(false);
     });
 }

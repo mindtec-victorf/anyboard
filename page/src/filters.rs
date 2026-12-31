@@ -235,7 +235,7 @@ pub fn bar(data: &Value, q: &str, err: &str, found: Option<usize>, set: Rc<dyn F
         n => tf("filter.active", &[("n", &n)]),
     };
     let btn = el("button.fbtn#fbtn").a("aria-haspopup", "true").a("aria-expanded", if open { "true" } else { "false" }).a("aria-controls", "fpanel")
-        .on("click", |_| set_open(!OPEN.with(Cell::get)))
+        .a("title", &label).on("click", |_| set_open(!OPEN.with(Cell::get)))
         .c(icon("filter")).c(el("span").c(label)).c((n > 0).then(|| el("span.cnt").c(n)));
     let rows: Vec<El> = gs.iter().enumerate().map(|(gi, g)| {
         let ops: Vec<El> = g.opts.iter().enumerate().map(|(oi, o)| {

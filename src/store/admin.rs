@@ -93,10 +93,11 @@ fn load_boards(d: &Db, ids: &[String]) -> Vec<Loaded> {
         let jobs: Vec<_> = ids
             .chunks(share)
             .map(|part| {
-                let (home, only) = (d.home.clone(), d.only.clone());
+                let (home, only, veil) = (d.home.clone(), d.only.clone(), crate::store::veil::Veil::read(&d.conn));
                 let job = s.spawn(move || -> Result<Vec<Loaded>> {
                     let mut db = Db::open_ro(&home)?.map_or_else(|| Db::empty(&home), Ok)?;
                     db.only = only;
+                    veil.lay(&db.conn)?;
                     Ok(part.iter().map(|id| crate::store::home::open_any(&db, id).and_then(|b| b.cards(&db).map(|cs| (b, cs)))).collect())
                 });
                 (part.len(), job)

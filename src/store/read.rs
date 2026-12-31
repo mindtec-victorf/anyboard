@@ -7,6 +7,7 @@ use crate::store::board::{etag_of, Board};
 pub use crate::store::claims::claim_of;
 use crate::store::claims::Claim;
 use crate::store::db::sql_err;
+use crate::store::veil::Veil;
 use crate::store::worktime::{lines, worked_of, Line};
 use rusqlite::{params, Connection};
 use serde_json::{json, Map, Value};
@@ -43,7 +44,7 @@ pub fn same_number(evs: &[Map<String, Value>]) -> Vec<(i64, Value)> {
     all.windows(2).filter(|w| w[0].0 == w[1].0).map(|w| (w[1].0, json!({"ts": w[1].1, "by": w[1].2}))).collect()
 }
 
-/// Replays a card's events like `messages_of` and returns (the messages, the deleted ones): an `unsay` moves message n, as it stood, to the deleted list with `unsaid` {ts, by} added, and a `resay` brings it back without `unsaid`, the messages kept in number order. The deleted list is in the order the messages were deleted.
+/// Replays a card's events like `messages_of` and returns (the messages, the deleted ones): an `unsay` moves message n, as it stood, to the deleted list with `unsaid` {ts, by} added, and a `resay` brings it back without `unsaid`, the messages kept in number order. The deleted list is in the order the messages were deleted. Last, `reword` gives each message and answer, deleted ones included, the text its writer corrected it to.
 pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<String, Value>>) {
     let mut out: Vec<(i64, Map<String, Value>)> = Vec::new();
     let mut gone: Vec<(i64, Map<String, Value>)> = Vec::new();
@@ -60,7 +61,7 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                 m.insert("open".into(), json!(true));
                 m.insert("reply".into(), Value::Null);
                 m.insert("replies".into(), json!([]));
-                for k in ["prev_assignee", "session", "host", "options", "suggest", "meanwhile", "for", "for_session", "owner", "theirs", "unverified", "via"] {
+                for k in ["prev_assignee", "session", "host", "options", "suggest", "meanwhile", "for", "for_session", "owner", "theirs", "unverified", "via", "eid", "platform"] {
                     if let Some(v) = ev.get(k) {
                         m.insert(k.into(), v.clone());
                     }
@@ -114,7 +115,7 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                 let Some(n) = ev.get("reply_to").and_then(Value::as_i64) else { continue };
                 if let Some((_, m)) = pointed(&out, ev, n).map(|i| &mut out[i]) {
                     let mut r = json!({"ts": ev.get("ts").cloned().unwrap_or(Value::Null), "by": ev.get("by").cloned().unwrap_or(Value::Null), "text": ev.get("note").cloned().unwrap_or(json!(""))});
-                    for k in ["session", "host", "owner", "theirs", "unverified", "via"] {
+                    for k in ["session", "host", "owner", "theirs", "unverified", "via", "heard", "to_confirm", "eid", "platform"] {
                         if let Some(v) = ev.get(k) {
                             r[k] = v.clone();
                         }
@@ -122,7 +123,8 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                     if let Some(b) = crate::store::board::back_link(ev) {
                         r["back"] = json!(b);
                     }
-                    if ev.get("reopen") == Some(&json!(true)) {
+                    if r.get("to_confirm") == Some(&json!(true)) {
+                    } else if ev.get("reopen") == Some(&json!(true)) {
                         m.insert("open".into(), json!(true));
                         m.insert("to".into(), json!("agent"));
                     } else if m.get("open") == Some(&json!(true)) {
@@ -139,7 +141,120 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
             _ => {}
         }
     }
+    reword(&mut out, &mut gone, evs);
     (out.into_iter().map(|(_, m)| m).collect(), gone.into_iter().map(|(_, m)| m).collect())
+}
+
+/// Returns whose hand signed `v`, an event, a message or an answer: `person` for what the person of its `owner` wrote on a page, whatever name signed it, else its `by`, and `person via` before it when that names the person from an agent session or the command line.
+fn hand(v: &Map<String, Value>) -> String {
+    let get = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default();
+    let by = get("by").to_lowercase();
+    if !(matches!(by.as_str(), "human" | "user") || by.starts_with("user:") || (!by.is_empty() && by == get("owner").to_lowercase())) {
+        return by;
+    }
+    if ["session", "via", "theirs"].iter().any(|k| v.contains_key(*k)) { "person via".into() } else { "person".into() }
+}
+
+/// Returns whether `ev`, a `reword` or what stands for one, may correct `of`, a message or an answer: one that came from CERNE (its `eid` starts with `cerne:`) only when the Cloud marked both as sent by the same platform (`platform`, its origin), so one kept without the mark stays as it is; any other only when the same person's account sent both and the same hand signed them (see `hand`).
+pub(crate) fn may_reword(ev: &Map<String, Value>, of: &Map<String, Value>) -> bool {
+    let sent = |v: &Map<String, Value>| v.get("platform").and_then(Value::as_str).map(str::to_string);
+    if of.get("eid").and_then(Value::as_str).is_some_and(|e| e.starts_with("cerne:")) {
+        return sent(ev).is_some() && sent(ev) == sent(of);
+    }
+    let owner = |v: &Map<String, Value>| v.get("owner").and_then(Value::as_str).map(str::to_lowercase);
+    sent(ev).is_none() && owner(ev) == owner(of) && hand(ev) == hand(of)
+}
+
+/// Returns the text message or answer `v` was written with, whatever it was corrected to since.
+pub(crate) fn first_text(v: &Value) -> &Value {
+    v["edited"].get("first").unwrap_or(&v["text"])
+}
+
+/// Returns whether answer `r` to message `m` still settles it: it came after the last correction of the message.
+pub(crate) fn settles(m: &Value, r: &Value) -> bool {
+    let at = |v: &Value| v.as_str().and_then(crate::model::time::parse_ts).unwrap_or(0.0);
+    m["edited"]["ts"].is_null() || at(&r["ts"]) >= at(&m["edited"]["ts"])
+}
+
+/// Returns the message or answer among `msgs` that `reword` event `ev` corrects, as (its place, the place of the answer in its `replies`): the one whose `eid` is `of_eid` when the event has it, else the message its `of` {ts, by} names, with number `n` first, and in it the answer `reply_by` gave at `reply_ts`. Of names that differ only in how each computer signs the same person, any fits; of several that fit, the first the event may correct by `may`. None without one.
+fn corrected<'a>(msgs: impl Iterator<Item = &'a Map<String, Value>>, ev: &Map<String, Value>, may: fn(&Map<String, Value>, &Map<String, Value>) -> bool) -> Option<(usize, Option<usize>)> {
+    let person = |b: &Value, m: &Map<String, Value>| b.as_str().is_some_and(|b| matches!(b, "human" | "user") || b.starts_with("user:") || m.get("owner").and_then(Value::as_str).is_some_and(|o| o.eq_ignore_ascii_case(b)));
+    let named = |m: &Map<String, Value>, ts: &Value, by: &Value| m["ts"] == *ts && (m["by"] == *by || (person(by, m) && person(&m["by"], m)));
+    let mut found: Vec<(bool, usize, Option<usize>)> = Vec::new();
+    for (i, m) in msgs.enumerate() {
+        let far = ev.get("n") != m.get("n");
+        let replies = m.get("replies").and_then(Value::as_array).into_iter().flatten().enumerate().filter_map(|(j, r)| Some((j, r.as_object()?)));
+        if let Some(eid) = ev.get("of_eid").filter(|e| e.is_string()) {
+            let mut hits = std::iter::once((None, m)).chain(replies.map(|(j, r)| (Some(j), r))).filter(|(_, x)| x.get("eid") == Some(eid) && may(ev, x));
+            found.extend(hits.next().map(|(j, _)| (far, i, j)));
+        } else if ev.get("of").is_some_and(|of| named(m, &of["ts"], &of["by"])) {
+            match (ev.get("reply_ts"), ev.get("reply_by")) {
+                (Some(ts), Some(by)) => found.extend(replies.filter(|(_, r)| named(r, ts, by) && may(ev, r)).map(|(j, _)| (far, i, Some(j))).next()),
+                (None, None) if may(ev, m) => found.push((far, i, None)),
+                _ => {}
+            }
+        }
+    }
+    found.into_iter().min().map(|(_, i, j)| (i, j))
+}
+
+/// Returns why `reword` event `ev` changes nothing on the card whose messages are `live` and `gone` (see `said_of`), or None when it counts: `empty` without a text, `not_found` when no message or answer there is its target, `no_platform` for a target that came from CERNE and was kept without the platform that sent it, `other_platform` when another one, or none, sent the correction, `not_author` for the words of someone else, and `time` when it has no valid time or an earlier one than its target.
+pub(crate) fn refusal(ev: &Map<String, Value>, live: &[Map<String, Value>], gone: &[Map<String, Value>]) -> Option<&'static str> {
+    if ev.get("note").and_then(Value::as_str).is_none_or(|t| t.trim().is_empty()) {
+        return Some("empty");
+    }
+    let all: Vec<&Map<String, Value>> = live.iter().chain(gone).collect();
+    let target = |may: fn(&Map<String, Value>, &Map<String, Value>) -> bool| corrected(all.iter().copied(), ev, may).and_then(|(i, j)| j.map_or(Some(all[i]), |j| all[i]["replies"][j].as_object()));
+    let at = |v: &Map<String, Value>| v.get("ts").and_then(Value::as_str).and_then(crate::model::time::parse_ts);
+    if let Some(of) = target(may_reword) {
+        return at(ev).is_none_or(|t| at(of).is_some_and(|from| t < from)).then_some("time");
+    }
+    let Some(of) = target(|_, _| true) else { return Some("not_found") };
+    Some(match of.get("eid").and_then(Value::as_str) {
+        Some(e) if e.starts_with("cerne:") => if of.contains_key("platform") { "other_platform" } else { "no_platform" },
+        _ => "not_author",
+    })
+}
+
+/// Puts the corrections of `evs`, its `reword` events, on the messages `live` and `gone` and their answers: from the oldest to the newest, of two at the same instant the one with the greater text last, whatever order they came in, so every computer ends with the same text. The corrected one gets `text`, the new one, and `edited`: {ts, by, was: the text just before, first: the one it was written with}, with `after_reply` on a question to the person that already had an answer by then. One with no text, or older than what it corrects, is left out.
+fn reword(live: &mut [(i64, Map<String, Value>)], gone: &mut [(i64, Map<String, Value>)], evs: &[Map<String, Value>]) {
+    let at = |v: Option<&Value>| v.and_then(Value::as_str).and_then(crate::model::time::parse_ts);
+    let note = |e: &Map<String, Value>| e.get("note").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let mut list: Vec<(f64, String, &Map<String, Value>)> = evs.iter().filter(|e| e.get("kind").is_some_and(|k| k == "reword")).filter_map(|e| Some((at(e.get("ts"))?, note(e), e))).filter(|e| !e.1.is_empty()).collect();
+    list.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    for (t, text, ev) in list {
+        let Some((i, j)) = corrected(live.iter().chain(gone.iter()).map(|(_, m)| m), ev, may_reword) else { continue };
+        let m = if i < live.len() { &mut live[i].1 } else { &mut gone[i - live.len()].1 };
+        let asked = m.contains_key("prev_assignee") || m.get("to").is_some_and(|x| x == "user");
+        let answered = asked && j.is_none() && m["replies"].as_array().into_iter().flatten().any(|r| at(r.get("ts")).is_some_and(|x| x <= t));
+        let change = |x: &mut Map<String, Value>| {
+            if at(x.get("ts")).is_some_and(|from| t < from) {
+                return;
+            }
+            let was = x.get("text").cloned().unwrap_or(json!(""));
+            let old = x.get("edited").cloned().unwrap_or(Value::Null);
+            let first = old.get("first").cloned().unwrap_or_else(|| was.clone());
+            let was = if was == json!(text) { old.get("was").cloned().unwrap_or(was) } else { was };
+            let mut e = json!({"ts": ev.get("ts"), "by": ev.get("by"), "was": was, "first": first});
+            if answered {
+                e["after_reply"] = json!(true);
+            }
+            x.insert("text".into(), json!(text));
+            x.insert("edited".into(), e);
+        };
+        let Some(j) = j else {
+            change(m);
+            continue;
+        };
+        let before = m["replies"][j].clone();
+        let closed = ["ts", "by", "text"].iter().all(|k| m["reply"][*k] == before[*k]);
+        if let Some(r) = m.get_mut("replies").and_then(|l| l.get_mut(j)?.as_object_mut()) {
+            change(r);
+        }
+        if let Some(r) = m.get_mut("reply").filter(|_| closed).and_then(Value::as_object_mut) {
+            change(r);
+        }
+    }
 }
 
 /// Turns the reaction `emoji` of `by` on or off on a message or answer `t`: `reactions` lists {emoji, by: [writers]} in the order each emoji first came, an emoji nobody keeps leaves the list and an empty list leaves `t`.
@@ -324,6 +439,7 @@ pub struct Projections {
     pub lanes: Vec<Lane>,
     pub children: HashMap<String, Vec<(Map<String, Value>, Option<String>)>>,
     pub whose: HashMap<String, String>,
+    pub veil: Veil,
 }
 
 /// Returns the base status of a card view: its `state` when the view has one (null for a column that stands for no status), else its column.
@@ -353,13 +469,17 @@ impl Board {
         Ok(ids)
     }
 
-    /// Returns a card's events in history order, without those `SAID` leaves out, each as the JSON object devboard 0.7 wrote (ts, by, kind, then the other keys) as this connection may see it (see `owner::vouched` and `owner::seen`), and with the whole texts of its `text` events (see `diff::unpack`).
+    /// Returns a card's events in history order, without those `SAID` leaves out, each as the JSON object devboard 0.7 wrote (ts, by, kind, then the other keys) as this connection may see it (see `owner::vouched`, `owner::seen` and `Veil::event`), and with the whole texts of its `text` events (see `diff::unpack`).
     pub fn events(&self, conn: &Connection, cid: &str) -> Result<Vec<Map<String, Value>>> {
         let mut st = conn.prepare_cached(&format!("SELECT line, actor FROM events WHERE board = ?1 AND card = ?2 AND {SAID} ORDER BY seq")).map_err(sql_err)?;
         let lines: Vec<(String, Option<String>)> = st.query_map(params![self.id, cid], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
         let me = crate::store::owner::me(conn);
         let mut evs: Vec<Map<String, Value>> = lines.iter().filter_map(|(l, a)| serde_json::from_str(l).ok().map(|e| (e, a))).map(|(e, a)| crate::store::owner::seen(crate::store::owner::vouched(e, a.as_deref(), me.as_deref()), me.as_deref())).collect();
         crate::store::diff::unpack(&mut evs);
+        let veil = Veil::read(conn);
+        for ev in &mut evs {
+            veil.event(ev);
+        }
         Ok(evs)
     }
 
@@ -373,6 +493,7 @@ impl Board {
             lanes: self.lanes(),
             children: HashMap::new(),
             whose: HashMap::new(),
+            veil: Veil::read(conn),
         };
         let mut st = conn
             .prepare_cached("SELECT id, json FROM cards WHERE board = ?1 AND json_extract(json, '$.parent') IS NOT NULL AND json_extract(json, '$.kind') IS NULL")
@@ -425,7 +546,7 @@ impl Board {
         Ok(p)
     }
 
-    /// Builds a card view: the stored fields (with `archived: true` also when the card sits in an archived column) followed by progress, progress_source, checklist ([total, done] or null), children ([total, done] of its own subtasks, only for a card with subtasks), to_check (how many of them are in Final or have a commit that names them and are not done, only when there is one), column, state (only when the column is not a base one: the status it stands for, or null), etag, messages_open, requests_open, files_count, claimed_by (the first agent on the card, see `Claim::view`) and claims (everyone on it in the order they came, only when they are several or one holds a checklist item). Progress and column come from `settle`, each subtask's progress already climbed from its own subtasks; progress_source is `subtasks`, `checklist` or `manual`.
+    /// Builds a card view: the stored fields this reader may see (see `Veil::card`; with `archived: true` also when the card sits in an archived column) followed by progress, progress_source, checklist ([total, done] or null), children ([total, done] of its own subtasks, only for a card with subtasks), to_check (how many of them are in Final or have a commit that names them and are not done, only when there is one), column, state (only when the column is not a base one: the status it stands for, or null), etag, messages_open, requests_open, files_count, claimed_by (the first agent on the card, see `Claim::view`) and claims (everyone on it in the order they came, only when they are several or one holds a checklist item). Progress and column come from `settle`, each subtask's progress already climbed from its own subtasks; progress_source is `subtasks`, `checklist` or `manual`.
     pub fn build_view(&self, card: Map<String, Value>, md: &str, etag: String, p: &Projections) -> Map<String, Value> {
         let cid = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         let items = derive::checklist(md);
@@ -433,6 +554,7 @@ impl Board {
         let kids = p.children.get(&cid).filter(|k| !k.is_empty());
         let (prog, column, state) = settle(&card, md, kids.map(Vec::as_slice), &p.lanes);
         let mut v = card;
+        p.veil.card(&mut v);
         v.insert("progress".into(), json!(prog));
         let source = if kids.is_some() { "subtasks" } else if items.is_empty() { "manual" } else { "checklist" };
         v.insert("progress_source".into(), json!(source));
@@ -590,7 +712,7 @@ impl Board {
         Ok((out, texts))
     }
 
-    /// Returns a card view (with `stale` when it is behind, see `mark_stale`) plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `written_by` (only when another person wrote some of its fields last: {field: name}), `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `unproven` (only when it has some: see `doubts`), `files`, `unsaid` (only when some message was deleted: the deleted messages, see `said_of`), `detached` (only when some detached file can still come back: those records, see `filed_of` and `kept`), `worked` (the whole seconds agents spent on it, see `worked_of`) and `times` (only when it has some: its time lines, see `worktime::lines`).
+    /// Returns a card view (with `stale` when it is behind, see `mark_stale`) plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `written_by` (only when another person wrote some of its fields last: {field: name}), `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages` (each, and each of its answers, with `mine` when the person of this data root may correct it, see `may_reword`), `unproven` (only when it has some: see `doubts`), `files`, `unsaid` (only when some message was deleted: the deleted messages, see `said_of`), `detached` (only when some detached file can still come back: those records, see `filed_of` and `kept`), `worked` (the whole seconds agents spent on it, see `worked_of`) and `times` (only when it has some: its time lines, see `worktime::lines`).
     pub fn detail(&self, conn: &Connection, cid: &str, events: i64) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
         let p = self.projections(conn)?;
@@ -616,7 +738,17 @@ impl Board {
             v.insert("written_by".into(), Value::Object(by));
         }
         v.insert("events".into(), Value::Array(shown));
-        let (said, unsaid) = said_of(&evs);
+        let (mut said, unsaid) = said_of(&evs);
+        let mut me: Map<String, Value> = Map::from_iter([("by".to_string(), json!("human"))]);
+        me.extend(crate::store::owner::me(conn).map(|o| ("owner".to_string(), json!(o))));
+        for m in &mut said {
+            for r in m.get_mut("replies").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut).filter(|r| may_reword(&me, r)) {
+                r.insert("mine".into(), json!(true));
+            }
+            if may_reword(&me, m) {
+                m.insert("mine".into(), json!(true));
+            }
+        }
         let doubts = doubts(&evs);
         if !doubts.is_empty() {
             v.insert("unproven".into(), json!(doubts));
@@ -652,12 +784,13 @@ impl Board {
             .map_err(sql_err)?
             .filter_map(|r| r.ok())
             .collect();
-        let me = crate::store::owner::me(conn);
+        let (me, veil) = (crate::store::owner::me(conn), Veil::read(conn));
         let all: Vec<Map<String, Value>> = rows
             .into_iter()
             .filter_map(|(card, line, n, actor)| {
                 let mut ev = crate::store::owner::seen(crate::store::owner::vouched(serde_json::from_str(&line).ok()?, actor.as_deref(), me.as_deref()), me.as_deref());
                 crate::store::diff::strip(&mut ev);
+                veil.event(&mut ev);
                 ev.insert("card".into(), json!(card));
                 ev.insert("seq".into(), json!(n));
                 Some(with_back(ev))
@@ -758,4 +891,110 @@ pub fn with_back(mut ev: Map<String, Value>) -> Map<String, Value> {
         ev.insert("back".into(), json!(b));
     }
     ev
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn evs(list: &[Value]) -> Vec<Map<String, Value>> {
+        list.iter().map(|e| e.as_object().unwrap().clone()).collect()
+    }
+
+    fn said(list: &[Value]) -> Vec<Value> {
+        said_of(&evs(list)).0.into_iter().map(Value::Object).collect()
+    }
+
+    fn asked() -> Value {
+        json!({"ts": "2026-01-01T10:00:00+00:00", "by": "human", "kind": "message", "n": 1, "note": "old", "owner": "ana", "to": "user"})
+    }
+
+    fn fix(ts: &str, text: &str) -> Value {
+        json!({"ts": ts, "by": "human", "kind": "reword", "n": 1, "of": {"ts": "2026-01-01T10:00:00+00:00", "by": "human"}, "note": text, "owner": "ana"})
+    }
+
+    fn with(mut e: Value, keys: Value) -> Value {
+        e.as_object_mut().unwrap().extend(keys.as_object().unwrap().clone());
+        e
+    }
+
+    #[test]
+    fn corrections_end_in_the_same_text_whatever_order_they_came_in() {
+        let a = fix("2026-01-01T09:00:00-03:00", "first");
+        let b = fix("2026-01-01T13:00:00+00:00", "b");
+        let c = fix("2026-01-01T10:00:00-03:00", "c");
+        for order in [[&a, &b, &c], [&a, &c, &b], [&b, &a, &c], [&b, &c, &a], [&c, &a, &b], [&c, &b, &a]] {
+            let mut list = vec![asked()];
+            list.extend(order.into_iter().cloned());
+            list.push(c.clone());
+            let m = said(&list).remove(0);
+            assert_eq!((&m["text"], &m["edited"]["was"], &m["edited"]["first"]), (&json!("c"), &json!("b"), &json!("old")));
+        }
+    }
+
+    #[test]
+    fn a_question_corrected_after_an_answer_says_so_and_stays_as_open_as_it_was() {
+        let reply = json!({"ts": "2026-01-01T11:00:00+00:00", "by": "human", "kind": "reply", "reply_to": 1, "note": "yes", "owner": "ana"});
+        let m = said(&[asked(), reply.clone(), fix("2026-01-01T12:00:00+00:00", "new")]).remove(0);
+        assert_eq!((&m["text"], &m["edited"]["after_reply"], &m["open"]), (&json!("new"), &json!(true), &json!(false)));
+        assert!(!settles(&m, &m["replies"][0]));
+        let m = said(&[asked(), fix("2026-01-01T10:30:00+00:00", "new"), reply]).remove(0);
+        assert!(m["edited"]["after_reply"].is_null() && settles(&m, &m["replies"][0]));
+    }
+
+    #[test]
+    fn only_the_hand_that_wrote_a_comment_corrects_it() {
+        let ts = "2026-01-01T12:00:00+00:00";
+        for keys in [json!({"owner": "bia"}), json!({"by": "claude"}), json!({"session": "s"}), json!({"via": "terminal"}), json!({"platform": "https://cerne.test"}), json!({"note": " "}), json!({"ts": "2026-01-01T09:00:00+00:00"})] {
+            assert_eq!(said(&[asked(), with(fix(ts, "new"), keys.clone())])[0]["text"], "old", "{keys}");
+        }
+        let seen = with(asked(), json!({"by": "user:ana"}));
+        assert_eq!(said(&[seen, fix(ts, "new")])[0]["text"], "new");
+    }
+
+    #[test]
+    fn a_comment_from_cerne_changes_only_through_the_platform() {
+        let ts = "2026-01-01T12:00:00+00:00";
+        let m = with(asked(), json!({"eid": "cerne:1", "platform": "https://cerne.test"}));
+        assert_eq!(said(&[m.clone(), fix(ts, "new")])[0]["text"], "old");
+        let through = with(fix(ts, "new"), json!({"of_eid": "cerne:1", "platform": "https://cerne.test", "by": "user:caio"}));
+        assert_eq!(said(&[m.clone(), through.clone()])[0]["text"], "new");
+        assert_eq!(said(&[m, with(through.clone(), json!({"platform": "https://other.test"}))])[0]["text"], "old");
+        assert_eq!(said(&[with(asked(), json!({"eid": "cerne:1"})), through])[0]["text"], "old");
+    }
+
+    #[test]
+    fn a_correction_that_does_not_count_says_why() {
+        let ts = "2026-01-01T12:00:00+00:00";
+        let kept = with(asked(), json!({"eid": "cerne:1", "platform": "https://cerne.test"}));
+        let sent = with(fix(ts, "new"), json!({"of_eid": "cerne:1", "platform": "https://cerne.test"}));
+        let why = |of: Value, ev: Value| {
+            let (live, gone) = said_of(&evs(&[of, ev.clone()]));
+            refusal(ev.as_object().unwrap(), &live, &gone)
+        };
+        assert_eq!(why(kept.clone(), sent.clone()), None);
+        assert_eq!(why(kept.clone(), with(sent.clone(), json!({"note": " "}))), Some("empty"));
+        assert_eq!(why(kept.clone(), with(sent.clone(), json!({"of_eid": "cerne:2"}))), Some("not_found"));
+        assert_eq!(why(kept.clone(), with(sent.clone(), json!({"platform": "https://other.test"}))), Some("other_platform"));
+        assert_eq!(why(kept, with(sent.clone(), json!({"ts": "2026-01-01T09:00:00+00:00"}))), Some("time"));
+        assert_eq!(why(with(asked(), json!({"eid": "cerne:1"})), sent), Some("no_platform"));
+        assert_eq!(why(asked(), with(fix(ts, "new"), json!({"by": "claude"}))), Some("not_author"));
+    }
+
+    #[test]
+    fn an_answer_is_corrected_wherever_it_shows_and_a_no_never_becomes_a_yes() {
+        let at = "2026-01-01T11:00:00+00:00";
+        let reply = json!({"ts": at, "by": "human", "kind": "reply", "reply_to": 1, "note": "no", "owner": "ana"});
+        let m = said(&[asked(), reply, with(fix("2026-01-01T12:00:00+00:00", "yes"), json!({"reply_ts": at, "reply_by": "human"}))]).remove(0);
+        assert_eq!((&m["text"], &m["replies"][0]["text"], &m["reply"]["text"]), (&json!("old"), &json!("yes"), &json!("yes")));
+        assert!(m["edited"].is_null() && crate::store::talk::refused(&m["replies"][0]));
+    }
+
+    #[test]
+    fn a_deleted_comment_comes_back_corrected() {
+        let gone = |kind: &str, ts: &str| json!({"ts": ts, "by": "human", "kind": kind, "n": 1, "owner": "ana"});
+        let list = [asked(), gone("unsay", "2026-01-01T11:00:00+00:00"), fix("2026-01-01T12:00:00+00:00", "new"), gone("resay", "2026-01-01T13:00:00+00:00")];
+        assert_eq!(said_of(&evs(&list[..3])).1[0]["text"], "new");
+        assert_eq!(said(&list)[0]["text"], "new");
+    }
 }

@@ -6,7 +6,7 @@ reads and writes the same cards with two requests. How often is up to you: four 
 | | On this computer | Over AnyBoard Cloud |
 |---|---|---|
 | Address | `http://127.0.0.1:8765` | `https://anyboard.ocerne.org` |
-| Sign-in | none | OAuth, below |
+| Sign-in | none; a `POST` also sends `X-Board-Key`, the `key` of `GET /api/config`, read again after a 403 ([api.md](api.md#write)) | OAuth, below |
 
 ## 1. Connect the account (Cloud)
 

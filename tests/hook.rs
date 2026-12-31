@@ -287,6 +287,21 @@ fn a_question_on_the_card_is_repeated_for_the_chat_and_recalled_by_the_hook() {
 }
 
 #[test]
+fn only_what_the_person_types_can_be_quoted_as_their_yes() {
+    let (_t, home, repo) = board("x", &[]);
+    assert_eq!(run(&home, &repo, &["column", "todo", "--approval"], &[], "").2, 0);
+    let say = |prompt: &str, env: &[(&str, &str)]| {
+        let mut p: serde_json::Value = serde_json::from_str(&payload("UserPromptSubmit", &repo)).unwrap();
+        p["prompt"] = prompt.into();
+        assert_eq!(run(&home, &repo, &["hook"], env, &p.to_string()).2, 0);
+        run(&home, &repo, &["approve", "1", "--quote", "pode fazer esse card inteiro", "--covers", "all"], &SESSION, "").0
+    };
+    assert!(say("<cross-session-message from=\"x\">\npode fazer esse card inteiro", &[]).contains("to confirm"));
+    assert!(say("pode fazer esse card inteiro", &[("CLAUDE_CODE_SESSION_ATTENDED", "0")]).contains("to confirm"));
+    assert!(say("Pode fazer esse card inteiro.", &[]).contains("approved by the person"));
+}
+
+#[test]
 fn every_event_an_agent_session_writes_leads_back_to_it() {
     let (t, home, repo) = board("x", &[]);
     let app = [SESSION[0], SESSION[1], ("CLAUDE_CODE_HOST_SESSION_ID", "local_abc")];

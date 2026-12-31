@@ -45,12 +45,36 @@ pub fn swap(variants: &[String], on: usize) -> El {
 pub fn toast(text: &str) {
     let Some(e) = by_id("toast") else { return };
     e.set_text_content(Some(text));
+    hide_toast(e, 3500);
+}
+
+/// Shows the message on `e` and hides it, with what it holds, after `ms`, or later while the focus or the pointer is on it.
+fn hide_toast(e: web_sys::HtmlElement, ms: i32) {
     let _ = e.class_list().add_1("on");
     TOAST_TIMER.with(|t| clear_timeout(t.get()));
-    let id = set_timeout(3500, move || {
+    let id = set_timeout(ms, move || {
+        if e.matches(":hover,:focus-within").unwrap_or(false) {
+            return hide_toast(e.clone(), 3500);
+        }
         let _ = e.class_list().remove_1("on");
+        if let Some(b) = e.query_selector("button").ok().flatten() {
+            b.remove();
+        }
     });
     TOAST_TIMER.with(|t| t.set(id));
+}
+
+/// Shows `text` like `toast`, for 10 s, with the button Undo, which hides it and runs `back`.
+pub fn toast_undo(text: &str, back: impl Fn() + 'static) {
+    let Some(e) = by_id("toast") else { return };
+    e.set_text_content(Some(text));
+    let e2 = e.clone();
+    crate::dom::add(&e, el("button").a("type", "button").on("click", move |_| {
+        let _ = e2.class_list().remove_1("on");
+        e2.set_text_content(None);
+        back();
+    }).c(t("clean.undo")).into());
+    hide_toast(e, 10_000);
 }
 
 /// Asks a yes/no question in a dialog; true only for the confirming button labelled `yes`.

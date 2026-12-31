@@ -101,7 +101,7 @@ fn last(g: &str) -> &str {
     g.split(['\\', '/']).rfind(|x| !x.is_empty()).unwrap_or(g)
 }
 
-/// Renders the home: a greeting ("Good afternoon, Ana" behind AnyBoard Cloud, with the person's first name; see `share::first_name`) with what waits for the person and how many agents work (see `summary`; while there is no active board, the greeting, "Your space is ready." and the empty state of `welcome`, without the Today tile), the Today tile (see `today::tile`), then the boards grouped by their first repository folder (named by its last folder name, or by the whole path when two groups share that name; "Other" without one), rollouts in their own group, and archived boards behind "Show archived (n)"; a "New board" tile ends the last group that is not the rollouts (see `templates::new_board`). Each tile shows its background, title, counts and badges (agents working, for you, read only); a right click on a regular board's tile asks for its home group.
+/// Renders the home: a greeting ("Good afternoon, Ana" behind AnyBoard Cloud, with the person's first name and marked `data-cb`, so the Cloud's own script does not add it again; see `share::first_name`) with what waits for the person and how many agents work (see `summary`; while there is no active board, the greeting, "Your space is ready." and the empty state of `welcome`, without the Today tile), the Today tile (see `today::tile`), then the boards grouped by their first repository folder (named by its last folder name, or by the whole path when two groups share that name; "Other" without one), rollouts in their own group, and archived boards behind "Show archived (n)"; a "New board" tile ends the last group that is not the rollouts, for who may create one (see `share::creates` and `templates::new_board`). Each tile shows its background, title, counts and badges (agents working, for you, read only); a right click on a regular board's tile asks for its home group.
 pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     let boards: Vec<&Value> = d.rows.iter().filter(|r| s(r, "kind") != "user").collect();
     let visible: Vec<&Value> = boards.iter().copied().filter(|r| o.show_archived || !has(r, "archived")).collect();
@@ -128,11 +128,14 @@ pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
     let archived = boards.iter().filter(|r| has(r, "archived")).count();
     let first = !has_board(&d.rows);
     let greet = t(if hour < 12 { "home.morning" } else if hour < 18 { "home.afternoon" } else { "home.evening" });
-    let greet = crate::share::first_name().map_or(greet.clone(), |f| format!("{greet}, {f}"));
+    let greet = match crate::share::first_name() {
+        Some(f) => el("h2").data("cb", "1").c(format!("{greet}, {f}")),
+        None => el("h2").c(greet),
+    };
     let summary = if first { t("home.ready") } else { summary(crate::mine::waiting(), working, busy) };
     let names: Rc<Vec<(String, String)>> = Rc::new(keys.iter().filter(|k| **k != rollouts && **k != other).map(|k| (k.clone(), name(k))).collect());
     let mut parts: Vec<Kid> = vec![
-        el("div.hero").c(el("h2").c(greet)).c(el("p").c(summary)).into(),
+        el("div.hero").c(greet).c(el("p").c(summary)).into(),
         first.then(|| welcome(o.open.clone())).into(),
         (!first).then(|| el("div.tiles").c(crate::today::tile())).into(),
     ];
@@ -143,7 +146,7 @@ pub fn render_home(d: &HomeData, o: HomeOpts) -> web_sys::Element {
             let folder = folder.clone();
             el(tag).a("aria-haspopup", "dialog").on("click", move |_| crate::templates::new_board(folder.clone())).c(el("span").c(icon("plus")).c(t("btpl.new_board")))
         };
-        let nb = (*g != rollouts).then(|| add(if Some(i) == last { "button.tile.nb" } else { "button.tile.nb.hid" }));
+        let nb = (*g != rollouts && crate::share::creates()).then(|| add(if Some(i) == last { "button.tile.nb" } else { "button.tile.nb.hid" }));
         let tiles = el("div.tiles").c(rows.iter().map(|r| tile(r, d, &o, Some(names.clone()))).collect::<Vec<_>>()).c(nb);
         parts.push(el("div.fold").c(el("div.fh").c(el("div.grp").a("title", g).c(name(g)))).c(tiles).into());
     }
@@ -191,7 +194,7 @@ fn has_board(rows: &[Value]) -> bool {
     rows.iter().any(|r| s(r, "kind") == "board" && !has(r, "archived"))
 }
 
-/// Renders the empty state shown while there is no active board, the same as AnyBoard Cloud's: a card titled "Your boards will show up here" with what Claude Code does once connected, Connect Claude Code (it opens `connect`) and Create a board, which swaps the two buttons for a form that creates a board from its title and opens it; behind AnyBoard Cloud, a line saying the boards of the desktop app arrive when it syncs; and the picture of a board on the right.
+/// Renders the empty state shown while there is no active board, the same as AnyBoard Cloud's: a card titled "Your boards will show up here" with what Claude Code does once connected, Connect Claude Code (it opens `connect`) and, for who may create one, Create a board, which swaps the two buttons for a form that creates a board from its title and opens it; behind AnyBoard Cloud, a line saying the boards of the desktop app arrive when it syncs; and the picture of a board on the right.
 fn welcome(open: Rc<dyn Fn(Value)>) -> El {
     let input: HtmlInputElement = el("input").a("name", "title").a("placeholder", t("welcome.board_ph")).a("aria-label", t("welcome.board_label")).a("autocomplete", "off").e().unchecked_into();
     let i2 = input.clone();
@@ -215,10 +218,10 @@ fn welcome(open: Rc<dyn Fn(Value)>) -> El {
     let c2 = card.clone();
     let acts = el("div.wl-acts")
         .c(el("button.btn").a("type", "button").a("aria-haspopup", "dialog").data("connect", "").on("click", |_| spawn(connect())).c(icon("link")).c(t("welcome.connect_cc")))
-        .c(el("button.btn.g").a("type", "button").data("create", "").on("click", move |_| {
+        .c(crate::share::creates().then(|| el("button.btn.g").a("type", "button").data("create", "").on("click", move |_| {
             let _ = c2.class_list().add_1("creating");
             let _ = input.focus();
-        }).c(icon("plus")).c(t("welcome.new")));
+        }).c(icon("plus")).c(t("welcome.new"))));
     let mini = el("div.wl-mini").a("aria-hidden", "true")
         .c(el("div").c(el("i")).c(el("b")).c(el("b")))
         .c(el("div").c(el("i")).c(el("b.ag").c(el("em").c("claude"))))

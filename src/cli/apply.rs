@@ -35,6 +35,7 @@ pub enum Op {
     Free { card: String, agent: String },
     Unsay { card: String, n: i64 },
     Resay { card: String, n: i64 },
+    Reword { card: String, n: i64, reply: Option<(String, String)>, text: String },
     React { card: String, n: i64, reply: Option<(String, String)>, emoji: String },
     Detach { card: String, name: String },
     Reattach { card: String, name: String },
@@ -48,6 +49,7 @@ pub enum Op {
     NewColumn { title: Option<String>, from: Option<(String, String)> },
     SaveTemplate { key: String, name: String, content: bool },
     SaveBoardTemplate { name: String, keep: String, background: bool, auto: Option<String> },
+    Approve { card: String, yes: bool, text: String, etag: String },
 }
 
 impl Op {
@@ -55,10 +57,11 @@ impl Op {
     pub fn card(&self) -> Option<&str> {
         match self {
             Op::Append { card, .. } | Op::Add { card, .. } | Op::Set { card, .. } | Op::Note { card, .. } | Op::Ask { card, .. } | Op::Check { card, .. } | Op::Relate { card, .. } | Op::Text { card, .. } => Some(card),
-            Op::Move { card, .. } | Op::MoveBoard { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Resay { card, .. } | Op::React { card, .. } | Op::Detach { card, .. } | Op::Reattach { card, .. } => Some(card),
+            Op::Move { card, .. } | Op::MoveBoard { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Resay { card, .. } | Op::Reword { card, .. } | Op::React { card, .. } | Op::Detach { card, .. } | Op::Reattach { card, .. } => Some(card),
             Op::TypeTime { card, .. } | Op::FixTime { card, .. } | Op::UseTime { card, .. } | Op::Free { card, .. } => Some(card),
             Op::Archive { .. } | Op::Background { .. } | Op::Column { .. } | Op::TagColor { .. } | Op::UserOrder { .. } | Op::Bookmark { .. } | Op::Unbookmark { .. } => None,
             Op::NewColumn { .. } | Op::SaveTemplate { .. } | Op::SaveBoardTemplate { .. } => None,
+            Op::Approve { card, .. } => Some(card),
         }
     }
 }
@@ -74,7 +77,7 @@ fn need_text(o: &Map<String, Value>, kind: &str, key: &str) -> Result<String> {
 }
 
 /// Returns the source board and card id a page op writes on: `<board>:<card>` on the `user` board, a linked id on a regular board, else the board's own card; fails with `card <repr> not found` for an unknown card.
-fn locate(db: &Db, board: &AnyBoard, cid: &str) -> Result<(Board, String)> {
+pub(crate) fn locate(db: &Db, board: &AnyBoard, cid: &str) -> Result<(Board, String)> {
     let (tb, tc) = match board {
         AnyBoard::User => crate::special::userboard::split(db, cid)?,
         _ => {
@@ -86,9 +89,9 @@ fn locate(db: &Db, board: &AnyBoard, cid: &str) -> Result<(Board, String)> {
     Ok((tb, tc))
 }
 
-/// Checks the rules of an op on an existing card that need the stored card: a given `etag` must equal the card's current etag, and, on the page (`page`), a `move` to done of a card an agent holds needs `force`, which the page sends once the person confirms; both fail with a conflict carrying the card view.
+/// Checks the rules of an op on an existing card that need the stored card: a given `etag` must equal the card's current etag, but for `approve`, whose etag is of its request and is checked as it runs (see `Board::decide`), and, on the page (`page`), a `move` to done of a card an agent holds needs `force`, which the page sends once the person confirms; both fail with a conflict carrying the card view.
 fn guard_page(db: &Db, tb: &Board, tc: &str, o: &Map<String, Value>, page: bool) -> Result<()> {
-    if let Some(e) = o.get("etag").and_then(Value::as_str) {
+    if let Some(e) = o.get("etag").and_then(Value::as_str).filter(|_| o.get("op") != Some(&json!("approve"))) {
         let (_, _, current) = tb.read_card(&db.conn, tc)?;
         if e != current {
             return Err(BoardError::Conflict("card changed since you read it; reload and retry".into(), Value::Object(tb.view(&db.conn, tc)?)));
@@ -128,7 +131,7 @@ fn plan_time(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op> {
     })
 }
 
-/// Validates one page-only op on an existing card: move (status a base status or a column id, which the board checks; optional numeric rank, optional force), message (text), reply (integer n, text), unsay (integer n), resay (integer n), react (integer n, emoji, and reply_by with reply_ts to aim at an answer), detach (name) or reattach (name).
+/// Validates one page-only op on an existing card: move (status a base status or a column id, which the board checks; optional numeric rank, optional force), message (text), reply (integer n, text), unsay (integer n), resay (integer n), reword (integer n, text, and reply_by with reply_ts to aim at an answer), react (integer n, emoji, and reply_by with reply_ts to aim at an answer), detach (name) or reattach (name).
 fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op> {
     Ok(match kind {
         "move" => {
@@ -162,7 +165,7 @@ fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op>
             Op::Resay { card: cid, n }
         }
         "reattach" => Op::Reattach { card: cid, name: need_text(o, kind, "name")? },
-        "react" => {
+        "react" | "reword" => {
             let Some(n) = o.get("n").filter(|v| v.is_i64() || v.is_u64()).and_then(Value::as_i64) else {
                 return Err(BoardError::Usage("n must be the message number".into()));
             };
@@ -172,6 +175,9 @@ fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op>
                 (Some(Value::String(b)), Some(Value::String(t))) => Some((b.clone(), t.clone())),
                 _ => return Err(BoardError::Usage("reply_by and reply_ts name the answer together".into())),
             };
+            if kind == "reword" {
+                return Ok(Op::Reword { card: cid, n, reply, text: o.get("text").and_then(Value::as_str).unwrap_or_default().to_string() });
+            }
             Op::React { card: cid, n, reply, emoji: need_text(o, kind, "emoji")? }
         }
         _ => Op::Detach { card: cid, name: need_text(o, kind, "name")? },
@@ -343,6 +349,10 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
     if set != OpSet::Page && o.contains_key("etag") && board.read_card(&db.conn, &cid).is_ok() {
         guard_page(db, board, &cid, o, false)?;
     }
+    if kind.as_str() == Some("approve") && set == OpSet::Page {
+        let Some(yes) = o.get("yes").and_then(Value::as_bool) else { return Err(BoardError::Usage("yes must be true/false".into())) };
+        return Ok(Op::Approve { card: cid, yes, text: o.get("text").and_then(Value::as_str).unwrap_or_default().to_string(), etag: need_text(o, "approve", "etag")? });
+    }
     if kind.as_str() == Some("move_board") && (set == OpSet::Page || db.only.is_none()) {
         if !known.contains_key(&cid) {
             return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
@@ -361,7 +371,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
         }
         return plan_time(k, cid, o);
     }
-    if let Some(k @ ("move" | "message" | "reply" | "unsay" | "resay" | "react" | "detach" | "reattach")) = kind.as_str().filter(|_| set == OpSet::Page) {
+    if let Some(k @ ("move" | "message" | "reply" | "unsay" | "resay" | "reword" | "react" | "detach" | "reattach")) = kind.as_str().filter(|_| set == OpSet::Page) {
         if !known.contains_key(&cid) {
             return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
         }
@@ -478,7 +488,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             }
         }
         _ if set == OpSet::Page => Err(BoardError::Usage(format!(
-            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, move_board, message, reply, unsay, resay, react, detach, reattach, type_time, fix_time, use_time, free, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template, save_board_template)",
+            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, move_board, message, reply, unsay, resay, reword, react, detach, reattach, type_time, fix_time, use_time, free, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template, save_board_template)",
             json_text(&kind)
         ))),
         _ => Err(BoardError::Usage(format!("unknown op {} (add, set, move, note, check, ask, relate, unrelate, text)", json_text(&kind)))),
@@ -596,6 +606,9 @@ fn step(db: &mut Db, board: &AnyBoard, op: Op, src: Option<&str>, by: &str) -> R
         (Op::MoveBoard { to, .. }, Some((tb, tc))) => {
             crate::cli::move_card::move_cards(db, &tb, &[tc], &to, by)?;
         }
+        (Op::Approve { yes, text, etag, .. }, Some((tb, tc))) => {
+            tb.decide(db, &tc, yes, &text, &etag, by)?;
+        }
         (Op::Message { text, .. }, Some((tb, tc))) => {
             tb.message(db, &tc, &text, by, src)?;
         }
@@ -619,6 +632,9 @@ fn step(db: &mut Db, board: &AnyBoard, op: Op, src: Option<&str>, by: &str) -> R
         }
         (Op::Resay { n, .. }, Some((tb, tc))) => {
             tb.resay(db, &tc, n, by, src)?;
+        }
+        (Op::Reword { n, reply, text, .. }, Some((tb, tc))) => {
+            tb.reword(db, &tc, n, reply.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), &text, by, src)?;
         }
         (Op::React { n, reply, emoji, .. }, Some((tb, tc))) => {
             tb.react(db, &tc, n, reply.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), &emoji, by, src)?;

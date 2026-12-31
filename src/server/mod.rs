@@ -1,4 +1,5 @@
 mod cloud;
+mod codes;
 pub mod live;
 mod mine;
 mod ops;
@@ -148,6 +149,33 @@ struct App {
     home: PathBuf,
     port: u16,
     behind: Option<String>,
+    key: String,
+}
+
+impl App {
+    /// Returns the state of a server of data folder `home` on `port`, behind AnyBoard Cloud with `behind`, with a new random key for its writes (see `refused`). Fails when no secure random source can be read.
+    fn new(home: PathBuf, port: u16, behind: Option<String>) -> Result<App> {
+        Ok(App { home, port, behind, key: crate::login::verifier()? })
+    }
+
+    /// Returns the refusal of a write of this computer with headers `h`, None when it may go on: 403 for an `Origin` that is not a page of this server, for a request without `X-Board: 1`, and, with code `key`, for one whose `X-Board-Key` is not the key of this start, which `GET /api/config` gives (compared in constant time). Behind AnyBoard Cloud the token of the request stands for the key and the origin is the Cloud's to check, so only `X-Board: 1` is asked.
+    fn refused(&self, h: &HeaderMap) -> Option<Response> {
+        let header = |k: &str| h.get(k).map(|v| v.to_str().unwrap_or("?"));
+        let own = |o: &str| ["127.0.0.1", "localhost"].iter().any(|a| o == format!("http://{a}:{}", self.port));
+        if self.behind.is_none() && header("origin").is_some_and(|o| !own(o)) {
+            return Some(err(403, "origin not allowed"));
+        }
+        if header("x-board") != Some("1") {
+            return Some(err(403, "missing X-Board header"));
+        }
+        let known = self.behind.is_some() || same(header("x-board-key").unwrap_or(""), &self.key);
+        (!known).then(|| err(403, "missing or old X-Board-Key header: read `key` from GET /api/config of this server and send it"))
+    }
+}
+
+/// Returns whether `sent` is `secret`, compared in constant time for texts of the same length.
+fn same(sent: &str, secret: &str) -> bool {
+    sent.len() == secret.len() && sent.bytes().zip(secret.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -163,13 +191,14 @@ struct Guest {
     agent: bool,
     role: Role,
     boards: Vec<String>,
+    manages: Vec<String>,
     people: Vec<String>,
 }
 
 impl Guest {
     /// Returns the guest as the store sees who asks (see `owner::admit`).
     fn caller(&self) -> Caller {
-        Caller { person: self.person.clone(), boards: self.boards.clone(), agent: self.agent }
+        Caller { person: self.person.clone(), boards: self.boards.clone(), manages: self.manages.clone(), agent: self.agent }
     }
 
     /// Returns whether the guest may open board `bid`: one of the ids of its `X-AnyBoard-Boards` header, or `user`, which for a guest is built from those boards alone (see `ro_as`).
@@ -178,12 +207,11 @@ impl Guest {
     }
 }
 
-/// Reads who a request comes from when the server runs behind AnyBoard Cloud with `token`: the `Authorization: Bearer <token>` header must match (compared in constant time) or the answer is 401; `X-AnyBoard-User` (the author of the writes, at most 40 characters), `X-AnyBoard-Role` (`viewer`, `commenter` or `editor`, the role on the board of the request) and `X-AnyBoard-Boards` (the board ids the user may open, separated by commas, possibly none) must be present or the answer is 400; `X-AnyBoard-People` (the handles of the space's members, separated by commas) is optional and, absent, leaves the list empty; `X-AnyBoard-Person` (the handle of the person, when the user is one of their keys) is optional too and, absent, is the user; `X-AnyBoard-Agent: 1` says a program of the person asks, and not the page.
+/// Reads who a request comes from when the server runs behind AnyBoard Cloud with `token`: the `Authorization: Bearer <token>` header must match (compared in constant time) or the answer is 401; `X-AnyBoard-User` (the author of the writes, at most 40 characters), `X-AnyBoard-Role` (`viewer`, `commenter` or `editor`, the role on the board of the request) and `X-AnyBoard-Boards` (the board ids the user may open, separated by commas, possibly none) must be present or the answer is 400; `X-AnyBoard-Manages` (the ids of the boards the person manages, where they may approve cards) is optional and, absent, says none; `X-AnyBoard-People` (the handles of the space's members, separated by commas) is optional and, absent, leaves the list empty; `X-AnyBoard-Person` (the handle of the person, when the user is one of their keys) is optional too and, absent, is the user; `X-AnyBoard-Agent: 1` says a program of the person asks, and not the page.
 fn guest(token: &str, h: &HeaderMap) -> std::result::Result<Guest, Response> {
     let header = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::trim);
-    let sent = header("authorization").and_then(|a| a.strip_prefix("Bearer ")).unwrap_or("").as_bytes();
-    let same = sent.len() == token.len() && sent.iter().zip(token.as_bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
-    if !same {
+    let sent = header("authorization").and_then(|a| a.strip_prefix("Bearer ")).unwrap_or("");
+    if !same(sent, token) {
         return Err(err(401, "missing or wrong token"));
     }
     let user = header("x-anyboard-user").filter(|u| !u.is_empty()).map(crate::model::ids::check_by);
@@ -196,10 +224,11 @@ fn guest(token: &str, h: &HeaderMap) -> std::result::Result<Guest, Response> {
     };
     let Some(list) = header("x-anyboard-boards") else { return Err(err(400, "X-AnyBoard-Boards required")) };
     let boards = list.split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).collect();
+    let manages = header("x-anyboard-manages").unwrap_or("").split(',').map(str::trim).filter(|b| !b.is_empty()).map(str::to_string).collect();
     let people = header("x-anyboard-people").unwrap_or("").split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect();
     let person = header("x-anyboard-person").filter(|p| !p.is_empty()).map_or_else(|| Ok(user.clone()), crate::model::ids::check_by);
     let Ok(person) = person else { return Err(err(400, "bad X-AnyBoard-Person")) };
-    Ok(Guest { user, person, agent: header("x-anyboard-agent") == Some("1"), role, boards, people })
+    Ok(Guest { user, person, agent: header("x-anyboard-agent") == Some("1"), role, boards, manages, people })
 }
 
 /// Returns the embedded page file name and content type for a static path: `/` and `/index.html` give `index.html`; `/favicon.svg` and any file under `/pkg/` (the page compiled to WebAssembly), `/css/`, `/fonts/` or `/backgrounds/` give that file, typed by its extension (text types in UTF-8); anything else is None.
@@ -276,8 +305,8 @@ fn languages() -> Vec<String> {
     out
 }
 
-/// Returns what the page needs first: the UI language (DEVBOARD_LANG matched exactly ignoring case, else by its primary subtag, else `en`), the languages available, the data folder with the home folder written as `~`, and `behind: true` when the server runs behind AnyBoard Cloud (`behind`; the field is absent otherwise) with `people`, the handles of `X-AnyBoard-People` when the Cloud sent any, where the page hides what a guest cannot do (move a card to another board).
-fn config(home: &std::path::Path, behind: Option<&Guest>) -> Value {
+/// Returns what the page needs first: the UI language (DEVBOARD_LANG matched exactly ignoring case, else by its primary subtag, else `en`), the languages available, the data folder with the home folder written as `~`, `key`, what every write of this computer sends back in `X-Board-Key` (see `App::refused`; absent behind AnyBoard Cloud), and `behind: true` when the server runs behind AnyBoard Cloud (`behind`; the field is absent otherwise) with `people`, the handles of `X-AnyBoard-People` when the Cloud sent any, where the page hides what a guest cannot do (move a card to another board).
+fn config(home: &std::path::Path, key: &str, behind: Option<&Guest>) -> Value {
     let langs = languages();
     let want = std::env::var("DEVBOARD_LANG").unwrap_or_else(|_| "en".into()).to_lowercase();
     let primary = want.split('-').next().unwrap_or("").to_string();
@@ -296,6 +325,8 @@ fn config(home: &std::path::Path, behind: Option<&Guest>) -> Value {
         if !g.people.is_empty() {
             v["people"] = json!(g.people);
         }
+    } else {
+        v["key"] = json!(key);
     }
     v
 }
@@ -354,15 +385,15 @@ async fn mcp(req: Request, who: Option<Arc<Guest>>) -> Response {
     }
 }
 
-/// Returns `{"error": msg}` with the given status.
+/// Returns `{"error": msg}` with the given status, plus `code` and `what` when the message is one the page has words for (see `codes::add`).
 fn err(code: u16, msg: &str) -> Response {
-    json_resp(code, &json!({"error": msg}))
+    json_resp(code, &codes::add(json!({"error": msg}), msg))
 }
 
 /// Maps an error to its HTTP answer: a stale etag is 409 with the current card, read-only boards 405 (writes only), missing things 404, other devboard errors 400, and anything else (I/O, malformed data) 500 `<Type>: <message>`.
 fn error_resp(e: BoardError, post: bool) -> Response {
     match e {
-        BoardError::Conflict(m, card) => json_resp(409, &json!({"error": m, "card": card})),
+        BoardError::Conflict(m, card) => json_resp(409, &codes::add(json!({"error": m, "card": card}), &m)),
         BoardError::ReadOnly(m) if post => err(405, &m),
         BoardError::NotFound(m) => err(404, &m),
         BoardError::Io(_) => err(500, &e.row_message()),
@@ -370,10 +401,13 @@ fn error_resp(e: BoardError, post: bool) -> Response {
     }
 }
 
-/// Runs blocking database work on the blocking pool and turns its result into a response.
+/// Runs blocking database work on the blocking pool and turns its result into a response; an `error` it answers itself gets its code too (see `codes::add`).
 async fn blocking(f: impl FnOnce() -> Result<(u16, Value)> + Send + 'static, post: bool) -> Response {
     match tokio::task::spawn_blocking(f).await {
-        Ok(Ok((code, v))) => json_resp(code, &v),
+        Ok(Ok((code, v))) => match v["error"].as_str().map(str::to_string) {
+            Some(m) if code >= 400 => json_resp(code, &codes::add(v, &m)),
+            _ => json_resp(code, &v),
+        },
         Ok(Err(e)) => error_resp(e, post),
         Err(e) => err(500, &format!("RuntimeError: {e}")),
     }
@@ -428,7 +462,7 @@ pub fn serve(home: PathBuf, port: u16, open: Option<&str>, behind: Option<String
         if behind.is_none() {
             crate::sync::pump(home.clone());
         }
-        let app = Router::new().fallback(handle).with_state(Arc::new(App { home, port, behind }));
+        let app = Router::new().fallback(handle).with_state(Arc::new(App::new(home, port, behind)?));
         axum::serve(listener, app).await?;
         Ok(())
     })
@@ -439,11 +473,12 @@ pub fn spawn(home: PathBuf) -> Result<u16> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
     let port = listener.local_addr()?.port();
+    let state = Arc::new(App::new(home.clone(), port, None)?);
     crate::backup::watch(home.clone());
-    crate::sync::pump(home.clone());
+    crate::sync::pump(home);
     std::thread::spawn(move || {
         rt.block_on(async move {
-            let app = Router::new().fallback(handle).with_state(Arc::new(App { home, port, behind: None }));
+            let app = Router::new().fallback(handle).with_state(state);
             let _ = axum::serve(listener, app).await;
         })
     });
@@ -464,7 +499,7 @@ pub fn answers(home: &std::path::Path, port: u16) -> bool {
     };
     let Ok(text) = ask() else { return false };
     let body = text.split_once("\r\n\r\n").map(|p| p.1).unwrap_or_default();
-    serde_json::from_str::<Value>(body).is_ok_and(|v| v["home"].is_string() && v["home"] == config(home, None)["home"])
+    serde_json::from_str::<Value>(body).is_ok_and(|v| v["home"].is_string() && v["home"] == config(home, "", None)["home"])
 }
 
 /// Opens a URL in the browser without waiting: the command of `BROWSER` (split on whitespace, the URL added last) when set, else the default browser: xdg-open, open, or on Windows `rundll32 url.dll,FileProtocolHandler`, which hands the URL to the shell without a command interpreter, so characters such as `&`, `|` or `^` in it stay part of the address.
@@ -502,7 +537,7 @@ pub fn may_open(url: &str) -> bool {
         .any(|p| url.strip_prefix(p).is_some_and(id))
 }
 
-/// Answers one request: the Host must be `127.0.0.1:<port>` or `localhost:<port>` (403 otherwise); behind AnyBoard Cloud the request must also name its guest (see `guest`); GET serves static files, translations and reads; POST (which needs `X-Board: 1`) serves writes; other methods are 501.
+/// Answers one request: the Host must be `127.0.0.1:<port>` or `localhost:<port>` (403 otherwise); behind AnyBoard Cloud the request must also name its guest (see `guest`); GET serves static files, translations and reads; POST (which needs `X-Board: 1` and, on this computer, the key of `App::refused`; `/mcp` needs neither) serves writes; other methods are 501.
 async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let host = req.headers().get("host").and_then(|h| h.to_str().ok()).unwrap_or("").to_string();
     if host != format!("127.0.0.1:{}", app.port) && host != format!("localhost:{}", app.port) {
@@ -566,7 +601,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
     let home = app.home.clone();
     let p: Vec<&str> = parts.iter().map(String::as_str).collect();
     match p.as_slice() {
-        ["api", "config"] => json_resp(200, &config(&home, who.as_deref())),
+        ["api", "config"] => json_resp(200, &config(&home, &app.key, who.as_deref())),
         ["api", "cloud"] if who.is_none() => blocking(move || cloud::status(&home), false).await,
         ["api", "sync"] => blocking(move || Ok((200, crate::sync::list(&ro_as(&home, &who)?)?)), false).await,
         ["api", "sync", bid] => {
@@ -580,10 +615,10 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
                 let parsed = crate::query::parse(&text)?;
                 let sees = |b: &str| who.as_ref().is_none_or(|g| g.sees(b));
                 if deep {
-                    let found = crate::query::search_deep(&ro(&home)?, &parsed)?;
+                    let found = crate::query::search_deep(&ro_as(&home, &who)?, &parsed)?;
                     return Ok((200, Value::Array(found.into_iter().filter(|(b, ..)| sees(b)).map(|(b, c, f)| json!({"board": b, "card": c, "found": f})).collect())));
                 }
-                let found = crate::query::search(&ro(&home)?, &parsed)?;
+                let found = crate::query::search(&ro_as(&home, &who)?, &parsed)?;
                 Ok((200, Value::Array(found.into_iter().filter(|(b, _)| sees(b)).map(|(b, c)| json!({"board": b, "card": c})).collect())))
             }, false)
             .await
@@ -656,7 +691,14 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
                         let (tb, tc, _) = b.target(&db, cid)?;
                         mine::decision(&db, &tb, &tc, n.parse().unwrap_or(0), who.as_ref().map(|g| g.user.as_str()))?
                     }
-                    ["cards", cid] => Value::Object(b.detail(&db, cid, events)?),
+                    ["cards", cid] => {
+                        let mut v = b.detail(&db, cid, events)?;
+                        if v.contains_key("candidate") && who.as_ref().is_none_or(|g| !g.agent) {
+                            let (tb, tc) = crate::cli::apply::locate(&db, &b, cid)?;
+                            v.extend(tb.approval_request(&db.conn, &tc)?.map(|r| ("approval_request".to_string(), r)));
+                        }
+                        Value::Object(v)
+                    }
                     _ => return Err(BoardError::NotFound("not found".into())),
                 }))
             }, false)
@@ -847,8 +889,8 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
     if parts == ["mcp"] {
         return mcp(req, None).await;
     }
-    if req.headers().get("x-board").and_then(|v| v.to_str().ok()) != Some("1") {
-        return err(403, "missing X-Board header");
+    if let Some(no) = app.refused(req.headers()) {
+        return no;
     }
     let n: i64 = match req.headers().get("content-length").map(|v| v.to_str().unwrap_or("x").trim().parse::<i64>()) {
         None => 0,
@@ -891,7 +933,9 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
                 return Ok((200, answer));
             }
             crate::sync::merge(&mut db, &bid, &body, since)?;
-            Ok((200, crate::sync::changes(&db, &bid, since, &mut { crate::sync::ROOM })?))
+            let mut answer = crate::sync::changes(&db, &bid, since, &mut { crate::sync::ROOM })?;
+            crate::sync::tell_refused(&db, &bid, &body, &mut answer)?;
+            Ok((200, answer))
         }, true)
         .await;
     }
@@ -920,7 +964,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
                         return err(404, "not found");
                     }
                     let only_comments = body.get("ops").and_then(Value::as_array).is_some_and(|ops| {
-                        ops.iter().all(|o| matches!(o.get("op").and_then(Value::as_str), Some("message" | "reply" | "react")))
+                        ops.iter().all(|o| matches!(o.get("op").and_then(Value::as_str), Some("message" | "reply" | "react" | "reword")))
                     });
                     let archives = body.get("ops").and_then(Value::as_array).into_iter().flatten().any(|o| matches!(o.get("op").and_then(Value::as_str), Some("archive" | "unarchive")));
                     if archives {
@@ -1062,7 +1106,13 @@ fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&G
         }
         let writes = who.is_none_or(|g| g.role == Role::Editor);
         let done = if writes { crate::sync::merge(&mut db, &bid, &push, since).map(|_| ()) } else { Ok(()) };
-        let mut answer = done.and_then(|_| crate::sync::changes(&db, &bid, since, &mut room)).unwrap_or_else(|e| {
+        let told = done.and_then(|_| crate::sync::changes(&db, &bid, since, &mut room)).and_then(|mut a| {
+            if writes {
+                crate::sync::tell_refused(&db, &bid, &push, &mut a)?;
+            }
+            Ok(a)
+        });
+        let mut answer = told.unwrap_or_else(|e| {
             let status = match e {
                 BoardError::NotFound(_) => 404,
                 BoardError::ReadOnly(_) => 405,
@@ -1080,10 +1130,10 @@ fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&G
     Ok((200, json!({"seq": crate::sync::max_seq(&db.conn)?, "boards": out})))
 }
 
-/// Runs one card write from the page on the open board, written as a person (see `Db::person`; linked cards are written on their source board and answered with their linked id; with `who`, a guest, as that person, and a linked card of a board they may not open is not found, see `owner::admit`).
+/// Runs one card write from the page on the open board, written as a person, or as an agent when `who` is one (see `Db::person`; linked cards are written on their source board and answered with their linked id; with `who`, a guest, as that person, and a linked card of a board they may not open is not found, see `owner::admit`).
 fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, Value>, by: &str, who: Option<&Caller>) -> Result<(u16, Value)> {
     let mut db = Db::open_rw(home)?;
-    db.person = true;
+    db.person = !who.is_some_and(|w| w.agent);
     admit(&mut db, who)?;
     let b = crate::special::open(&db, bid)?;
     let text = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -1177,7 +1227,7 @@ async fn upload(home: PathBuf, bid: String, cid: String, n: u64, req: Request, b
     let mut sync = tokio_util::io::SyncIoBridge::new(reader);
     blocking(move || {
         let mut db = Db::open_rw(&home)?;
-        db.person = true;
+        db.person = !who.as_ref().is_some_and(|w| w.agent);
         admit(&mut db, who.as_ref().map(|g| g.caller()).as_ref())?;
         let b = crate::special::open(&db, &bid)?;
         let (tb, tc, _) = b.target(&db, &cid)?;

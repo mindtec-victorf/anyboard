@@ -479,7 +479,7 @@ fn print_watching(ctx: &Ctx, watch: bool, render: impl Fn(&Db) -> Result<String>
     }
 }
 
-/// Relates card `card` to each of `refs` (`<board>/<card>`, which must exist), or removes those relations with `on` false, and prints the card and its related list.
+/// Relates card `card` to each of `refs` (`<board>/<card>`, which must exist on a board this caller may open), or removes those relations with `on` false, and prints the card and its related list.
 fn relate(ctx: &Ctx, c: &Common, card: &str, refs: &[String], on: bool) -> Result<()> {
     let mut db = ctx.rw()?;
     let b = board_of(ctx, Some(&db), c)?;
@@ -489,6 +489,9 @@ fn relate(ctx: &Ctx, c: &Common, card: &str, refs: &[String], on: bool) -> Resul
         if on {
             let r = crate::special::parse_ref(r)?;
             let (rb, rc) = r.split_once(':').unwrap_or_default();
+            if db.only.as_ref().is_some_and(|o| !o.iter().any(|b| b == rb)) {
+                return Err(BoardError::NotFound(format!("board {} not found (devboard boards lists them)", crate::model::text::quoted(rb))));
+            }
             Board::open(&db.conn, &db.home, rb)?.read_card(&db.conn, rc)?;
         }
         view = tb.relate(&mut db, &tc, r, on, &by_of(c), None)?;
@@ -1122,8 +1125,14 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
-            tb.approve(&mut db, &tc, &quote, covers.as_deref().unwrap_or(""), not.as_deref().unwrap_or(""), withdraw, &by_of(&c))?;
-            let a = tb.approval(&db.conn, &tc)?.map(|a| crate::cli::screen::approval_line(&a)).unwrap_or_default();
+            let place = format!("{}:{tc}", tb.id);
+            let heard = if withdraw || ctx.only.is_some() || crate::store::talk::refuses(&quote) { None } else { crate::cli::heard::heard(&ctx.home, &quote, &place, tb.asked_at(&db.conn, &tc, false)?, tb.asked_at(&db.conn, &tc, true)?) };
+            let asked = tb.approve(&mut db, &tc, &quote, covers.as_deref().unwrap_or(""), not.as_deref().unwrap_or(""), withdraw, heard, &by_of(&c))?;
+            let mut a = tb.approval(&db.conn, &tc)?.map(|a| crate::cli::screen::approval_line(&a)).unwrap_or_default();
+            if !withdraw && heard.is_none() {
+                a.push_str(&asked.map(|n| format!("  #{n} asks them to confirm it on the card\n")).unwrap_or_default());
+                a.push_str("  or quote word for word what they typed after you asked; a short answer counts for one card, when it is their whole last message\n");
+            }
             let open = if withdraw { String::new() } else { unanswered(&tb, &db, &tc)? };
             out(&format!("saved · card {card} · {a}{open}"));
         }
@@ -1144,7 +1153,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let mut list = b.approvals(&db.conn)?;
             if open {
                 let mut left = Vec::new();
-                for (id, title, a) in list.into_iter().rev().filter(|r| r.2.holds()) {
+                for (id, title, a) in list.into_iter().rev().filter(|r| r.2.holds() || (r.2.to_confirm && !r.2.withdrawn)) {
                     if !matches!(crate::store::read::state_of(&b.view(&db.conn, &id)?), Some("final" | "done")) {
                         left.push((id, title, a));
                     }
@@ -1152,7 +1161,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 list = left;
             }
             if c.json {
-                let mut rows: Vec<Value> = list.iter().map(|(id, title, a)| json!({"card": id, "title": title, "ts": a.ts, "by": a.by, "quote": a.quote, "covers": a.covers, "not": a.not, "withdrawn": a.withdrawn, "changed": a.changed, "holds": a.holds()})).collect();
+                let mut rows: Vec<Value> = list.iter().map(|(id, title, a)| json!({"card": id, "title": title, "ts": a.ts, "by": a.by, "quote": a.quote, "covers": a.covers, "not": a.not, "withdrawn": a.withdrawn, "changed": a.changed, "holds": a.holds(), "to_confirm": a.to_confirm, "counts": a.counts})).collect();
                 for (row, (_, _, a)) in rows.iter_mut().zip(&list).filter(|(_, r)| r.2.other.is_some()) {
                     row["other"] = json!(a.other);
                 }
@@ -1402,7 +1411,11 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             for rows in day.as_object_mut().into_iter().filter(|_| !c.json).flat_map(|d| d.values_mut()).filter_map(Value::as_array_mut) {
                 *rows = crate::store::hands::signed_rows(&db, None, rows);
             }
-            out(&if c.json { json_out(&day) } else { crate::cli::today::text(&day, &crate::cli::hook::cli_invocation()) });
+            let swaps = crate::cli::today::swaps(&db, c.board.as_deref().filter(|b| !b.is_empty()));
+            if c.json && !swaps.is_empty() {
+                day["swaps"] = Value::Array(swaps.clone());
+            }
+            out(&if c.json { json_out(&day) } else { crate::cli::today::text(&day, &crate::cli::hook::cli_invocation()) + &crate::cli::today::swapped(&swaps) });
         }
         Cmd::Activity { c, who, since } => {
             let did = crate::cli::activity::gather(ctx.ro()?.as_ref().expect("db"), c.board.as_deref().filter(|b| !b.is_empty()), who.as_deref(), &since)?;
@@ -1418,9 +1431,14 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
-            let m = tb.reply(&mut db, &tc, n, &text, &by_of(&c), None)?;
+            let since = tb.asked_of(&db.conn, &tc, n)?;
+            let heard = since.filter(|_| ctx.only.is_none()).and_then(|t| crate::cli::heard::heard(&ctx.home, &text, &format!("{}:{tc}#{n}", tb.id), t, t));
+            let m = tb.answer(&mut db, &tc, n, &text, &by_of(&c), heard, false, None)?;
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
-            let more = if let Some(q) = ask {
+            let kept = m["replies"].as_array().and_then(|l| l.last()).is_some_and(|r| r["to_confirm"] == true);
+            let more = if kept && ask.is_none() {
+                ", to confirm: only the person's word settles this question, and these words were not found in what they typed here after it. It stays open: they answer on the card, or you quote them word for word".to_string()
+            } else if let Some(q) = ask {
                 let q = tb.ask(&mut db, &tc, &q, Vec::new(), &by_of(&c), None)?;
                 format!("; #{} asks the user, and the card is theirs until they answer", plain(&q["n"]))
             } else if by_of(&c) != "human" && (m["by"] == "human" || m["replies"].as_array().is_some_and(|l| l.iter().any(|r| r["by"] == "human"))) {
@@ -1429,6 +1447,21 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 String::new()
             };
             out(&format!("saved · {card}#{} answered{more}\n", plain(&m["n"])));
+        }
+        Cmd::Reword { c, card, n, text, answer } => {
+            let mut db = ctx.rw()?;
+            let b = board_of(&ctx, Some(&db), &c)?;
+            let (tb, tc, _) = b.target(&db, &card)?;
+            let of = match answer {
+                Some(k) => {
+                    let msgs = crate::store::read::messages_of(&tb.events(&db.conn, &tc)?);
+                    let r = msgs.iter().find(|m| m["n"] == n).and_then(|m| m["replies"].get(k.checked_sub(1)?)).ok_or_else(|| BoardError::NotFound(format!("answer {k} of message {n} not found on card {}", crate::model::text::quoted(&card))))?;
+                    Some((r["by"].as_str().unwrap_or_default().to_string(), r["ts"].as_str().unwrap_or_default().to_string()))
+                }
+                None => None,
+            };
+            tb.reword(&mut db, &tc, n, of.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), &text, &by_of(&c), None)?;
+            out(&format!("saved · {card}#{n} corrected\n"));
         }
         Cmd::Attach { c, card, paths, link } => {
             let mut db = ctx.rw()?;
@@ -1737,6 +1770,9 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                     if crate::sync::error(&db, b)?.as_deref() == Some("account") {
                         out(&format!("{b}: {}\n", crate::sync::HELD));
                     }
+                    if crate::sync::error(&db, b)?.as_deref() == Some("deleted") {
+                        out(&format!("{b}: {}\n", crate::sync::DELETED));
+                    }
                 }
                 return Ok(());
             }
@@ -1765,12 +1801,18 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 }
             }
             let mut asked = c.board.is_some();
+            let mut waiting = std::collections::HashMap::new();
             loop {
                 let mut failed = None;
                 for b in &boards {
                     match crate::sync::run(&ctx.home, b, &url, key.as_deref(), asked) {
-                        Ok((sent, got)) => out(&format!("{b}: sent {sent} cards, got {got} events
-")),
+                        Ok((sent, got)) => {
+                            out(&format!("{b}: sent {sent} cards, got {got} events\n"));
+                            let n = ctx.ro()?.map_or(0, |db| crate::store::conflicts::count(&db, b));
+                            if n > 0 && waiting.insert(b.clone(), n) != Some(n) {
+                                out(&format!("{b}: {n} of your changes lost to a newer one, see them with {} today --board {}\n", crate::cli::hook::cli_invocation(), navigate::arg(b)));
+                            }
+                        }
                         Err(e) if e.message() == crate::sync::HELD => {
                             out(&format!("{b}: {}\n", crate::sync::HELD));
                             failed = Some(e);
