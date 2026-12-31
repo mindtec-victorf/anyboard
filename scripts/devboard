@@ -130,7 +130,7 @@ fetch() {
   var="SHA256_$(echo "$target" | tr '-' '_')"
   want=$(eval "echo \${$var:-}")
   if [ -z "$want" ]; then
-    echo "devboard: this launcher has no checksum for $target; set DEVBOARD_BINARY to a devboard binary" >&2
+    echo "devboard: version $VERSION has no checksum for $target, so nothing was downloaded; set DEVBOARD_BINARY to a devboard binary" >&2
     return 2
   fi
   mkdir -p "$cache"
