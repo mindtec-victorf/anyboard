@@ -1662,7 +1662,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             prepare(&ctx)?;
         }
         Cmd::Export { c: _, format: _, to, yes } => {
-            let mut db = ctx.rw()?;
+            let db = ctx.rw()?;
             match to {
                 Some(dir) => {
                     let n = crate::migrate::export::export_files(&db, std::path::Path::new(&dir), true)?;
@@ -1677,21 +1677,18 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                             return Err(BoardError::Usage("export cancelled".into()));
                         }
                     }
-                    let n = db.batch(|db| {
-                        let n = crate::migrate::export::export_files(db, &ctx.home, false)?;
-                        db.write(|w| w.tx.execute_batch("CREATE TRIGGER IF NOT EXISTS exported BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'the database is being exported to devboard 0.7 files; if that stopped, run devboard export again'); END").map_err(crate::store::db::sql_err))?;
-                        Ok(n)
-                    })?;
+                    crate::migrate::export::export_files(&db, &ctx.home, false)?;
                     db.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).ok();
                     drop(db);
                     let path = crate::store::db::db_path(&ctx.home);
                     let aside = ctx.home.join(format!("devboard.db.exported-{}", chrono::Local::now().format("%Y%m%dT%H%M%S")));
-                    let moved = std::fs::rename(&path, &aside);
-                    let _ = rusqlite::Connection::open(if moved.is_ok() { &aside } else { &path }).and_then(|c| c.execute_batch("DROP TRIGGER IF EXISTS exported"));
-                    moved?;
+                    std::fs::rename(&path, &aside)?;
                     for ext in ["-wal", "-shm"] {
                         let _ = std::fs::remove_file(ctx.home.join(format!("devboard.db{ext}")));
                     }
+                    let mut kept = Db::empty(&ctx.home)?;
+                    kept.conn = rusqlite::Connection::open(&aside).map_err(crate::store::db::sql_err)?;
+                    let n = crate::migrate::export::export_files(&kept, &ctx.home, false)?;
                     out(&format!("exported {n} boards into {}; devboard 0.7 can read it now (database moved to {})\n", ctx.home.display(), aside.display()));
                 }
             }

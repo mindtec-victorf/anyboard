@@ -229,9 +229,6 @@ fn export_restores_home_for_downgrade() {
     assert!(out.contains("devboard 0.7 can read"), "{out}");
     assert!(!home.join("devboard.db").exists());
     assert_eq!(data_files(&home), before);
-    let aside = std::fs::read_dir(&home).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().contains("devboard.db.exported-")).unwrap();
-    let held: i64 = rusqlite::Connection::open(aside).unwrap().query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'exported'", [], |r| r.get(0)).unwrap();
-    assert_eq!(held, 0, "the database kept aside takes writes again");
 }
 
 #[test]
