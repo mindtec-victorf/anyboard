@@ -10,6 +10,11 @@
 - **The page's server asks a key of every write over HTTP,** new at each start, given to its own page. A program that posts to `/api/` reads it from `GET /api/config` first (see `docs/api.md`).
 - **The installers bring the newest published version,** not the code of `main`, and check it against the `SHA256SUMS` of the release. `DEVBOARD_VERSION` picks one; a Mac binary is used when the release has it.
 - **Your approval covers what you saw.** When another person changes a card after your yes, or puts a card under one you approved, it waits for you again, and `next`, `show` and `approvals` say why. What you and your agents write does not ask for a new yes. Only you turn an approval column off on your computer. A board with no approval column works as before.
+- **A yes also ends when the link, the references, an attachment or an approved line of the text changes.** New lines, new attachments, ticks and the summary do not end it.
+- **`approve` checks the quote.** It must be what the person typed to an agent on this computer after being asked; only salted marks of the words stay, here, for 24 hours. Any other quote is to confirm: it opens nothing, and the card asks the person.
+- **In an approval column only the yes of who manages the board counts,** on every computer and in the Cloud. The yes of an editor shows with their name.
+- **An agent cannot start a card that waits for a yes** with `claim`, `set --start`, `move`, `finish`, `apply` or MCP; the message says how to ask. A person still can, on the page.
+- **A no to a divergence holds the card** until the person says yes to it or to a new one on the same item, and an agent no longer answers its own divergence.
 - **What you read says who wrote it, right beside it.** In `next`, `claim`, `show`, `brief`, lists and the start of a session, what another person wrote comes after `written by <name>`. Your own text looks the same as before.
 - **A setting listed as replaced by someone else** is yours only when the history on this computer has it.
 - **Every installer is in `SHA256SUMS`.** Without a checksum for your system, the launcher downloads nothing and says so.

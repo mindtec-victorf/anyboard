@@ -21,7 +21,7 @@ pub struct Hands {
 }
 
 /// Returns text line `l` as `Hands` knows it: without the spaces around it and, for a checklist item, without its tick.
-fn known(l: &str) -> String {
+pub(super) fn known(l: &str) -> String {
     let l = l.trim();
     match l.get(..5) {
         Some("- [x]" | "- [X]") => format!("- [ ]{}", &l[5..]),

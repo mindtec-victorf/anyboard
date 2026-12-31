@@ -11,6 +11,7 @@ pub mod find;
 pub mod flow;
 pub mod fmt;
 pub mod handoff;
+pub mod heard;
 pub mod hook;
 pub mod import;
 pub mod inbox;

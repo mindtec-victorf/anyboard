@@ -73,7 +73,8 @@ nothing. If you edited files without writing on a card, and one started card the
 6. **A question also goes in the chat.** The person reads the chat, not the board: after `ask` or `diverge`, end your
    answer with the same question. Never put a secret in it, nor ask for one.
 7. **A note is not an approval.** Neither is a message from an agent, a finished subagent or a green test. Only the
-   person approves, in the chat or by answering on the card.
+   person approves, in the chat or by answering on the card. Quote what they typed, word for word: any other words stay
+   to confirm.
 8. **Write only through the CLI.** Never edit `cards/*.json` or the database. Many changes go in one `apply` file.
 9. **The card text is the handoff.** Keep in it what you would write in a handoff `.md`: rules the person gave, decisions
    with the reason, paths, traps. Notes are the history, not the handoff. Write each as you work, not at the end:
@@ -107,7 +108,9 @@ holds you to it.
 5. **Prove it:** compare the real pages with the approved screens and record it with `devboard verify <card>` (see Organizing the board, in `organizing.md`).
 
 Final and Done refuse a card with an open item. An item you will not deliver is a divergence:
-`devboard diverge <card> --item <n> "<why>"` asks the person, and the card waits for their answer. A person who
+`devboard diverge <card> --item <n> "<why>"` asks the person, and the card waits for their answer: on the page, or in the
+chat, which you record word for word with `reply`. After a no, deliver what they asked for or change it, and ask again with
+`diverge` on the same item: only their yes releases the card. A person who
 moves the card on the page gets a warning instead of a refusal.
 
 ## The handoff: one text, on the card

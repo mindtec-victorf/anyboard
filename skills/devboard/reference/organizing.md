@@ -44,8 +44,18 @@ A long project has a roadmap: one board per module, and on it these columns befo
 | ideas | no date yet; out of `today` and `next` | `column ideas --status todo --first --later` |
 | next | candidates for the next package, not a promise | `column next --status todo --after ideas --approval` |
 
-With `--approval`, `next --claim` offers a card only after `approve`. The yes to a card covers its subcards and ends when
-its title, brief or checklist items change. `approvals` lists each one and whether it still holds.
+With `--approval`, an agent starts a card (`next --claim`, `claim`, `set --start`, `move`, `apply`) only after `approve`; the
+person can start it on the page. The yes to a card covers its subcards and ends when its title, brief, link, references,
+checklist items or attachments change, or a line of the approved text does. New lines, new attachments, ticks and the
+summary do not end it. `approvals` lists each one, whether it still holds and what changed.
+
+- **Whose yes counts:** in an approval column, only that of who manages the board. The yes of an editor shows with their
+  name and opens nothing. A board only on this computer is of the person here.
+- **`approve` checks the quote** against what the person typed to an agent on this computer in the last 24 hours, after you
+  asked. Quote word for word. Under 4 words (`ok`, `pode`), it must be their whole last message, and it counts for one card.
+- **Not found there** (another agent, a paraphrase): the yes is `to confirm` and opens nothing; the card asks the person,
+  and their answer on the page confirms it.
+- **The limit:** this shows an agent's mistake. It does not stop a program that writes to the database or signs in as the person.
 
 `move` pins a card to its column; `set <card> --status auto` lets the column follow the items again.
 

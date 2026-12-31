@@ -1113,10 +1113,10 @@ fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&G
     Ok((200, json!({"seq": crate::sync::max_seq(&db.conn)?, "boards": out})))
 }
 
-/// Runs one card write from the page on the open board, written as a person (see `Db::person`; linked cards are written on their source board and answered with their linked id; with `who`, a guest, as that person, and a linked card of a board they may not open is not found, see `owner::admit`).
+/// Runs one card write from the page on the open board, written as a person, or as an agent when `who` is one (see `Db::person`; linked cards are written on their source board and answered with their linked id; with `who`, a guest, as that person, and a linked card of a board they may not open is not found, see `owner::admit`).
 fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, Value>, by: &str, who: Option<&Caller>) -> Result<(u16, Value)> {
     let mut db = Db::open_rw(home)?;
-    db.person = true;
+    db.person = !who.is_some_and(|w| w.agent);
     admit(&mut db, who)?;
     let b = crate::special::open(&db, bid)?;
     let text = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -1210,7 +1210,7 @@ async fn upload(home: PathBuf, bid: String, cid: String, n: u64, req: Request, b
     let mut sync = tokio_util::io::SyncIoBridge::new(reader);
     blocking(move || {
         let mut db = Db::open_rw(&home)?;
-        db.person = true;
+        db.person = !who.as_ref().is_some_and(|w| w.agent);
         admit(&mut db, who.as_ref().map(|g| g.caller()).as_ref())?;
         let b = crate::special::open(&db, &bid)?;
         let (tb, tc, _) = b.target(&db, &cid)?;
