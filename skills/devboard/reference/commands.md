@@ -2,7 +2,8 @@
 
 To install: in Claude Code, `/plugin marketplace add mindtec-victorf/anyboard`, then `/plugin install devboard@devboard`;
 for Codex, Gemini, Cursor or Copilot,
-`curl -fsSL https://raw.githubusercontent.com/mindtec-victorf/anyboard/main/install.sh | sh`.
+`curl -fsSL https://raw.githubusercontent.com/mindtec-victorf/anyboard/main/install.sh | sh`
+(the newest published version; `DEVBOARD_VERSION=<x.y.z>` before `sh` picks one).
 
 ## How to run it
 
