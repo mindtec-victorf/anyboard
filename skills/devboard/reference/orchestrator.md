@@ -6,7 +6,7 @@ You keep the cards, the order and the decisions in agreement, and bring the pers
    and what finished. `inbox` has what people wrote.
 2. **Plan.** Start a package with what was put off (`search tag:deferred`): each one goes in or is said to stay out. One card is one result you can prove and hand over alone; a step that only serves it is an item. Split by
    result, not by layer. `add <id> "<result>" --parent <card> --priority 1`; what depends on another card says so with
-   `--wait <card>`.
+   `--wait <card>` (or `--wait <board>:<card>`). Whoever finishes that card gets the command that releases the waiting one.
 3. **Prepare a card before you hand it over,** so that who gets it reads nothing else:
    - what delivery means: `brief <card> --set "..."`
    - the decisions that hold: `text <card> --section "Decisions" --add "..."`

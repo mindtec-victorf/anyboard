@@ -441,6 +441,11 @@ fn answer(c: &Common, was: &Map<String, Value>, now: &Map<String, Value>, more: 
     if c.json { format!("{}\n", line(now)) } else { format!("{}\n", crate::cli::fmt::told(was, now, more)) }
 }
 
+/// Returns the lines about the cards that waited for card `cid` of `tb` (see `flow::freed`) when a write took it from the view `was` into Done; empty for any other write and with `--json`.
+fn freed(c: &Common, db: &Db, tb: &Board, cid: &str, was: &Map<String, Value>) -> Result<String> {
+    if c.json || crate::store::read::state_of(was) == Some("done") { Ok(String::new()) } else { crate::cli::flow::freed(db, tb, cid) }
+}
+
 /// Imports files written by devboard 0.x before a command runs: the whole data root on first use (no database yet), else any 0.x file written since; prints the one-line report on stderr. Reading the data root is the only cost when there is nothing to import.
 fn prepare(ctx: &Ctx) -> Result<()> {
     if !crate::migrate::import::has_legacy(&ctx.home) {
@@ -705,7 +710,8 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             }
             more.extend(note.as_deref().filter(|n| !n.trim().is_empty()).map(|_| "note saved".to_string()));
             more.extend(summary.map(|_| "summary saved".to_string()));
-            out(&answer(&c, &old, &shown(&tb, linked, view), &more));
+            let view = shown(&tb, linked, view);
+            out(&(answer(&c, &old, &view, &more) + &freed(&c, &db, &tb, &tc, &old)?));
         }
         Cmd::Todo { board, by, json, text, note } => {
             let c = Common { board, by, json };
@@ -834,7 +840,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 warn(&format!("card {card} was already in {}; it did not move", plain(&view["column"])));
             }
             let told = answer(&c, &old, &view, &[]);
-            out(&if c.json { told } else { told.replacen("saved · ", &format!("saved · card {card} · "), 1) });
+            out(&if c.json { told } else { told.replacen("saved · ", &format!("saved · card {card} · "), 1) + &freed(&c, &db, &tb, &tc, &old)? });
         }
         Cmd::Advance { c, card } => {
             let mut db = ctx.rw()?;
@@ -845,7 +851,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let (view, when) = tb.advance(&mut db, &tc, &by_of(&c), None)?;
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
             let more: Vec<String> = when.map(|w| format!("condition to advance: {w}")).into_iter().collect();
-            out(&answer(&c, &old, &shown(&tb, linked, view), &more));
+            out(&(answer(&c, &old, &shown(&tb, linked, view), &more) + &freed(&c, &db, &tb, &tc, &old)?));
         }
         Cmd::Columns { c } => {
             let db = ctx.ro()?;
@@ -1579,8 +1585,13 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             }
             let asked: String = ops.iter().filter_map(|o| match o { crate::cli::apply::Op::Ask { text, .. } => Some(repeat_line(text)), _ => None }).collect();
             let ticked: std::collections::BTreeSet<String> = ops.iter().filter(|o| matches!(o, crate::cli::apply::Op::Check { done: true, .. } | crate::cli::apply::Op::Text { .. })).filter_map(|o| o.card()).map(str::to_string).collect();
+            let named: std::collections::BTreeSet<String> = ops.iter().filter(|o| !matches!(o, crate::cli::apply::Op::Add { .. })).filter_map(|o| o.card()).map(str::to_string).collect();
+            let open: Vec<(Board, String, Map<String, Value>)> = named.iter().filter_map(|card| b.target(&db, card).ok()).filter_map(|(tb, tc, _)| tb.view(&db.conn, &tc).ok().map(|v| (tb, tc, v))).collect();
             let n = crate::cli::apply::run(&mut db, &b, ops, Some(&src), &by_of(&c))?;
             let mut left = String::new();
+            for (tb, tc, old) in open {
+                left.push_str(&freed(&c, &db, &tb, &tc, &old)?);
+            }
             for card in ticked {
                 let (tb, tc, _) = b.target(&db, &card)?;
                 left.push_str(&crate::cli::flow::to_close(&tb, &db, &tc)?);
