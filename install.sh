@@ -8,7 +8,8 @@ if [ "$(uname -s)" = Darwin ] && [ -z "${DEVBOARD_BINARY:-}" ]; then
   cat >&2 <<'MAC'
 devboard: there is no ready binary for the Mac yet; nothing was installed. Build it, then run this installer again:
   cargo install --git https://github.com/mindtec-victorf/anyboard devboard
-  export DEVBOARD_BINARY="$HOME/.cargo/bin/devboard"   # put this line in your shell profile too
+  export DEVBOARD_BINARY="$HOME/.cargo/bin/devboard"
+Put the last line in your shell profile too.
 MAC
   exit 1
 fi
