@@ -195,6 +195,11 @@ fn stray_conflict_goes_to_conflicts() {
     let (out, _, code) = dev(&home, &dir, &["validate", "--board", "p"]);
     assert_eq!(code, 1);
     assert!(out.contains("_legacy-0.x/conflicts/p/cards/2.jsonl: history differs from the database; not imported"), "{out}");
+    let first = std::fs::read(home.join("_legacy-0.x/conflicts/p/cards/2.jsonl")).unwrap();
+    std::fs::write(home.join("p/cards/2.jsonl"), "{\"ts\": \"2026-12-02T10:00:00-03:00\", \"by\": \"y\", \"kind\": \"note\", \"note\": \"another past\"}\n").unwrap();
+    assert_eq!(dev(&home, &dir, &["summary", "--all", "--board", "p"]).2, 0);
+    assert_eq!(std::fs::read(home.join("_legacy-0.x/conflicts/p/cards/2.jsonl")).unwrap(), first);
+    assert!(home.join("_legacy-0.x/conflicts/p/cards/2.jsonl.2").is_file());
 }
 
 #[test]
@@ -224,6 +229,9 @@ fn export_restores_home_for_downgrade() {
     assert!(out.contains("devboard 0.7 can read"), "{out}");
     assert!(!home.join("devboard.db").exists());
     assert_eq!(data_files(&home), before);
+    let aside = std::fs::read_dir(&home).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().contains("devboard.db.exported-")).unwrap();
+    let held: i64 = rusqlite::Connection::open(aside).unwrap().query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'exported'", [], |r| r.get(0)).unwrap();
+    assert_eq!(held, 0, "the database kept aside takes writes again");
 }
 
 #[test]

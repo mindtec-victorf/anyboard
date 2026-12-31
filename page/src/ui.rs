@@ -66,6 +66,11 @@ fn hide_toast(e: web_sys::HtmlElement, ms: i32) {
 
 /// Shows `text` like `toast`, for 10 s, with the button Undo, which hides it and runs `back`.
 pub fn toast_undo(text: &str, back: impl Fn() + 'static) {
+    toast_action(text, &t("clean.undo"), back);
+}
+
+/// Shows `text` like `toast`, for 10 s, with the button `label`, which hides it and runs `back`.
+pub fn toast_action(text: &str, label: &str, back: impl Fn() + 'static) {
     let Some(e) = by_id("toast") else { return };
     e.set_text_content(Some(text));
     let e2 = e.clone();
@@ -73,7 +78,7 @@ pub fn toast_undo(text: &str, back: impl Fn() + 'static) {
         let _ = e2.class_list().remove_1("on");
         e2.set_text_content(None);
         back();
-    }).c(t("clean.undo")).into());
+    }).c(label).into());
     hide_toast(e, 10_000);
 }
 

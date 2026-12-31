@@ -178,6 +178,22 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
     Ok(())
 }
 
+/// Returns whether the drawer covers the page, as on a phone; wider, it sits beside the board.
+fn covers() -> bool {
+    crate::dom::window().match_media("(max-width:600px)").ok().flatten().is_some_and(|m| m.matches())
+}
+
+/// Keeps Tab inside the drawer while it covers the page (see `dom::trap`), unless a field of it already took the key.
+pub fn install_trap() {
+    let Some(drawer) = by_id("drawer") else { return };
+    let root = drawer.clone();
+    listen(&drawer, "keydown", false, move |e| {
+        if key(&e) == "Tab" && !e.default_prevented() && covers() {
+            crate::dom::trap(&root, &e);
+        }
+    });
+}
+
 /// Returns whether the drawer or something in it has the focus.
 fn inside(drawer: &Element) -> bool {
     crate::dom::doc().active_element().is_some_and(|a| drawer.contains(Some(&a)))
@@ -351,6 +367,7 @@ fn render() {
     let x = st();
     let d = x.d.clone();
     let Some(drawer) = by_id("drawer") else { return };
+    let _ = if covers() { drawer.set_attribute("aria-modal", "true") } else { drawer.remove_attribute("aria-modal") };
     let _ = drawer.set_attribute("aria-label", &s(&d, "title"));
     let bar = crate::panel::bar(crate::panel::Head {
         icon: None,

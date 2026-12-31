@@ -1659,7 +1659,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             prepare(&ctx)?;
         }
         Cmd::Export { c: _, format: _, to, yes } => {
-            let db = ctx.rw()?;
+            let mut db = ctx.rw()?;
             match to {
                 Some(dir) => {
                     let n = crate::migrate::export::export_files(&db, std::path::Path::new(&dir), true)?;
@@ -1674,12 +1674,18 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                             return Err(BoardError::Usage("export cancelled".into()));
                         }
                     }
-                    let n = crate::migrate::export::export_files(&db, &ctx.home, false)?;
+                    let n = db.batch(|db| {
+                        let n = crate::migrate::export::export_files(db, &ctx.home, false)?;
+                        db.write(|w| w.tx.execute_batch("CREATE TRIGGER IF NOT EXISTS exported BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'the database is being exported to devboard 0.7 files; if that stopped, run devboard export again'); END").map_err(crate::store::db::sql_err))?;
+                        Ok(n)
+                    })?;
                     db.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).ok();
                     drop(db);
                     let path = crate::store::db::db_path(&ctx.home);
                     let aside = ctx.home.join(format!("devboard.db.exported-{}", chrono::Local::now().format("%Y%m%dT%H%M%S")));
-                    std::fs::rename(&path, &aside)?;
+                    let moved = std::fs::rename(&path, &aside);
+                    let _ = rusqlite::Connection::open(if moved.is_ok() { &aside } else { &path }).and_then(|c| c.execute_batch("DROP TRIGGER IF EXISTS exported"));
+                    moved?;
                     for ext in ["-wal", "-shm"] {
                         let _ = std::fs::remove_file(ctx.home.join(format!("devboard.db{ext}")));
                     }
@@ -1801,15 +1807,14 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                 }
             }
             let mut asked = c.board.is_some();
-            let mut waiting = std::collections::HashMap::new();
             loop {
                 let mut failed = None;
                 for b in &boards {
                     match crate::sync::run(&ctx.home, b, &url, key.as_deref(), asked) {
                         Ok((sent, got)) => {
                             out(&format!("{b}: sent {sent} cards, got {got} events\n"));
-                            let n = ctx.ro()?.map_or(0, |db| crate::store::conflicts::count(&db, b));
-                            if n > 0 && waiting.insert(b.clone(), n) != Some(n) {
+                            let n = ctx.rw().map_or(0, |mut db| crate::store::conflicts::unsaid(&mut db, b));
+                            if n > 0 {
                                 out(&format!("{b}: {n} of your changes lost to a newer one, see them with {} today --board {}\n", crate::cli::hook::cli_invocation(), navigate::arg(b)));
                             }
                         }
@@ -2115,7 +2120,7 @@ pub fn show_text(d: &Map<String, Value>, at: &str) -> String {
     }
     if let Some(doubts) = d.get("unproven").and_then(Value::as_array) {
         s.push_str("  not proven yet:\n");
-        s.extend(doubts.iter().enumerate().map(|(i, t)| format!("    {}. {}\n", i + 1, flat(t))));
+        s.extend(doubts.iter().enumerate().map(|(i, t)| format!("    {}\n", crate::store::read::doubt_line(d, i, t))));
     }
     s + &events_text(d, at)
 }

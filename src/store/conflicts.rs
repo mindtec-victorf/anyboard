@@ -127,9 +127,21 @@ pub fn open(db: &Db, bid: &str, meta: &Value) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-/// Returns how many changes `open` lists for board `bid`, 0 when it cannot be read.
-pub fn count(db: &Db, bid: &str) -> usize {
-    Board::open(&db.conn, &db.home, bid).and_then(|b| open(db, bid, &Value::Object(b.meta))).map_or(0, |l| l.len())
+/// Returns how many changes `open` lists for board `bid` that no call of this returned before, and marks them as told, so the terminal warns of each one once; 0 when they cannot be read.
+pub fn unsaid(db: &mut Db, bid: &str) -> usize {
+    let found = Board::open(&db.conn, &db.home, bid).and_then(|b| open(db, bid, &Value::Object(b.meta))).unwrap_or_default();
+    if found.is_empty() {
+        return 0;
+    }
+    db.write(|ctx| {
+        let mut n = 0;
+        for c in &found {
+            let key = format!("{}.told", seen_key(bid, c["seq"].as_i64().unwrap_or_default(), c["field"].as_str().unwrap_or_default()));
+            n += ctx.tx.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '1')", [key]).map_err(sql_err)?;
+        }
+        Ok(n)
+    })
+    .unwrap_or(0)
 }
 
 /// Returns the kind and the payload of the board event that says `field` became `value`, None for a setting no event tells.
@@ -260,6 +272,7 @@ mod tests {
         assert_eq!(all.iter().map(|c| c["field"].as_str().unwrap()).collect::<Vec<_>>(), ["md", "title"]);
         assert_eq!((&all[1]["card"], &all[1]["kept_by"], &all[0]["lost"]), (&json!("1"), &json!("Bia"), &json!(["velho"])));
         let seq = all[0]["seq"].as_i64().unwrap();
+        assert_eq!((unsaid(&mut db, "s"), unsaid(&mut db, "s"), list(&db).len()), (2, 0, 2));
         settle(&mut db, "s", seq, "title", true, "human").unwrap();
         let tick = json!({"ts": crate::model::time::iso(crate::model::time::now_ts() + 60.0), "by": "human", "kind": "check"});
         db.conn.execute("INSERT INTO events (board, card, ts, by_, kind, line) VALUES ('s', '1', ?1, 'human', 'check', ?2)", params![tick["ts"].as_str(), tick.to_string()]).unwrap();
