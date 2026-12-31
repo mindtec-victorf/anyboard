@@ -10,6 +10,15 @@
 - **Behind AnyBoard Cloud, only admins archive a board,** and a board template saved from a board you cannot open is not replaced.
 - **`devboard logout` also ends the connection at the Cloud,** when the Cloud supports it.
 - **If you run your own AnyBoard Cloud, update it to this version first:** it is the Cloud that says who sent each change.
+- **What two computers changed on the same card is shown.** The title, a field or the text that left appears in Settings, under Changes to check, with what stayed, and can come back with one click. The history of the card says it too.
+- **What you were writing is not lost.** A message or a description stays in its card when you close it, until you send, save or cancel.
+- **Everything works from the keyboard.** A card or a dialog takes the focus when it opens, keeps Tab inside and gives the focus back when it closes.
+- **The checklist has "+ Add item".** No need to edit the text.
+- **The question an agent asks you is on top of its card,** and Today has the same answer buttons as For you.
+- **A card nobody has says "No owner"** instead of "With you".
+- **A switch of the Cloud moves at the click,** and goes back with a notice when it fails. "Sync everything?" comes with the safe choice marked.
+- **An error says what happened and what to do,** in your language. A full space in the Cloud has its own message.
+- **On a phone, links, archived, background and views are in "···",** and at 200% zoom the message box no longer covers the card.
 
 ## 1.22.1
 - **Board settings changed on two machines all stay.** Columns, brief, tag colors, links and background now merge one by one, instead of one side replacing the other. When both sides change the same setting, the newer one stays and the other is kept in a `conflict` event of the board.
