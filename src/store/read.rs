@@ -545,6 +545,11 @@ impl Board {
 
     /// Returns the views of every card of the board, archived ones included, like `cards_with`, with `stale` on those that are behind (see `mark_stale`) and `time` on those with time spent (see `mark_time`).
     pub fn all_cards(&self, conn: &Connection, with_etag: bool) -> Result<Vec<Map<String, Value>>> {
+        Ok(self.cards_and_texts(conn, with_etag)?.0)
+    }
+
+    /// Returns what `all_cards` returns and, in the same order, the text of each card.
+    pub fn cards_and_texts(&self, conn: &Connection, with_etag: bool) -> Result<(Vec<Map<String, Value>>, Vec<String>)> {
         let p = self.projections(conn)?;
         let mut st = conn.prepare_cached("SELECT id, json FROM cards WHERE board = ?1").map_err(sql_err)?;
         let rows: Vec<(String, String)> =
@@ -558,7 +563,7 @@ impl Board {
                 cache.extend(rows.flatten());
             }
         }
-        let mut out = Vec::with_capacity(ids.len());
+        let (mut out, mut texts) = (Vec::with_capacity(ids.len()), Vec::with_capacity(ids.len()));
         for id in ids {
             let json = by_id.remove(&id).unwrap_or_default();
             let path = self.md_path(&id);
@@ -572,14 +577,16 @@ impl Board {
                 Ok(Value::Object(o)) => o,
                 _ => Map::new(),
             };
-            out.push(self.build_view(card, &String::from_utf8_lossy(&md), etag, &p));
+            let md = String::from_utf8(md).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+            out.push(self.build_view(card, &md, etag, &p));
+            texts.push(md);
         }
         self.mark_stale(conn, &mut out)?;
         self.mark_candidates(conn, &mut out)?;
         if with_etag {
             self.mark_time(conn, &mut out)?;
         }
-        Ok(out)
+        Ok((out, texts))
     }
 
     /// Returns a card view (with `stale` when it is behind, see `mark_stale`) plus `subtasks` (only when it has some: its whole subtask tree depth first, as {id, title, column, progress, depth} with depth 0 for its own subtasks), `advance` (only when its column has a next one, as {to, when}), `md`, `written_by` (only when another person wrote some of its fields last: {field: name}), `events` (the last `events` of them; 0 means all, a negative n drops the first |n|; each with `back` when an agent session wrote it, see `with_back`), `messages`, `unproven` (only when it has some: see `doubts`), `files`, `unsaid` (only when some message was deleted: the deleted messages, see `said_of`), `detached` (only when some detached file can still come back: those records, see `filed_of` and `kept`), `worked` (the whole seconds agents spent on it, see `worked_of`) and `times` (only when it has some: its time lines, see `worktime::lines`).

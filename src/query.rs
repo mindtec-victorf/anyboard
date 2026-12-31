@@ -248,7 +248,7 @@ pub fn matches(q: &Query, board: &str, c: &Map<String, Value>, md: &str) -> bool
 
 /// Returns (board id, card view) of every card matching the query across the regular boards (only those of `db.only` when set), boards in id order and cards in board order; archived boards are searched only when a `board:` term names them, and archived cards only when the query has `is:archived`.
 pub fn search(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>)>> {
-    let mut found = candidates(db, q)?;
+    let mut found: Vec<(String, Map<String, Value>)> = candidates(db, q)?.into_iter().map(|(b, c, _)| (b, c)).collect();
     finish(db, found.iter_mut().map(|(b, c)| (b.as_str(), c)))?;
     Ok(found)
 }
@@ -268,8 +268,11 @@ pub fn finish<'a>(db: &crate::store::db::Db, found: impl Iterator<Item = (&'a st
     Ok(())
 }
 
-/// Returns the cards `search` finds, with an empty `etag` and no `time` (see `finish`).
-pub fn candidates(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>)>> {
+/// A card a search reads: its board id, its view and its text.
+pub type Read = (String, Map<String, Value>, String);
+
+/// Returns the cards `search` finds with their text, with an empty `etag` and no `time` (see `finish`).
+pub fn candidates(db: &crate::store::db::Db, q: &Query) -> Result<Vec<Read>> {
     let hidden = crate::store::home::archived(Some(db))?;
     let mut ids: Vec<String> = crate::store::home::list_boards(Some(db))?.into_iter().filter(|(_, k)| k == "board").map(|(b, _)| b).collect();
     ids.sort();
@@ -279,12 +282,10 @@ pub fn candidates(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, M
             continue;
         }
         let Ok(b) = crate::store::board::Board::open(&db.conn, &db.home, &bid) else { continue };
-        let cards = if q.wants_archived() { b.all_cards(&db.conn, false)? } else { b.cards_with(&db.conn, false)? };
-        for c in cards {
-            let cid = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-            let md = String::from_utf8_lossy(&b.read_md(&db.conn, &cid)).into_owned();
-            if matches(q, &bid, &c, &md) {
-                out.push((bid.clone(), c));
+        let (cards, texts) = b.cards_and_texts(&db.conn, false)?;
+        for (c, md) in cards.into_iter().zip(texts) {
+            if (q.wants_archived() || !c.contains_key("archived")) && matches(q, &bid, &c, &md) {
+                out.push((bid.clone(), c, md));
             }
         }
     }
@@ -356,20 +357,27 @@ fn written(h: &crate::store::hands::Hands, d: &Map<String, Value>, words: &[Stri
 
 /// Returns the deep search: like `search`, but the free-text words (not negated) may be found in the id (see `id_hit`), the title, the card text, next and situation, the messages and their replies, the events and the attachment names; every word must be found somewhere. Each hit is (board id, card view, where it was found as [{in: title|content|message|event|file, text: excerpt, by?, field?}], one entry per place in that order, from the first text of that place holding a word; `by` is who wrote that message or event, `field` the card field an event changed); a card found only by its id has no entry.
 pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, Map<String, Value>, Vec<Value>)>> {
+    let mut out = deep(db, q, &candidates(db, &q.filters())?)?;
+    finish(db, out.iter_mut().map(|(b, c, _)| (b.as_str(), c)))?;
+    Ok(out)
+}
+
+/// Returns what `search_deep` finds among the cards `pool`, which fit the filters of `q` (see `candidates`), with an empty `etag` and no `time` (see `finish`).
+pub fn deep(db: &crate::store::db::Db, q: &Query, pool: &[Read]) -> Result<Vec<(String, Map<String, Value>, Vec<Value>)>> {
     let words = q.text_words();
     let mut open: Option<crate::store::board::Board> = None;
     let mut out = Vec::new();
-    for (bid, c) in candidates(db, &q.filters())? {
+    for (bid, c, md) in pool {
         let cid = c.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-        if open.as_ref().is_none_or(|b| b.id != bid) {
-            open = crate::store::board::Board::open(&db.conn, &db.home, &bid).ok();
+        if open.as_ref().is_none_or(|b| b.id != *bid) {
+            open = crate::store::board::Board::open(&db.conn, &db.home, bid).ok();
         }
         let Some(b) = &open else { continue };
         let evs = b.events(&db.conn, &cid)?;
         let hands = crate::store::hands::Hands::of(&evs, crate::store::owner::me(&db.conn).as_deref());
         let list = |rows: Vec<Map<String, Value>>| Value::Array(rows.into_iter().map(Value::Object).collect());
         let mut d: Map<String, Value> = ["title", "next", "situation"].iter().filter_map(|k| Some((k.to_string(), c.get(*k)?.clone()))).collect();
-        d.insert("md".into(), Value::String(String::from_utf8_lossy(&b.read_md(&db.conn, &cid)).into_owned()));
+        d.insert("md".into(), Value::String(md.clone()));
         d.insert("messages".into(), list(crate::store::read::messages_of(&evs)));
         d.insert("files".into(), list(crate::store::read::files_of(&evs)));
         d.insert("events".into(), list(evs));
@@ -390,8 +398,7 @@ pub fn search_deep(db: &crate::store::db::Db, q: &Query) -> Result<Vec<(String, 
                 found.push(f);
             }
         }
-        out.push((bid, c, found));
+        out.push((bid.clone(), c.clone(), found));
     }
-    finish(db, out.iter_mut().map(|(b, c, _)| (b.as_str(), c)))?;
     Ok(out)
 }
