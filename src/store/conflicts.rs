@@ -194,7 +194,7 @@ pub fn settle(db: &mut Db, bid: &str, seq: i64, field: &str, back: bool, by: &st
         crate::server::bring_background(&board.dir, id)?;
     }
     db.write(|ctx| {
-        if back && field == "approval_columns" && !board.by_hand(ctx)? {
+        if back && ["approval_columns", "lanes"].contains(&field) && !board.by_hand(ctx)? {
             return Err(crate::store::approvals::only_by_hand());
         }
         if back {

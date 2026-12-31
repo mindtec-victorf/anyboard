@@ -491,7 +491,7 @@ pub enum Cmd {
         #[arg(long, help = "serve only an AnyBoard Cloud in front: every request needs Authorization: Bearer $DEVBOARD_BEHIND_TOKEN and the X-AnyBoard-User, -Role and -Boards headers")]
         behind: bool,
     },
-    #[command(about = "sign in to AnyBoard Cloud in the browser (OAuth with PKCE); sync then signs with this login when no agent key is given")]
+    #[command(about = "sign in to AnyBoard Cloud in the browser (OAuth with PKCE); the app and sync then use this login")]
     Login {
         #[command(flatten)]
         c: Common,
@@ -502,13 +502,13 @@ pub enum Cmd {
     },
     #[command(about = "forget the AnyBoard Cloud login of this machine")]
     Logout { #[command(flatten)] c: Common },
-    #[command(about = "sync boards with AnyBoard Cloud: --cloud (else $DEVBOARD_CLOUD_URL, else the devboard login) with the agent key of --key (else $DEVBOARD_CLOUD_KEY, else the devboard login), the board of --board or the folder, else every board of $DEVBOARD_CLOUD_BOARDS")]
+    #[command(about = "sync boards with AnyBoard Cloud: --cloud (else $DEVBOARD_CLOUD_URL, else the devboard login), signed with the devboard login, the board of --board or the folder, else every board of $DEVBOARD_CLOUD_BOARDS")]
     Sync {
         #[command(flatten)]
         c: Common,
         #[arg(long, help = "AnyBoard Cloud address (default: $DEVBOARD_CLOUD_URL, else the devboard login)")]
         cloud: Option<String>,
-        #[arg(long, help = "agent key (default: $DEVBOARD_CLOUD_KEY, else the devboard login)")]
+        #[arg(long, hide = true)]
         key: Option<String>,
         #[arg(long, help = "show how many local events wait to go out, without reaching the Cloud")]
         status: bool,

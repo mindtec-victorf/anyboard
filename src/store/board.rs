@@ -149,6 +149,7 @@ impl Board {
                 Ok(ls)
             })?;
             let now = Board { meta: meta.clone(), ..self.clone() };
+            now.keeps_waiting(ctx, self, &cards)?;
             for (cid, before) in inside.iter().zip(&was) {
                 now.require_proof(ctx, cid, before.as_deref())?;
             }

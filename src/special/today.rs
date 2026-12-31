@@ -314,6 +314,7 @@ pub fn set_later(db: &mut Db, b: &mut Board, key: &str, on: bool, by: &str) -> R
         if lanes::find(&ls, key)?.later == on {
             return Ok(ls);
         }
+        let cards = b.all_cards(ctx.tx, false)?;
         for l in ls.iter_mut().filter(|l| l.key == key) {
             l.later = on;
         }
@@ -322,7 +323,9 @@ pub fn set_later(db: &mut Db, b: &mut Board, key: &str, on: bool, by: &str) -> R
         payload.insert("key".into(), json!(key));
         payload.insert("lanes".into(), lanes::to_meta(&ls));
         append_board_event(ctx, &b.id, "columns", payload, &by)?;
+        let was = b.clone();
         b.meta = meta;
+        b.keeps_waiting(ctx, &was, &cards)?;
         Ok(ls)
     })
 }

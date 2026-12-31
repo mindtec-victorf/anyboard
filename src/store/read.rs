@@ -631,22 +631,6 @@ impl Board {
         Ok(())
     }
 
-    /// Adds `for_person`, a name, to the views of the cards for the person (`assignee` `user`) that someone else, or an agent of theirs, gave that owner last: they wait for that person, and not for the one here.
-    fn mark_others(&self, conn: &Connection, views: &mut [Map<String, Value>]) -> Result<()> {
-        let me = crate::store::owner::me(conn);
-        for v in views.iter_mut().filter(|v| v.get("assignee").and_then(Value::as_str) == Some("user")) {
-            let id = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-            let mut st = conn.prepare_cached("SELECT line, actor FROM events WHERE board = ?1 AND card = ?2 AND instr(line, '\"assignee\"') > 0 ORDER BY seq DESC").map_err(sql_err)?;
-            let rows: Vec<(String, Option<String>)> = st.query_map([&self.id, &id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.flatten().collect();
-            let last = rows.into_iter().filter_map(|(line, actor)| Some((serde_json::from_str::<Map<String, Value>>(&line).ok()?, actor))).find(|(e, _)| e.get("changes").is_some_and(|c| c.get("assignee").is_some()));
-            let who = last.and_then(|(e, actor)| crate::store::owner::other(&crate::store::owner::vouched(e, actor.as_deref(), me.as_deref()), me.as_deref()));
-            if let Some(w) = who.filter(|w| w != "?") {
-                v.insert("for_person".into(), json!(w));
-            }
-        }
-        Ok(())
-    }
-
     /// Returns the view of one card (see `build_view`), with `stale` when it is behind (see `mark_stale`) and `time` when time was spent on it (see `mark_time`).
     pub fn view(&self, conn: &Connection, cid: &str) -> Result<Map<String, Value>> {
         let (card, md, etag) = self.read_card(conn, cid)?;
@@ -654,7 +638,6 @@ impl Board {
         let mut v = [self.build_view(card, &md, etag, &p)];
         self.mark_stale(conn, &mut v)?;
         self.mark_candidates(conn, &mut v)?;
-        self.mark_others(conn, &mut v)?;
         self.mark_time(conn, &mut v)?;
         let [v] = v;
         Ok(v)
@@ -723,7 +706,6 @@ impl Board {
         }
         self.mark_stale(conn, &mut out)?;
         self.mark_candidates(conn, &mut out)?;
-        self.mark_others(conn, &mut out)?;
         if with_etag {
             self.mark_time(conn, &mut out)?;
         }
@@ -739,7 +721,6 @@ impl Board {
         let mut v = [self.build_view(card, &md, etag, &p)];
         self.mark_stale(conn, &mut v)?;
         self.mark_candidates(conn, &mut v)?;
-        self.mark_others(conn, &mut v)?;
         self.mark_time(conn, &mut v)?;
         let [mut v] = v;
         if !subtasks.is_empty() {

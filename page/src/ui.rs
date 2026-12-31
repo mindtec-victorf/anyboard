@@ -104,7 +104,7 @@ pub fn status_of(c: &Value) -> (&'static str, String) {
     if has(c, "claimed_by") {
         return ("work", t("st.working"));
     }
-    if val::n(c, "requests_open").unwrap_or(0.0) > 0.0 || (a == "user" && !has(c, "for_person")) || a.starts_with("user:") {
+    if val::n(c, "requests_open").unwrap_or(0.0) > 0.0 || a == "user" {
         return ("you", t("st.for_you"));
     }
     if has(c, "waiting") {
@@ -228,13 +228,16 @@ pub fn priority_dropdown(label: &str, current: &str, pick: impl Fn(String) + 'st
     dropdown_of(label, current, opts, priority_face, true, pick)
 }
 
-/// Returns who a card is for, in words: you, any agent, an agent's name without `agent:`, or "" for nobody.
+/// Returns who a card is for, in words: you, another person's name (`user:<name>`), any agent, an agent's name without `agent:`, or "" for nobody.
 pub fn for_label(a: &str) -> String {
     if a.is_empty() {
         return String::new();
     }
-    if a == "user" || a.starts_with("user:") {
+    if a == "user" {
         return t("for.you");
+    }
+    if let Some(name) = a.strip_prefix("user:") {
+        return name.to_string();
     }
     if a == "agent" {
         return t("for.agent");

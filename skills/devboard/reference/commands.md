@@ -9,8 +9,8 @@ for Codex, Gemini, Cursor or Copilot,
 
 - **Local boards are used through the command line, `devboard`.** They live on this computer (`~/.devboard`, never in a
   repo). The AnyBoard app (on Windows `%LOCALAPPDATA%\AnyBoard\devboard-app.exe`) and the page show the same boards.
-- **The AnyBoard Cloud connector does not see them.** Its MCP tools only reach boards kept on the Cloud. A board missing
-  there is not lost: run `devboard boards`.
+- **Agents never use AnyBoard Cloud directly.** The person connects the app once and it syncs (see [cloud.md](cloud.md)).
+  A board missing there is not lost: run `devboard boards`.
 - **How to run it.** `devboard <command>`. In Claude Code the plugin puts it on the PATH of Bash and PowerShell, and the
   first run downloads the binary. When it answers "command not found":
   `bash "${CLAUDE_PLUGIN_ROOT}/scripts/devboard" <command>`. Without bash:
@@ -63,7 +63,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `bookmarks` · `bookmarks --add <url> [--name T --icon drive/figma/globe/chat/doc/link --pin]` | the board's links (a folder, a design file, a chat group; favorites show on top of the board) · add one (http/https only) |
 | `archive` · `unarchive` · `link-rollout <STATUS.json>` | board housekeeping · rollout ledgers |
 | `serve [--port 8765]` · `hint` · `setup-agent <agent>` | the page · session-start line · instructions for other agents |
-| `sync [--cloud URL --key K] [--every N]` · `sync --status` | meet the board's copy on AnyBoard Cloud (offline work waits; the newer write wins a field both changed, logged as a `conflict` event) · events still waiting to go out; an archived board the Cloud does not have is skipped (`--include-archived` sends it) |
+| `sync [--cloud URL] [--every N]` · `sync --status` | meet the board's copy on AnyBoard Cloud (offline work waits; the newer write wins a field both changed, logged as a `conflict` event) · events still waiting to go out; an archived board the Cloud does not have is skipped (`--include-archived` sends it) |
 
 Exit codes: 0 ok · 1 findings (`validate`/`audit`) · 2 usage error · 3 conflict (stale write).
 

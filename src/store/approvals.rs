@@ -898,10 +898,13 @@ impl Board {
         self.append_event(ctx, cid, by, "note", None, Some(text), vec![("waits", json!(true))], None).map(|_| ())
     }
 
-    /// Fails with `needs_yes` when a write of an agent `by`, already made in the open transaction, starts card `cid`, which waited for a yes (`before`, from `before_yes`): it went to doing, final or done, was marked as started, or left what holds it, by its column or by the card it is under, for a place where its work is offered. A card that goes to any other place keeps waiting there (see `still_waits`). One in a column for later that never waited starts only through the column new work lands in, when that one asks for approval, unless a yes covers it.
+    /// Fails with `needs_yes` when a write of an agent `by`, already made in the open transaction, starts card `cid`, which waited for a yes (`before`, from `before_yes`): it went to doing, final or done, was marked as started, or left what holds it, by its column or by the card it is under, for a place where its work is offered. A card that goes to any other place keeps waiting there (see `still_waits`), and a divider or a link that becomes a card counts as a new one (see `require_new_yes`). One in a column for later that never waited starts only through the column new work lands in, when that one asks for approval, unless a yes covers it.
     pub(super) fn require_yes(&self, ctx: &WriteCtx, cid: &str, before: Option<(Option<String>, Map<String, Value>)>, by: &str) -> Result<()> {
         let Some((why, was)) = before else { return Ok(()) };
         let now = self.view(ctx.tx, cid)?;
+        if was.contains_key("kind") && !now.contains_key("kind") {
+            return self.require_new_yes(ctx, cid, by);
+        }
         let text = |v: &Map<String, Value>, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let started = begun(state_of(&now));
         let Some(why) = why else {
@@ -942,6 +945,29 @@ impl Board {
         let column = v.get("column").and_then(Value::as_str).unwrap_or("");
         if !offered(&ls, column, state_of(&v)) && !ls.iter().any(|l| l.key == column && l.later) {
             self.still_waits(ctx, cid, by)?;
+        }
+        Ok(())
+    }
+
+    /// Fails with `only_by_hand` when the columns this board has now, already stored in the open transaction by a write not made by hand (see `by_hand`), open what waited for a yes with the ones it had as `was`, whose cards are `cards`: a card that waited no longer does, a card without a yes is now started, or a column that does not ask for approval now offers work to start and did not before. Does nothing on a board where no column asks for approval.
+    pub(crate) fn keeps_waiting(&self, ctx: &WriteCtx, was: &Board, cards: &[Map<String, Value>]) -> Result<()> {
+        if self.by_hand(ctx)? {
+            return Ok(());
+        }
+        let gates = gates(ctx.tx, self)?;
+        let open = |b: &Board| b.lanes().into_iter().filter(|l| l.status.as_deref() == Some("todo") && !l.later && !gates.contains(&l.key)).map(|l| l.key).collect::<Vec<_>>();
+        let before = open(was);
+        if self.asks_first(ctx.tx)?.is_none() && was.asks_first(ctx.tx)?.is_some() || open(self).iter().any(|k| !before.contains(k)) {
+            return Err(only_by_hand());
+        }
+        let now: std::collections::HashMap<String, Map<String, Value>> = self.all_cards(ctx.tx, false)?.into_iter().filter_map(|v| Some((v.get("id")?.as_str()?.to_string(), v))).collect();
+        for c in cards.iter().filter(|c| !c.contains_key("kind")) {
+            let id = c.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(v) = now.get(id) else { continue };
+            let starts = begun(state_of(v)) && !begun(state_of(c));
+            if (c.contains_key("candidate") && (starts || !v.contains_key("candidate"))) || (starts && !self.approved(ctx.tx, id)?) {
+                return Err(only_by_hand());
+            }
         }
         Ok(())
     }

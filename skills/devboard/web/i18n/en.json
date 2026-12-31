@@ -768,7 +768,7 @@
  "cloud.connecting": "Waiting for you in the browser…",
  "cloud.connected": "Connected to {cloud}",
  "cloud.disconnect": "Disconnect",
- "cloud.disconnected": "Disconnected. To end the access on the Cloud too, revoke devboard in My account > Connected agents.",
+ "cloud.disconnected": "Disconnected. To end the access on the Cloud too, revoke devboard in My account > Computadores e plataformas.",
  "cloud.platform": "Connected to {name}",
  "cloud.platform_at": "Last exchange at {time}. It happens 4 times a day.",
  "cloud.platform_sync": "Sync now",

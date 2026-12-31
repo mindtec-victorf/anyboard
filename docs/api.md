@@ -312,11 +312,8 @@ no link to a board the guest cannot open. In `related_cards`, a card of a board 
 machine and let the sync carry the result. The role decides the rest, checked on every step of `run`: a viewer only reads, a
 commenter also uses the steps `ask` and `reply`, an editor also uses `update`, `claim`,
 `release`, `finish`, `next` with `claim`, `column` and `advance`. A
-refused call is a tool result with `isError` set. On AnyBoard Cloud an agent reaches it with its key:
-
-```bash
-claude mcp add --transport http anyboard https://<cloud>/mcp --header "Authorization: Bearer ab_live_…"
-```
+refused call is a tool result with `isError` set. AnyBoard Cloud does not serve `/mcp`: agents use the boards of the
+computer, and the app syncs them.
 
 A board that shows cards of other boards (`devboard link-card`) shows a guest only the linked cards of the boards in
 `X-AnyBoard-Boards`, in the page and in `/mcp` alike: the others are left out of its cards, `links`, counts, history,
@@ -326,13 +323,16 @@ nothing written). Search, in `/api/search` and in the `search` tool, only looks 
 
 ## Sync with AnyBoard Cloud
 
-A board kept on this machine works offline and meets its copy on AnyBoard Cloud when the connection is back.
+A board kept on this machine works offline and meets its copy on AnyBoard Cloud when the connection is back. The person
+installs the app, connects it once (**Conectar à Nuvem**, or `devboard login`), and it syncs; agents only use the local
+board.
 
 ```bash
-export DEVBOARD_CLOUD_URL=https://<cloud> DEVBOARD_CLOUD_KEY=ab_live_…
+devboard login                        # opens the browser; --cloud https://<cloud> for another Cloud
+devboard login --status               # which Cloud, until when the access token is good, no network
+devboard logout                       # forgets the login on this machine
 devboard sync --board site            # once; offline it exits 1 and keeps the work for the next run
 devboard sync --board site --every 30 # keeps going, also through the time offline
-devboard sync --board site --cloud https://<cloud> --key ab_live_…  # flags instead of the environment
 devboard sync --board site --status   # events written here that have not gone out yet, no network
 devboard sync --board old --include-archived  # an archived board the Cloud does not have yet; skipped without the flag
 ```
@@ -345,27 +345,17 @@ that inspects TLS once its certificate is installed there; the Cloud's certifica
 `SSL_CERT_FILE` and `SSL_CERT_DIR` are honoured, and a machine without CA files uses the Mozilla list built into
 devboard.
 
-Instead of an agent key, the sync can sign as you, with your AnyBoard Cloud account:
-
-```bash
-devboard login                        # opens the browser; --cloud https://<cloud> for another Cloud
-devboard sync --board site            # no key needed: signs with the login
-devboard login --status               # which Cloud, until when the access token is good, no network
-devboard logout                       # forgets the login on this machine
-```
-
 `login` is OAuth 2.1 with a loopback redirect and PKCE (S256): it reads the Cloud's
 `/.well-known/oauth-authorization-server`, registers devboard as a public client whose redirect is
 `http://127.0.0.1:<free port>/callback`, opens the Cloud's consent page and trades the code for an access token
 (`ab_oat_…`, one hour) and a refresh token (`ab_ort_…`, 90 days, replaced on each use). Both stay in the data root, in
 `cloud.json`, readable only by you (mode 0600; on Windows only your user has access), never in a repository or in the
 backup. `sync`, `serve` and the app renew the access token on their own before it expires, and once more when the Cloud
-refuses it; a refused refresh token asks for `devboard login` again. A key from `--key` or `DEVBOARD_CLOUD_KEY` wins
-over the login, and the Cloud comes from `--cloud`, else `DEVBOARD_CLOUD_URL`, else the login. `logout` only forgets
-the login here: to end it on the Cloud as well, revoke devboard in Minha conta > Agentes conectados.
+refuses it; a refused refresh token asks for `devboard login` again. The Cloud comes from `--cloud`, else `DEVBOARD_CLOUD_URL`, else the login. `logout` only forgets
+the login here: to end it on the Cloud as well, revoke devboard in Minha conta > Computadores e plataformas.
 
 The page and the desktop app do the same without a terminal: the gear at the top right opens the Cloud settings, where
-**Conectar ao Cloud** runs this same sign-in (same data root, same `cloud.json`), each board can be switched into the
+**Conectar à Nuvem** runs this same sign-in (same data root, same `cloud.json`), each board can be switched into the
 automatic sync and **Desconectar** forgets the login. The indicator next to the search shows whether everything went out.
 They use these routes of the local server, which never answer behind a gateway and never carry a token:
 
@@ -393,10 +383,10 @@ the newer `updated` wins, with its text (a text or checklist only the other copy
 field both changed to different values keeps the newer one and leaves a `conflict` event by `sync` with
 `{"fields": {"<field>": {"kept": …, "lost": …}}}`, logged once by the side that merges first. The board's settings (columns, brief, tag colors, links, background) merge key by key in the same way:
 a key only one side changed stays, and one both sides changed keeps the newer value and leaves a `conflict` event on the board. The last synced event
-numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with a mark of the Cloud address and account they were kept with (`sync.<board>.with`), the time of the last sync (`sync.<board>.at`) and why the last one failed (`sync.<board>.error`, gone once it syncs), whom "sync everything" is on for (`sync.all_with`), and that of the last failed round (`sync.failed`). A key that may only read the board brings the changes back without sending any; what was written here stays pending (`sync.<board>.unsent`) and goes once the account may edit.
+numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with a mark of the Cloud address and account they were kept with (`sync.<board>.with`), the time of the last sync (`sync.<board>.at`) and why the last one failed (`sync.<board>.error`, gone once it syncs), whom "sync everything" is on for (`sync.all_with`), and that of the last failed round (`sync.failed`). An account that may only read the board brings the changes back without sending any; what was written here stays pending (`sync.<board>.unsent`) and goes once the account may edit.
 When the Cloud answers with a `seq` before the one already received (it was restored from a backup), the whole history goes and comes again; what the other side already has is not repeated. A push with `again`: true says the sender does this, so a Cloud behind its `since` leaves that push out and merges the whole history that follows.
 A board last synced with another account or another Cloud neither goes nor comes on its own: it waits, with `held: true` in `GET /api/cloud`, until the person asks for it with
-`devboard sync --board <board>` or switches it on in the page, and then all of it goes. The account is the `space` and `account.id` of `GET /api/sync`, so a new sign-in to the same account goes on from where it was; with a Cloud that does not say them, a new sign-in or agent key counts as another account.
+`devboard sync --board <board>` or switches it on in the page, and then all of it goes. The account is the `space` and `account.id` of `GET /api/sync`, so a new sign-in to the same account goes on from where it was; with a Cloud that does not say them, a new sign-in counts as another account.
 A data folder last synced by a version that kept no such mark goes on: its boards, and "sync everything", take the account connected at the first sync, once, and go on from where they were.
 Turning "sync everything" on records the account with it, and fails with nothing changed when the Cloud cannot be asked who it is.
 An attachment that links a path (`attach --link`), or whose name is not a plain file name, stays on the machine that
