@@ -351,6 +351,7 @@ fn render() {
     let x = st();
     let d = x.d.clone();
     let Some(drawer) = by_id("drawer") else { return };
+    let _ = drawer.set_attribute("aria-label", &s(&d, "title"));
     let bar = crate::panel::bar(crate::panel::Head {
         icon: None,
         title: s(&d, "title"),

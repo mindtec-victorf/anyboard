@@ -1261,7 +1261,7 @@ body:not(:has(#import.on)) .im-ghost{display:none}
 @media (max-width:860px){.fpanel{position:fixed;top:56px;left:12px}}
 #tb-more{display:none}
 @media (max-height:520px){.compose{position:relative}.jump,.compose>.jump{display:none}}
-@media (max-width:760px){.bub .m,.op>.m{flex-wrap:wrap}#tb-more{display:flex}.top .cfg:not(.sy){position:absolute;right:56px;top:6px;visibility:hidden;pointer-events:none}.top :is(.icons,.fav){display:none}
+@media (max-width:900px){.bub .m,.op>.m{flex-wrap:wrap}#tb-more{display:flex}.top .cfg:not(.sy){position:absolute;right:56px;top:6px;visibility:hidden;pointer-events:none}.top :is(.icons,.fav){display:none}
 .top{gap:4px;padding:0 8px;position:relative}.top>*{flex:none}
 .top :is(.logo,.pill,.search,.fbtn),#profile{min-width:44px;height:44px;justify-content:center}.top .filter{height:44px}.top .pill{padding:0 10px}
 .top>.pill.pill:is(#tb-name,:nth-child(2)){display:block;flex:0 1 auto;min-width:44px;text-align:left;line-height:44px;padding:0 14px;overflow:hidden;text-overflow:ellipsis}.top>.pill:is(#tb-name,:nth-child(2))>svg,#tb-name .chev{display:none}
