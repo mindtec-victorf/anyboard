@@ -737,7 +737,7 @@ fn a_related_card_of_a_hidden_board_shows_nothing_of_it() {
 
     let (code, d) = call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None);
     assert_eq!(code, 200);
-    assert_eq!(d["related_cards"], json!([{"ref": "q:2", "dir": "out", "hidden": true}]));
+    assert_eq!(d["related_cards"], Value::Null);
     let e = d["etag"].as_str().unwrap().to_string();
     let mut seen = vec![d.to_string()];
     for path in ["/api/b/p", "/api/b/p/history?limit=0", "/api/b/p/timeline", "/api/b/p/pending", "/api/b/p/inbox", "/api/b/p/requests", "/api/b/p/claims", "/api/boards", "/api/sync/p?since=0", "/api/rev?board=p", "/api/search?q=Segredo", "/api/search?q=A", "/api/b/q/cards/2", "/api/b/user"] {

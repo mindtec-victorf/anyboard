@@ -16,12 +16,13 @@ pub fn since(db: &Db, bid: &str, since: i64) -> Result<Value> {
     }
     let b = Board::open(&db.conn, &db.home, bid)?;
     let seq = crate::sync::max_seq(&db.conn)?;
-    let me = owner::me(&db.conn);
+    let (me, veil) = (owner::me(&db.conn), crate::store::veil::Veil::read(&db.conn));
     let mut st = db.conn.prepare("SELECT card, line, actor FROM events WHERE board = ?1 AND card <> '' AND seq > ?2 AND seq <= ?3 ORDER BY seq").map_err(sql_err)?;
     let rows = st.query_map(params![bid, since, seq], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))).map_err(sql_err)?;
     let mut changed: Vec<(String, Vec<Map<String, Value>>)> = Vec::new();
     for (card, line, actor) in rows.flatten() {
-        let Ok(ev) = serde_json::from_str(&line).map(|e| owner::seen(owner::vouched(e, actor.as_deref(), me.as_deref()), me.as_deref())) else { continue };
+        let Ok(mut ev) = serde_json::from_str(&line).map(|e| owner::seen(owner::vouched(e, actor.as_deref(), me.as_deref()), me.as_deref())) else { continue };
+        veil.event(&mut ev);
         match changed.iter_mut().find(|(id, _)| *id == card) {
             Some((_, l)) => l.push(ev),
             None => changed.push((card, vec![ev])),

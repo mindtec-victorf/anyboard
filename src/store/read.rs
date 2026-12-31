@@ -7,6 +7,7 @@ use crate::store::board::{etag_of, Board};
 pub use crate::store::claims::claim_of;
 use crate::store::claims::Claim;
 use crate::store::db::sql_err;
+use crate::store::veil::Veil;
 use crate::store::worktime::{lines, worked_of, Line};
 use rusqlite::{params, Connection};
 use serde_json::{json, Map, Value};
@@ -325,6 +326,7 @@ pub struct Projections {
     pub lanes: Vec<Lane>,
     pub children: HashMap<String, Vec<(Map<String, Value>, Option<String>)>>,
     pub whose: HashMap<String, String>,
+    pub veil: Veil,
 }
 
 /// Returns the base status of a card view: its `state` when the view has one (null for a column that stands for no status), else its column.
@@ -354,13 +356,17 @@ impl Board {
         Ok(ids)
     }
 
-    /// Returns a card's events in history order, without those `SAID` leaves out, each as the JSON object devboard 0.7 wrote (ts, by, kind, then the other keys) as this connection may see it (see `owner::vouched` and `owner::seen`), and with the whole texts of its `text` events (see `diff::unpack`).
+    /// Returns a card's events in history order, without those `SAID` leaves out, each as the JSON object devboard 0.7 wrote (ts, by, kind, then the other keys) as this connection may see it (see `owner::vouched`, `owner::seen` and `Veil::event`), and with the whole texts of its `text` events (see `diff::unpack`).
     pub fn events(&self, conn: &Connection, cid: &str) -> Result<Vec<Map<String, Value>>> {
         let mut st = conn.prepare_cached(&format!("SELECT line, actor FROM events WHERE board = ?1 AND card = ?2 AND {SAID} ORDER BY seq")).map_err(sql_err)?;
         let lines: Vec<(String, Option<String>)> = st.query_map(params![self.id, cid], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
         let me = crate::store::owner::me(conn);
         let mut evs: Vec<Map<String, Value>> = lines.iter().filter_map(|(l, a)| serde_json::from_str(l).ok().map(|e| (e, a))).map(|(e, a)| crate::store::owner::seen(crate::store::owner::vouched(e, a.as_deref(), me.as_deref()), me.as_deref())).collect();
         crate::store::diff::unpack(&mut evs);
+        let veil = Veil::read(conn);
+        for ev in &mut evs {
+            veil.event(ev);
+        }
         Ok(evs)
     }
 
@@ -374,6 +380,7 @@ impl Board {
             lanes: self.lanes(),
             children: HashMap::new(),
             whose: HashMap::new(),
+            veil: Veil::read(conn),
         };
         let mut st = conn
             .prepare_cached("SELECT id, json FROM cards WHERE board = ?1 AND json_extract(json, '$.parent') IS NOT NULL AND json_extract(json, '$.kind') IS NULL")
@@ -426,7 +433,7 @@ impl Board {
         Ok(p)
     }
 
-    /// Builds a card view: the stored fields (with `archived: true` also when the card sits in an archived column) followed by progress, progress_source, checklist ([total, done] or null), children ([total, done] of its own subtasks, only for a card with subtasks), to_check (how many of them are in Final or have a commit that names them and are not done, only when there is one), column, state (only when the column is not a base one: the status it stands for, or null), etag, messages_open, requests_open, files_count, claimed_by (the first agent on the card, see `Claim::view`) and claims (everyone on it in the order they came, only when they are several or one holds a checklist item). Progress and column come from `settle`, each subtask's progress already climbed from its own subtasks; progress_source is `subtasks`, `checklist` or `manual`.
+    /// Builds a card view: the stored fields this reader may see (see `Veil::card`; with `archived: true` also when the card sits in an archived column) followed by progress, progress_source, checklist ([total, done] or null), children ([total, done] of its own subtasks, only for a card with subtasks), to_check (how many of them are in Final or have a commit that names them and are not done, only when there is one), column, state (only when the column is not a base one: the status it stands for, or null), etag, messages_open, requests_open, files_count, claimed_by (the first agent on the card, see `Claim::view`) and claims (everyone on it in the order they came, only when they are several or one holds a checklist item). Progress and column come from `settle`, each subtask's progress already climbed from its own subtasks; progress_source is `subtasks`, `checklist` or `manual`.
     pub fn build_view(&self, card: Map<String, Value>, md: &str, etag: String, p: &Projections) -> Map<String, Value> {
         let cid = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         let items = derive::checklist(md);
@@ -434,6 +441,7 @@ impl Board {
         let kids = p.children.get(&cid).filter(|k| !k.is_empty());
         let (prog, column, state) = settle(&card, md, kids.map(Vec::as_slice), &p.lanes);
         let mut v = card;
+        p.veil.card(&mut v);
         v.insert("progress".into(), json!(prog));
         let source = if kids.is_some() { "subtasks" } else if items.is_empty() { "manual" } else { "checklist" };
         v.insert("progress_source".into(), json!(source));
@@ -653,12 +661,13 @@ impl Board {
             .map_err(sql_err)?
             .filter_map(|r| r.ok())
             .collect();
-        let me = crate::store::owner::me(conn);
+        let (me, veil) = (crate::store::owner::me(conn), Veil::read(conn));
         let all: Vec<Map<String, Value>> = rows
             .into_iter()
             .filter_map(|(card, line, n, actor)| {
                 let mut ev = crate::store::owner::seen(crate::store::owner::vouched(serde_json::from_str(&line).ok()?, actor.as_deref(), me.as_deref()), me.as_deref());
                 crate::store::diff::strip(&mut ev);
+                veil.event(&mut ev);
                 ev.insert("card".into(), json!(card));
                 ev.insert("seq".into(), json!(n));
                 Some(with_back(ev))

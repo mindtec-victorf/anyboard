@@ -1391,17 +1391,120 @@ fn a_long_history_goes_in_parts_and_arrives_whole() {
 }
 
 #[test]
+fn what_two_machines_add_to_a_text_at_the_same_time_all_stays() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b, c) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"), t.path().join("c"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--item", "base", "--board", "s"]);
+    for h in [&a, &b, &c] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", "1", "--title", "Hero A", "--item", "from a", "--by", "ana", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", "1", "--item", "from b", "--by", "bia", "--board", "s"]);
+    at(&c, &url, "2026-01-01T13:00:00+00:00", &["check", "1", "1", "--by", "cau", "--board", "s"]);
+    for h in [&c, &b, &a, &c, &b, &a] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    let read = |h: &Path| -> serde_json::Value { serde_json::from_str(&ok(h, &url, &["show", "1", "--board", "s", "--events", "0", "--json"])).unwrap() };
+    let md = read(&cloud)["md"].as_str().unwrap().to_string();
+    assert!(md.starts_with("# Hero A\n") && md.contains("- [x] base\n- [ ] from a\n- [ ] from b\n"), "{md}");
+    for h in [&a, &b, &c, &cloud] {
+        let v = read(h);
+        assert_eq!(v["md"], md.as_str());
+        assert!(!v.to_string().contains("\"conflict\""), "{v}");
+        assert!(ok(h, &url, &["today", "--board", "s"]).lines().all(|l| !l.contains("lost to a newer one")));
+    }
+    assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
+}
+
+/// Returns card `card` of board `s` on data root `h`, its events included.
+fn whole(h: &Path, url: &str, card: &str) -> serde_json::Value {
+    serde_json::from_str(&ok(h, url, &["show", card, "--board", "s", "--events", "0", "--json"])).unwrap()
+}
+
+#[test]
+fn each_field_keeps_its_own_newest_change() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    for (card, order) in [("1", [&a, &b, &a, &b]), ("2", [&b, &a, &b, &a])] {
+        at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", card, "--title", "Hero", "--board", "s"]);
+        for h in [&a, &b] {
+            ok(h, &url, &["sync", "--board", "s"]);
+        }
+        at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", card, "--title", "Hero A", "--by", "ana", "--board", "s"]);
+        at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", card, "--title", "Hero B", "--by", "bia", "--board", "s"]);
+        at(&a, &url, "2026-01-01T13:00:00+00:00", &["set", card, "--priority", "1", "--by", "ana", "--board", "s"]);
+        for h in order {
+            ok(h, &url, &["sync", "--board", "s"]);
+        }
+        for h in [&a, &b, &cloud] {
+            let v = whole(h, &url, card);
+            assert_eq!((&v["title"], &v["priority"]), (&"Hero B".into(), &1.into()), "{v}");
+        }
+    }
+}
+
+#[test]
+fn a_title_and_a_text_changed_on_both_sides_list_the_title_once() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--item", "base", "--board", "s"]);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", "1", "--title", "Hero A", "--item-text", "1", "from a", "--by", "ana", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", "1", "--title", "Hero B", "--item-text", "1", "from b", "--by", "bia", "--board", "s"]);
+    for h in [&a, &b, &a] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for h in [&a, &b, &cloud] {
+        let v = whole(h, &url, "1");
+        let lost: Vec<&serde_json::Value> = v["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "conflict").map(|e| &e["fields"]).collect();
+        assert_eq!(lost.len(), 1, "{v}");
+        assert_eq!(lost[0]["title"]["lost"], "Hero A");
+        assert_eq!(lost[0]["md"]["gone"], serde_json::json!(["- [ ] from a"]));
+    }
+}
+
+#[test]
+fn a_line_taken_out_on_one_side_does_not_come_back() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--item", "one", "--item", "two", "--item", "three", "--board", "s"]);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["item", "1", "--remove", "1", "--by", "ana", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["item", "1", "four", "--by", "bia", "--board", "s"]);
+    for h in [&a, &b, &a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for h in [&a, &b, &cloud] {
+        let v = whole(h, &url, "1");
+        assert!(v["md"].as_str().unwrap().ends_with("- [ ] two\n- [ ] three\n- [ ] four\n") && !v["md"].as_str().unwrap().contains("one"), "{v}");
+    }
+    assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
+}
+
+#[test]
 fn a_text_both_sides_changed_keeps_the_one_that_lost() {
     let t = tempfile::tempdir().unwrap();
     let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
     let (_srv, url) = serve(&cloud);
     ok(&a, &url, &["init", "s", "--title", "Site"]);
-    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--board", "s"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--item", "base", "--board", "s"]);
     for h in [&a, &b] {
         ok(h, &url, &["sync", "--board", "s"]);
     }
-    at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", "1", "--item", "from a", "--by", "ana", "--board", "s"]);
-    at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", "1", "--item", "from b", "--by", "bia", "--board", "s"]);
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", "1", "--item-text", "1", "from a", "--by", "ana", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", "1", "--item-text", "1", "from b", "--by", "bia", "--board", "s"]);
     for h in [&a, &b, &a] {
         ok(h, &url, &["sync", "--board", "s"]);
     }

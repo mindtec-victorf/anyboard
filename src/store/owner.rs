@@ -10,10 +10,11 @@ pub struct Caller {
     pub agent: bool,
 }
 
-/// Limits `db` to what `who` may open (see `Db::only`) and makes it read and write as that person (see `act_as`); with None, `db` stays that of the owner of the data root.
+/// Limits `db` to what `who` may open (see `Db::only` and `Veil`) and makes it read and write as that person (see `act_as`); with None, `db` stays that of the owner of the data root.
 pub fn admit(db: &mut Db, who: Option<&Caller>) -> Result<()> {
     if let Some(w) = who {
         db.only = Some(w.boards.clone());
+        crate::store::veil::Veil::of(Some(&w.boards)).lay(&db.conn)?;
         act_as(&db.conn, &w.person)?;
     }
     Ok(())
