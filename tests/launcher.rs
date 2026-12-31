@@ -250,7 +250,7 @@ fn install_puts_a_short_command_on_the_path() {
     let envs = [
         ("HOME", w.to_str().unwrap()),
         ("DEVBOARD_SRC", src.to_str().unwrap()),
-        ("DEVBOARD_APP", app.to_str().unwrap()),
+        ("DEVBOARD_INSTALL_DIR", app.to_str().unwrap()),
         ("DEVBOARD_BIN", bin.to_str().unwrap()),
         ("DEVBOARD_BINARY", BIN),
     ];

@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+
+- **Installing:** on Windows without Git the installer finds the downloaded folder, and it replaces a program that is still
+  running instead of failing. On a Mac it stops at the start and says how to build. `DEVBOARD_INSTALL_DIR` sets where the
+  installer puts the files; `DEVBOARD_APP` only names the desktop app now.
+- **Other agents** (Codex, Gemini, Cursor, Copilot) get the same card guide as Claude Code. Run `devboard setup-agent <agent>`
+  again to update it.
+- The README says how to update, and `SECURITY.md` where to report a security problem.
 - **What another person wrote never counts as yours.** What comes from another account shows the name of who sent it, with any other name it was signed with marked `unverified`. Approvals, answers, decisions, `next` and the start of a session follow the same rule. What you approved before stays approved.
 - **Every value an agent sends over MCP is taken as text,** even when it begins with `-`, and access is checked on the tool itself.
 - **`verify`, and a proof that is a file, read files only on this computer's own connection** (the plugin or the terminal). Through the HTTP address of the local server the answer says what to do instead.

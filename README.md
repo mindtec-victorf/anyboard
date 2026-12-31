@@ -48,8 +48,8 @@ devboard replaces that with a board:
 - 📎 **Attachments.** PRDs, screenshots, PDFs and videos, with previews
 - 🧾 **Full history.** Every change records who made it and when; `devboard audit` checks nothing was edited by hand
 - 🏠 **All your projects on one screen,** grouped by repository, with archiving
-- 🔒 **Local and private.** One SQLite file plus plain card texts in `~/.devboard`, a page on `127.0.0.1`, no account; AnyBoard Cloud is optional
-- 🌍 **In your language:** English, Spanish, French, German, Italian, Japanese, Simplified Chinese
+- 🔒 **Local and private.** One SQLite file plus plain card texts in `~/.devboard`, a page on `127.0.0.1`, no account; AnyBoard Cloud is optional. The only thing the page downloads is the background photo you pick, from Pexels or the address you give
+- 🌍 **In your language:** English, Portuguese, Spanish, French, German, Italian, Japanese, Simplified Chinese
 - 🪶 **One binary.** Written in Rust, no runtime to install; data in one SQLite file
 
 ## Getting started
@@ -66,7 +66,7 @@ devboard replaces that with a board:
 **Codex, Gemini CLI, Cursor, Copilot and others:**
 
 ```bash
-# macOS and Linux
+# Linux
 curl -fsSL https://raw.githubusercontent.com/mindtec-victorf/anyboard/main/install.sh | sh
 ```
 
@@ -76,8 +76,15 @@ irm https://raw.githubusercontent.com/mindtec-victorf/anyboard/main/install.ps1 
 ```
 
 The installer puts a `devboard` command (and its short name, `anyboard`) on your `PATH` and sets up the agents it finds. Releases ship
-binaries for Linux and Windows; on a Mac, build it from source with
-`cargo install --git https://github.com/mindtec-victorf/anyboard devboard` and set `DEVBOARD_BINARY` to it.
+binaries for Linux and Windows. In Claude Code on Windows, the hooks need Git Bash, which comes with Git for Windows.
+
+On a Mac, build it first, then run the Linux line:
+
+```bash
+cargo install --git https://github.com/mindtec-victorf/anyboard devboard
+export DEVBOARD_BINARY="$HOME/.cargo/bin/devboard"   # put this line in your shell profile too
+```
+
 [Details per agent](#supported-agents). Claude Code users can run it too, to get the `devboard`
 command in their own terminal.
 
@@ -91,6 +98,7 @@ Or do it yourself, from the project folder:
 devboard init checkout --title "Checkout v2" --repo .
 devboard add 1 --title "Payments API" --next "write the refund endpoint"
 devboard add 2 --title "Fraud checks" --priority 1
+devboard item 2 "a stolen card is refused (run the payment tests)"
 ```
 
 ### 3. Open it
@@ -120,7 +128,8 @@ The skill teaches every agent the same routine:
    (`claude`, `gemini`, `copilot`, `cursor`, `codex`; anything else gets a generic one).
 2. **Read your messages first:** `devboard inbox`, then `devboard reply <card> <n> "what I did"`.
 3. **Look at the board:** `devboard summary --all` and `devboard who`.
-4. **Claim a free card:** `devboard claim <card> --note "what I'm about to do"`.
+4. **Claim a free card:** `devboard claim <card> --note "what I'm about to do"`. The card needs a checklist first: what
+   delivery means, one `devboard item <card> "..."` per thing to check.
 5. **Record progress as it happens:** `devboard note`, `devboard check`, `devboard attach`, `devboard set --next`.
 6. **Hand off when done:** `devboard release <card> --note "done / next / watch out"`.
 
@@ -256,7 +265,7 @@ Every command has `--help`. Exit codes: `0` ok, `1` problems found, `2` usage er
 | `DEVBOARD_WSL` | — | `native` keeps the Linux devboard and its own data on WSL instead of the Windows one |
 | `DEVBOARD_AGENT` | — | The agent's name, used for claims and to sign changes |
 | `DEVBOARD_AGENT_CMD` | `claude` | The agent the card's robot button opens in a new terminal, in the board's repository folder, with the card as its request (`codex`, `claude --model opus`…) |
-| `DEVBOARD_LANG` | `en` | Language of the page: `en`, `es`, `fr`, `de`, `it`, `ja`, `zh-CN`. Each file in `skills/devboard/web/i18n/` is a language; to add one, copy `en.json` and translate it |
+| `DEVBOARD_LANG` | `en` | Language of the page: `en`, `pt-BR`, `es`, `fr`, `de`, `it`, `ja`, `zh-CN`. Each file in `skills/devboard/web/i18n/` is a language; to add one, copy `en.json` and translate it |
 | `DEVBOARD_TEMPLATE` | `stages` | Template used by `init` |
 | `DEVBOARD_ROLLOUTS` | `~/.devboard/rollouts` | Folders scanned for rollout ledgers |
 | `DEVBOARD_NOTIFY` | `1` | `0` turns off the desktop notice when an agent hands you something |
@@ -336,6 +345,11 @@ Put it in `~/.devboard/rollouts/<name>/STATUS.json`, or run `devboard link-rollo
   `<board>/files/`. Set `DEVBOARD_HOME` to use another folder.
 - **Upgrading from 0.x:** the first command imports the old files and moves them to `_legacy-0.x/`. Nothing
   is deleted. `devboard migrate --dry-run` shows what would be imported.
+- **Updating 1.x:** boards stay where they are; only the program changes.
+  - Claude Code: `/plugin marketplace update devboard`, then `/plugin update devboard@devboard` and a new session.
+  - Installer: run the same install line again, then close and open the page.
+  - Desktop app: download the newest installer from the [release page](https://github.com/mindtec-victorf/anyboard/releases) and run it over the old one.
+  - Nothing announces a new version yet: watch the repository's releases to hear about them.
 - **Going back to 0.7:** `devboard export --format files` writes the 0.7 files back into the data folder and
   moves the database aside. `--to <folder>` writes a copy somewhere else instead, which also works as a backup.
 - **Backup in git:** `devboard backup --to <folder>` writes every board as text into a git folder (created and
@@ -364,7 +378,7 @@ Put it in `~/.devboard/rollouts/<name>/STATUS.json`, or run `devboard link-rollo
 ## Development
 
 ```bash
-git clone https://github.com/mindtec-victorf/anyboard && cd devboard
+git clone https://github.com/mindtec-victorf/anyboard && cd anyboard
 cargo test                                # unit, golden, migration, hook, launcher (Unix) and server tests
 GOLDEN=<case> GOLDEN_BLESS=1 cargo test --test golden  # record a golden case from the current binary
 cargo run --manifest-path app/Cargo.toml  # the desktop app (Tauri 2; on Linux it needs libwebkit2gtk-4.1-dev)
@@ -386,7 +400,7 @@ The idea and the design come from **Rogério Dornelas**, who built a development
 a JSON file his AI agent keeps updated. devboard turns it into a plugin anyone can install.
 
 The mascot is an original pixel character made for devboard. Agent icons come from
-[Simple Icons](https://simpleicons.org) (CC0); the trademarks belong to their owners and only identify each tool. Font: Nunito Sans, © The Nunito Sans
+[Simple Icons](https://simpleicons.org) (CC0); the trademarks belong to their owners and only identify each tool. Font: Inter, © The Inter
 Project Authors, SIL Open Font License 1.1.
 
 ## License

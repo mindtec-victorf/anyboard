@@ -1,8 +1,17 @@
 #!/bin/sh
 set -eu
 REPO="${DEVBOARD_REPO:-https://github.com/mindtec-victorf/anyboard}"
-APP="${DEVBOARD_APP:-$HOME/.local/share/devboard}"
+APP="${DEVBOARD_INSTALL_DIR:-$HOME/.local/share/devboard}"
 BIN="${DEVBOARD_BIN:-$HOME/.local/bin}"
+
+if [ "$(uname -s)" = Darwin ] && [ -z "${DEVBOARD_BINARY:-}" ]; then
+  cat >&2 <<'MAC'
+devboard: there is no ready binary for the Mac yet; nothing was installed. Build it, then run this installer again:
+  cargo install --git https://github.com/mindtec-victorf/anyboard devboard
+  export DEVBOARD_BINARY="$HOME/.cargo/bin/devboard"   # put this line in your shell profile too
+MAC
+  exit 1
+fi
 
 if [ -n "${DEVBOARD_SRC:-}" ]; then
   mkdir -p "$(dirname "$APP")"; rm -rf "$APP"; ln -s "$DEVBOARD_SRC" "$APP"
