@@ -144,7 +144,7 @@ impl Board {
         self.answer(db, cid, n, text, by, None, false, src)
     }
 
-    /// Does what `reply` says. `heard` says how the words are known to be the person's (see `Board::approve`) and stays in the event. Without it, what an agent answers to an open question that only the person's word settles, a divergence or the one that confirms an approval, is marked `to_confirm`: it goes to the thread and the question stays open. `settle` closes such a question without an answer, when a newer record replaces it.
+    /// Does what `reply` says. `heard` says how the words are known to be the person's (see `Board::approve`) and stays in the event. Without it, what an agent answers to an open question that only the person's word settles, a divergence or the one that confirms an approval, is marked `to_confirm`: it goes to the thread and the question stays open; from a page that is not surely the person's (see `Board::by_hand`) it is refused. `settle` closes such a question without an answer, when a newer record replaces it.
     #[allow(clippy::too_many_arguments)]
     pub fn answer(&self, db: &mut Db, cid: &str, n: i64, text: &str, by: &str, heard: Option<&str>, settle: bool, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
@@ -168,7 +168,10 @@ impl Board {
                 fields.push(("reopen", json!(true)));
             }
             fields.extend(heard.map(|h| ("heard", json!(h))));
-            if request && !ctx.person && heard.is_none() && !settle && only_theirs(&evs, &m) {
+            if request && heard.is_none() && !settle && only_theirs(&evs, &m) && !self.by_hand(ctx)? {
+                if ctx.person {
+                    return Err(super::approvals::only_by_hand());
+                }
                 fields.retain(|f| f.0 != "reopen");
                 fields.push(("to_confirm", json!(true)));
                 self.append_event(ctx, cid, &by, "reply", None, Some(text), fields, src)?;
@@ -204,7 +207,7 @@ impl Board {
         Ok(messages_of(&evs).iter().find(|m| m["n"] == n && only_theirs(&evs, m)).and_then(|m| m["ts"].as_str()).and_then(parse_ts))
     }
 
-    /// Deletes message `n` of a card with its thread: an `unsay` event takes it out of the card's messages, the inbox and the requests, while the history keeps what was said; its number is not given to a later message. Fails with `message <n> not found on card <repr>`, and with `message <n> of card <repr> is a divergence waiting for the person: ...` when an agent would take back a divergence nobody answered.
+    /// Deletes message `n` of a card with its thread: an `unsay` event takes it out of the card's messages, the inbox and the requests, while the history keeps what was said; its number is not given to a later message. Fails with `message <n> not found on card <repr>`, and with `message <n> of card <repr> is a divergence waiting for the person: ...` when what takes back a divergence nobody answered is not the person's hand (see `by_hand`).
     pub fn unsay(&self, db: &mut Db, cid: &str, n: i64, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
         db.write(|ctx| {
@@ -213,7 +216,7 @@ impl Board {
             let Some(m) = msgs.iter().find(|m| m.get("n").and_then(Value::as_i64) == Some(n)) else {
                 return Err(BoardError::NotFound(format!("message {n} not found on card {}", quoted(cid))));
             };
-            if !ctx.person && self.open_divergences(&ctx.tx, cid)?.contains(&n) {
+            if !self.by_hand(ctx)? && self.open_divergences(&ctx.tx, cid)?.contains(&n) {
                 return Err(BoardError::Usage(format!("message {n} of card {} is a divergence waiting for the person: it stays until they answer it", quoted(cid))));
             }
             self.append_event(ctx, cid, &by, "unsay", None, None, vec![("n", json!(n)), ("of", named(m))], src)

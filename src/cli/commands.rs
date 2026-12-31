@@ -894,9 +894,6 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let mut db = ctx.rw()?;
             let b = board_of(&ctx, Some(&db), &c)?;
             let mut tb = b.writable()?.clone();
-            if (no_approval || remove) && !crate::cli::heard::at_terminal() && crate::store::approvals::gates(&db.conn, &tb)?.contains(&key) {
-                return Err(BoardError::Usage(format!("only the person turns the approval of column {key} off, at their own terminal: ask them")));
-            }
             let opt = |v: Option<String>| v.map(|s| Some(s.trim().to_string()).filter(|s| !s.is_empty()));
             let change = crate::model::lanes::Change {
                 title: opt(title),
@@ -1129,12 +1126,11 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
             let place = format!("{}:{tc}", tb.id);
-            let heard = if withdraw || ctx.only.is_some() || crate::store::talk::refuses(&quote) { None } else { crate::cli::heard::heard(&ctx.home, &quote, &place, tb.asked_at(&db.conn, &tc, false)?, tb.asked_at(&db.conn, &tc, true)?) };
+            let heard = if withdraw || ctx.only.is_some() || !crate::store::approvals::gates(&db.conn, &tb)?.is_empty() || crate::store::talk::refuses(&quote) { None } else { crate::cli::heard::heard(&ctx.home, &quote, &place, tb.asked_at(&db.conn, &tc, false)?, tb.asked_at(&db.conn, &tc, true)?) };
             let asked = tb.approve(&mut db, &tc, &quote, covers.as_deref().unwrap_or(""), not.as_deref().unwrap_or(""), withdraw, heard, &by_of(&c))?;
             let mut a = tb.approval(&db.conn, &tc)?.map(|a| crate::cli::screen::approval_line(&a)).unwrap_or_default();
             if !withdraw && heard.is_none() {
-                a.push_str(&asked.map(|n| format!("  #{n} asks them to confirm it on the card\n")).unwrap_or_default());
-                a.push_str("  or quote word for word what they typed after you asked; a short answer counts for one card, when it is their whole last message\n");
+                a.push_str(&asked.map_or_else(|| "  quote word for word what they typed after you asked; a short answer counts for one card, when it is their whole last message\n".to_string(), |n| format!("  #{n} asks them to confirm it on the card, in the AnyBoard app or on the page of AnyBoard Cloud\n")));
             }
             let open = if withdraw { String::new() } else { unanswered(&tb, &db, &tc)? };
             out(&format!("saved · card {card} · {a}{open}"));
@@ -1435,7 +1431,8 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
             let since = tb.asked_of(&db.conn, &tc, n)?;
-            let heard = since.filter(|_| ctx.only.is_none()).and_then(|t| crate::cli::heard::heard(&ctx.home, &text, &format!("{}:{tc}#{n}", tb.id), t, t));
+            let gated = !crate::store::approvals::gates(&db.conn, &tb)?.is_empty();
+            let heard = since.filter(|_| ctx.only.is_none() && !gated).and_then(|t| crate::cli::heard::heard(&ctx.home, &text, &format!("{}:{tc}#{n}", tb.id), t, t));
             let m = tb.answer(&mut db, &tc, n, &text, &by_of(&c), heard, false, None)?;
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
             let kept = m["replies"].as_array().and_then(|l| l.last()).is_some_and(|r| r["to_confirm"] == true);
@@ -1856,6 +1853,9 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
         Cmd::Version { c: _ } => out(&format!("devboard {}\n", env!("CARGO_PKG_VERSION"))),
         Cmd::Serve { c: _, port, open, behind } => {
             let token = if behind {
+                if crate::model::paths::home_dir().is_some_and(|h| h.join(".devboard") == ctx.home) {
+                    return Err(BoardError::Usage("--behind serves the data of AnyBoard Cloud, not the boards of this person: set DEVBOARD_HOME".into()));
+                }
                 let t = std::env::var("DEVBOARD_BEHIND_TOKEN").unwrap_or_default();
                 if t.trim().chars().count() < 24 {
                     return Err(BoardError::Usage("--behind needs DEVBOARD_BEHIND_TOKEN with at least 24 characters".into()));

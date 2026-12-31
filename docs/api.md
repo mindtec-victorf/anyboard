@@ -143,6 +143,10 @@ that is not the server's own page is refused. This keeps out web pages of other 
 It does not keep out a program running as you, which can read the key, use `/mcp` or open the database. Behind AnyBoard Cloud
 the sign-in takes the place of the key.
 
+On a board with an approval column, what opens a card that waits for the person (`approve`, the answer to a question that only
+they settle, starting the card, turning the approval off) is taken only from the window of the app or from AnyBoard Cloud: any
+other caller gets 400 with `"code": "window"`. `{"op": "column", "key": "next", "approval": true|false}` turns the approval of a column on or off.
+
 `POST /api/ops` runs a batch. Its answer has
 `warnings` when a write passed with a notice, such as a card moved to Final or Done with open checklist items:
 

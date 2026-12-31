@@ -7,6 +7,7 @@
 - **Errors of the server show in the page's language,** with what to do next.
 - **Archiving a card, a column or a board offers Undo** for ten seconds. New board and Archive board show only to who may use them.
 - **Edit what you wrote in a card,** also in an answer. "edited" shows what it said before.
+- **Only you give the yes a card waits for.** On a board with an approval column, a yes, the answer to an agent's question that only you settle, starting a waiting card and turning the approval off count only from the window of the app or the page of AnyBoard Cloud. A program of the computer, the page open in a browser, the terminal and words quoted from the chat ask you instead. The column menu has **Wait for my yes**. Boards without an approval column work as before, and what you approved stays approved.
 - **Approve a card on the card itself.** The box says what your yes covers, or what changed since the last one, and a card that changes while you decide is not approved.
 - **What you type survives a reload:** new cards, answers, comments and descriptions, until the tab closes.
 - **The page's server asks a key of every write over HTTP,** new at each start, given to its own page. A program that posts to `/api/` reads it from `GET /api/config` first (see `docs/api.md`).
@@ -19,9 +20,9 @@
 - **`devboard reword <card> <n> "<text>"` corrects a comment you wrote,** or an answer to it with `--answer`. The history keeps the old text. Every computer ends with the same one, and a correction never gives nor renews an approval.
 - **A sync answers which corrections of comments it did not apply, and why,** in `refused`, and takes the rest. A comment that came from a platform is corrected only through that same platform.
 - **A new title and a new text on both sides** no longer list the title twice under Changes to check.
-- **Your approval covers what you saw.** When another person changes a card after your yes, or puts a card under one you approved, it waits for you again, and `next`, `show` and `approvals` say why. What you and your agents write does not ask for a new yes. Only you turn an approval column off on your computer. A board with no approval column works as before.
+- **Your approval covers what you saw.** When another person changes a card after your yes, or puts a card under one you approved, it waits for you again, and `next`, `show` and `approvals` say why. What you and your agents write does not ask for a new yes. Only you turn an approval column off. A board with no approval column works as before.
 - **A yes also ends when the link, the references, an attachment or an approved line of the text changes.** New lines, new attachments, ticks and the summary do not end it.
-- **`approve` checks the quote.** It must be what the person typed to an agent on this computer after being asked; only salted marks of the words stay, here, for 24 hours. Any other quote is to confirm: it opens nothing, and the card asks the person.
+- **`approve` checks the quote,** on a board without an approval column. It must be what the person typed to an agent on this computer after being asked; only salted marks of the words stay, here, for 24 hours. Any other quote is to confirm: it opens nothing, and the card asks the person.
 - **In an approval column only the yes of who manages the board counts,** on every computer and in the Cloud. The yes of an editor shows with their name.
 - **A card that waits for your yes asks for it on the page,** with what the yes covers or what changed since the last one. Approve or Do not approve counts only for what you saw: when the card changed meanwhile, nothing is recorded. Only a person who manages the board answers, and a no holds the card until a yes.
 - **An agent cannot start a card that waits for a yes** with `claim`, `set --start`, `move`, `finish`, `apply` or MCP; the message says how to ask. A person still can, on the page.

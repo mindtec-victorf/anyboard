@@ -135,9 +135,12 @@ impl Board {
     /// Creates, changes or removes column `key` (see `lanes::apply`, which counts the cards sitting in it), stores the columns as `lanes` in the board metadata and logs a `columns` board event with the key and the new columns, in one transaction. A change that takes the cards of the column into Final or Done checks each one like a move (see `require_proof`), and one that fails keeps the columns as they were. Returns the new columns.
     pub fn set_lane(&mut self, db: &mut Db, key: &str, change: lanes::Change, by: &str) -> Result<Vec<Lane>> {
         let by = check_by(by)?;
-        let (cards, turns) = (self.all_cards(&db.conn, false)?, change.status.is_some());
+        let (cards, turns, gone) = (self.all_cards(&db.conn, false)?, change.status.is_some(), change.remove);
         let inside: Vec<&str> = cards.iter().filter(|c| c.get("column").and_then(Value::as_str) == Some(key)).filter_map(|c| c.get("id")?.as_str()).collect();
         let (meta, ls) = db.write(|ctx| {
+            if gone && !self.by_hand(ctx)? && super::approvals::gates(ctx.tx, self)?.iter().any(|k| k == key) {
+                return Err(super::approvals::only_by_hand());
+            }
             let was = if turns { inside.iter().map(|c| self.state(&ctx.tx, c)).collect::<Result<Vec<_>>>()? } else { Vec::new() };
             let (meta, ls) = edit_meta(ctx, &self.id, |meta| {
                 let now = Board { meta: meta.clone(), ..self.clone() };

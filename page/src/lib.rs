@@ -752,6 +752,10 @@ fn board_actions() -> Rc<BoardAct> {
             let msg = tf(if on { "toast.column_later" } else { "toast.column_not_later" }, &[("col", &col_name(&key))]);
             write(board(), vec![json!({"op": "column", "key": key, "later": on})], msg);
         }),
+        gate: Rc::new(|key, on| {
+            let msg = tf(if on { "toast.column_gate" } else { "toast.column_no_gate" }, &[("col", &col_name(&key))]);
+            write(board(), vec![json!({"op": "column", "key": key, "approval": on})], msg);
+        }),
         archive: Rc::new(|key| {
             let msg = tf("toast.column_archived", &[("col", &col_name(&key))]);
             write_undo(vec![json!({"op": "column", "key": key, "archived": true})], msg, vec![json!({"op": "column", "key": key, "archived": false})], col_name(&key));
@@ -1256,6 +1260,7 @@ pub fn start() {
         listen(&m, "change", false, |_| apply_theme());
     }
     track_holding();
+    api::take_window();
     spawn(async {
         let cfg = api::get("/api/config").await.unwrap_or_default();
         upd(|s| {

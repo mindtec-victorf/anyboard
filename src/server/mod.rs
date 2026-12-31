@@ -150,12 +150,13 @@ struct App {
     port: u16,
     behind: Option<String>,
     key: String,
+    window: String,
 }
 
 impl App {
-    /// Returns the state of a server of data folder `home` on `port`, behind AnyBoard Cloud with `behind`, with a new random key for its writes (see `refused`). Fails when no secure random source can be read.
+    /// Returns the state of a server of data folder `home` on `port`, behind AnyBoard Cloud with `behind`, with a new random key for its writes (see `refused`) and another that only the window of the app gets (see `by_window`). Fails when no secure random source can be read.
     fn new(home: PathBuf, port: u16, behind: Option<String>) -> Result<App> {
-        Ok(App { home, port, behind, key: crate::login::verifier()? })
+        Ok(App { home, port, behind, key: crate::login::verifier()?, window: crate::login::verifier()? })
     }
 
     /// Returns the refusal of a write of this computer with headers `h`, None when it may go on: 403 for an `Origin` that is not a page of this server, for a request without `X-Board: 1`, and, with code `key`, for one whose `X-Board-Key` is not the key of this start, which `GET /api/config` gives (compared in constant time). Behind AnyBoard Cloud the token of the request stands for the key and the origin is the Cloud's to check, so only `X-Board: 1` is asked.
@@ -170,6 +171,11 @@ impl App {
         }
         let known = self.behind.is_some() || same(header("x-board-key").unwrap_or(""), &self.key);
         (!known).then(|| err(403, "missing or old X-Board-Key header: read `key` from GET /api/config of this server and send it"))
+    }
+
+    /// Returns whether the request with headers `h` comes from where only the person writes: the window of the app, which sends in `X-Board-Window` the key `spawn` gave it and that no route answers (compared in constant time), or AnyBoard Cloud, which checks who asks.
+    fn by_window(&self, h: &HeaderMap) -> bool {
+        self.behind.is_some() || same(h.get("x-board-window").and_then(|v| v.to_str().ok()).unwrap_or(""), &self.window)
     }
 }
 
@@ -468,12 +474,13 @@ pub fn serve(home: PathBuf, port: u16, open: Option<&str>, behind: Option<String
     })
 }
 
-/// Serves the page and the JSON API for the data root `home` on a free port of 127.0.0.1 from a thread of its own, for an app that embeds the board, keeping the git backup current (`backup::watch`): returns the port once it listens, and the server runs until the process ends. Fails when no runtime can start or no port can be bound.
-pub fn spawn(home: PathBuf) -> Result<u16> {
+/// Serves the page and the JSON API for the data root `home` on a free port of 127.0.0.1 from a thread of its own, for an app that embeds the board, keeping the git backup current (`backup::watch`): returns the port once it listens and the key its window sends in `X-Board-Window` (see `App::by_window`), which the app hands to that window alone, and the server runs until the process ends. Fails when no runtime can start or no port can be bound.
+pub fn spawn(home: PathBuf) -> Result<(u16, String)> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
     let port = listener.local_addr()?.port();
     let state = Arc::new(App::new(home.clone(), port, None)?);
+    let window = state.window.clone();
     crate::backup::watch(home.clone());
     crate::sync::pump(home);
     std::thread::spawn(move || {
@@ -482,7 +489,7 @@ pub fn spawn(home: PathBuf) -> Result<u16> {
             let _ = axum::serve(listener, app).await;
         })
     });
-    Ok(port)
+    Ok((port, window))
 }
 
 /// Returns whether the page of data folder `home` is served on 127.0.0.1:`port`: asks it for `/api/config`, waiting at most half a second to connect and for each read, and compares the data folder it answers. Another program on the port, a page of another folder or one behind AnyBoard Cloud is not it.
@@ -897,7 +904,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         Some(Ok(n)) if n >= 0 => n,
         _ => return err(400, "bad Content-Length"),
     };
-    let home = app.home.clone();
+    let (home, window) = (app.home.clone(), app.by_window(req.headers()));
     let p: Vec<String> = parts;
     if p.len() == 6 && p[0] == "api" && p[1] == "b" && p[3] == "cards" && p[5] == "agent" {
         let (bid, cid) = (p[2].clone(), p[4].clone());
@@ -950,7 +957,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
             Err(_) => return err(400, "body is not JSON"),
         };
         let rest = p[2..].to_vec();
-        return blocking(move || cloud::post(home, &rest, body), true).await;
+        return blocking(move || cloud::post(home, &rest, body, window), true).await;
     }
     if p == ["api", "ops"] {
         if n as usize > MAX_BODY {
@@ -980,7 +987,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
                     }
                     body.insert("by".into(), Value::String(by));
                 }
-                blocking(move || ops::batch(&home, body, who.as_ref().map(|g| g.caller()).as_ref()), true).await
+                blocking(move || ops::batch(&home, body, who.as_ref().map(|g| g.caller()).as_ref(), window), true).await
             }
             Ok(_) => err(400, "body must be an object"),
             Err(_) => err(400, "body is not JSON"),
@@ -1077,7 +1084,7 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         Ok(_) => return err(400, "body must be an object"),
         Err(_) => return err(400, "body is not JSON"),
     };
-    blocking(move || write(&home, &bid, &rest, body, &by, who.as_ref().map(|g| g.caller()).as_ref()), true).await
+    blocking(move || write(&home, &bid, &rest, body, &by, who.as_ref().map(|g| g.caller()).as_ref(), window), true).await
 }
 
 /// Answers `POST /api/sync` with `boards` = {<board>: a push of `/api/sync/<board>`}: each board is merged in its own transaction and answered like that route, under `boards` of the answer {seq: the newest event number after all of them, boards}. With a guest (`who`), each board goes through the checks of that route: a board it may not open is {error, status: 404} and For you (`user`) is {error, status: 403}; a viewer or commenter gets the board's changes without its push merged, as a read of the route would give, with `read`: true; the push's links to boards it may not open are dropped. A board that fails is {error, status} with the status its own route would answer, and the others go on.
@@ -1131,9 +1138,10 @@ fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&G
 }
 
 /// Runs one card write from the page on the open board, written as a person, or as an agent when `who` is one (see `Db::person`; linked cards are written on their source board and answered with their linked id; with `who`, a guest, as that person, and a linked card of a board they may not open is not found, see `owner::admit`).
-fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, Value>, by: &str, who: Option<&Caller>) -> Result<(u16, Value)> {
+fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, Value>, by: &str, who: Option<&Caller>, window: bool) -> Result<(u16, Value)> {
     let mut db = Db::open_rw(home)?;
     db.person = !who.is_some_and(|w| w.agent);
+    db.window = window;
     admit(&mut db, who)?;
     let b = crate::special::open(&db, bid)?;
     let text = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("").to_string();

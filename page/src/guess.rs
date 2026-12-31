@@ -179,6 +179,13 @@ fn board_op(meta: &mut Map<String, Value>, op: &Value) {
     match s(op, "op").as_str() {
         "column" => {
             let key = s(op, "key");
+            if let Some(on) = op.get("approval") {
+                let gates = meta.entry("approval_columns").or_insert_with(|| json!([]));
+                if let Some(l) = gates.as_array_mut() {
+                    l.retain(|k| k != &json!(key));
+                    l.extend((on == &json!(true)).then(|| json!(key)));
+                }
+            }
             if let Some(lanes) = meta.get_mut("lanes").and_then(Value::as_array_mut) {
                 lanes.retain(|l| s(l, "key") != key || get(op, "archived") != &json!(true));
                 for l in lanes.iter_mut().filter(|l| s(l, "key") == key) {

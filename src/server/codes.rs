@@ -2,6 +2,8 @@ use serde_json::{json, Value};
 
 const CODES: &[(&str, &str, &str)] = &[
     ("key", "missing or old X-Board-Key header", ""),
+    ("window", "only the person does this, in the window", ""),
+    ("window", "card ", "waits for the person's yes"),
     ("board_id", "invalid board id ", ""),
     ("board_id", "board id", "reserved for"),
     ("board_taken", "board ", "already exists"),

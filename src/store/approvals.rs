@@ -223,7 +223,7 @@ pub fn gates(conn: &Connection, b: &Board) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Makes the cards of column `key` of board `b` candidates until the person approves them (`on`), so `next` does not offer them, or clears that, which only who manages the board does (see `manages`); stored in the board metadata beside the columns, with every other one `gates` returns, and logged as a `columns` board event, in one transaction. Writes nothing when it already is that way in both. Fails with `unknown column <repr>; columns: <keys>`.
+/// Makes the cards of column `key` of board `b` candidates until the person approves them (`on`), so `next` does not offer them, or clears that, which only who manages the board does (see `decides`), by hand (see `Board::by_hand`); stored in the board metadata beside the columns, with every other one `gates` returns, and logged as a `columns` board event, in one transaction. Writes nothing when it already is that way in both. Fails with `unknown column <repr>; columns: <keys>`.
 pub fn set_gate(db: &mut Db, b: &mut Board, key: &str, on: bool, by: &str) -> Result<()> {
     let by = check_by(by)?;
     let home = db.home.clone();
@@ -235,8 +235,11 @@ pub fn set_gate(db: &mut Db, b: &mut Board, key: &str, on: bool, by: &str) -> Re
         if [&keys, &marked(&b.meta)].iter().all(|l| l.iter().any(|k| k == key) == on) {
             return Ok(());
         }
-        if !on && !manages(ctx.tx, &b.id)? {
-            return Err(BoardError::Usage("only who manages this board turns its approval off".into()));
+        if (!on || ctx.person) && !decides(ctx.tx, &b.id)? {
+            return Err(BoardError::Usage("only admins of the board change which columns ask for approval".into()));
+        }
+        if !on && !b.by_hand(ctx)? {
+            return Err(only_by_hand());
         }
         keys.retain(|k| k != key);
         if on {
@@ -251,6 +254,11 @@ pub fn set_gate(db: &mut Db, b: &mut Board, key: &str, on: bool, by: &str) -> Re
         b.meta = meta;
         Ok(())
     })
+}
+
+/// Returns the error of a write that only the person's hand makes (see `Board::by_hand`).
+pub(crate) fn only_by_hand() -> BoardError {
+    BoardError::Usage("only the person does this, in the window of the AnyBoard app or on the page of AnyBoard Cloud: ask them".into())
 }
 
 struct Word {
@@ -775,11 +783,14 @@ impl Board {
         Ok(Some(out))
     }
 
-    /// Records the answer a person gave on the page to the approval request of card `cid`, `yes` or no, with what they wrote along in `text`: a yes approves the card as it is, and a no holds it until a yes. Only the question that asks to confirm an approval closes. Fails, writing nothing, when it is not a person who writes (`Db::person`, and `by` is `human` or their own name), when they do not manage the board (see `decides`), and, with a conflict, when `etag` is not the one of the request as it is now (see `approval_request`): the answer counts only for what they saw.
+    /// Records the answer a person gave on the page to the approval request of card `cid`, `yes` or no, with what they wrote along in `text`: a yes approves the card as it is, and a no holds it until a yes. Only the question that asks to confirm an approval closes. Fails, writing nothing, when it is not a person who writes (`Db::person`, and `by` is `human` or their own name), when the answer does not come from the window of the app or the page of AnyBoard Cloud (`Db::window`), when they do not manage the board (see `decides`), and, with a conflict, when `etag` is not the one of the request as it is now (see `approval_request`): the answer counts only for what they saw.
     pub fn decide(&self, db: &mut Db, cid: &str, yes: bool, text: &str, etag: &str, by: &str) -> Result<()> {
         db.batch(|db| {
             if !db.person || !(by == "human" || me(&db.conn).is_some_and(|m| m.eq_ignore_ascii_case(by))) {
                 return Err(BoardError::Usage("only a person approves a card, on the page".into()));
+            }
+            if !db.window {
+                return Err(only_by_hand());
             }
             if !decides(&db.conn, &self.id)? {
                 return Err(BoardError::Usage("only admins of the board approve its cards".into()));
@@ -796,6 +807,11 @@ impl Board {
             let covers = if !yes { "" } else if pt { "o card como estava na página" } else { "the card as the page showed it" };
             self.approve(db, cid, said, covers, "", !yes, Some("page"), by).map(|_| ())
         })
+    }
+
+    /// Returns whether the write of `ctx` is surely made by the person, so it may open what waits for their yes: a person writes (`WriteCtx::person`) from the window of the app or the page of AnyBoard Cloud (`WriteCtx::window`). On a board where no column asks for approval (see `gates`) any page of this computer is enough.
+    pub(crate) fn by_hand(&self, ctx: &WriteCtx) -> Result<bool> {
+        Ok(ctx.person && (ctx.window || gates(ctx.tx, self)?.is_empty()))
     }
 
     /// Returns why card `cid` waits for a yes (see `mark_candidates`), empty when they just have not given one; None when it waits for none.
@@ -824,13 +840,13 @@ impl Board {
     /// Returns the error that keeps an agent from starting card `cid`, which waits for a yes because of `why`: how to get it.
     pub(super) fn needs_yes(&self, conn: &Connection, cid: &str, why: &str) -> Result<BoardError> {
         let why = if why.is_empty() { String::new() } else { format!(" ({why})") };
-        let who = if manages(conn, &self.id)? { "ask them in the chat, then record it" } else { "only who manages this board gives it, on their computer" };
-        Ok(BoardError::Usage(format!("card {cid} waits for the person's yes{why}: {who}: devboard approve {cid} --quote \"<their words>\" --covers \"...\"; a person can also start it on the page")))
+        let who = if manages(conn, &self.id)? { "they give it on the card, in the AnyBoard app or on the page of AnyBoard Cloud; to ask them there" } else { "only who manages this board gives it, on the card; to ask" };
+        Ok(BoardError::Usage(format!("card {cid} waits for the person's yes{why}: {who}: devboard approve {cid} --quote \"<their words>\" --covers \"...\"")))
     }
 
-    /// Returns what `require_yes` needs to know of card `cid` before an agent writes on it: why it waits for a yes and its view; None when a person writes (`WriteCtx::person`) or it waits for none.
+    /// Returns what `require_yes` needs to know of card `cid` before an agent writes on it: why it waits for a yes and its view; None when the person writes by hand (see `by_hand`) or it waits for none.
     pub(super) fn before_yes(&self, ctx: &WriteCtx, cid: &str) -> Result<Option<(String, Map<String, Value>)>> {
-        if ctx.person {
+        if self.by_hand(ctx)? {
             return Ok(None);
         }
         Ok(match self.waits_for_yes(ctx.tx, cid)? {
@@ -933,6 +949,7 @@ mod tests {
         b.approve(&mut db, "1", "yes, with b", "all", "", false, Some("chat"), "ana").unwrap();
         assert_eq!(ready(&b, &db), 1);
         b.approve(&mut db, "1", "wait", "", "", true, Some("chat"), "ana").unwrap();
+        (db.person, db.window) = (true, true);
         assert_eq!((ready(&b, &db), b.approvals(&db.conn).unwrap().len()), (0, 1));
         set_gate(&mut db, &mut b, "todo", false, "ana").unwrap();
         assert!(ready(&b, &db) == 1 && !b.meta.contains_key(GATES));
@@ -951,6 +968,8 @@ mod tests {
         assert_eq!((&r["state"], &r["covers"]), (&json!("new"), &json!([{"kind": "text", "label": "title"}, {"kind": "items", "label": "2"}, {"kind": "link", "label": "https://a.test/1"}])));
         assert!(b.decide(&mut db, "1", true, "", r["etag"].as_str().unwrap(), "human").is_err(), "an agent");
         db.person = true;
+        assert!(b.decide(&mut db, "1", true, "", r["etag"].as_str().unwrap(), "human").is_err(), "a program of this computer, not the window of the app");
+        db.window = true;
         assert!(b.decide(&mut db, "1", true, "", r["etag"].as_str().unwrap(), "claude-a").is_err(), "signed by an agent");
         assert!(matches!(b.decide(&mut db, "1", true, "", "old", "human"), Err(BoardError::Conflict(..))));
         assert!(b.waits_for_yes(&db.conn, "1").unwrap().is_some());
@@ -1077,6 +1096,10 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let (mut db, mut b) = approved(t.path());
         b.add(&mut db, "4", "4", Map::new(), None, "ana", None).unwrap();
+        assert!(set_gate(&mut db, &mut b, "todo", false, "ana").is_err(), "an agent");
+        db.person = true;
+        assert!(set_gate(&mut db, &mut b, "todo", false, "human").is_err(), "a page that is not the window of the app");
+        db.window = true;
         as_bia(&mut db, |db| {
             set_gate(db, &mut Board::open(&db.conn, &db.home, "p").unwrap(), "todo", false, "human").unwrap();
         });
@@ -1090,6 +1113,7 @@ mod tests {
     fn on_a_board_with_gates_a_card_another_person_made_or_moved_waits_in_any_column_and_without_gates_none_does() {
         let t = tempfile::tempdir().unwrap();
         let (mut db, mut b) = approved(t.path());
+        (db.person, db.window) = (true, true);
         b.add(&mut db, "4", "4", Map::new(), None, "ana", None).unwrap();
         as_bia(&mut db, |db| {
             b.set(db, "4", json!({"status": "doing"}).as_object().unwrap().clone(), None, "human", None, None).unwrap();
@@ -1168,6 +1192,8 @@ mod tests {
         b.reply(&mut db, "4", n, "yes", "claude-1", None).unwrap();
         assert_eq!(why(&db, &b, "4").as_deref(), Some(format!("your yes is to confirm: answer #{n} on the card").as_str()), "the agent does not answer for them");
         db.person = true;
+        assert!(b.reply(&mut db, "4", n, "Sim", "human", None).is_err(), "a program of this computer does not answer for them");
+        db.window = true;
         b.reply(&mut db, "4", n, "No", "human", None).unwrap();
         assert!(why(&db, &b, "4").is_some());
         b.reply(&mut db, "4", n, "Sim", "human", None).unwrap();
@@ -1211,6 +1237,8 @@ mod tests {
         assert!(start(&mut db, json!({"next": "ask"})), "writing on it is free");
         assert!(b.hold(&mut db, "4", "claude-1", "s1").unwrap(), "being there is not starting");
         db.person = true;
+        assert!(!start(&mut db, json!({"status": "doing"})), "a program of this computer is not the person");
+        db.window = true;
         assert!(start(&mut db, json!({"status": "doing"})));
         db.person = false;
         b.claim(&mut db, "4", "claude-1", "2h", None, None).unwrap();

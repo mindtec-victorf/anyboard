@@ -434,7 +434,7 @@ fn approvals_open_lists_only_what_was_approved_and_is_not_delivered() {
 }
 
 #[test]
-fn an_approval_column_opens_only_with_what_the_person_typed() {
+fn an_approval_column_does_not_open_with_words_an_agent_brings() {
     let t = board();
     let h = t.path();
     assert_eq!(dev(h, &["item", "1", "a"]).2, 0);
@@ -449,9 +449,14 @@ fn an_approval_column_opens_only_with_what_the_person_typed() {
     assert_ne!(dev(h, &["claim", "1"]).2, 0);
     devboard::cli::heard::keep(h, "s1", "Gostei. Pode fazer o login agora!").unwrap();
     let (out, _, code) = dev(h, &yes);
-    assert!(code == 0 && out.contains("approved by the person"), "{out}");
-    assert_eq!(dev(h, &["claim", "1"]).2, 0);
-    assert!(!dev(h, &["requests"]).0.contains("Is this your yes"), "the question it replaces is closed");
+    assert!(code == 0 && out.contains("to confirm") && out.contains("in the AnyBoard app"), "{out}");
+    let (out, _, code) = dev(h, &["reply", "1", "2", "pode fazer o login agora"]);
+    assert!(code == 0 && out.contains("to confirm"), "{out}");
+    assert_ne!(dev(h, &["claim", "1"]).2, 0);
+    for off in ["--no-approval", "--remove"] {
+        assert_ne!(dev(h, &["column", "todo", off]).2, 0, "{off}");
+    }
+    assert_eq!(dev(h, &["requests"]).0.matches("Is this your yes").count(), 1, "the question it replaces is closed");
 }
 
 #[test]

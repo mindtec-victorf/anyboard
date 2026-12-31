@@ -81,7 +81,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Db::open_rw(dir.path()).unwrap();
         Board::init(&mut db, "a", "A", &[], None, dir.path()).unwrap();
-        let send = |ops: Value| crate::server::ops::batch(dir.path(), json!({"board": "a", "by": "cerne", "ops": ops}).as_object().cloned().unwrap(), None).unwrap();
+        let send = |ops: Value| crate::server::ops::batch(dir.path(), json!({"board": "a", "by": "cerne", "ops": ops}).as_object().cloned().unwrap(), None, false).unwrap();
         send(json!([{"op": "add", "card": "1", "title": "One", "md": "- [ ] x\n"}, {"op": "add", "card": "2", "title": "Two"}]));
         let all = since(&db, "a", 0).unwrap();
         assert_eq!((all["cards"].as_array().unwrap().len(), &all["cards"][0]["items"][0]["text"]), (2, &json!("x")));

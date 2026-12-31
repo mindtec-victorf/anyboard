@@ -289,7 +289,6 @@ fn a_question_on_the_card_is_repeated_for_the_chat_and_recalled_by_the_hook() {
 #[test]
 fn only_what_the_person_types_can_be_quoted_as_their_yes() {
     let (_t, home, repo) = board("x", &[]);
-    assert_eq!(run(&home, &repo, &["column", "todo", "--approval"], &[], "").2, 0);
     let say = |prompt: &str, env: &[(&str, &str)]| {
         let mut p: serde_json::Value = serde_json::from_str(&payload("UserPromptSubmit", &repo)).unwrap();
         p["prompt"] = prompt.into();

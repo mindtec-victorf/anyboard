@@ -11,6 +11,7 @@ pub struct Db {
     pub home: PathBuf,
     pub shared: bool,
     pub person: bool,
+    pub window: bool,
     pub warnings: Vec<String>,
     pub only: Option<Vec<String>>,
     batch: Option<Vec<Undo>>,
@@ -21,6 +22,7 @@ pub struct Db {
 pub struct WriteCtx<'a> {
     pub tx: &'a Connection,
     pub person: bool,
+    pub window: bool,
     pub warnings: Vec<String>,
     undo: Vec<Undo>,
     home: &'a Path,
@@ -150,7 +152,7 @@ impl Db {
         let _ = heal_meta(&conn);
         crate::store::claims::make_view(&conn)?;
         crate::store::owner::make_view(&conn)?;
-        Ok(Db { conn, home: home.to_path_buf(), shared, person: false, warnings: Vec::new(), only: None, batch: None, token: String::new(), clean: true })
+        Ok(Db { conn, home: home.to_path_buf(), shared, person: false, window: false, warnings: Vec::new(), only: None, batch: None, token: String::new(), clean: true })
     }
 
     /// Returns an empty in-memory database for `home`, used to read a data root that has no database yet (rollout ledgers and an empty board list still work).
@@ -159,7 +161,7 @@ impl Db {
         conn.execute_batch(schema::SQL).map_err(sql_err)?;
         crate::store::claims::make_view(&conn)?;
         crate::store::owner::make_view(&conn)?;
-        Ok(Db { conn, home: home.to_path_buf(), shared: false, person: false, warnings: Vec::new(), only: None, batch: None, token: String::new(), clean: true })
+        Ok(Db { conn, home: home.to_path_buf(), shared: false, person: false, window: false, warnings: Vec::new(), only: None, batch: None, token: String::new(), clean: true })
     }
 
     /// Opens the database of `home` read-only, waiting up to 5 s for a busy one; returns None when the database file does not exist yet.
@@ -183,7 +185,7 @@ impl Db {
         configure(&conn, busy)?;
         crate::store::claims::make_view(&conn)?;
         crate::store::owner::make_view(&conn)?;
-        Ok(Some(Db { conn, home: home.to_path_buf(), shared: false, person: false, warnings: Vec::new(), only: None, batch: None, token: String::new(), clean: true }))
+        Ok(Some(Db { conn, home: home.to_path_buf(), shared: false, person: false, window: false, warnings: Vec::new(), only: None, batch: None, token: String::new(), clean: true }))
     }
 
     /// Runs `f` inside one `BEGIN IMMEDIATE` transaction (holding the shared-home lock first in shared mode) and commits it, after finishing what a program that stopped in the middle of another transaction left (see `undo::settle`); when `f` or the commit fails, the transaction rolls back and every card text written through `WriteCtx::write_md` gets its previous bytes back (or is removed when it did not exist), as does every file `WriteCtx::moved` tells of. `f` sees `person` in the context, and the notices it adds to the context's `warnings` join `self.warnings` once the transaction commits. Inside `batch` it is a step of the batch's transaction instead: a failure undoes only the step.
@@ -194,7 +196,7 @@ impl Db {
         if !step {
             self.begin();
         }
-        let mut ctx = WriteCtx { tx: &self.conn, person: self.person, warnings: Vec::new(), undo: Vec::new(), home: &self.home, token: &self.token };
+        let mut ctx = WriteCtx { tx: &self.conn, person: self.person, window: self.window, warnings: Vec::new(), undo: Vec::new(), home: &self.home, token: &self.token };
         let out = f(&mut ctx);
         let WriteCtx { undo, warnings, .. } = ctx;
         let result = out.and_then(|v| if step { self.conn.execute_batch("RELEASE step").map_err(sql_err) } else { self.commit(&undo) }.map(|_| v));
@@ -340,7 +342,7 @@ mod undo_tests {
             let conn = Connection::open(db_path(t.path())).unwrap();
             conn.execute_batch("BEGIN IMMEDIATE").unwrap();
             let token = undo::token();
-            let mut c = WriteCtx { tx: &conn, person: false, warnings: Vec::new(), undo: Vec::new(), home: t.path(), token: &token };
+            let mut c = WriteCtx { tx: &conn, person: false, window: false, warnings: Vec::new(), undo: Vec::new(), home: t.path(), token: &token };
             for (f, text) in texts {
                 c.write_md(&cards.join(f), text).unwrap();
             }

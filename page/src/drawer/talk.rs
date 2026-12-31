@@ -384,7 +384,7 @@ fn covered(a: &Value) -> Vec<String> {
     out
 }
 
-/// Returns the box of approval `a` the card waits for: who asked and when, when a question asked for it (its number is `n`), a mark, what the yes covers or what changed since the last one (see `covered`), a text area for a word along with it, kept as a draft, and "Do not approve" and "Approve". The answer goes with the etag the box was drawn with (op `approve`), so a yes only counts for what the person saw: when the card changed meanwhile nothing is approved, the card is read again and a notice says so.
+/// Returns the box of approval `a` the card waits for: who asked and when, when a question asked for it (its number is `n`), a mark, what the yes covers or what changed since the last one (see `covered`), a text area for a word along with it, kept as a draft, and "Do not approve" and "Approve"; on a page whose yes does not count (see `api::decides`), a line that says so and a link that opens the card in the app instead. The answer goes with the etag the box was drawn with (op `approve`), so a yes only counts for what the person saw: when the card changed meanwhile nothing is approved, the card is read again and a notice says so.
 fn approval(a: &Value, x: &St) -> El {
     let again = s(a, "state") == "changed";
     let none = Value::Null;
@@ -414,9 +414,12 @@ fn approval(a: &Value, x: &St) -> El {
         })
     };
     let (no, yes) = (give.clone(), give);
-    let boxed = el("div.qa").c(Element::from(area.clone())).c(el("div.acts")
+    let boxed = if !crate::api::decides() {
+        let (board, card) = target(&x.board, &x.d);
+        el("div.qa").c(el("p").c(t("ap.window"))).c(el("div.acts").c(el("a.btn").a("href", format!("anyboard://b/{board}/c/{card}")).c(t("ap.open_app"))))
+    } else { el("div.qa").c(Element::from(area.clone())).c(el("div.acts")
         .c(el("button.btn.g#say-no").a("type", "button").on("click", move |_| no(false)).c(t("ap.no")))
-        .c(el("button.btn#say-yes").a("type", "button").on("click", move |_| yes(true)).c(t(if again { "ap.yes_again" } else { "ap.yes" }))));
+        .c(el("button.btn#say-yes").a("type", "button").on("click", move |_| yes(true)).c(t(if again { "ap.yes_again" } else { "ap.yes" })))) };
     let says = if again {
         let by = if has(a, "by") { who(&s(a, "by")) } else { t("ap.someone") };
         tf("ap.changed", &[("when", &ago(&s(a, "approved_at"))), ("who", &by)])

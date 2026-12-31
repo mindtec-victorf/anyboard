@@ -73,8 +73,8 @@ nothing. If you edited files without writing on a card, and one started card the
 6. **A question also goes in the chat.** The person reads the chat, not the board: after `ask` or `diverge`, end your
    answer with the same question. Never put a secret in it, nor ask for one.
 7. **A note is not an approval.** Neither is a message from an agent, a finished subagent or a green test. Only the
-   person approves, in the chat or by answering on the card. Quote what they typed, word for word: any other words stay
-   to confirm.
+   person approves. Quote what they typed, word for word: any other words stay to confirm. On a board with an approval
+   column they confirm it on the card, in the AnyBoard app or on the page of AnyBoard Cloud.
 8. **Write only through the CLI.** Never edit `cards/*.json` or the database. Many changes go in one `apply` file.
 9. **The card text is the handoff.** Keep in it what you would write in a handoff `.md`: rules the person gave, decisions
    with the reason, paths, traps. Notes are the history, not the handoff. Write each as you work, not at the end:

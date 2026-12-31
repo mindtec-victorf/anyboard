@@ -4,7 +4,7 @@ use devboard::cli::open::{asked, hash_of};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::image::Image;
 use tauri::webview::NewWindowResponse;
@@ -17,6 +17,8 @@ static WAITING: AtomicUsize = AtomicUsize::new(0);
 static PORT: AtomicU16 = AtomicU16::new(0);
 
 static TURN: AtomicU64 = AtomicU64::new(0);
+
+static KEY: OnceLock<String> = OnceLock::new();
 
 const LINGER: Duration = Duration::from_secs(30);
 
@@ -37,8 +39,11 @@ fn main() {
         }
     }
     std::env::set_var("DEVBOARD_EMBEDDED", "1");
+    for k in ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_USER_DATA_FOLDER"] {
+        std::env::remove_var(k);
+    }
     let home = devboard::store::db::home();
-    let port = match devboard::server::spawn(home.clone()) {
+    let (port, key) = match devboard::server::spawn(home.clone()) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("devboard: the board server did not start: {}", e.message());
@@ -56,6 +61,7 @@ fn main() {
             let args: Vec<String> = std::env::args().collect();
             let place = asked(&args);
             PORT.store(port, Ordering::Relaxed);
+            let _ = KEY.set(key);
             if place.is_some() || !args.iter().any(|a| a == "--hidden") {
                 build(app.handle(), place.and_then(hash_of))?;
             }
@@ -91,6 +97,11 @@ fn main() {
         });
 }
 
+/// Returns the script that hands `key`, what makes a yes given in this window count (see `devboard::server::spawn`), to the page of the board on `port` before its own code runs, and to no other page nor frame. The page takes it once (see `api::take_window` of the page).
+fn handed(port: u16, key: &str) -> String {
+    format!("if (window.top === window && location.origin === 'http://127.0.0.1:{port}' && location.pathname === '/') Object.defineProperty(window, '__anyboard', {{ value: '{key}', configurable: true }});")
+}
+
 /// Creates the board window on `hash` (a `#/…` address), else where the last window let go was, with that window's size and position when that place is still on a screen, else on the start page at the default size. The page handles drag and drop itself; links to other sites and new windows open in the default browser, and the `claude://` link of an agent session in the Claude desktop app; any other kind of address opens nothing (see `may_open`) (see `main`).
 fn build(app: &AppHandle, hash: Option<String>) -> tauri::Result<WebviewWindow> {
     let port = PORT.load(Ordering::Relaxed);
@@ -102,6 +113,7 @@ fn build(app: &AppHandle, hash: Option<String>) -> tauri::Result<WebviewWindow> 
         .inner_size(1440.0, 900.0)
         .min_inner_size(800.0, 560.0)
         .disable_drag_drop_handler()
+        .initialization_script(handed(port, KEY.get().map_or("", String::as_str)))
         .visible(last.is_none())
         .on_navigation(move |u| {
             let local = u.host_str() == Some("127.0.0.1") && u.port() == Some(port);
@@ -212,7 +224,7 @@ fn open(app: &AppHandle, route: &str) {
 fn toast(app: &AppHandle, route: String, title: String, body: String) {
     #[cfg(windows)]
     {
-        use std::sync::{mpsc, Mutex, OnceLock};
+        use std::sync::mpsc;
         static QUEUE: OnceLock<Mutex<mpsc::Sender<(String, String, String)>>> = OnceLock::new();
         let queue = QUEUE.get_or_init(|| {
             let (tx, rx) = mpsc::channel::<(String, String, String)>();

@@ -245,7 +245,7 @@ fn connect(home: PathBuf) -> Result<(u16, Value)> {
 }
 
 /// Serves the POST routes under `/api/cloud` for the page of this machine (never behind AnyBoard Cloud): `login` starts the sign-in (see `connect`), `cancel` stops the one waiting for the browser (nothing is saved and no error is shown), `logout` forgets the login (see `login::logout`), `sync` runs a round that sends and asks (see `sync::round`), `all` with {on} puts every board, the ones created later too, in the automatic sync and sends them now (on; see `sync::set_all`), or takes every board out (off), and `boards/<id>` with {on} syncs a board now and keeps it in the automatic sync (on), or takes it out (off), which with `all` on keeps it out while the others stay in. `conflicts/<board>/<seq>/<field>` with {back} closes a setting two machines changed at once, taking the lost value back when `back` is true (see `conflicts::settle`). Each answers with `status`; a board that cannot sync fails with `cloud: …` (500) or a usage error (400) when not signed in.
-pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<(u16, Value)> {
+pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>, window: bool) -> Result<(u16, Value)> {
     let r: Vec<&str> = rest.iter().map(String::as_str).collect();
     match r.as_slice() {
         ["login"] => return connect(home),
@@ -304,6 +304,7 @@ pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>) -> Result<
             let seq = seq.parse().map_err(|_| BoardError::NotFound("not found".into()))?;
             let mut db = Db::open_rw(&home)?;
             db.person = true;
+            db.window = window;
             crate::store::conflicts::settle(&mut db, bid, seq, field, back, "human")?;
         }
         _ => return Err(BoardError::NotFound("not found".into())),
