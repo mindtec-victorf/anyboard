@@ -1674,7 +1674,7 @@ fn sender(home: &Path, patience: Duration) -> Option<std::fs::File> {
 
 /// Returns the open file `name` of data root `home` once this process holds the lock on it: an OS lock that one process at a time holds and that ends with that process. Tries every 50 ms for up to `patience`; returns None when another process keeps it, or when the file cannot be opened.
 fn lock_on(home: &Path, name: &str, patience: Duration) -> Option<std::fs::File> {
-    std::fs::create_dir_all(home).ok()?;
+    crate::store::db::make_home(home).ok()?;
     let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(home.join(name)).ok()?;
     let end = Instant::now() + patience;
     loop {

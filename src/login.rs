@@ -138,7 +138,7 @@ fn now() -> i64 {
 
 /// Writes login `v` to `<home>/cloud.json` through a temporary file that is made private (mode 0600 on Unix; on Windows inheritance is removed and only this user gets access) before the tokens go into it, then renamed over the old file. Fails when the file cannot be written or made private.
 fn save(home: &Path, v: &Value) -> Result<()> {
-    std::fs::create_dir_all(home)?;
+    crate::store::db::make_home(home)?;
     let tmp = home.join("cloud.json.tmp");
     let _ = std::fs::remove_file(&tmp);
     let mut o = std::fs::OpenOptions::new();

@@ -131,10 +131,19 @@ fn known(conn: &Connection, home: &Path) -> Result<i64> {
     Ok(version)
 }
 
+/// Creates the data folder `home` when it is missing, open only to its owner on Mac and Linux; a folder that exists keeps its permissions.
+pub fn make_home(home: &Path) -> std::io::Result<()> {
+    let mut dir = std::fs::DirBuilder::new();
+    dir.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+    dir.create(home)
+}
+
 impl Db {
     /// Opens the database of `home` for writing, creating the folder, the file and the schema when missing; the journal is WAL, or DELETE with the shared-home lock when the folder is on a shared filesystem (see `lock::detect_shared`) or the database is already in DELETE mode because another machine or system detected one (shared mode is sticky unless DEVBOARD_SHARED forces it). Fails, changing nothing in the database, when a newer program wrote it (see `known`).
     pub fn open_rw(home: &Path) -> Result<Db> {
-        std::fs::create_dir_all(home)?;
+        make_home(home)?;
         let conn = Connection::open(db_path(home)).map_err(sql_err)?;
         configure(&conn, BUSY)?;
         let version = known(&conn, home)?;

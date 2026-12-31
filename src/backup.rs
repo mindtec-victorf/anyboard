@@ -36,7 +36,7 @@ pub fn set(home: &Path, to: &Path) -> Result<PathBuf> {
         git(&to, &["init", "-q"])?;
     }
     let shown = to.to_string_lossy().trim_start_matches(r"\?\").to_string();
-    std::fs::create_dir_all(home)?;
+    crate::store::db::make_home(home)?;
     std::fs::write(setting(home), json!({"to": shown}).to_string())?;
     Ok(PathBuf::from(shown))
 }
