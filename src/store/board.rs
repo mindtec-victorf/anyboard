@@ -5,7 +5,7 @@ use crate::model::ids::{check_by, check_id};
 use crate::model::lanes::{self, Lane};
 use crate::model::paths::resolve_path;
 use crate::model::text::quoted;
-use crate::model::text::{json_text, pretty};
+use crate::model::text::{decode, json_text, pretty};
 use crate::model::time::now;
 use crate::store::db::{sql_err, Db, WriteCtx};
 use crate::store::templates::{board_template, default_template};
@@ -203,7 +203,7 @@ impl Board {
         let text = std::fs::read(&path)?;
         self.cache_md(ctx, cid, stamp, &text)?;
         let Some(was) = known.filter(|k| *k != text) else { return Ok(false) };
-        let (was, md) = (String::from_utf8_lossy(&was).into_owned(), String::from_utf8_lossy(&text).into_owned());
+        let (was, md) = (decode(&was), decode(&text));
         let parts = derive::edit_note(&was, &md);
         let mut extra = vec![("md", json!(md)), ("was", json!(was))];
         if let Some(s) = session {
@@ -239,7 +239,7 @@ impl Board {
 
     /// Returns what files saved over card `cid` took out of its text in the last day and nobody brought back, as `lost` gives it: the `lost` of its `text` events and, when the file changed and nobody signed that yet, what it lacks now, `by` being who asks.
     pub fn missing(&self, conn: &Connection, cid: &str, by: &str) -> Result<Vec<Value>> {
-        let md = String::from_utf8_lossy(&self.read_md(conn, cid)).into_owned();
+        let md = decode(&self.read_md(conn, cid));
         let mut st = conn.prepare_cached("SELECT 1 FROM events WHERE board = ?1 AND card = ?2 AND kind = 'text' AND line LIKE '%\"lost\":%'").map_err(sql_err)?;
         let events = if st.exists(params![self.id, cid]).map_err(sql_err)? { self.events(conn, cid)? } else { Vec::new() };
         let recent = |e: &Map<String, Value>| e.get("ts").and_then(Value::as_str).and_then(crate::model::time::parse_ts).is_some_and(|t| crate::model::time::now_ts() - t < 86400.0);
@@ -249,7 +249,7 @@ impl Board {
             out.extend(lost.filter(|l| !events[i + 1..].iter().any(|e| brought(e, l["line"].as_str().unwrap_or("")))).cloned());
         }
         if let Some(was) = self.known_md(conn, cid)?.filter(|k| *k != md.as_bytes()) {
-            out.extend(self.lost(conn, cid, &String::from_utf8_lossy(&was), &md, by)?);
+            out.extend(self.lost(conn, cid, &decode(&was), &md, by)?);
         }
         let mut met = std::collections::HashSet::new();
         out.retain(|l| !md.lines().any(|m| m.trim() == l["line"]) && met.insert(l["line"].to_string()));
@@ -311,7 +311,7 @@ impl Board {
         let md = self.read_md(conn, cid);
         let etag = etag_of(json.as_bytes(), &md);
         let card: Value = serde_json::from_str(&json).map_err(|e| BoardError::Io(format!("ValueError: {e}")))?;
-        Ok((card.as_object().cloned().unwrap_or_default(), String::from_utf8_lossy(&md).into_owned(), etag))
+        Ok((card.as_object().cloned().unwrap_or_default(), decode(&md), etag))
     }
 
     /// Fails with `Conflict` carrying the current card view when `etag` is given and differs from the card's etag.
@@ -622,7 +622,7 @@ impl Board {
     /// Returns the derived state of card `cid` (todo, blocked, doing, final or done) as read on `conn`, with the last text devboard knows: ticks made straight in the file count only once their edit is logged (see `record_edit`), so no write takes them for the state the card already had.
     pub(super) fn state(&self, conn: &Connection, cid: &str) -> Result<Option<String>> {
         match self.known_md(conn, cid)? {
-            Some(md) => self.state_with(conn, cid, &String::from_utf8_lossy(&md)),
+            Some(md) => self.state_with(conn, cid, &decode(&md)),
             None => Ok(crate::store::read::state_of(&self.view(conn, cid)?).map(str::to_string)),
         }
     }

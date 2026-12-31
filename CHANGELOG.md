@@ -14,6 +14,12 @@
 - **`devboard backup` keeps the newest card texts and files.** It only updated a card's text the first time; now every backup
   brings what changed, also what you edited straight in the file. In a folder inside another git repository it commits the
   boards and nothing else. Run it once after updating.
+- **A board with a lot of text syncs in parts.** Changing many long cards at once made a request the Cloud refused each time,
+  so nothing else from that board went out.
+- **Closing the program in the middle of a sync no longer brings an older card text back.** The texts not yet saved with the
+  history return to what they were on the next write.
+- **`move --to` goes on where it stopped.** Cut in the middle, it no longer leaves a second copy of a card when you run it again.
+- **A card file saved in another encoding keeps its accents** (Windows-1252, Latin-1, or UTF-16 as Windows PowerShell writes).
 - The README says how to update, and `SECURITY.md` where to report a security problem.
 - **What another person wrote never counts as yours.** What comes from another account shows the name of who sent it, with any other name it was signed with marked `unverified`. Approvals, answers, decisions, `next` and the start of a session follow the same rule. What you approved before stays approved.
 - **Every value an agent sends over MCP is taken as text,** even when it begins with `-`, and access is checked on the tool itself.

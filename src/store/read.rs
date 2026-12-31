@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::model::derive;
 use crate::model::lanes::{self, Lane};
+use crate::model::text::decode;
 use crate::model::time::{now_ts, parse_ts};
 use crate::store::board::{etag_of, Board};
 pub use crate::store::claims::claim_of;
@@ -381,7 +382,7 @@ impl Board {
         for (id, json) in kids {
             let Ok(Value::Object(card)) = serde_json::from_str::<Value>(&json) else { continue };
             let Some(parent) = card.get("parent").and_then(Value::as_str).map(str::to_string) else { continue };
-            let md = String::from_utf8_lossy(&self.read_md(conn, &id)).into_owned();
+            let md = decode(&self.read_md(conn, &id));
             tree.kids_of.entry(parent).or_default().push(id.clone());
             tree.raw.insert(id, (card, md));
         }
@@ -572,7 +573,7 @@ impl Board {
                 Ok(Value::Object(o)) => o,
                 _ => Map::new(),
             };
-            out.push(self.build_view(card, &String::from_utf8_lossy(&md), etag, &p));
+            out.push(self.build_view(card, &decode(&md), etag, &p));
         }
         self.mark_stale(conn, &mut out)?;
         self.mark_candidates(conn, &mut out)?;

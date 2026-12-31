@@ -19,4 +19,5 @@ pub mod diff;
 pub mod files;
 pub mod flow;
 pub mod hands;
+pub mod undo;
 pub mod worktime;

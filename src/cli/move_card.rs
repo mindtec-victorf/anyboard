@@ -3,9 +3,9 @@ use crate::model::derive::COLUMNS;
 use crate::model::text::quoted;
 use crate::store::board::{insert_event, Board};
 use crate::store::db::{sql_err, Db};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Copies every file directly inside folder `from` into folder `to` (created when needed); a missing `from` copies nothing.
@@ -28,7 +28,19 @@ fn gone_to(db: &Db, from: &Board, cid: &str) -> Result<Option<String>> {
     Ok(last)
 }
 
-/// Returns what moving `cards` of board `from` to board `to` takes, as (id here, id there), each card followed by its subcards at any depth, without the archived ones: a card keeps its id when no card of `to` has or had it, else it gets the next free number. A card named twice, or already under another one, comes once. Fails with `card <repr> is already on board <repr>` when `to` is `from`, with `card <repr> already moved to <board>/<id>` for one that was taken away, and like `Board::open` and `Board::read_card`.
+/// Returns the card of board `to` that already is card `cid` of board `from`, left there by a move that was cut before it took the card away: a copy still there and made after everything written to the card.
+fn landed(db: &Db, from: &str, cid: &str, to: &str) -> Result<Option<String>> {
+    db.conn
+        .query_row(
+            "SELECT e.card FROM events e JOIN cards c ON c.board = e.board AND c.id = e.card WHERE e.board = ?1 AND json_extract(e.line, '$.note') = ?2 AND e.seq > (SELECT coalesce(max(seq), 0) FROM events WHERE board = ?3 AND card = ?4) ORDER BY e.seq DESC LIMIT 1",
+            params![to, format!("moved from {from}/{cid}"), from, cid],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql_err)
+}
+
+/// Returns what moving `cards` of board `from` to board `to` takes, as (id here, id there), each card followed by its subcards at any depth, without the archived ones: a card keeps its id when no card of `to` has or had it, else it gets the next free number; one a move cut short already copied goes on as that copy (see `landed`). A card named twice, or already under another one, comes once. Fails with `card <repr> is already on board <repr>` when `to` is `from`, with `card <repr> already moved to <board>/<id>` for one that was taken away, and like `Board::open` and `Board::read_card`.
 pub fn plan(db: &Db, from: &Board, cards: &[String], to: &str) -> Result<Vec<(String, String)>> {
     let mut all: Vec<String> = Vec::new();
     for cid in cards {
@@ -56,10 +68,19 @@ pub fn plan(db: &Db, from: &Board, cards: &[String], to: &str) -> Result<Vec<(St
     let mut used: HashSet<String> = st.query_map([&dest.id], |r| r.get(0)).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
     let (free, taken): (Vec<String>, Vec<String>) = all.iter().cloned().partition(|c| !used.contains(c));
     used.extend(free.iter().cloned());
+    let mut there: HashMap<String, String> = HashMap::new();
+    for c in &all {
+        if let Some(nid) = landed(db, &from.id, c, to)? {
+            there.insert(c.clone(), nid);
+        }
+    }
     let mut next = used.iter().filter_map(|i| i.parse::<i64>().ok()).max().unwrap_or(0).max(0);
     Ok(all
         .into_iter()
         .map(|c| {
+            if let Some(nid) = there.remove(&c) {
+                return (c, nid);
+            }
             if !taken.contains(&c) {
                 return (c.clone(), c);
             }
@@ -71,17 +92,20 @@ pub fn plan(db: &Db, from: &Board, cards: &[String], to: &str) -> Result<Vec<(St
 
 /// Moves `cards` of board `from`, with their subcards, to board `to` and returns what `plan` returns. Each new card gets the card's fields (`status` only when `to` has that column; `parent` only when it moved too, else the parent stays in `related`), its text, its whole history in order (comments, replies, reactions and attachments included) and the bytes of its copied and detached attachments; links to its attachments in the text and the history point at the new card, and a `set` event says where it came from. Each card on `from` is then archived with the note `moved to <to>/<id>`, and every card and board that named it in `related` or in its links names the new one.
 pub fn move_cards(db: &mut Db, from: &Board, cards: &[String], to: &str, by: &str) -> Result<Vec<(String, String)>> {
+    crate::store::outside::record_board(db, &from.id)?;
     let moved = plan(db, from, cards, to)?;
     let dest = Board::open(&db.conn, &db.home, to)?;
     let here = |id: &str| moved.iter().find(|m| m.0 == id).map(|m| m.1.clone());
     for (cid, nid) in &moved {
-        copy(db, from, &dest, cid, nid, &here, by)?;
+        if landed(db, &from.id, cid, to)?.is_none() {
+            copy(db, from, &dest, cid, nid, &here, by)?;
+        }
     }
-    for (cid, nid) in &moved {
+    for (cid, nid) in moved.iter().rev() {
+        repoint(db, &format!("{}:{cid}", from.id), &format!("{to}:{nid}"), by, &|b, c| b == from.id && here(c).is_some())?;
         let mut changes = Map::new();
         changes.insert("archived".into(), json!(true));
         from.set(db, cid, changes, Some(&format!("moved to {to}/{nid}")), by, None, None)?;
-        repoint(db, &format!("{}:{cid}", from.id), &format!("{to}:{nid}"), by)?;
     }
     Ok(moved)
 }
@@ -117,7 +141,7 @@ pub fn renumber(db: &mut Db, board: &Board, cid: &str, over: i64, by: &str) -> R
     for kid in board.children_ids(&db.conn, cid)? {
         board.set(db, &kid, Map::from_iter([("parent".to_string(), json!(nid))]), None, by, None, None)?;
     }
-    repoint(db, &format!("{}:{cid}", board.id), &format!("{}:{nid}", board.id), by)?;
+    repoint(db, &format!("{}:{cid}", board.id), &format!("{}:{nid}", board.id), by, &|_, _| false)?;
     Ok(nid)
 }
 
@@ -179,8 +203,8 @@ fn copy(db: &mut Db, from: &Board, dest: &Board, cid: &str, nid: &str, here: &dy
     })
 }
 
-/// Makes every card that names `old` (`<board>:<card>`) in `related`, except the ones `move_cards` archived, and every board that links it, name `new` instead.
-fn repoint(db: &mut Db, old: &str, new: &str, by: &str) -> Result<()> {
+/// Makes every card that names `old` (`<board>:<card>`) in `related`, except the ones `move_cards` archived and those `leave` names by board and card, and every board that links it, name `new` instead.
+fn repoint(db: &mut Db, old: &str, new: &str, by: &str, leave: &dyn Fn(&str, &str) -> bool) -> Result<()> {
     let mut st = db.conn.prepare("SELECT c.board, c.id, c.json FROM cards c, json_each(c.json, '$.related') j WHERE j.value = ?1").map_err(sql_err)?;
     let found: Vec<(String, String, String)> = st.query_map([old], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
     drop(st);
@@ -193,7 +217,7 @@ fn repoint(db: &mut Db, old: &str, new: &str, by: &str) -> Result<()> {
                 list.push(r);
             }
         }
-        if card["archived"] != json!(true) {
+        if card["archived"] != json!(true) && !leave(&bid, &cid) {
             let mut changes = Map::new();
             changes.insert("related".into(), Value::Array(list));
             Board::open(&db.conn, &db.home, &bid)?.set(db, &cid, changes, None, by, None, None)?;
@@ -205,6 +229,31 @@ fn repoint(db: &mut Db, old: &str, new: &str, by: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Checks that a move cut after some copies, or after taking away some cards, goes on when asked again, with one copy of each card; and that a card written after its copy goes again whole.
+    #[test]
+    fn a_move_cut_short_goes_on_without_copies() {
+        let t = tempfile::tempdir().unwrap();
+        let mut db = Db::open_rw(t.path()).unwrap();
+        let a = Board::init(&mut db, "a", "a", &[], None, t.path()).unwrap();
+        let b = Board::init(&mut db, "b", "b", &[], None, t.path()).unwrap();
+        b.add(&mut db, "1", "other", Map::new(), Some(String::new()), "ana", None).unwrap();
+        a.add(&mut db, "1", "up", Map::new(), Some(String::new()), "ana", None).unwrap();
+        for kid in ["2", "3"] {
+            a.add(&mut db, kid, kid, Map::from_iter([("parent".to_string(), json!("1"))]), Some(String::new()), "ana", None).unwrap();
+        }
+        let first = plan(&db, &a, &["1".into()], "b").unwrap();
+        let here = |id: &str| first.iter().find(|m| m.0 == id).map(|m| m.1.clone());
+        copy(&mut db, &a, &b, "1", &here("1").unwrap(), &here, "ana").unwrap();
+        copy(&mut db, &a, &b, "2", "2", &here, "ana").unwrap();
+        assert_eq!(plan(&db, &a, &["1".into()], "b").unwrap(), first);
+        a.note(&mut db, "2", "later", "ana", None).unwrap();
+        let again = move_cards(&mut db, &a, &["1".into()], "b", "ana").unwrap();
+        assert_eq!(again.iter().find(|m| m.0 == "1"), first.iter().find(|m| m.0 == "1"));
+        assert_ne!(again.iter().find(|m| m.0 == "2"), first.iter().find(|m| m.0 == "2"));
+        assert_eq!(card(&db, &b, "3")["parent"], json!(here("1").unwrap()));
+        assert_eq!(card(&db, &a, "3")["archived"], json!(true));
+    }
 
     /// Returns a card's fields.
     fn card(db: &Db, b: &Board, id: &str) -> Value {

@@ -56,6 +56,25 @@ pub fn flat(v: &Value) -> String {
     plain(v).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Returns the text of a card file, whatever program saved it: UTF-16 when it starts with that mark (as `>` of Windows PowerShell writes), else UTF-8, with each byte that is not UTF-8 read as Windows-1252, so a file saved in that encoding or in Latin-1 keeps its accents. The marks of UTF-16 are left out.
+pub fn decode(bytes: &[u8]) -> String {
+    let wide = |unit: fn([u8; 2]) -> u16| String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|b| unit([b[0], b[1]])).collect::<Vec<_>>());
+    match bytes {
+        [0xff, 0xfe, ..] => return wide(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => return wide(u16::from_be_bytes),
+        _ => {}
+    }
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    ];
+    let mut out = String::with_capacity(bytes.len());
+    for part in bytes.utf8_chunks() {
+        out.push_str(part.valid());
+        out.extend(part.invalid().iter().map(|&b| if (0x80..0xa0).contains(&b) { HIGH[usize::from(b) - 0x80] } else { char::from(b) }));
+    }
+    out
+}
+
 /// Returns a JSON value indented by 2 spaces with non-ASCII characters kept, the form of every JSON file devboard writes.
 pub fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()

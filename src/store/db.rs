@@ -1,5 +1,6 @@
 use crate::error::{BoardError, Result};
 use crate::store::schema;
+use crate::store::undo;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,6 +14,8 @@ pub struct Db {
     pub warnings: Vec<String>,
     pub only: Option<Vec<String>>,
     batch: Option<Vec<Undo>>,
+    token: String,
+    clean: bool,
 }
 
 pub struct WriteCtx<'a> {
@@ -20,22 +23,36 @@ pub struct WriteCtx<'a> {
     pub person: bool,
     pub warnings: Vec<String>,
     undo: Vec<Undo>,
+    home: &'a Path,
+    token: &'a str,
 }
 
-/// How to undo a change to a file: a text goes back to its previous bytes (None: it did not exist), a moved file goes back from where it is now (first) to where it was.
+/// How to undo a change to a file: a text goes back to its previous bytes (None: it did not exist), which are also kept on disk until the commit in the file named last (see `undo::keep`), a moved file goes back from where it is now (first) to where it was.
 enum Undo {
-    Text(PathBuf, Option<Vec<u8>>),
+    Text(PathBuf, Option<Vec<u8>>, Option<PathBuf>),
     Move(PathBuf, PathBuf),
 }
 
 /// Undoes changes to files, the last one first.
 fn put_back(undo: Vec<Undo>) {
     for u in undo.into_iter().rev() {
-        let _ = match u {
-            Undo::Text(path, Some(bytes)) => atomic_write(&path, &bytes),
-            Undo::Text(path, None) => std::fs::remove_file(&path).map_err(Into::into),
-            Undo::Move(now, was) => std::fs::rename(now, was).map_err(Into::into),
+        let (done, kept) = match u {
+            Undo::Text(path, Some(bytes), kept) => (atomic_write(&path, &bytes), kept),
+            Undo::Text(path, None, kept) => (std::fs::remove_file(&path).map_err(Into::into), kept),
+            Undo::Move(now, was) => (std::fs::rename(now, was).map_err(Into::into), None),
         };
+        if let Some(kept) = kept.filter(|_| done.is_ok()) {
+            let _ = std::fs::remove_file(kept);
+        }
+    }
+}
+
+/// Removes what `undo` keeps on disk, once its transaction committed.
+fn forget(undo: &[Undo]) {
+    for u in undo {
+        if let Undo::Text(_, _, Some(kept)) = u {
+            let _ = std::fs::remove_file(kept);
+        }
     }
 }
 
@@ -122,7 +139,7 @@ impl Db {
         let _ = heal_meta(&conn);
         crate::store::claims::make_view(&conn)?;
         crate::store::owner::make_view(&conn)?;
-        Ok(Db { conn, home: home.to_path_buf(), shared, person: false, warnings: Vec::new(), only: None, batch: None })
+        Ok(Db { conn, home: home.to_path_buf(), shared, person: false, warnings: Vec::new(), only: None, batch: None, token: String::new(), clean: true })
     }
 
     /// Returns an empty in-memory database for `home`, used to read a data root that has no database yet (rollout ledgers and an empty board list still work).
@@ -131,7 +148,7 @@ impl Db {
         conn.execute_batch(schema::SQL).map_err(sql_err)?;
         crate::store::claims::make_view(&conn)?;
         crate::store::owner::make_view(&conn)?;
-        Ok(Db { conn, home: home.to_path_buf(), shared: false, person: false, warnings: Vec::new(), only: None, batch: None })
+        Ok(Db { conn, home: home.to_path_buf(), shared: false, person: false, warnings: Vec::new(), only: None, batch: None, token: String::new(), clean: true })
     }
 
     /// Opens the database of `home` read-only, waiting up to 5 s for a busy one; returns None when the database file does not exist yet.
@@ -155,21 +172,24 @@ impl Db {
         configure(&conn, busy)?;
         crate::store::claims::make_view(&conn)?;
         crate::store::owner::make_view(&conn)?;
-        Ok(Some(Db { conn, home: home.to_path_buf(), shared: false, person: false, warnings: Vec::new(), only: None, batch: None }))
+        Ok(Some(Db { conn, home: home.to_path_buf(), shared: false, person: false, warnings: Vec::new(), only: None, batch: None, token: String::new(), clean: true }))
     }
 
-    /// Runs `f` inside one `BEGIN IMMEDIATE` transaction (holding the shared-home lock first in shared mode) and commits it; when `f` or the commit fails, the transaction rolls back and every card text written through `WriteCtx::write_md` gets its previous bytes back (or is removed when it did not exist), as does every file `WriteCtx::moved` tells of. `f` sees `person` in the context, and the notices it adds to the context's `warnings` join `self.warnings` once the transaction commits. Inside `batch` it is a step of the batch's transaction instead: a failure undoes only the step.
+    /// Runs `f` inside one `BEGIN IMMEDIATE` transaction (holding the shared-home lock first in shared mode) and commits it, after finishing what a program that stopped in the middle of another transaction left (see `undo::settle`); when `f` or the commit fails, the transaction rolls back and every card text written through `WriteCtx::write_md` gets its previous bytes back (or is removed when it did not exist), as does every file `WriteCtx::moved` tells of. `f` sees `person` in the context, and the notices it adds to the context's `warnings` join `self.warnings` once the transaction commits. Inside `batch` it is a step of the batch's transaction instead: a failure undoes only the step.
     pub fn write<T>(&mut self, f: impl FnOnce(&mut WriteCtx) -> Result<T>) -> Result<T> {
         let step = self.batch.is_some();
         let _guard = if self.shared && !step { Some(crate::store::lock::HomeLock::acquire(&self.home)?) } else { None };
         self.conn.execute_batch(if step { "SAVEPOINT step" } else { "BEGIN IMMEDIATE" }).map_err(sql_err)?;
-        let mut ctx = WriteCtx { tx: &self.conn, person: self.person, warnings: Vec::new(), undo: Vec::new() };
+        if !step {
+            self.begin();
+        }
+        let mut ctx = WriteCtx { tx: &self.conn, person: self.person, warnings: Vec::new(), undo: Vec::new(), home: &self.home, token: &self.token };
         let out = f(&mut ctx);
         let WriteCtx { undo, warnings, .. } = ctx;
-        let result = out.and_then(|v| self.conn.execute_batch(if step { "RELEASE step" } else { "COMMIT" }).map(|_| v).map_err(sql_err));
+        let result = out.and_then(|v| if step { self.conn.execute_batch("RELEASE step").map_err(sql_err) } else { self.commit(&undo) }.map(|_| v));
         if result.is_err() {
-            let _ = self.conn.execute_batch(if step { "ROLLBACK TO step; RELEASE step" } else { "ROLLBACK" });
             put_back(undo);
+            let _ = self.conn.execute_batch(if step { "ROLLBACK TO step; RELEASE step" } else { "ROLLBACK" });
             return result;
         }
         self.warnings.extend(warnings);
@@ -179,6 +199,22 @@ impl Db {
         result
     }
 
+    /// Names the transaction just begun and finishes what another one left (see `undo::settle`).
+    fn begin(&mut self) {
+        self.token = undo::token();
+        self.clean = undo::settle(&self.conn, &self.home).unwrap_or(false);
+    }
+
+    /// Commits the open transaction, whose changes to files are `undo`, and removes what was kept to undo them.
+    fn commit(&self, undo: &[Undo]) -> Result<()> {
+        if undo.iter().any(|u| matches!(u, Undo::Text(_, _, Some(_)))) {
+            undo::stand(&self.conn, &self.token, self.clean)?;
+        }
+        self.conn.execute_batch("COMMIT").map_err(sql_err)?;
+        forget(undo);
+        Ok(())
+    }
+
     /// Runs `f`, whose writes (see `write`) all go in one transaction: they are kept together, or, when `f` or the commit fails, all undone, texts and moved files included, with none of their notices. Inside another batch it is part of that one.
     pub fn batch<T>(&mut self, f: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
         if self.batch.is_some() {
@@ -186,13 +222,15 @@ impl Db {
         }
         let _guard = if self.shared { Some(crate::store::lock::HomeLock::acquire(&self.home)?) } else { None };
         self.conn.execute_batch("BEGIN IMMEDIATE").map_err(sql_err)?;
+        self.begin();
         self.batch = Some(Vec::new());
         let told = self.warnings.len();
-        let result = f(self).and_then(|v| self.conn.execute_batch("COMMIT").map(|_| v).map_err(sql_err));
+        let done = f(self);
         let undo = self.batch.take().unwrap_or_default();
+        let result = done.and_then(|v| self.commit(&undo).map(|_| v));
         if result.is_err() {
-            let _ = self.conn.execute_batch("ROLLBACK");
             put_back(undo);
+            let _ = self.conn.execute_batch("ROLLBACK");
             self.warnings.truncate(told);
         }
         result
@@ -200,11 +238,15 @@ impl Db {
 }
 
 impl WriteCtx<'_> {
-    /// Writes a card text file atomically and remembers its previous bytes so a failed transaction can put them back.
+    /// Writes a card text file atomically and remembers its previous bytes, on disk too (see `undo::keep`), so a failed or interrupted transaction can put them back.
     pub fn write_md(&mut self, path: &Path, text: &str) -> Result<()> {
         let old = std::fs::read(path).ok();
-        atomic_write(path, text.as_bytes())?;
-        self.undo.push(Undo::Text(path.to_path_buf(), old));
+        let kept = undo::keep(self.home, self.token, path, text.as_bytes())?;
+        if let Err(e) = atomic_write(path, text.as_bytes()) {
+            let _ = kept.map(std::fs::remove_file);
+            return Err(e);
+        }
+        self.undo.push(Undo::Text(path.to_path_buf(), old, kept));
         Ok(())
     }
 
@@ -266,5 +308,43 @@ mod claim_columns_tests {
             db.write(|ctx| ctx.tx.execute("INSERT OR REPLACE INTO meta VALUES ('a', 'x')", []).map(|_| ()).map_err(sql_err)).unwrap();
             assert!(!heal_meta(&db.conn).unwrap());
         }
+    }
+}
+
+#[cfg(test)]
+mod undo_tests {
+    use super::*;
+
+    /// Checks that the texts of a transaction whose program stopped before the commit go back at the next one, a new one leaving and one edited since staying, and that those of one that stopped right after the commit stand.
+    #[test]
+    fn texts_of_an_interrupted_transaction_go_back() {
+        let t = tempfile::tempdir().unwrap();
+        let cards = t.path().join("b").join("cards");
+        let read = |c: &str| std::fs::read_to_string(cards.join(c)).ok();
+        let left = || std::fs::read_dir(t.path().join("_undo")).unwrap().count();
+        let mut db = Db::open_rw(t.path()).unwrap();
+        db.write(|c| ["1.md", "2.md"].iter().try_for_each(|f| c.write_md(&cards.join(f), "old"))).unwrap();
+        assert_eq!(left(), 0);
+        let stop = |texts: &[(&str, &str)], commit: bool| {
+            let conn = Connection::open(db_path(t.path())).unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let token = undo::token();
+            let mut c = WriteCtx { tx: &conn, person: false, warnings: Vec::new(), undo: Vec::new(), home: t.path(), token: &token };
+            for (f, text) in texts {
+                c.write_md(&cards.join(f), text).unwrap();
+            }
+            if commit {
+                undo::stand(&conn, &token, true).unwrap();
+                conn.execute_batch("COMMIT").unwrap();
+            }
+        };
+        stop(&[("1.md", "half"), ("1.md", "whole"), ("2.md", "whole"), ("3.md", "whole")], false);
+        std::fs::write(cards.join("2.md"), "by hand").unwrap();
+        db.write(|_| Ok(())).unwrap();
+        assert_eq!((read("1.md").as_deref(), read("2.md").as_deref(), read("3.md"), left()), (Some("old"), Some("by hand"), None, 0));
+        stop(&[("1.md", "new")], true);
+        assert_eq!(left(), 1);
+        db.batch(|_| Ok(())).unwrap();
+        assert_eq!((read("1.md").as_deref(), left()), (Some("new"), 0));
     }
 }
