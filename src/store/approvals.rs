@@ -954,7 +954,10 @@ impl Board {
         if self.by_hand(ctx)? {
             return Ok(());
         }
-        let gates = gates(ctx.tx, self)?;
+        let (gates, had) = (gates(ctx.tx, self)?, gates(ctx.tx, was)?);
+        if gates.is_empty() && had.is_empty() {
+            return Ok(());
+        }
         let open = |b: &Board| b.lanes().into_iter().filter(|l| l.status.as_deref() == Some("todo") && !l.later && !gates.contains(&l.key)).map(|l| l.key).collect::<Vec<_>>();
         let before = open(was);
         if self.asks_first(ctx.tx)?.is_none() && was.asks_first(ctx.tx)?.is_some() || open(self).iter().any(|k| !before.contains(k)) {
