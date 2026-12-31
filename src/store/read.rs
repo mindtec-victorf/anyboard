@@ -751,7 +751,9 @@ impl Board {
         }
         let doubts = doubts(&evs);
         if !doubts.is_empty() {
+            let who: Vec<String> = doubts.iter().map(|t| doubter(&evs, t)).collect();
             v.insert("unproven".into(), json!(doubts));
+            v.insert("unproven_by".into(), json!(who));
         }
         let (files, detached) = filed_of(&evs);
         let detached: Vec<Map<String, Value>> = detached.into_iter().filter(|f| self.kept(cid, f)).collect();
@@ -847,6 +849,18 @@ pub fn doubts(evs: &[Map<String, Value>]) -> Vec<String> {
         }
     }
     left
+}
+
+/// Returns who said point `t` of `doubts` is not proven, as the newest note of `evs` that says so signs it (see `owner::signed`); empty when unsigned.
+fn doubter(evs: &[Map<String, Value>], t: &str) -> String {
+    let said = |e: &&Map<String, Value>| e.get("unproven").and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| x == t));
+    evs.iter().rev().find(said).map(|e| crate::store::owner::signed(e, "by")).unwrap_or_default()
+}
+
+/// Returns point `i` (0-based) of the `unproven` list of card detail `d` as it is printed: `<i+1>. <text>`, then who said it when known.
+pub fn doubt_line(d: &Map<String, Value>, i: usize, t: &Value) -> String {
+    let by = d.get("unproven_by").and_then(|l| l.get(i)).and_then(Value::as_str).filter(|b| !b.is_empty());
+    format!("{}. {}{}", i + 1, crate::model::text::flat(t), by.map(|b| format!(" ({b})")).unwrap_or_default())
 }
 
 /// Returns the last `n` items (all items for n = 0; a negative n drops the first |n|).

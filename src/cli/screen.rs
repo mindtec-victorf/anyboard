@@ -359,7 +359,7 @@ impl<'a> Sheet<'a> {
         let mut s = self.yes.clone();
         if !doubts.is_empty() {
             s.push_str("not proven yet:\n");
-            s.extend(doubts.iter().enumerate().map(|(i, t)| format!("  {}. {}\n", i + 1, flat(t))));
+            s.extend(doubts.iter().enumerate().map(|(i, t)| format!("  {}\n", crate::store::read::doubt_line(&self.detail, i, t))));
             let sha = self.detail.get("events").and_then(Value::as_array).into_iter().flatten().rev().filter(|e| e["auto"] == "commit").find_map(|e| e["sha"].as_str());
             s.extend(sha.map(|sha| format!("  if the last commit proves one: {} check {} --proves <n> --proof \"commit {sha}\"\n", cli_invocation(), self.at())));
         }
