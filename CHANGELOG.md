@@ -30,7 +30,7 @@
 - **An agent cannot open a waiting card by changing the columns** of a board with an approval column, nor by turning a divider into a card. Other changes to columns work as before.
 - **What you type survives a reload:** new cards, answers, comments and descriptions, until the tab closes.
 - **The page's server asks a key of every write over HTTP,** new at each start, given to its own page. A program that posts to `/api/` reads it from `GET /api/config` first (see `docs/api.md`).
-- **Errors in the terminal also come in Portuguese** for a person whose `DEVBOARD_LANG` is `pt`; agents go on reading English.
+- **With `DEVBOARD_LANG` set to `pt`, the command line answers in Portuguese:** errors, with the error on the first line, and the answers of the most used commands. An agent reads it too when the variable is set for it. Without the variable, with `--json` and over MCP nothing changes.
 - **The desktop app tells of a new version** in the menu of its tray icon (`DEVBOARD_NO_UPDATE=1` turns it off), and the files of a release carry a signed record of their build.
 - **The installers bring the newest published version,** not the code of `main`, and check it against the `SHA256SUMS` of the release. `DEVBOARD_VERSION` picks one; a Mac binary is used when the release has it.
 - **A sync that reached a limit of the Cloud says so,** in the terminal and on the page. It keeps your changes and goes on by itself.

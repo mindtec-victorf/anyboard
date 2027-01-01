@@ -1,4 +1,5 @@
 use crate::cli::context::{clip, Focus};
+use crate::cli::fmt::either;
 use crate::cli::hook::cli_invocation;
 use crate::cli::navigate::arg;
 use crate::error::Result;
@@ -180,7 +181,7 @@ fn full(view: &Map<String, Value>) -> bool {
 pub fn step(home: &Path, bid: &str, view: &Map<String, Value>) -> Option<String> {
     let next = view.get("next").filter(|n| !n.is_null() && !full(view)).map(plain);
     let first = |n: &String| crate::cli::notice::once(home, &format!("add:next:{bid}:{}:{}", view.get("id").map(plain).unwrap_or_default(), clip(n, 40))) != Some(false);
-    next.filter(first).map(|n| format!("next step is still \"{}\"", clip(&n, 60)))
+    next.filter(first).map(|n| format!("{} \"{}\"", either("next step is still", "o próximo passo ainda é"), clip(&n, 60)))
 }
 
 /// Returns that nothing was ticked for a while on card `cid`, as parts of a one-line answer (none for a card that is done or has no open item): counting its notes, ticks and attachments, automatic records left out, it is told when those written after the last tick are a multiple of `NEXT_EVERY`.
@@ -199,7 +200,8 @@ pub fn old_next(b: &Board, db: &Db, cid: &str) -> Result<Vec<String>> {
     let mut s = Vec::new();
     if let Some([all, done]) = view.get("checklist").and_then(Value::as_array).map(Vec::as_slice).filter(|c| c.len() == 2 && c[0] != c[1]) {
         if let Some(after) = due(events.iter().rposition(|e| kind(e) == "check")) {
-            s.push(format!("{} of {} items ticked, none in the last {after} entries: check {id} <n> <n> --board {at}", plain(done), plain(all)));
+            let (done, all) = (plain(done), plain(all));
+            s.push(format!("{}: check {id} <n> <n> --board {at}", either(format!("{done} of {all} items ticked, none in the last {after} entries"), format!("{done} de {all} itens marcados, nenhum nos últimos {after} registros"))));
         }
     }
     Ok(s)
@@ -220,9 +222,10 @@ pub fn unticked(b: &Board, db: &Db, cid: &str, agent: &str) -> Result<Option<Str
 /// Returns what `note` answers with, as the parts of one line: the size of the text as it was saved; for a card with every item ticked, how to add an item for new work; and that the next step got old, when it did (see `old_next`).
 pub fn noted(b: &Board, db: &Db, cid: &str, text: &str) -> Result<Vec<String>> {
     let text = text.trim();
-    let mut s = vec![format!("note, {} characters", text.chars().count())];
+    let size = text.chars().count();
+    let mut s = vec![either(format!("note, {size} characters"), format!("nota, {size} caracteres"))];
     if full(&b.view(&db.conn, cid)?) {
-        s.push(format!("every item is ticked; for new work, add an item: item {} \"...\" --board {}", arg(cid), arg(&b.id)));
+        s.push(format!("{}: item {} \"...\" --board {}", either("every item is ticked; for new work, add an item", "todos os itens estão marcados; para trabalho novo, junte um item"), arg(cid), arg(&b.id)));
     }
     s.extend(old_next(b, db, cid)?);
     Ok(s)

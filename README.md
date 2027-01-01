@@ -266,7 +266,7 @@ Every command has `--help`. Exit codes: `0` ok, `1` problems found, `2` usage er
 | `DEVBOARD_WSL` | — | `native` keeps the Linux devboard and its own data on WSL instead of the Windows one |
 | `DEVBOARD_AGENT` | — | The agent's name, used for claims and to sign changes |
 | `DEVBOARD_AGENT_CMD` | `claude` | The agent the card's robot button opens in a new terminal, in the board's repository folder, with the card as its request (`codex`, `claude --model opus`…) |
-| `DEVBOARD_LANG` | `en` | Language of the page: `en`, `pt-BR`, `es`, `fr`, `de`, `it`, `ja`, `zh-CN`. Each file in `skills/devboard/web/i18n/` is a language; to add one, copy `en.json` and translate it |
+| `DEVBOARD_LANG` | `en` | Language of the page: `en`, `pt-BR`, `es`, `fr`, `de`, `it`, `ja`, `zh-CN`. With `pt`, the command line also gives its errors and the answers of common commands in Portuguese, except with `--json` and over MCP. Each file in `skills/devboard/web/i18n/` is a language; to add one, copy `en.json` and translate it |
 | `DEVBOARD_TEMPLATE` | `stages` | Template used by `init` |
 | `DEVBOARD_ROLLOUTS` | `~/.devboard/rollouts` | Folders scanned for rollout ledgers |
 | `DEVBOARD_NOTIFY` | `1` | `0` turns off the desktop notice when an agent hands you something |

@@ -1,6 +1,6 @@
 use crate::cli::args::{numbers, Common};
 use crate::cli::commands::{agent_name, board_of, brief_levels, require_checklist, require_open, shown, some, step_told, Ctx};
-use crate::cli::fmt::{line, out, plain, portuguese};
+use crate::cli::fmt::{either, line, out, plain, portuguese};
 use crate::cli::{crew, handoff};
 use crate::cli::context::clip;
 use crate::cli::hook::{cli_invocation, load_seen, seen_file};
@@ -184,12 +184,12 @@ pub fn ticked(was: &str, now: &str, ns: &[i64], done: bool) -> Vec<String> {
     let before = checklist(was);
     let had = |n: &i64| usize::try_from(*n - 1).ok().and_then(|i| before.get(i)).is_some_and(|x| x.1 == done);
     let (same, new): (Vec<i64>, Vec<i64>) = ns.iter().copied().partition(had);
-    let state = if done { "ticked" } else { "unticked" };
-    let mut parts: Vec<String> = [(new, ""), (same, "already ")].iter().filter(|l| !l.0.is_empty()).map(|(l, already)| format!("{already}{state} {} of {}", spans(l), items.len())).collect();
+    let (state, pt) = if done { ("ticked", "marcado") } else { ("unticked", "desmarcado") };
+    let mut parts: Vec<String> = [(new, "", ""), (same, "already ", "já ")].iter().filter(|l| !l.0.is_empty()).map(|(l, already, ja)| either(format!("{already}{state} {} of {}", spans(l), items.len()), format!("{ja}{pt} {} de {}", spans(l), items.len()))).collect();
     parts.extend(match items.iter().position(|i| !i.1) {
         None if items.is_empty() => None,
-        None => Some("every item is ticked".to_string()),
-        Some(i) => Some(format!("next item {}: {}", i + 1, clip(&items[i].2, 60))),
+        None => Some(either("every item is ticked", "todos os itens estão marcados")),
+        Some(i) => Some(format!("{} {}: {}", either("next item", "próximo item"), i + 1, clip(&items[i].2, 60))),
     });
     parts
 }
@@ -215,7 +215,8 @@ pub fn to_close(tb: &Board, db: &Db, cid: &str) -> Result<String> {
     let from = |t: &str| evs.iter().rfind(|e| e.get("unproven").and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| x == t))).and_then(crate::store::owner::theirs);
     let doubts: Vec<String> = crate::store::read::doubts(&evs).into_iter().map(|t| crate::store::hands::credited(&t, from(&t).as_deref())).collect();
     let doubts = if doubts.is_empty() { String::new() } else { format!("  not proven yet: {}\n", doubts.iter().enumerate().map(|(i, t)| format!("{}. {t}", i + 1)).collect::<Vec<_>>().join("; ")) };
-    Ok(format!("{check}{doubts}  card {cid} is in final, not done{proof}close it: devboard move {id} done {at}\n"))
+    let close = either(format!("card {cid} is in final, not done{proof}close it"), format!("o card {cid} está em final, ainda não feito{}feche com", proof.replace(": add the proof", ": junte a prova").replace("), then ", "), depois ")));
+    Ok(format!("{check}{doubts}  {close}: devboard move {id} done {at}\n"))
 }
 
 /// Claims card `card` of board `b` for `agent` for 2h, as `claim` does, and returns (its board, its id there, whether `agent` was not on it before). Fails, writing nothing, when the card does not exist, is done or has no checklist.

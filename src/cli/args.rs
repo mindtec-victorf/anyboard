@@ -629,7 +629,7 @@ pub fn parse() -> Cli {
     use clap::{CommandFactory, FromArgMatches};
     let cmd = Cli::command().infer_long_args(true).mut_subcommands(|s| s.infer_long_args(true));
     let args = one_board(dashed(std::env::args_os().map(|a| a.to_string_lossy().into_owned()))).unwrap_or_else(|e| {
-        eprintln!("{}", e.render());
+        eprintln!("{}", crate::cli::fmt::error_text(&e));
         std::process::exit(e.exit_code())
     });
     let args = usual(args, &cmd);
@@ -638,7 +638,8 @@ pub fn parse() -> Cli {
         if !e.use_stderr() {
             e.exit()
         }
-        eprintln!("{}", crate::error::headline_last(&e.to_string()));
+        let text = e.to_string();
+        eprintln!("{}", crate::cli::fmt::either(crate::error::headline_last(&text), text.trim_end().replacen("error: ", "erro: ", 1)));
         std::process::exit(e.exit_code())
     })
 }

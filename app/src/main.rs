@@ -36,6 +36,7 @@ fn main() {
     if std::env::var("DEVBOARD_LANG").map_or(true, |l| l.trim().is_empty()) {
         if let Some(l) = system_lang() {
             std::env::set_var("DEVBOARD_LANG", l);
+            std::env::set_var("DEVBOARD_LANG_GUESSED", "1");
         }
     }
     std::env::set_var("DEVBOARD_EMBEDDED", "1");

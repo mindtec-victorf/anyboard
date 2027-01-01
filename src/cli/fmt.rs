@@ -27,18 +27,32 @@ pub fn portuguese() -> bool {
     std::env::var("DEVBOARD_LANG").is_ok_and(|l| l.to_lowercase().starts_with("pt"))
 }
 
-/// Returns error `e` as the terminal shows it (see `BoardError::render`), empty for one that shows nothing; for a person at a terminal (see `heard::at_terminal`) whose `DEVBOARD_LANG` is Portuguese, the same in Portuguese comes on the next line when it has words for it. Agents always read English. A failure of the Cloud is told in the words of the page (see `codes::cloud`), in one language.
+/// Returns whether what this command prints is in Portuguese: `DEVBOARD_LANG` asks for it (see `portuguese`), whoever runs the command, and no program reads the text, which is so with `--json`, whole or shortened, and while `capture` runs, as for MCP.
+fn speaks_portuguese() -> bool {
+    portuguese() && !CAPTURE.with(|c| c.borrow().is_some()) && !std::env::args_os().any(|a| a.to_str().is_some_and(|a| a.len() > 2 && "--json".starts_with(a)))
+}
+
+/// Returns `pt` when this command answers in Portuguese (see `speaks_portuguese`), else `en`.
+pub fn either(en: impl Into<String>, pt: impl Into<String>) -> String {
+    if speaks_portuguese() { pt.into() } else { en.into() }
+}
+
+/// Returns error `e` as the terminal shows it, empty for one that shows nothing. In English it is `BoardError::render`. When the command answers in Portuguese (see `speaks_portuguese`) it starts with `erro: ` or `conflito: ` and the error, and what helps comes after: the words of the terminal (see `codes::terminal`), else those of the page with the original message on the next line, else the message in English. A failure of the Cloud is told in the words of the page (see `codes::cloud`) in both languages.
 pub fn error_text(e: &crate::error::BoardError) -> String {
-    let pt = portuguese() && crate::cli::heard::at_terminal();
-    if let Some(told) = crate::server::codes::cloud(e, pt) {
-        return format!("error: {told}");
+    use crate::error::BoardError::{Claimed, Conflict};
+    use crate::server::codes;
+    let pt = speaks_portuguese();
+    let told = codes::cloud(e, pt);
+    if !pt {
+        return told.map_or_else(|| e.render(), |t| format!("error: {t}"));
     }
-    let text = e.render();
-    let said = text.lines().last().and_then(|l| l.split_once(": ")).map(|(_, m)| m);
-    match said.filter(|_| pt).and_then(crate::server::codes::portuguese) {
-        Some(pt) => format!("{text}\n{pt}"),
-        None => text,
+    let text = e.message();
+    if text.is_empty() {
+        return text;
     }
+    let head = if matches!(e, Claimed(_) | Conflict(..)) { "conflito" } else { "erro" };
+    let said = told.or_else(|| codes::terminal(&text)).or_else(|| codes::portuguese(&text).map(|pt| format!("{pt}\n{text}")));
+    format!("{head}: {}", said.unwrap_or(text))
 }
 
 /// Writes one warning line to stderr, or into the buffer of a running `capture`.
@@ -149,7 +163,7 @@ pub fn line(c: &Map<String, Value>) -> String {
     s
 }
 
-/// Returns the one-line answer of a write on a card whose view went from `was` to `now`: `saved`, each field that changed as `<field>: <new value>`, or only its name when the value has more than 20 characters, `column <a> → <b>` and the texts of `more`, joined by ` · `; `nothing changed` when there is none of these. The fields that only put the card in its column are left out when the column changed.
+/// Returns the one-line answer of a write on a card whose view went from `was` to `now`: `saved`, each field that changed as `<field>: <new value>`, or only its name when the value has more than 20 characters, `column <a> → <b>` and the texts of `more`, joined by ` · `; `nothing changed` when there is none of these; in Portuguese when the command answers in it (see `either`). The fields that only put the card in its column are left out when the column changed.
 pub fn told(was: &Map<String, Value>, now: &Map<String, Value>, more: &[String]) -> String {
     let get = |m: &Map<String, Value>, k: &str| m.get(k).filter(|v| truthy(Some(v))).cloned().unwrap_or(Value::Null);
     let moved = get(was, "column") != get(now, "column");
@@ -162,13 +176,13 @@ pub fn told(was: &Map<String, Value>, now: &Map<String, Value>, more: &[String])
         }
     }
     if moved {
-        parts.push(format!("column {} → {}", plain(&get(was, "column")), plain(&get(now, "column"))));
+        parts.push(format!("{} {} → {}", either("column", "coluna"), plain(&get(was, "column")), plain(&get(now, "column"))));
     }
     parts.extend(more.iter().cloned());
     if parts.is_empty() {
-        return "nothing changed".into();
+        return either("nothing changed", "nada mudou");
     }
-    format!("saved · {}", parts.join(" · "))
+    format!("{} · {}", either("saved", "salvo"), parts.join(" · "))
 }
 
 /// Returns what field `k` lost in a sync, by `x` ({kept, lost}, and for the text `gone`, the lines that went), each value cut to 60 characters: `k: "<lost>" went, "<kept>" stayed`, or for the text how many lines went and the first of them.
