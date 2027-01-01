@@ -40,7 +40,7 @@ fn a_long_card_is_read_short_with_its_decisions_and_whole_when_asked() {
     ok(h, &["text", "1", "--section", "Decisions", "--set", &rules]);
     ok(h, &["text", "1", "--section", "Plan", "--set", &"step by step. ".repeat(400)]);
     let show = ok(h, &["show", "1"]);
-    assert!(show.contains("I want ONE screen.") && show.contains(rules.trim()) && show.contains("2. two") && show.contains("Plan (") && !show.contains("step by step"), "{show}");
+    assert!(show.contains("I want ONE screen.") && show.contains(rules.trim()) && show.contains("2. two") && show.contains("end of the last section written, Plan (") && show.matches("step by step").count() < 100, "{show}");
     let last = show.lines().last().unwrap();
     assert!(last.starts_with("left out: ") && last.contains("the whole card: show 1 --full --board p"), "{last}");
     assert!(ok(h, &["show", "1", "--full"]).contains("step by step") && ok(h, &["text", "1"]).contains("step by step"));

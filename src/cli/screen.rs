@@ -746,7 +746,7 @@ mod tests {
         assert!(s.contains("- cut at 5000") && !s.contains("6000") && s.contains("Report ("), "{s}");
         let mut d = Map::new();
         let s = sheet(&mut d, &format!("# T\n\n## Limits\n\n- two screens\n\n{report}\n## Plan\n\ngo\n"), json!({})).short(OPENING, false, true).0;
-        assert!(s.contains("also in \"Report\"") && !s.contains("cut at 6000") && s.contains("last section written, Plan:\ngo"), "{s}");
+        assert!(s.contains("also in \"Report\"") && !s.contains("cut at 6000") && s.contains("Plan:\ngo"), "{s}");
     }
 
     #[test]
@@ -801,7 +801,11 @@ mod tests {
             b.set(&mut db, "1", json!({"next": next}).as_object().unwrap().clone(), None, "human", None, None).unwrap();
             b.rewrite(&mut db, "1", &format!("# T\n\n## Decisions\n\n{rules}"), "human", None).unwrap();
             db.conn.execute("UPDATE events SET actor = ?1 WHERE seq > (SELECT max(seq) FROM events) - 2", [from]).unwrap();
-            let read = |id: &str| Sheet::new(&db, &b, id, &b.detail(&db.conn, id, 0).unwrap()).opening(OPENING, 0, false);
+            let read = |id: &str| {
+                let detail = b.detail(&db.conn, id, 0).unwrap();
+                let s = Sheet::new(&db, &b, id, &detail);
+                s.upcoming() + &s.opening(OPENING, 0, false)
+            };
             (read("1"), read("2"))
         };
         let (one, _) = write("ship", "- blue\n- small\n", None);

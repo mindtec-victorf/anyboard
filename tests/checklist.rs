@@ -480,7 +480,8 @@ fn an_approval_column_does_not_open_with_words_an_agent_brings() {
     for off in ["--no-approval", "--remove"] {
         assert_ne!(dev(h, &["column", "todo", off]).2, 0, "{off}");
     }
-    assert_eq!(dev(h, &["requests"]).0.matches("Is this your yes").count(), 1, "the question it replaces is closed");
+    let open = dev(h, &["requests"]).0;
+    assert!(open.contains("1#2 ") && !open.contains("1#1 "), "the question it replaces is closed: {open}");
 }
 
 #[test]
