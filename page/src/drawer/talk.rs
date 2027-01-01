@@ -90,6 +90,7 @@ pub(super) fn conversation() -> Element {
             line(v)
         });
     }
+    list.extend(waiting(&x).iter().filter(|w| s(field(w, "op"), "op") == "message").map(|w| el("div.mw").c(el("div.msg.me").c(face("human")).c(el("div.bub").c(waiting_head(w)).c(render_md(&s(field(w, "op"), "text"), false))))));
     let fresh = total as i64 - seen as i64;
     let db = el("div.db.conv").a("role", "tabpanel").e();
     let db2 = db.clone();
@@ -116,6 +117,33 @@ pub(super) fn conversation() -> Element {
         }
     });
     db
+}
+
+/// Returns whether card `d` shows a comment or an answer written with the id `eid`.
+pub(super) fn written(d: &Value, eid: &str) -> bool {
+    arr(d, "messages").iter().any(|m| s(m, "eid") == eid || arr(m, "replies").iter().any(|r| s(r, "eid") == eid))
+}
+
+/// Returns the comments of the person not sent yet to the open card (see `outbox::of`) that it does not show already.
+fn waiting(x: &St) -> Vec<Value> {
+    let (b, c) = target(&x.board, &x.d);
+    crate::outbox::of(&b, &c).into_iter().filter(|w| !written(&x.d, &s(w, "eid"))).collect()
+}
+
+/// Returns the line over comment `w`, not sent yet: the person and its time or, when it waits for the connection, that it does, with a button that gives up sending it and puts its text back in its box.
+fn waiting_head(w: &Value) -> El {
+    let (late, eid) = (w["late"] == true, s(w, "eid"));
+    let when = if late { t("wait.mark") } else { ago(&String::from(js_sys::Date::new(&n(w, "at").unwrap_or(0.0).into()).to_iso_string())) };
+    el("div.m").c(el("b").c(who("human"))).c(format!(" · {when}")).c(late.then(|| el("button.edited.unsend").a("type", "button").on("click", move |_| {
+        if let Some(x) = crate::outbox::take(&eid) {
+            give_back(&x);
+        }
+    }).c(t("wait.stop"))))
+}
+
+/// Returns whether message `m` is, or was, a question to the person: an answer to it may settle what the card asks, so it never waits for the connection.
+fn asked_person(m: &Value) -> bool {
+    m.get("prev_assignee").is_some() || s(m, "to") == "user"
 }
 
 /// Returns the approval the open card waits for from who reads it (`approval_request` of the card), None without one or on a read-only card.
@@ -170,8 +198,7 @@ pub(super) fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
     } else {
         None
     };
-    let to_person = m.get("prev_assignee").is_some() || s(m, "to") == "user";
-    let decided = (to_person && arr(m, "replies").iter().any(|r| is_me(&s(r, "by")))).then(|| {
+    let decided = (asked_person(m) && arr(m, "replies").iter().any(|r| is_me(&s(r, "by")))).then(|| {
         let (b, c) = target(&x.board, &x.d);
         crate::mine::decision_link(&b, &c, &mn)
     });
@@ -455,14 +482,16 @@ pub(super) fn unsay(n: String) {
     });
 }
 
-/// Returns the thread under message `m`, with `open_box` (a reply or answer box) at its end: every answer in order with its writer's avatar, time, whether it came from outside the window of the app (see `outside`), "back to the session" button when an agent session wrote it, and markdown text, edited as a message is (see `bubble`). A thread of more than two answers with no box open starts folded as one line with the avatars of who answered, "N replies" and the time of the last one, and opens on click (it stays open while the card is open). Returns nothing when there are no answers and no box.
+/// Returns the thread under message `m`, with `open_box` (a reply or answer box) at its end: every answer in order with its writer's avatar, time, whether it came from outside the window of the app (see `outside`), "back to the session" button when an agent session wrote it, and markdown text, edited as a message is (see `bubble`). A thread of more than two answers with no box open starts folded as one line with the avatars of who answered, "N replies" and the time of the last one, and opens on click (it stays open while the card is open). The answers not sent yet come after the others and keep the thread open. Returns nothing when there are no answers and no box.
 pub(super) fn thread(m: &Value, x: &St, open_box: Option<El>, reply: Rc<dyn Fn()>) -> Option<El> {
     let list: Vec<Value> = if has(m, "replies") { arr(m, "replies").to_vec() } else if has(m, "reply") { vec![field(m, "reply").clone()] } else { Vec::new() };
-    if list.is_empty() && open_box.is_none() {
+    let mn = s(m, "n");
+    let late: Vec<El> = waiting(x).iter().filter(|w| s(field(w, "op"), "op") == "reply" && s(field(w, "op"), "n") == mn)
+        .map(|w| el("div.rep").c(face("human")).c(el("div").c(waiting_head(w)).c(render_md(&s(field(w, "op"), "text"), false)))).collect();
+    if list.is_empty() && late.is_empty() && open_box.is_none() {
         return None;
     }
-    let mn = s(m, "n");
-    if list.len() > 2 && open_box.is_none() && !x.threads.contains(&mn) {
+    if list.len() > 2 && late.is_empty() && open_box.is_none() && !x.threads.contains(&mn) {
         let mut people: Vec<String> = Vec::new();
         for r in &list {
             let b = s(r, "by");
@@ -492,7 +521,7 @@ pub(super) fn thread(m: &Value, x: &St, open_box: Option<El>, reply: Rc<dyn Fn()
             el("span.tools").c(el("button.q").a("title", t("drawer.reword")).on("click", move |_| start_reword(&k)).c(t("drawer.reword")))
         });
         el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(writer(r))).c(format!(" · {}", ago(&s(r, "ts")))).c(outside(r)).c(crate::session::back_button(r, &by)).c(edited_mark(r, &key, x)).c(edit)).c(said(r, &mn, Some(r), editing, x)).c((!editing).then(|| reactions(r, &mn, true, ro, reply.clone())).flatten()))
-    }).collect::<Vec<_>>()).c(open_box))
+    }).collect::<Vec<_>>()).c(late).c(open_box))
 }
 
 /// Returns the reactions row of message `n` held in `v`, or of its answer `v` when `answer` (named by its writer and time, see `Board::react`): one chip per emoji with its count (marked when the person is among who reacted, whose names show on hover) that turns the person's reaction on or off, a button that opens the emoji row (see `compose::emoji_menu`) to add one, and Reply, which runs `reply`. Read-only shows the chips only, and nothing when there are none.
@@ -534,7 +563,7 @@ pub(super) fn reactions(v: &Value, n: &str, answer: bool, ro: bool, reply: Rc<dy
     Some(el("div.rx").c(chips).c(add).c(respond))
 }
 
-/// Returns the reply box of message `m`: a text area that offers mentions (see `compose::wire_mentions`), Cancel and Reply; Reply adds the text to the message's thread (an empty text only shows a notice). The text typed is kept as a draft (see `mine::keep_draft`) until it is sent or Cancel.
+/// Returns the reply box of message `m`: a text area that offers mentions (see `compose::wire_mentions`), Cancel and Reply; Reply adds the text to the message's thread (an empty text only shows a notice), waiting for the connection when there is none (see `outbox::add`) unless the message is a question to the person (see `asked_person`), whose answer comes back to the box. The text typed is kept as a draft (see `mine::keep_draft`) until it is sent or Cancel.
 pub(super) fn reply_box(m: &Value) -> El {
     let area: HtmlTextAreaElement = el("textarea#reply-box").a("aria-label", t("drawer.reply")).a("placeholder", tf("drawer.reply_hint", &[("who", &writer(m))])).e().unchecked_into();
     crate::compose::wire_mentions(&area, Rc::new(mentionable));
@@ -544,7 +573,7 @@ pub(super) fn reply_box(m: &Value) -> El {
         let slot = slot.clone();
         crate::dom::listen(&area, "input", false, move |e| crate::mine::keep_draft(&slot, Some(crate::dom::target_value(&e))));
     }
-    let (a2, n, sent, dropped) = (area.clone(), s(m, "n"), slot.clone(), slot);
+    let (a2, n, sent, dropped, question) = (area.clone(), s(m, "n"), slot.clone(), slot, asked_person(m));
     let send: Rc<dyn Fn()> = Rc::new(move || {
         let txt = a2.value().trim().to_string();
         if txt.is_empty() {
@@ -556,8 +585,14 @@ pub(super) fn reply_box(m: &Value) -> El {
             s.replying = None;
             s.threads.insert(n.clone());
         });
+        let num: Value = serde_json::from_str(&n).unwrap_or(Value::String(n.clone()));
+        if !question {
+            let (x, op) = (st(), json!({"op": "reply", "n": num, "text": txt}));
+            let (b, c) = target(&x.board, &x.d);
+            crate::outbox::add(&b, &c, op, &txt, Value::Null, &slot);
+            return render();
+        }
         spawn(async move {
-            let num: Value = serde_json::from_str(&n).unwrap_or(Value::String(n.clone()));
             if !write(vec![json!({"op": "reply", "n": num, "text": txt})]).await {
                 crate::mine::keep_draft(&slot, Some(txt.clone()));
                 if !drawer_open() {
@@ -600,14 +635,17 @@ pub(super) fn quote(m: &Value) {
         }
     }
     let cut: String = flat.chars().take(200).collect();
-    upd(|x| x.quote = Some((writer(m), cut)));
+    upd(|x| {
+        x.quote = Some((writer(m), cut));
+        x.talk = true;
+    });
     render();
     if let Some(c) = by_id("compose") {
         let _ = c.focus();
     }
 }
 
-/// Returns the message box to the agents: the quote being answered (removable), the formatting bar (see `compose::toolbar`; its image button uploads a picture to the card and puts it in the text), a text area that offers mentions (see `compose::wire_mentions`) and Send; the message starts with the quote as a markdown quote (an empty text only shows a notice), and the box empties at once; what is typed stays in the box of its card, also after the card is closed (see `mine::draft`), and a message that could not be sent goes back to it.
+/// Returns the message box to the agents: the quote being answered (removable), the formatting bar (see `compose::toolbar`; its image button uploads a picture to the card and puts it in the text), a text area that offers mentions (see `compose::wire_mentions`) and Send; the message starts with the quote as a markdown quote (an empty text only shows a notice), and the box empties at once; what is typed stays in the box of its card, also after the card is closed (see `mine::draft`), a message waits for the connection when there is none (see `outbox::add`) and one the server refuses goes back to the box. On a short phone it all stays closed under a button until the person opens it (see `fold`).
 pub(super) fn composer() -> El {
     let x = st();
     let area: HtmlTextAreaElement = el("textarea#compose").a("aria-label", t("ask.title")).a("placeholder", t("ask.placeholder")).data("card", format!("{}/{}", x.board, x.card)).e().unchecked_into();
@@ -626,25 +664,14 @@ pub(super) fn composer() -> El {
         upd(|s| s.quote = None);
         a2.set_value("");
         crate::mine::keep_draft(&slot, None);
-        let slot = slot.clone();
-        spawn(async move {
-            let body = match &q {
-                Some((by, qt)) => format!("> **{by}**: {qt}\n\n{txt}"),
-                None => txt.clone(),
-            };
-            if write(vec![json!({"op": "message", "text": body})]).await {
-                return toast(&t("toast.sent"));
-            }
-            let back = crate::mine::draft(&slot).map_or(txt.clone(), |now| format!("{txt}\n\n{now}"));
-            crate::mine::keep_draft(&slot, Some(back.clone()));
-            if shows(&slot, "msg") {
-                upd(|s| s.quote = q);
-                render();
-                if let Some(a) = by_id("compose").and_then(|a| a.dyn_into::<HtmlTextAreaElement>().ok()) {
-                    a.set_value(&back);
-                }
-            }
-        });
+        let body = match &q {
+            Some((by, qt)) => format!("> **{by}**: {qt}\n\n{txt}"),
+            None => txt.clone(),
+        };
+        let x = st();
+        let (b, c) = target(&x.board, &x.d);
+        crate::outbox::add(&b, &c, json!({"op": "message", "text": body}), &txt, json!(q), &slot);
+        comments_changed();
     });
     crate::compose::enter_sends(&area, send.clone());
     let a4 = area.clone();
@@ -675,7 +702,13 @@ pub(super) fn composer() -> El {
                 render();
             }).c(crate::dom::icon("x")))
     });
-    el("div.compose").c(quote_el).c(bar).c(Element::from(area)).c(Element::from(pick)).c(el("div.acts").c(el("button.btn").on("click", move |_| send()).c(t("ask.send"))))
+    let toggle = x.low.then(|| fold("fold-talk", "card-talk", t("ask.title"), x.talk, |s| s.talk = !s.talk).on("click", |_| {
+        if let Some(a) = by_id("compose").filter(|_| st().talk) {
+            focus(&a);
+        }
+    }));
+    el("div.compose").cls(if x.low { "low" } else { "" }).c(toggle).c(el("div").a("id", "card-talk").flag("hidden", !x.talk)
+        .c(quote_el).c(bar).c(Element::from(area)).c(Element::from(pick)).c(el("div.acts").c(el("button.btn").on("click", move |_| send()).c(t("ask.send")))))
 }
 
 /// Returns the ids of the people `mentionable` offers, the list `ui::is_person` checks an author against.
@@ -733,7 +766,7 @@ pub(super) fn mentionable() -> Vec<crate::compose::Who> {
     out
 }
 
-/// Returns the answer box of a request: what holds meanwhile and a button per option of the question (see `mine::choices`), a text area that also takes pasted or dropped files, a file picker, "Not now" and "Send answer"; files upload first and the answer lists their names (an answer with neither text nor files only shows a notice).
+/// Returns the answer box of a request: what holds meanwhile and a button per option of the question (see `mine::choices`), a text area that also takes pasted or dropped files, a file picker, "Not now" and "Send answer"; files upload first and the answer lists their names (an answer with neither text nor files only shows a notice). The text is kept as a draft until the server takes it, so one that did not go comes back to the box.
 pub(super) fn answer_box(req: Value) -> El {
     let files: Rc<RefCell<Vec<File>>> = Rc::default();
     let names = el("span.files-in").e();
@@ -756,6 +789,12 @@ pub(super) fn answer_box(req: Value) -> El {
         })
         .e()
         .unchecked_into();
+    let slot = draft_key(&st().board, &st().d, &format!("answer/{}", s(&req, "n")));
+    area.set_value(&crate::mine::draft(&slot).unwrap_or_default());
+    {
+        let slot = slot.clone();
+        listen(&area, "input", false, move |e| crate::mine::keep_draft(&slot, Some(target_value(&e))));
+    }
     let af2 = add_files.clone();
     let pick: HtmlInputElement = el("input").a("type", "file").flag("multiple", true).flag("hidden", true)
         .on("change", move |e| af2(files_of(&prop(&e.target().map(wasm_bindgen::JsValue::from).unwrap_or_default(), "files"))))
@@ -763,7 +802,7 @@ pub(super) fn answer_box(req: Value) -> El {
         .unchecked_into();
     let (a2, f2, rq) = (area.clone(), files.clone(), req.clone());
     let send = move |_| {
-        let (txt, fl, rq) = (a2.value().trim().to_string(), f2.borrow().clone(), rq.clone());
+        let (txt, fl, rq, slot) = (a2.value().trim().to_string(), f2.borrow().clone(), rq.clone(), slot.clone());
         if txt.is_empty() && fl.is_empty() {
             return toast(&t("req.empty"));
         }
@@ -782,7 +821,9 @@ pub(super) fn answer_box(req: Value) -> El {
                 let sep = if body.is_empty() { "" } else { "\n\n" };
                 body = format!("{body}{sep}{}", tf("reply.files", &[("names", &up.join(", "))]));
             }
+            crate::mine::keep_draft(&slot, Some(body.clone()));
             if write(vec![json!({"op": "reply", "n": field(&rq, "n"), "text": body})]).await {
+                crate::mine::keep_draft(&slot, None);
                 toast(&t("toast.answered"));
             }
         });

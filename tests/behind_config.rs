@@ -140,3 +140,17 @@ fn config_carries_the_people_the_cloud_sends() {
     let (_, v) = call(&s, "GET", "/api/config", "ana", "editor", "p,q", None);
     assert!(v.get("people").is_none());
 }
+
+#[test]
+fn behind_the_cloud_a_comment_sent_again_is_written_once_and_never_as_another_member() {
+    let s = start(true);
+    let (_, v) = call(&s, "GET", "/api/config", "ana", "editor", "p,q", None);
+    let op = json!({"op": "message", "card": "1", "text": "hi", "eid": "page-1", "person": v["me"]});
+    let body = json!({"board": "p", "ops": [op]});
+    let send = |user: &str| call(&s, "POST", "/api/ops", user, "editor", "p,q", Some(body.clone()));
+    let (code, v) = send("bia");
+    assert_eq!((code, v["code"].as_str()), (409, Some("person")), "{v}");
+    assert_eq!((send("ana").0, send("ana").0), (200, 200));
+    let (_, card) = call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p,q", None);
+    assert_eq!(card["messages"].as_array().unwrap().len(), 1, "{card}");
+}

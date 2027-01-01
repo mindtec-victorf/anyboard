@@ -7,6 +7,7 @@ use crate::model::text::json_text;
 use crate::special::AnyBoard;
 use crate::store::board::Board;
 use crate::store::db::Db;
+use crate::store::talk::Once;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
@@ -27,8 +28,8 @@ pub enum Op {
     Append { card: String, section: Option<String>, text: String, near: Option<(bool, String)> },
     Move { card: String, status: String, rank: Option<Value>, force: bool },
     MoveBoard { card: String, to: String },
-    Message { card: String, text: String },
-    Reply { card: String, n: i64, text: String },
+    Message { card: String, text: String, once: Option<Once> },
+    Reply { card: String, n: i64, text: String, once: Option<Once> },
     TypeTime { card: String, id: Option<String>, day: String, seconds: i64, note: Option<String> },
     FixTime { card: String, source: String, id: String, seconds: Option<i64>, note: Option<String> },
     UseTime { card: String, day: String, source: String },
@@ -131,6 +132,14 @@ fn plan_time(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op> {
     })
 }
 
+/// Returns what makes the comment of op `o` go out once (see `Once`): its `eid`, `page-` and up to 59 letters, digits or hyphens, and its `person`; None without an `eid`, and `eid must be ...` for any other value.
+fn once_of(o: &Map<String, Value>) -> Result<Option<Once>> {
+    let Some(v) = o.get("eid").filter(|v| !v.is_null()) else { return Ok(None) };
+    let eid = v.as_str().filter(|e| e.len() > 5 && e.len() <= 64 && e.starts_with("page-") && e.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    let Some(eid) = eid else { return Err(BoardError::Usage("eid must be page- and letters, digits or hyphens".into())) };
+    Ok(Some(Once { eid: eid.into(), person: o.get("person").and_then(Value::as_str).unwrap_or_default().into() }))
+}
+
 /// Validates one page-only op on an existing card: move (status a base status or a column id, which the board checks; optional numeric rank, optional force), message (text), reply (integer n, text), unsay (integer n), resay (integer n), reword (integer n, text, and reply_by with reply_ts to aim at an answer), react (integer n, emoji, and reply_by with reply_ts to aim at an answer), detach (name) or reattach (name).
 fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op> {
     Ok(match kind {
@@ -145,12 +154,12 @@ fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op>
             }
             Op::Move { card: cid, status, rank, force: o.get("force").and_then(Value::as_bool).unwrap_or(false) }
         }
-        "message" => Op::Message { card: cid, text: need_text(o, kind, "text")? },
+        "message" => Op::Message { card: cid, text: need_text(o, kind, "text")?, once: once_of(o)? },
         "reply" => {
             let Some(n) = o.get("n").filter(|v| v.is_i64() || v.is_u64()).and_then(Value::as_i64) else {
                 return Err(BoardError::Usage("n must be the message number".into()));
             };
-            Op::Reply { card: cid, n, text: need_text(o, kind, "text")? }
+            Op::Reply { card: cid, n, text: need_text(o, kind, "text")?, once: once_of(o)? }
         }
         "unsay" => {
             let Some(n) = o.get("n").filter(|v| v.is_i64() || v.is_u64()).and_then(Value::as_i64) else {
@@ -609,8 +618,11 @@ fn step(db: &mut Db, board: &AnyBoard, op: Op, src: Option<&str>, by: &str) -> R
         (Op::Approve { yes, text, etag, .. }, Some((tb, tc))) => {
             tb.decide(db, &tc, yes, &text, &etag, by)?;
         }
-        (Op::Message { text, .. }, Some((tb, tc))) => {
-            tb.message(db, &tc, &text, by, src)?;
+        (Op::Message { text, once, .. }, Some((tb, tc))) => {
+            tb.message_once(db, &tc, &text, by, once.as_ref(), src)?;
+        }
+        (Op::Reply { n, text, once: Some(once), .. }, Some((tb, tc))) => {
+            tb.reply_once(db, &tc, n, &text, by, &once, src)?;
         }
         (Op::Reply { n, text, .. }, Some((tb, tc))) => {
             tb.reply(db, &tc, n, &text, by, src)?;

@@ -62,6 +62,9 @@ struct St {
     linking: bool,
     pop: Option<&'static str>,
     form: Option<Form>,
+    low: bool,
+    fields: bool,
+    talk: bool,
 }
 
 type Wanted = (String, Rc<dyn Fn()>);
@@ -136,6 +139,8 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
     let d = got?;
     let compose = o.compose;
     let drafted = !o.readonly && crate::mine::draft(&draft_key(board, &d, "text")).is_some();
+    let low = prev.as_ref().map_or_else(short_phone, |p| p.low);
+    let written = prev.is_none() && crate::mine::draft(&draft_key(board, &d, "msg")).is_some();
     let tab = o.tab.clone().or_else(|| prev.as_ref().map(|p| p.tab.clone())).unwrap_or_else(|| "conversation".into());
     let next = St {
         board: board.into(),
@@ -160,6 +165,9 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
         linking: prev.as_ref().is_some_and(|p| p.linking),
         pop: prev.as_ref().and_then(|p| p.pop),
         form: prev.as_ref().and_then(|p| p.form.clone()),
+        low,
+        fields: prev.as_ref().map_or(!low, |p| p.fields),
+        talk: compose || written || prev.as_ref().map_or(!low, |p| p.talk),
     };
     STATE.with(|s| *s.borrow_mut() = Some(next));
     crate::panel::close_all();
@@ -181,6 +189,19 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
 /// Returns whether the drawer covers the page, as on a phone; wider, it sits beside the board.
 fn covers() -> bool {
     crate::dom::window().match_media("(max-width:600px)").ok().flatten().is_some_and(|m| m.matches())
+}
+
+/// Returns whether the page is on a phone with a short screen, up to 700 px. It asks for the height of the screen and not of the page, which the keyboard of some phones shrinks.
+fn short_phone() -> bool {
+    covers() && prop(&prop(&crate::dom::window(), "screen"), "height").as_f64().is_some_and(|h| h <= 700.0)
+}
+
+/// Returns the button `id` that opens and closes the part `part` of the card on a short phone (see `short_phone`), named `label` and with `open` as its state for screen readers.
+fn fold(id: &str, part: &'static str, label: String, open: bool, flip: fn(&mut St)) -> El {
+    el("button.lowf").a("type", "button").a("id", id).a("aria-expanded", if open { "true" } else { "false" }).a("aria-controls", part).on("click", move |_| {
+        upd(flip);
+        render();
+    }).c(label).c(crate::dom::icon("chev"))
 }
 
 /// Keeps Tab inside the drawer while it covers the page (see `dom::trap`), unless a field of it already took the key.
@@ -223,6 +244,52 @@ pub fn leave() {
     let Some((_, on_close)) = WANTED.with(|w| w.borrow().clone()) else { return };
     close_drawer();
     on_close();
+}
+
+/// Returns whether the drawer shows the card comment `x` is for (see `outbox::of`).
+fn holds(x: &Value) -> bool {
+    STATE.with(|st| st.borrow().as_ref().is_some_and(|o| target(&o.board, &o.d) == (s(x, "board"), s(x, "card"))))
+}
+
+/// Draws the open card again after the comments that wait changed (see `outbox`).
+pub fn comments_changed() {
+    if drawer_open() {
+        show(st().d);
+    }
+}
+
+/// Shows comment `x`, which the server has just taken (see `outbox::of`), as a comment of its card, until the card is read again.
+pub fn went_out(x: &Value) {
+    if !holds(x) {
+        return;
+    }
+    if talk::written(&st().d, &s(x, "eid")) { comments_changed() } else { foresee(&[field(x, "op").clone()]) }
+}
+
+/// Puts the text of comment `x` (see `outbox::of`), which did not go out, back in the box it came from, before what was typed there since, with its quote when its card is open.
+pub fn give_back(x: &Value) {
+    let (op, slot, open) = (field(x, "op"), s(x, "slot"), holds(x));
+    let txt = if open { s(x, "text") } else { s(op, "text") };
+    let back = crate::mine::draft(&slot).map_or(txt.clone(), |now| format!("{txt}\n\n{now}"));
+    crate::mine::keep_draft(&slot, Some(back.clone()));
+    if !open {
+        return;
+    }
+    let reply = s(op, "op") == "reply";
+    upd(|st| {
+        if reply {
+            st.replying = Some(s(op, "n"));
+            return;
+        }
+        st.talk = true;
+        if let [by, qt] = arr(x, "quote") {
+            st.quote = Some((text(by), text(qt)));
+        }
+    });
+    comments_changed();
+    if let Some(a) = by_id(if reply { "reply-box" } else { "compose" }).and_then(|a| a.dyn_into::<HtmlTextAreaElement>().ok()) {
+        a.set_value(&back);
+    }
 }
 
 /// Returns whether the drawer shows a loaded card; false while the first one loads.
@@ -362,7 +429,7 @@ fn put_back(drawer: &Element, f: Typed) {
     }
 }
 
-/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent (not drawn behind AnyBoard Cloud: it opens a terminal on the person's own machine, which the server does not have), full width, cover and ··· (see `bar_actions`), close), over the card's cover when it has one (see `dress_bar`), the field chips, the next step, the Conversation and Files tabs (no counts), and the open tab, keeping, for the same card, what was being typed in any field of it, with the focus and the selection, and the answer to a question with its files. A control that had the focus gives it to the one drawn in its place (see `dom::Spot`), a closed editor to its button, and anything else that is gone to the drawer itself.
+/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent (not drawn behind AnyBoard Cloud: it opens a terminal on the person's own machine, which the server does not have), full width, cover and ··· (see `bar_actions`), close), over the card's cover when it has one (see `dress_bar`), the field chips (on a short phone, closed under a button until the person opens them, see `fold`), the next step, the Conversation and Files tabs (no counts), and the open tab, keeping, for the same card, what was being typed in any field of it, with the focus and the selection, and the answer to a question with its files. A control that had the focus gives it to the one drawn in its place (see `dom::Spot`), a closed editor to its button, and anything else that is gone to the drawer itself.
 fn render() {
     let x = st();
     let d = x.d.clone();
@@ -388,7 +455,9 @@ fn render() {
         upd(|s| s.tab = k.into());
         render();
     }));
-    let head = el("div.dh").c(bar).c(chips()).c(next).c(tab_row);
+    let col = tf("drawer.fields", &[("col", &col_name(&s(&d, "column")))]);
+    let fields = x.low.then(|| fold("fold-fields", "card-fields", col, x.fields, |s| s.fields = !s.fields));
+    let head = el("div.dh").c(bar).c(fields).c(chips().a("id", "card-fields").flag("hidden", !x.fields)).c(next).c(tab_row);
     let body: Kid = match x.tab.as_str() {
         "files" => el("div.db").a("role", "tabpanel").c(files()).into(),
         _ => conversation().into(),
