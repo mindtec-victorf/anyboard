@@ -296,7 +296,7 @@ fn keep_hidden_links(conn: &rusqlite::Connection, bid: &str, meta: &str, only: O
 }
 
 /// Returns time `v` in seconds, 0 when it is missing, unreadable or more than `AHEAD` seconds in the future, so a date that did not come yet is newer than nothing.
-fn past(v: Option<&Value>) -> f64 {
+pub(crate) fn past(v: Option<&Value>) -> f64 {
     v.and_then(Value::as_str).and_then(crate::model::time::parse_ts).filter(|t| *t <= crate::model::time::now_ts() + AHEAD).unwrap_or(0.0)
 }
 
@@ -442,6 +442,30 @@ fn told(conn: &rusqlite::Connection, bid: &str, cid: &str, key: &str, lost: Opti
     Ok(rows.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|e| e["fields"].get(key).is_some_and(|f| same_value(f.get("lost"), lost) && f["ts"] == *ts)))
 }
 
+/// Returns the lines of `incoming`, the history an answer of the Cloud brings of card `cid`, that stay out because this computer knows better: an approval or an answer written here, which the Cloud keeps in its own words, so a yes given here is neither repeated nor taken back; and the note that the card still waits (see `Board::still_waits`) when it did not wait here and the answer tells of nothing new that moves it, `lanes` saying whether it brought new columns, since what moved it was done here. `known` has the lines the card has here.
+fn echoes(board: &Board, conn: &rusqlite::Connection, cid: &str, incoming: &[&str], known: &HashSet<String>, lanes: bool) -> Result<HashSet<String>> {
+    let read = |l: &str| serde_json::from_str::<Map<String, Value>>(l).unwrap_or_default();
+    let said = |e: &Map<String, Value>| e.contains_key("approval") || e.get("kind").is_some_and(|k| k == "reply");
+    let bare = |mut e: Map<String, Value>| {
+        if let Some(a) = e.get_mut("approval").and_then(Value::as_object_mut) {
+            a.remove("quote");
+        }
+        crate::window::vow("", "", &e)
+    };
+    let new: Vec<(&str, Map<String, Value>)> = incoming.iter().filter(|l| !known.contains(**l)).map(|l| (*l, read(l))).collect();
+    let mut out = HashSet::new();
+    if new.iter().any(|(_, e)| said(e)) {
+        let mine: HashSet<String> = known.iter().map(|l| read(l)).filter(said).map(bare).collect();
+        out.extend(new.iter().filter(|(_, e)| said(e) && mine.contains(&bare(e.clone()))).map(|(l, _)| l.to_string()));
+    }
+    let moves = |e: &Map<String, Value>| e.get("changes").is_some_and(|c| ["status", "started", "parent", "kind"].iter().any(|k| c.get(k).is_some()));
+    let waits: Vec<String> = new.iter().filter(|(_, e)| e.get("waits") == Some(&json!(true)) && e.get("by") == Some(&json!("sync"))).map(|(l, _)| l.to_string()).collect();
+    if !waits.is_empty() && !lanes && !new.iter().any(|(_, e)| moves(e)) && board.waits_for_yes(conn, cid)?.is_none() {
+        out.extend(waits);
+    }
+    Ok(out)
+}
+
 /// Merges changes from another copy of board `bid` (in the shape `changes` returns), after recording the card texts edited here without devboard (see `outside::record_board`), in one transaction: creates the board from its metadata when it is missing, never taking its `repos`, which name folders of another computer, takes no value a write here would refuse (see `received`), adds every event line it does not have yet (board and card histories, updating messages, claims and attachments, leaving out an attachment that points to a path, see `portable`), merges the board metadata key by key (a key only the other side changed, see `board_key`, comes from it; one both sides changed keeps the value of the newer event, the local one on a tie unless the other side already logged the conflict, and the value left out is logged as a `conflict` board event by `sync` with {key: {kept, lost, by, ts}}, that of `links` in an event of its own, see `shown`; every other key stays), archives or restores the board as the newest `archive` or `unarchive` of either side says (see `settle_archive`; nothing else changes that, so card changes do not bring an archived board back), and merges each card field by field: what is here stays, unless an event new here explains the other value, by changing the field to it (the text: see `follows`, from the text here or from the one a `text` event left) or by being the `conflict` in which the other side already kept the value here as lost; a field changed here too (see `touched`, over the local events after event `since`) comes from the side that changed it last, by the time of the newest event of each that changed that field, the local one on a tie, a date in the future counting as none (see `past`). A text both changed is put together line by line when the text both started from is known (see `ancestor` and `joined`): only the lines both rewrote lose a version, and what neither side had yet is logged as a `text` event by `sync`; otherwise the whole text of one side stays, like a field. What a sender with `db.only` cannot see stays as it is here (see `Veil`). The heading of the text follows the merged title (see `derive::retitle`). The value left out of a field both changed, and one that came with no event to explain it, is logged once as a `conflict` event by `sync` with {field: {kept, lost, by, owner, ts, now: the `author` of the one that stayed}}, `by` null when nobody signed it; that of the text has, instead of `kept`, `gone`, up to `GONE` of the lines that went, and `back`, the cut from `lost` to the text that taking it back gives, when it is not the whole of `lost`. In a payload with `more`, whose cards may be ahead of its events, a field with no event yet waits for the next part, and a text with only some of its events comes in, with the one here kept as lost unless one of those events was written over it. A payload without cards, events or metadata for a missing board changes nothing, and neither does one with `again` whose `since` is after the newest event here: this copy lost events (it was restored from a backup), and the sender starts over with all of its history, which tells apart what changed here since. Returns (how many events were new, the newest event number before the merge, the newest after it). A card that is another one than the card with its number here (see `another`) is left out whole. Of two versions of a field written in the same second the one here stays, unless a conflict over it comes logged: then the other side already chose its own. With `renames` in `p`, an attachment with the name of another file of the card here is left out too (see `same_name`), as its machine sends it again under another name. The copy of an attachment detached there leaves the card's files here as well, so a new one of the same name takes its place. A new card that a pull brings with no event gets one here, of an unknown sender, that creates it.
 pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i64, i64)> {
     crate::model::ids::check_id("board", bid)?;
@@ -477,7 +501,8 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             ctx.tx.execute("INSERT INTO boards (id, meta_json) VALUES (?1, ?2)", params![bid, meta.as_deref().unwrap_or("{}")]).map_err(sql_err)?;
             std::fs::create_dir_all(home.join(bid).join("cards"))?;
         }
-        let mut added = 0;
+        let held = if exists && crate::store::owner::program(&ctx.tx) { Board::open(&ctx.tx, &home, bid)?.held(&ctx.tx, before)? } else { None };
+        let (mut added, mut lanes) = (0, false);
         let lines = list(p.get("board_events"));
         let (incoming, came): (Vec<&str>, Vec<Option<String>>) = lines.iter().enumerate().filter_map(|(i, l)| Some((l.as_str().filter(portable)?, through(&p["board_from"], i)))).unzip();
         let (mine_keys, my_last) = local_changes(&ctx.tx, bid, "", since, &incoming)?;
@@ -491,6 +516,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
                     logged.extend(ev["fields"].as_object().into_iter().flat_map(|m| m.keys().cloned()));
                     settled.push((max_seq(&ctx.tx)?, ev["fields"].clone()));
                 }
+                lanes |= ev["kind"] == "columns" && ev["by"] != "sync";
                 let ev = truly(ev, actor.as_deref(), me.as_deref());
                 for k in touched(&ev).into_iter().filter(|k| k != "repos") {
                     keep_last(&mut their_last, k, &ev);
@@ -544,7 +570,8 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             let (mut their_keys, mut their_last, mut logged, mut talk) = (BTreeSet::new(), Map::new(), BTreeSet::new(), false);
             let (mut left, mut gone, mut fresh, mut settled) = (HashSet::new(), BTreeSet::new(), Vec::new(), Vec::new());
             let first = max_seq(&ctx.tx)?;
-            for (line, actor) in incoming.iter().zip(&came) {
+            let out = if answer && mine.is_some() { echoes(&board, &ctx.tx, &cid, &incoming, &known, lanes)? } else { HashSet::new() };
+            for (line, actor) in incoming.iter().zip(&came).filter(|(l, _)| !out.contains(**l)) {
                 if p["renames"] == json!(true) && same_name(&ctx.tx, bid, &cid, line, &mut left)? {
                     continue;
                 }
@@ -710,6 +737,9 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             if !lost.is_empty() {
                 board.append_event(ctx, &cid, "sync", "conflict", None, None, vec![("fields", Value::Object(lost))], None)?;
             }
+        }
+        if let Some(was) = held {
+            Board::open(&ctx.tx, &home, bid)?.keep_waiting(ctx, was)?;
         }
         Ok((added, before, max_seq(&ctx.tx)?))
     })
@@ -1186,9 +1216,9 @@ fn once(home: &Path, bid: &str, url: &str, key: &str, asked: bool) -> Result<(us
     let gone = || BoardError::NotFound(format!("board {bid} is not on this computer, and it was deleted in the Cloud"));
     let nowhere = || BoardError::NotFound(format!("board {bid} is not on this computer, and the Cloud has none with this id that this account opens"));
     let mut sent = if new {
-        http.get(&at).header("Authorization", &auth).config().http_status_as_error(false).build().call()
+        http.get(&at).header("Authorization", &auth).header("X-Proof", "1").config().http_status_as_error(false).build().call()
     } else {
-        http.post(&at).header("Authorization", &auth).header("X-Board", "1").config().http_status_as_error(false).build().send_json(&out)
+        http.post(&at).header("Authorization", &auth).header("X-Board", "1").header("X-Proof", "1").config().http_status_as_error(false).build().send_json(&out)
     };
     if let Ok(r) = &mut sent {
         let code = r.status().as_u16();
@@ -1202,7 +1232,7 @@ fn once(home: &Path, bid: &str, url: &str, key: &str, asked: bool) -> Result<(us
     let read = !new && matches!(sent, Err(ureq::Error::StatusCode(403)));
     let mut resp = match sent {
         Err(ureq::Error::StatusCode(403 | 404)) if new => return Err(nowhere()),
-        Err(ureq::Error::StatusCode(403)) => http.get(&format!("{at}?since={}", out["since"])).header("Authorization", &auth).call(),
+        Err(ureq::Error::StatusCode(403)) => http.get(&format!("{at}?since={}", out["since"])).header("Authorization", &auth).header("X-Proof", "1").call(),
         r => r,
     }
     .map_err(|e| match e {
@@ -1255,7 +1285,7 @@ fn post_batch(home: &Path, boards: &[&String], url: &str, key: &str) -> Result<O
     }
     let fail = |e: String| BoardError::Io(format!("cloud: {e}"));
     let at = format!("{}/api/sync", url.trim_end_matches('/'));
-    let mut resp = match http().post(&at).header("Authorization", &format!("Bearer {key}")).header("X-Board", "1").send_json(json!({"boards": body})) {
+    let mut resp = match http().post(&at).header("Authorization", &format!("Bearer {key}")).header("X-Board", "1").header("X-Proof", "1").send_json(json!({"boards": body})) {
         Err(ureq::Error::StatusCode(403 | 404 | 405)) => return Ok(None),
         Err(ureq::Error::StatusCode(401)) => return Err(BoardError::Io(REFUSED.into())),
         Err(e) => return Err(fail(e.to_string())),
@@ -1558,9 +1588,10 @@ fn failing(home: &Path) -> bool {
     Db::open_ro(home).ok().flatten().is_some_and(|db| boards.iter().any(|b| error(&db, b).is_ok_and(|e| e.is_some_and(|e| e != "account"))))
 }
 
-/// Returns what `call` gives with the credential of this machine for the Cloud at `url`: agent key `key` when given, else the access token of `devboard login` (see `login::access`), which is renewed before it expires and renewed once more, with `call` tried again, when `call` fails with exactly `REFUSED`. Fails like `call`, and with a usage error when there is no key and no login for `url`.
+/// Returns what `call` gives with the credential of this machine for the Cloud at `url`: agent key `key` when given, else the access token of `devboard login` (see `login::access`), which is renewed before it expires and renewed once more, with `call` tried again, when `call` fails with exactly `REFUSED`. Fails like `call`, with a usage error when there is no key and no login for `url`, and, before anything goes out, for a Cloud that `login::trust` does not take.
 pub fn signed<T>(home: &Path, url: &str, key: Option<&str>, call: impl Fn(&str) -> Result<T>) -> Result<T> {
     if let Some(k) = key {
+        crate::login::trust(home, url)?;
         return call(k);
     }
     match call(&crate::login::access(home, url, false)?) {

@@ -1820,13 +1820,7 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                             failed = Some(e);
                         }
                         Err(e) => {
-                            let what = match crate::sync::why(&e) {
-                                "offline" => "offline, kept for the next sync",
-                                "busy" => "not synced yet: this account reached a limit of the Cloud for now; your changes are kept and the sync goes on by itself later, or ask the owner of the space",
-                                _ => "not synced",
-                            };
-                            out(&format!("{b}: {what} ({})
-", e.render().trim()));
+                            out(&format!("{b}: {}\n", crate::cli::fmt::error_text(&e)));
                             failed = Some(e);
                         }
                     }

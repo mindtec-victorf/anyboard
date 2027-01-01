@@ -341,7 +341,7 @@ impl Board {
         Ok(())
     }
 
-    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, the agent session, owner (whose computer writes, see `owner`; not for `OUTSIDE` nor `sync`), src (when given), and updates the message, claim and file projections from it. The agent session is added when an agent writes (`WriteCtx::person` false), `by` is not `OUTSIDE`, the extra keys carry no `session` and `DEVBOARD_SESSION` is set: `session` from it, and `host` as `host_session` gives it. What is signed as the person (`human` or `user`) from there with no session gets `via: terminal`: only the page proves who writes.
+    /// Appends one event to a card's history in the open transaction, with keys in the order ts, by, kind, changes (when non-empty), note (when non-empty), the extra keys, the agent session, owner (whose computer writes, see `owner`; not for `OUTSIDE` nor `sync`), src (when given), and updates the message, claim and file projections from it. The agent session is added when an agent writes (`WriteCtx::person` false), `by` is not `OUTSIDE`, the extra keys carry no `session` and `DEVBOARD_SESSION` is set: `session` from it, and `host` as `host_session` gives it. What is signed as the person (`human` or `user`) from there with no session gets `via: terminal`: only the page proves who writes. What the window of the app writes gets its `proof` (see `prove`).
     #[allow(clippy::too_many_arguments)]
     pub fn append_event(
         &self,
@@ -383,6 +383,7 @@ impl Board {
         if let Some(s) = src.filter(|s| !s.is_empty()) {
             ev.insert("src".into(), json!(s));
         }
+        prove(ctx, &self.id, cid, &mut ev);
         insert_event(&ctx.tx, &self.id, cid, &crate::store::diff::pack(&ctx.tx, &self.id, cid, &ev)?, None)?;
         Ok(ev)
     }
@@ -1106,6 +1107,16 @@ pub fn etag_of(json: &[u8], md: &[u8]) -> String {
     hex[..12].to_string()
 }
 
+/// Adds to event `ev` of card `card` (empty for the board itself) of board `board` the `proof` that the window of the app wrote it (see `window::prove`), which AnyBoard Cloud checks. Only an event that may open what waits for a yes gets one: an approval, an answer, a change of the columns, and what creates a card or sets its status, its start, the card it is under or its kind. Does nothing for a write of anyone else, nor in the Cloud itself.
+fn prove(ctx: &WriteCtx, board: &str, card: &str, ev: &mut Map<String, Value>) {
+    let opens = ev.contains_key("approval") || ev.get("kind").and_then(Value::as_str).is_some_and(|k| matches!(k, "reply" | "columns" | "create")) || ev.get("changes").is_some_and(|c| ["status", "started", "parent", "kind"].iter().any(|k| c.get(k).is_some()));
+    if ctx.window && ctx.person && opens && ev.get("by") != Some(&json!("sync")) && !crate::store::owner::behind(&ctx.tx) {
+        if let Some(p) = crate::window::prove(ctx.home, board, card, ev) {
+            ev.insert("proof".into(), json!(p));
+        }
+    }
+}
+
 /// Appends a board-level event (card `''`) with keys ts, by, kind, then `payload` and `owner`, the person this data root writes as (absent when unknown and on the events of the sync itself), in the open transaction; card readers, history and export skip these events. Returns the new `seq`.
 pub fn append_board_event(ctx: &WriteCtx, board: &str, kind: &str, payload: Map<String, Value>, by: &str) -> Result<i64> {
     let mut ev = Map::new();
@@ -1116,6 +1127,7 @@ pub fn append_board_event(ctx: &WriteCtx, board: &str, kind: &str, payload: Map<
     if let Some(o) = crate::store::owner::me(&ctx.tx).filter(|_| by != "sync") {
         ev.insert("owner".into(), json!(o));
     }
+    prove(ctx, board, "", &mut ev);
     insert_event(&ctx.tx, board, "", &ev, None)?;
     Ok(ctx.tx.last_insert_rowid())
 }

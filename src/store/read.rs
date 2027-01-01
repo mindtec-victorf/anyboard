@@ -115,7 +115,7 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                 let Some(n) = ev.get("reply_to").and_then(Value::as_i64) else { continue };
                 if let Some((_, m)) = pointed(&out, ev, n).map(|i| &mut out[i]) {
                     let mut r = json!({"ts": ev.get("ts").cloned().unwrap_or(Value::Null), "by": ev.get("by").cloned().unwrap_or(Value::Null), "text": ev.get("note").cloned().unwrap_or(json!(""))});
-                    for k in ["session", "host", "owner", "theirs", "unverified", "via", "heard", "to_confirm", "eid", "platform"] {
+                    for k in ["session", "host", "owner", "theirs", "unverified", "via", "heard", "to_confirm", "unproven", "eid", "platform"] {
                         if let Some(v) = ev.get(k) {
                             r[k] = v.clone();
                         }

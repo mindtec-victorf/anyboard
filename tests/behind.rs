@@ -28,7 +28,7 @@ fn dev(home: &Path, args: &[&str]) {
     assert!(st.success(), "{args:?}");
 }
 
-/// Starts `devboard serve --port 0 --behind` with `DEVBOARD_BEHIND_TOKEN` set to TOKEN on a fresh data root holding boards p and q, each with card 1; returns the server.
+/// Starts `devboard serve --port 0 --behind` with `DEVBOARD_BEHIND_TOKEN` set to TOKEN on a fresh data root holding boards p and q, each with card 1 and without the mark the terminal leaves (see `server::mark_used`); returns the server.
 fn start() -> Srv {
     let t = tempfile::tempdir().unwrap();
     let home = t.path().join("home");
@@ -36,6 +36,7 @@ fn start() -> Srv {
         dev(&home, &["init", b, "--title", &b.to_uppercase()]);
         dev(&home, &["add", "1", "--title", "A", "--board", b]);
     }
+    rusqlite::Connection::open(home.join("devboard.db")).unwrap().execute("DELETE FROM meta WHERE key = 'person'", []).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_devboard"))
         .args(["serve", "--port", "0", "--behind"])
         .env_remove("DEVBOARD_ROLLOUTS")
@@ -680,6 +681,16 @@ fn mcp_keeps_a_hidden_board_out_of_every_tool() {
         clean(name, &out);
     }
     assert_eq!(q2_events(&s), before);
+}
+
+#[test]
+fn will_not_serve_a_folder_used_in_the_terminal() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    dev(&home, &["init", "p", "--title", "P"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_devboard")).args(["serve", "--port", "0", "--behind"]).env("DEVBOARD_HOME", &home).env("DEVBOARD_BEHIND_TOKEN", TOKEN).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("DEVBOARD_HOME"), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]

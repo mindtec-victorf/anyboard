@@ -361,6 +361,7 @@ dependencies = [
  "futures-util",
  "mime_guess",
  "regex",
+ "ring",
  "rusqlite",
  "rust-embed",
  "rustls",

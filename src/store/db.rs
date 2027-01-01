@@ -25,7 +25,7 @@ pub struct WriteCtx<'a> {
     pub window: bool,
     pub warnings: Vec<String>,
     undo: Vec<Undo>,
-    home: &'a Path,
+    pub(crate) home: &'a Path,
     token: &'a str,
 }
 

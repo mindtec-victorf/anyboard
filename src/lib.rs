@@ -13,3 +13,4 @@ pub mod server;
 pub mod special;
 pub mod store;
 pub mod sync;
+pub mod window;

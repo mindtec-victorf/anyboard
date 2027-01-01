@@ -211,8 +211,8 @@ fn mask(k: &str) -> String {
     }
 }
 
-/// Starts signing in to the Cloud of `status` from a thread of its own, with the same OAuth flow as `devboard login` (see `login::login`): the browser opens on the consent page when the server is the app's (see `embedded`), else the page opens it, and the page follows the sign-in through `status`; once signed in, the boards sync at once. A sign-in already waiting for the browser is not started again. Answers 202 with `status`.
-fn connect(home: PathBuf) -> Result<(u16, Value)> {
+/// Starts signing in to the Cloud of `status` from a thread of its own, with the same OAuth flow as `devboard login` (see `login::login`): the browser opens on the consent page when the server is the app's (see `embedded`), else the page opens it, and the page follows the sign-in through `status`; once signed in, the boards sync at once. A sign-in already waiting for the browser is not started again. `window` says the person asked for it in the window of the app (see `login::login_until`). Answers 202 with `status`.
+fn connect(home: PathBuf, window: bool) -> Result<(u16, Value)> {
     let busy = login_state()["connecting"] == true;
     if !busy {
         let url = status(&home)?.1["cloud"].as_str().unwrap_or(crate::login::DEFAULT_CLOUD).to_string();
@@ -230,6 +230,7 @@ fn connect(home: PathBuf) -> Result<(u16, Value)> {
                     }
                 },
                 &|| ATTEMPT.load(Ordering::SeqCst) != me,
+                window,
             );
             if ATTEMPT.load(Ordering::SeqCst) != me {
                 return;
@@ -248,7 +249,7 @@ fn connect(home: PathBuf) -> Result<(u16, Value)> {
 pub fn post(home: PathBuf, rest: &[String], body: Map<String, Value>, window: bool) -> Result<(u16, Value)> {
     let r: Vec<&str> = rest.iter().map(String::as_str).collect();
     match r.as_slice() {
-        ["login"] => return connect(home),
+        ["login"] => return connect(home, window),
         ["cancel"] => {
             ATTEMPT.fetch_add(1, Ordering::SeqCst);
             set_login(Value::Null);

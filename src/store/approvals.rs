@@ -6,7 +6,7 @@ use crate::store::board::{append_board_event, Board};
 use crate::store::db::{sql_err, Db, WriteCtx};
 use crate::store::hands::{known, OTHERS};
 use crate::store::templates::card_texts;
-use crate::store::owner::{me, sent_by};
+use crate::store::owner::{behind, me, sent_by};
 use crate::store::read::{files_of, messages_of, state_of};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
@@ -156,11 +156,6 @@ fn same(a: &Option<String>, b: &Option<String>) -> bool {
         (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
         (a, b) => a.is_none() && b.is_none(),
     }
-}
-
-/// Returns whether this connection answers for AnyBoard Cloud, as one of its people (see `owner::admit`).
-fn behind(conn: &Connection) -> bool {
-    conn.prepare_cached("SELECT name FROM temp.caller").is_ok()
 }
 
 /// Returns whether the person here manages board `bid`, so their yes counts: a board that is only on this computer is theirs, and of one that syncs the Cloud says it (see `sync::learn`). A board whose role is not known yet counts as theirs.
@@ -320,6 +315,13 @@ struct Consent {
     own: Option<String>,
 }
 
+pub(crate) struct Held {
+    gates: Vec<String>,
+    lanes: Vec<lanes::Lane>,
+    cards: HashMap<String, (Map<String, Value>, bool)>,
+    seq: i64,
+}
+
 struct Lock<'a> {
     b: &'a Board,
     conn: &'a Connection,
@@ -343,10 +345,10 @@ fn name(line: &str) -> String {
     crate::login::challenge(line).chars().take(16).collect()
 }
 
-/// Returns the short name of event `ev` without who signed it, which the Cloud may rewrite, nor its numbers, which it may write another way: the same on every computer whoever keeps it.
+/// Returns the short name of event `ev` without who signed it, which the Cloud may rewrite, nor what the Cloud found out about its proof (see `window::prove`), nor its numbers, which it may write another way: the same on every computer whoever keeps it.
 fn unsigned(ev: &Map<String, Value>) -> String {
     let mut ev = ev.clone();
-    ev.retain(|k, _| !matches!(k.as_str(), "by" | "owner" | "session" | "host" | "via" | "size"));
+    ev.retain(|k, _| !matches!(k.as_str(), "by" | "owner" | "session" | "host" | "via" | "size" | "proof" | "unproven"));
     if let Some(c) = ev.get_mut("changes").and_then(Value::as_object_mut) {
         c.retain(|k, _| !matches!(k.as_str(), "rank" | "progress" | "estimate"));
     }
@@ -461,14 +463,14 @@ impl<'a> Lock<'a> {
         Ok(messages_of(&self.b.events(self.conn, cid)?).into_iter().rfind(|m| m["ts"] == ask["ts"] && *crate::store::read::first_text(&json!(m)) == ask["text"]))
     }
 
-    /// Returns whether the yes `w` on card `cid` still has to be confirmed: it is marked `to_confirm` and the last answer the same person gave to its question (see `talk::person`), after the last correction of it, is missing or a no (see `talk::refused`).
+    /// Returns whether the yes `w` on card `cid` still has to be confirmed: it is marked `to_confirm` and the last answer the same person gave to its question (see `talk::person`), leaving out the ones the Cloud could not prove came from the window (`unproven`), after the last correction of it, is missing or a no (see `talk::refused`).
     fn to_confirm(&self, cid: &str, w: &Word) -> Result<bool> {
         if w.ev["approval"]["to_confirm"] != json!(true) {
             return Ok(false);
         }
         let Some(m) = self.question(cid, w)? else { return Ok(true) };
         let m = Value::Object(m);
-        let last = m["replies"].as_array().into_iter().flatten().rfind(|r| crate::store::talk::person(r) && crate::store::read::settles(&m, r) && same(&r.as_object().and_then(crate::store::owner::theirs), &w.who));
+        let last = m["replies"].as_array().into_iter().flatten().rfind(|r| r["unproven"].is_null() && crate::store::talk::person(r) && crate::store::read::settles(&m, r) && same(&r.as_object().and_then(crate::store::owner::theirs), &w.who));
         Ok(last.is_none_or(|r| crate::store::talk::refused(r)))
     }
 
@@ -671,7 +673,7 @@ impl<'a> Lock<'a> {
     fn waits(&mut self, v: &Map<String, Value>) -> Result<Option<Option<String>>> {
         let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
         let state = crate::store::read::state_of(v).map(str::to_string);
-        if !begun(state.as_deref()) && self.left(text("id"))? {
+        if state.as_deref() != Some("done") && self.left(text("id"))? {
             let c = self.consent(text("id"), true)?;
             return Ok(if c.holds { None } else { Some(c.why.or(c.own)) });
         }
@@ -975,6 +977,128 @@ impl Board {
         Ok(())
     }
 
+    /// Returns what `keep_waiting` needs to know of this board before a push is merged, `seq` being the last event of the data root; None when no column asks for approval.
+    pub(crate) fn held(&self, conn: &Connection, seq: i64) -> Result<Option<Held>> {
+        let gates = gates(conn, self)?;
+        if gates.is_empty() {
+            return Ok(None);
+        }
+        let lock = Lock::new(self, conn, gates.clone(), true)?;
+        let mut cards = HashMap::new();
+        for v in self.all_cards(conn, false)? {
+            let id = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            let waits = v.contains_key("candidate") || lock.left(&id)?;
+            cards.insert(id, (v, waits));
+        }
+        Ok(Some(Held { gates, lanes: self.lanes(), cards, seq }))
+    }
+
+    /// After the push of a program was merged into this board, which was `was` before, keeps what waited for the person's yes waiting, whatever the push did without the proof of their window (`proof`, which the Cloud only leaves on an event it checked). A column that asked for approval still asks, one that now offers work to start and did not before asks too, and so does the one new work lands in when it did. A card that waited and no longer does, one that started where work starts with a yes, and a new one started or put where nothing asks are noted as waiting (see `still_waits`), unless a yes covers them; a yes reached by putting a card that waited under another card does not count, and the card goes back under the one it had. Never fails because of what was pushed.
+    pub(crate) fn keep_waiting(&mut self, ctx: &WriteCtx, was: Held) -> Result<()> {
+        let mut st = ctx.tx.prepare_cached("SELECT seq, line FROM events WHERE board = ?1 AND card = '' AND kind = 'columns' ORDER BY seq").map_err(sql_err)?;
+        let rows = st.query_map([&self.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?;
+        let evs = rows.flatten().filter_map(|(seq, line): (i64, String)| Some((seq, serde_json::from_str::<Map<String, Value>>(&line).ok()?)));
+        let at = |ev: &Map<String, Value>| crate::sync::past(ev.get("ts"));
+        let (old, new): (Vec<_>, Vec<_>) = evs.partition(|(seq, _)| *seq <= was.seq);
+        let last = old.iter().map(|(_, ev)| at(ev)).fold(0.0, f64::max);
+        let mut new: Vec<_> = new.into_iter().map(|(_, ev)| ev).filter(|ev| ev.contains_key("proof") && at(ev) >= last).collect();
+        new.sort_by(|a, b| at(a).total_cmp(&at(b)));
+        let (mut asked, mut base) = (was.gates, was.lanes);
+        for ev in &new {
+            if let Some(l) = ev.get("lanes") {
+                base = lanes::lanes(&Map::from_iter([("lanes".to_string(), l.clone())]));
+            }
+            let list = listed(ev.get(GATES));
+            match ev.get("key").and_then(Value::as_str) {
+                _ if !ev.contains_key(GATES) => {}
+                Some(k) => {
+                    asked.retain(|x| x != k);
+                    asked.extend(list.into_iter().filter(|x| x == k));
+                }
+                None => asked = list,
+            }
+        }
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let ls = self.lanes();
+        let open = |l: &lanes::Lane| l.status.as_deref() == Some("todo") && !l.later;
+        let had = |k: &str| base.iter().any(|l| l.key == k && open(l));
+        let lands = |l: &lanes::Lane| l.key == lanes::landing(&ls, "todo") && asked.iter().any(|k| k == lanes::landing(&base, "todo"));
+        let now = gates(ctx.tx, self)?;
+        let mut keys = marked(&self.meta);
+        for l in ls.iter().filter(|l| !now.contains(&l.key) && (asked.contains(&l.key) || (open(l) && !had(&l.key)) || lands(l))) {
+            keys.push(l.key.clone());
+            self.meta = crate::store::board::edit_meta(ctx, &self.id, |m| Ok(m.insert(GATES.into(), json!(keys))))?.0;
+            let payload = Map::from_iter([("key".to_string(), json!(l.key)), ("lanes".to_string(), lanes::to_meta(&ls)), (GATES.to_string(), json!(keys))]);
+            append_board_event(ctx, &self.id, "columns", payload, "sync")?;
+        }
+        let (same, asks) = (ls == base, self.asks_first(ctx.tx)?.is_some());
+        let later = |v: &Map<String, Value>| ls.iter().any(|l| l.later && v.get("column") == Some(&json!(l.key)));
+        for v in self.all_cards(ctx.tx, false)? {
+            let cid = v.get("id").and_then(Value::as_str).unwrap_or("");
+            let before = was.cards.get(cid).filter(|(o, _)| !o.contains_key("kind"));
+            let (old, waited) = (before.map(|(o, _)| o), before.is_some_and(|(_, w)| *w));
+            let (st, was_st) = (state_of(&v), old.and_then(state_of));
+            if v.contains_key("kind") || v.contains_key("candidate") || (st == Some("done") && was_st == st) {
+                continue;
+            }
+            let starts = begun(st) && !begun(was_st);
+            let column = v.get("column").and_then(Value::as_str).unwrap_or("");
+            let must = match old {
+                Some(_) if waited => true,
+                Some(o) => starts && (!same || (asks && later(o))),
+                None => asks && (starts || (!offered(&ls, column, st) && !later(&v))),
+            };
+            if !must || self.by_window(ctx.tx, cid, old, &v, same, starts)? {
+                continue;
+            }
+            if !self.approved(ctx.tx, cid)? || (waited && self.put_back(ctx, cid, &was.cards)?) {
+                self.still_waits(ctx, cid, "sync")?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns whether all that took card `cid` from view `old` (None when it is new) to view `now` was done by the person's window: the last event that set each of its status, its start, the card it is under and its kind that changed has a `proof` and says that value. When none of them changed, it was only if the columns stayed as that window left them (`same`). One that `starts` needs its status or its start among them.
+    fn by_window(&self, conn: &Connection, cid: &str, old: Option<&Map<String, Value>>, now: &Map<String, Value>, same: bool, starts: bool) -> Result<bool> {
+        let mut st = conn.prepare_cached("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND instr(line, '\"changes\"') > 0 ORDER BY seq").map_err(sql_err)?;
+        let evs: Vec<Value> = st.query_map([&self.id, cid], |r| r.get::<_, String>(0)).map_err(sql_err)?.flatten().filter_map(|l| serde_json::from_str(&l).ok()).collect();
+        let (mut any, mut moved) = (false, false);
+        for k in ["status", "started", "parent", "kind"] {
+            let to = now.get(k).unwrap_or(&Value::Null);
+            if old.and_then(|o| o.get(k)).unwrap_or(&Value::Null) == to {
+                continue;
+            }
+            let last = evs.iter().filter(|e| e["changes"].get(k).is_some()).max_by(|a, b| crate::sync::past(a.get("ts")).total_cmp(&crate::sync::past(b.get("ts"))));
+            if !last.is_some_and(|e| e["proof"].is_string() && e["changes"][k].get(1).unwrap_or(&Value::Null) == to) {
+                return Ok(false);
+            }
+            any = true;
+            moved |= matches!(k, "status" | "started");
+        }
+        Ok(if starts { moved } else { any || same })
+    }
+
+    /// Puts card `cid`, or the first card above it that a push put under another one, back under the card it had in `was` (see `Held`), with an event by `sync`; returns whether there was one.
+    fn put_back(&self, ctx: &WriteCtx, cid: &str, was: &HashMap<String, (Map<String, Value>, bool)>) -> Result<bool> {
+        let (mut at, mut path) = (cid.to_string(), HashSet::new());
+        while path.insert(at.clone()) {
+            let Ok((mut card, _, _)) = self.read_card(ctx.tx, &at) else { break };
+            let up = card.get("parent").cloned().unwrap_or(Value::Null);
+            let had = was.get(&at).map(|(o, _)| o.get("parent").cloned().unwrap_or(Value::Null));
+            if let Some(had) = had.filter(|h| *h != up) {
+                card.insert("parent".into(), had.clone());
+                self.store_card(ctx, &card)?;
+                self.append_event(ctx, &at, "sync", "set", Some(Map::from_iter([("parent".to_string(), json!([up, had]))])), None, vec![], None)?;
+                return Ok(true);
+            }
+            let Some(up) = up.as_str() else { break };
+            at = up.to_string();
+        }
+        Ok(false)
+    }
+
     /// Returns the last word on card `cid` (see `Lock::approval`).
     pub fn approval(&self, conn: &Connection, cid: &str) -> Result<Option<Approval>> {
         Lock::new(self, conn, gates(conn, self)?, false)?.approval(cid)
@@ -1146,6 +1270,38 @@ mod tests {
         let at: i64 = db.conn.query_row("SELECT max(seq) FROM events", [], |r| r.get(0)).unwrap();
         write(db);
         db.conn.execute("UPDATE events SET actor = '@bia' WHERE seq > ?1", [at]).unwrap();
+    }
+
+    /// Checks that a push of a program without the proof of the window (see `Board::keep_waiting`) neither starts a card that waits, nor takes the approval off, nor opens a column for new work; with the proof, both the start and the columns stand.
+    #[test]
+    fn a_push_without_the_proof_of_the_window_opens_nothing() {
+        for proof in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let mut db = Db::open_rw(t.path()).unwrap();
+            let mut b = Board::init(&mut db, "p", "P", &[], None, t.path()).unwrap();
+            b.add(&mut db, "1", "1", Map::new(), Some("- [ ] a\n".into()), "ana", None).unwrap();
+            set_gate(&mut db, &mut b, "todo", true, "ana").unwrap();
+            let caller = crate::store::owner::Caller { person: "ana".into(), boards: vec!["p".into()], manages: vec!["p".into()], agent: true };
+            crate::store::owner::admit(&mut db, Some(&caller)).unwrap();
+            let lanes = json!([{"key": "todo"}, {"key": "new", "title": "New", "status": "todo"}, {"key": "doing"}, {"key": "done"}]);
+            let line = |mut ev: Value| {
+                ev["ts"] = json!(crate::model::time::now());
+                ev["by"] = json!("human");
+                if proof {
+                    ev["proof"] = json!("checked by the Cloud");
+                }
+                ev.to_string()
+            };
+            let mut card = b.read_card(&db.conn, "1").unwrap().0;
+            card.insert("status".into(), json!("doing"));
+            let push = json!({"since": 0, "board": {"title": "P", "lanes": lanes, GATES: []}, "board_events": [line(json!({"kind": "columns", "lanes": lanes, GATES: []}))], "cards": [{"id": "1", "card": card, "md": "# 1\n\n- [ ] a\n", "events": [line(json!({"kind": "set", "changes": {"status": [null, "doing"]}}))]}]});
+            let seq = crate::sync::max_seq(&db.conn).unwrap();
+            crate::sync::merge(&mut db, "p", &push, seq).unwrap();
+            let b = Board::open(&db.conn, t.path(), "p").unwrap();
+            let v = b.view(&db.conn, "1").unwrap();
+            assert_eq!((v["column"].as_str(), v.contains_key("candidate")), (Some("doing"), !proof));
+            assert_eq!(gates(&db.conn, &b).unwrap(), if proof { vec![] } else { vec!["todo".to_string(), "new".into()] });
+        }
     }
 
     /// Returns why card `cid` waits, None when it is offered.

@@ -16,7 +16,7 @@ pub fn admit(db: &mut Db, who: Option<&Caller>) -> Result<()> {
     if let Some(w) = who {
         db.only = Some(w.boards.clone());
         crate::store::veil::Veil::of(Some(&w.boards)).lay(&db.conn)?;
-        act_as(&db.conn, &w.person)?;
+        act_as(&db.conn, &w.person, w.agent)?;
         let list = json!(w.manages).to_string().replace('\'', "''");
         db.conn.execute_batch(&format!("DROP VIEW IF EXISTS temp.managed; CREATE TEMP VIEW managed AS SELECT value AS board FROM json_each('{list}')")).map_err(sql_err)?;
     }
@@ -28,9 +28,19 @@ pub fn make_view(conn: &Connection) -> Result<()> {
     conn.execute_batch("DROP VIEW IF EXISTS temp.me; CREATE TEMP VIEW me AS SELECT value AS name FROM main.meta WHERE key = 'me'").map_err(sql_err)
 }
 
-/// Makes this connection read and write as `name`, whatever the owner of the data root: a server behind AnyBoard Cloud answers each person as themself.
-fn act_as(conn: &Connection, name: &str) -> Result<()> {
-    conn.execute_batch(&format!("DROP VIEW IF EXISTS temp.me; CREATE TEMP VIEW me AS SELECT '{0}' AS name; DROP VIEW IF EXISTS temp.caller; CREATE TEMP VIEW caller AS SELECT '{0}' AS name", name.replace('\'', "''"))).map_err(sql_err)
+/// Makes this connection read and write as `name`, whatever the owner of the data root: a server behind AnyBoard Cloud answers each person as themself, `agent` saying that a program of theirs asks.
+fn act_as(conn: &Connection, name: &str, agent: bool) -> Result<()> {
+    conn.execute_batch(&format!("DROP VIEW IF EXISTS temp.me; CREATE TEMP VIEW me AS SELECT '{0}' AS name; DROP VIEW IF EXISTS temp.caller; CREATE TEMP VIEW caller AS SELECT '{0}' AS name, {agent} AS agent", name.replace('\'', "''"))).map_err(sql_err)
+}
+
+/// Returns whether this connection answers for AnyBoard Cloud, as one of its people (see `admit`).
+pub fn behind(conn: &Connection) -> bool {
+    conn.prepare_cached("SELECT name FROM temp.caller").is_ok()
+}
+
+/// Returns whether this connection answers a program of someone, behind AnyBoard Cloud, and not the page.
+pub fn program(conn: &Connection) -> bool {
+    conn.prepare_cached("SELECT agent FROM temp.caller").and_then(|mut st| st.query_row([], |r| r.get(0))).unwrap_or(false)
 }
 
 /// Returns the name this connection reads and writes as; None until `set` gives one.

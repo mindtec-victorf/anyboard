@@ -30,7 +30,7 @@ pub(super) fn known(l: &str) -> String {
 }
 
 impl Hands {
-    /// Returns who wrote the fields and the lines of a card last, by its events `evs` (see `Board::events`) read as `me`; None when nobody else wrote on it. A line no event tells of is of who created the card, or of `?` once a sync settled two versions of the text; the events of the sync itself write nothing.
+    /// Returns who wrote the fields and the lines of a card last, by its events `evs` (see `Board::events`) read as `me`; None when nobody else wrote on it. A line no event tells of is of who created the card, or of `?` once a sync settled two versions of the text, unless who created the card had it in the text they edited before that; the events of the sync itself write nothing.
     pub fn of(evs: &[Map<String, Value>], me: Option<&str>) -> Option<Hands> {
         if !evs.iter().any(|e| other(e, me).is_some()) {
             return None;
@@ -59,6 +59,11 @@ impl Hands {
             let text = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("");
             if kind == "text" {
                 let was: HashSet<String> = text("was").lines().map(known).collect();
+                if !mixed && who == h.creator {
+                    for l in &was {
+                        h.lines.entry(l.clone()).or_insert_with(|| who.clone());
+                    }
+                }
                 h.lines.extend(text("md").lines().map(known).filter(|l| !was.contains(l)).map(|l| (l, who.clone())));
             }
             if kind == "items" {
@@ -262,5 +267,12 @@ mod tests {
             {"by": "sync", "kind": "conflict", "fields": {"md": {"lost": "mine"}}},
         ])), Some("ana")).unwrap();
         assert_eq!(h.line("anything"), Some("?"));
+        let h = Hands::of(&evs(json!([
+            {"by": "ana", "kind": "create"},
+            {"by": "user:bia", "owner": "bia", "kind": "text", "was": "a\nb", "md": "a\nbia"},
+            {"by": "ana", "kind": "text", "was": "a\nbia", "md": "ana\nbia"},
+            {"by": "sync", "kind": "conflict", "fields": {"md": {"lost": "mine"}}},
+        ])), Some("ana")).unwrap();
+        assert_eq!(["a", "bia", "other"].map(|l| h.line(l)), [None, Some("bia"), Some("?")], "what the creator had before the sync stays theirs");
     }
 }

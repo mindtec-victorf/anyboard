@@ -368,12 +368,12 @@ fn json_resp(code: u16, v: &Value) -> Response {
         .expect("response")
 }
 
-/// Answers one MCP JSON-RPC message posted to `/mcp` (Streamable HTTP without sessions): 200 with the JSON answer, 202 for a notification. Refuses with 403 a request whose `Origin` is not a loopback page and with 415 a body that is not `application/json`, 400 when the body is not JSON. With a guest (`serve --behind`), the tools run as that guest: its user signs the writes, only its boards are reachable, and its role decides which tools work (see `mcp::Remote`).
+/// Answers one MCP JSON-RPC message posted to `/mcp` (Streamable HTTP without sessions): 200 with the JSON answer, 202 for a notification. Refuses with 403 a request whose `Origin` is not a page of this same server and with 415 a body that is not `application/json`, 400 when the body is not JSON. With a guest (`serve --behind`), the tools run as that guest: its user signs the writes, only its boards are reachable, and its role decides which tools work (see `mcp::Remote`).
 async fn mcp(req: Request, who: Option<Arc<Guest>>) -> Response {
     let h = req.headers();
-    let origin = h.get("origin").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let local = ["http://127.0.0.1", "http://localhost", "tauri://localhost", "http://tauri.localhost"];
-    if !origin.is_empty() && !local.iter().any(|l| origin == *l || origin.strip_prefix(l).is_some_and(|r| r.starts_with(':'))) {
+    let port = h.get("host").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit_once(':')).map_or("", |(_, p)| p);
+    let own = |o: &str| ["127.0.0.1", "localhost"].iter().any(|a| o == format!("http://{a}:{port}"));
+    if h.get("origin").is_some_and(|v| !v.to_str().is_ok_and(own)) {
         return err(403, "origin not allowed");
     }
     if !h.get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|c| c.starts_with("application/json")) {
@@ -475,9 +475,9 @@ pub fn serve(home: PathBuf, port: u16, open: Option<&str>, behind: Option<String
     })
 }
 
-/// Returns whether the page or the app of the person of this computer was served from the data folder `home` (see `mark_person`).
+/// Returns whether the data folder `home` was used by the person of this computer: it has their mark (see `mark_person`), their name, or a board that synced with a Cloud.
 fn is_marked(home: &std::path::Path) -> bool {
-    crate::store::db::Db::open_ro(home).ok().flatten().is_some_and(|db| db.conn.query_row("SELECT 1 FROM meta WHERE key = 'person'", [], |_| Ok(())).is_ok())
+    crate::store::db::Db::open_ro(home).ok().flatten().is_some_and(|db| db.conn.query_row("SELECT 1 FROM meta WHERE key IN ('person', 'me', 'cloud.trusted') OR key LIKE 'sync.%.url'", [], |_| Ok(())).is_ok())
 }
 
 /// Returns whether data folder `home` holds the boards of the person of this computer: it is the `.devboard` of their home folder, however either path is written, or it is marked as theirs (see `mark_person`).
@@ -493,6 +493,14 @@ fn mark_person(home: &std::path::Path) -> Result<()> {
     }
     let mut db = crate::store::db::Db::open_rw(home)?;
     db.write(|ctx| ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('person', '1')", []).map(|_| ()).map_err(crate::store::db::sql_err))
+}
+
+/// Marks the data folder `home`, just used by a command of the terminal, as `mark_person` does; leaves alone one without boards yet and one AnyBoard Cloud writes in, which records who sent each event. A folder that cannot be written stays as it is.
+pub fn mark_used(home: &std::path::Path) {
+    let theirs = |db: &Db| db.conn.query_row("SELECT 1 FROM sqlite_schema WHERE name = 'senders'", [], |_| Ok(())).is_err();
+    if !is_marked(home) && Db::open_ro(home).ok().flatten().is_some_and(|db| theirs(&db)) {
+        let _ = mark_person(home);
+    }
 }
 
 /// Serves the page and the JSON API for the data root `home` on a free port of 127.0.0.1 from a thread of its own, for an app that embeds the board, keeping the git backup current (`backup::watch`): returns the port once it listens and the key its window sends in `X-Board-Window` (see `App::by_window`), which the app hands to that window alone, and the server runs until the process ends. Fails when no runtime can start or no port can be bound.
@@ -750,7 +758,7 @@ fn events(home: PathBuf, since: Option<i64>, who: Option<Arc<Guest>>) -> Respons
             }
             let dir = home.clone();
             let polled = tokio::task::spawn_blocking(move || -> Result<(live::Watch, String)> {
-                let db = ro(&dir)?;
+                let db = ro_as(&dir, &who)?;
                 let mut w = match watch {
                     Some(w) => w,
                     None => live::Watch::new(&db, since)?,
@@ -940,6 +948,9 @@ async fn post(app: Arc<App>, parts: Vec<String>, req: Request, who: Option<Arc<G
         let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_BACKGROUND).await else { return err(413, "background image too large (10 MB at most)") };
         let bid = p[2].clone();
         return blocking(move || save_background(&home, &bid, &name, &bytes, &by), true).await;
+    }
+    if p.len() > 1 && p[0] == "api" && p[1] == "sync" && who.is_none() && !cfg!(debug_assertions) {
+        return err(403, "boards sync through AnyBoard Cloud: run devboard sync");
     }
     if p == ["api", "sync"] {
         let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_SYNC).await else { return err(413, "body too large") };

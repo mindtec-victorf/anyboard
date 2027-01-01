@@ -27,11 +27,15 @@ pub fn portuguese() -> bool {
     std::env::var("DEVBOARD_LANG").is_ok_and(|l| l.to_lowercase().starts_with("pt"))
 }
 
-/// Returns error `e` as the terminal shows it (see `BoardError::render`), empty for one that shows nothing; for a person at a terminal (see `heard::at_terminal`) whose `DEVBOARD_LANG` is Portuguese, the same in Portuguese comes on the next line when it has words for it. Agents always read English.
+/// Returns error `e` as the terminal shows it (see `BoardError::render`), empty for one that shows nothing; for a person at a terminal (see `heard::at_terminal`) whose `DEVBOARD_LANG` is Portuguese, the same in Portuguese comes on the next line when it has words for it. Agents always read English. A failure of the Cloud is told in the words of the page (see `codes::cloud`), in one language.
 pub fn error_text(e: &crate::error::BoardError) -> String {
+    let pt = portuguese() && crate::cli::heard::at_terminal();
+    if let Some(told) = crate::server::codes::cloud(e, pt) {
+        return format!("error: {told}");
+    }
     let text = e.render();
     let said = text.lines().last().and_then(|l| l.split_once(": ")).map(|(_, m)| m);
-    match said.filter(|_| portuguese() && crate::cli::heard::at_terminal()).and_then(crate::server::codes::portuguese) {
+    match said.filter(|_| pt).and_then(crate::server::codes::portuguese) {
         Some(pt) => format!("{text}\n{pt}"),
         None => text,
     }

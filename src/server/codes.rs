@@ -99,6 +99,16 @@ pub fn portuguese(msg: &str) -> Option<String> {
     }
 }
 
+/// Returns what the page tells of a sync or a sign-in that failed with `e`, in Portuguese with `pt`, else in English: why (see `sync::why`) and that nothing was lost. None for an error whose message already says what to do.
+pub fn cloud(e: &crate::error::BoardError, pt: bool) -> Option<String> {
+    let word = crate::sync::why(e);
+    if matches!(word, "local" | "account" | "deleted") || e.message().contains("devboard login") {
+        return None;
+    }
+    let words: Value = serde_json::from_slice(&super::Web::get(if pt { "i18n/pt-BR.json" } else { "i18n/en.json" })?.data).ok()?;
+    Some(words["cloud.err_why"].as_str()?.replace("{why}", words[format!("cloud.why_{word}")].as_str()?))
+}
+
 /// Returns the error answer `body` of message `msg` with its `code` (see `of`) and, when the message quotes one, `what` it is about; a message without a code leaves `body` as it is.
 pub fn add(mut body: Value, msg: &str) -> Value {
     if let Some(code) = of(msg) {
@@ -134,6 +144,18 @@ mod tests {
     fn a_message_is_told_in_portuguese_with_what_it_is_about() {
         assert_eq!(portuguese("card \"7\" already exists: A, in column todo").as_deref(), Some("já existe um card 7. Tente de novo e ele recebe o próximo número livre"));
         assert_eq!(portuguese("reaction must be an emoji"), None);
+    }
+
+    #[test]
+    fn a_failed_sync_is_told_in_words_and_never_as_the_raw_error() {
+        let io = |m: &str| crate::error::BoardError::Io(m.into());
+        for raw in ["cloud: json: expected value at line 1 column 1", "cloud: http status: 403", "cloud: http status: 429", crate::sync::REFUSED] {
+            for (pt, start) in [(true, "Motivo: "), (false, "Reason: ")] {
+                let told = cloud(&io(raw), pt).unwrap();
+                assert!(told.starts_with(start) && !told.contains("http") && !told.contains("json"), "{told}");
+            }
+        }
+        assert_eq!(cloud(&io("disk full"), true), None);
     }
 
     #[test]

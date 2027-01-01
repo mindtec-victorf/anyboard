@@ -93,8 +93,8 @@ curl -s http://127.0.0.1:8765/mcp -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"summary","arguments":{"board":"anyboard"}}}'
 ```
 
-The server listens on 127.0.0.1 only and refuses requests from web pages of other sites
-(`Origin` not local) and bodies that are not `application/json`.
+The server listens on 127.0.0.1 only and refuses requests from web pages of other sites or of other ports of this computer
+(an `Origin` that is not its own) and bodies that are not `application/json`.
 
 ## HTTP API
 
@@ -392,7 +392,12 @@ Turning "sync everything" on records the account with it, and fails with nothing
 An attachment that links a path (`attach --link`), or whose name is not a plain file name, stays on the machine that
 wrote it. The image of an uploaded background goes apart, once, after the board: `GET` and `POST /api/b/<board>/background`.
 
-The server side, which AnyBoard Cloud reaches through `serve --behind`, is:
+The app only syncs with AnyBoard Cloud or with the Cloud the person connected in its window (kept as `cloud.trusted` in `meta`); any other address,
+from `--cloud`, `DEVBOARD_CLOUD_URL` or a login, is refused before anything goes out. That sign-in also makes a key for the window (Windows only, in the Credential Manager):
+its public half goes to the consent page as `window_key`, and what the person does there that opens work carries `proof`, a signature of the event with its board and card. The Cloud keeps
+as `to_confirm` an approval that comes without a valid one, and keeps the approval columns and the cards that wait as they were.
+
+The server side, which AnyBoard Cloud reaches through `serve --behind`, is as follows. Without `--behind` both `POST` routes answer 403:
 
 | Request | Answer |
 |---|---|

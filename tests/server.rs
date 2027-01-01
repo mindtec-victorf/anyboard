@@ -386,6 +386,9 @@ fn mcp_over_http_runs_tools_and_refuses_foreign_pages() {
     let body = call(json!({"board": "p", "ops": []})).to_string().into_bytes();
     let foreign = raw(s.port, "POST", "/mcp", &[("Content-Length", body.len().to_string()), ("Content-Type", "application/json".into()), ("Origin", "https://evil.example".into())], &body, None);
     assert_eq!(foreign.status, 403);
+    for (origin, status) in [(format!("http://localhost:{}", s.port), 200), ("http://localhost:9999".into(), 403)] {
+        assert_eq!(raw(s.port, "POST", "/mcp", &[("Content-Length", body.len().to_string()), ("Content-Type", "application/json".into()), ("Origin", origin.clone())], &body, None).status, status, "{origin}");
+    }
     let form = raw(s.port, "POST", "/mcp", &[("Content-Length", body.len().to_string()), ("Content-Type", "text/plain".into())], &body, None);
     assert_eq!(form.status, 415);
 }

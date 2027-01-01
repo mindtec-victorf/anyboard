@@ -38,6 +38,7 @@ fn start(behind: bool) -> Srv {
     }
     let mut args = vec!["serve", "--port", "0"];
     if behind {
+        rusqlite::Connection::open(home.join("devboard.db")).unwrap().execute("DELETE FROM meta WHERE key = 'person'", []).unwrap();
         args.push("--behind");
     }
     let mut child = Command::new(env!("CARGO_BIN_EXE_devboard"))

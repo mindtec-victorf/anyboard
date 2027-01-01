@@ -98,7 +98,7 @@ fn two_machines_meet_through_the_cloud_and_offline_work_waits() {
     ok(&a, &url, &["add", "2", "--title", "Rodape", "--board", "s"]);
     let off = dev(&a, "http://127.0.0.1:9", &["sync", "--board", "s"]);
     assert!(!off.status.success());
-    assert!(String::from_utf8_lossy(&off.stdout).contains("offline"));
+    assert!(String::from_utf8_lossy(&off.stdout).contains("no connection to the Cloud"));
 
     ok(&a, &url, &["sync", "--board", "s"]);
     ok(&b, &url, &["sync", "--board", "s"]);
@@ -817,6 +817,7 @@ fn the_batch_route_checks_each_board_of_a_guest() {
         bare(&home, &["init", b, "--title", b]);
         bare(&home, &["add", "1", "--title", "A", "--board", b]);
     }
+    rusqlite::Connection::open(home.join("devboard.db")).unwrap().execute("DELETE FROM meta WHERE key = 'person'", []).unwrap();
     let token = "s3cret-token-for-tests-0123456789";
     let mut child = Command::new(env!("CARGO_BIN_EXE_devboard"))
         .args(["serve", "--port", "0", "--behind"])
