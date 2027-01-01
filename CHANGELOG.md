@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **The local server answers only programs of the account that opened it,** on Windows and Linux: the page, the API and `/mcp` give 403 to another account of the same computer. Agents already set up go on without a change. See [Security](SECURITY.md) for its limits.
 - **Agents use only the boards of the computer.** AnyBoard Cloud no longer takes agent keys nor MCP: install the app, connect it once, and it syncs.
 - **A long card opens with the section written last,** whole or by its end, and the older ones by name. The decisions and limits kept in sections of their own still come whole; those written in the middle of another section are told by its name.
 - **Writing a whole text over a newer one is told.** When `text --set` takes out lines another agent, or another session of the same agent, wrote after you read the card, it says which ones and the command that brings each back, as it did for a saved file.

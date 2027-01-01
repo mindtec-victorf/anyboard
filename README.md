@@ -298,6 +298,7 @@ Back it up by copying the folder, or keep a readable copy with `devboard export 
 devboard is a local tool for one person's machine.
 
 - The page only listens on `127.0.0.1` and rejects requests for any other host name.
+- On Windows and Linux, programs of other accounts of the same computer are refused (see [Security](SECURITY.md)).
 - Writing through the page's server needs a key it makes at each start and gives to its own page. This stops other sites and programs that post blindly, not a program running as you: that one can read the key, or the database itself.
 - Changes from the page need a header that other websites cannot send.
 - Attachments open in a sandbox, so an attached HTML file can't act on the board.

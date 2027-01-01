@@ -4,6 +4,7 @@ pub mod live;
 mod mine;
 mod ops;
 mod feed;
+mod peer;
 
 use crate::error::{BoardError, Result};
 use crate::model::text::json_text;
@@ -11,9 +12,11 @@ use crate::special::link_view;
 use crate::store::db::Db;
 use crate::store::owner::{admit, Caller};
 use axum::body::Body;
+use axum::extract::connect_info::{ConnectInfo, Connected};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method};
 use axum::response::Response;
+use axum::serve::IncomingStream;
 use axum::Router;
 use rust_embed::RustEmbed;
 use serde_json::{json, Map, Value};
@@ -469,10 +472,26 @@ pub fn serve(home: PathBuf, port: u16, open: Option<&str>, behind: Option<String
             mark_person(&home)?;
             crate::sync::pump(home.clone());
         }
-        let app = Router::new().fallback(handle).with_state(Arc::new(App::new(home, port, behind)?));
-        axum::serve(listener, app).await?;
+        answer(listener, Arc::new(App::new(home, port, behind)?)).await?;
         Ok(())
     })
+}
+
+impl Connected<IncomingStream<'_, tokio::net::TcpListener>> for peer::Peer {
+    /// Returns who opened the connection `stream`, asked once, when it is accepted (see `Peer::of`).
+    fn connect_info(stream: IncomingStream<'_, tokio::net::TcpListener>) -> Self {
+        stream.io().local_addr().map_or(peer::Peer::Gone, |here| peer::Peer::of(*stream.remote_addr(), here))
+    }
+}
+
+/// Answers the requests that reach `listener` with the state `app` until the process ends, each with who opened its connection (see `peer::Peer`), which is not looked for behind AnyBoard Cloud.
+async fn answer(listener: tokio::net::TcpListener, app: Arc<App>) -> std::io::Result<()> {
+    let behind = app.behind.is_some();
+    let routes = Router::new().fallback(handle).with_state(app);
+    if behind {
+        return axum::serve(listener, routes).await;
+    }
+    axum::serve(listener, routes.into_make_service_with_connect_info::<peer::Peer>()).await
 }
 
 /// Returns whether the data folder `home` was used by the person of this computer: it has their mark (see `mark_person`), their name, or a board that synced with a Cloud.
@@ -513,12 +532,7 @@ pub fn spawn(home: PathBuf) -> Result<(u16, String)> {
     let window = state.window.clone();
     crate::backup::watch(home.clone());
     crate::sync::pump(home);
-    std::thread::spawn(move || {
-        rt.block_on(async move {
-            let app = Router::new().fallback(handle).with_state(state);
-            let _ = axum::serve(listener, app).await;
-        })
-    });
+    std::thread::spawn(move || rt.block_on(answer(listener, state)));
     Ok((port, window))
 }
 
@@ -574,8 +588,11 @@ pub fn may_open(url: &str) -> bool {
         .any(|p| url.strip_prefix(p).is_some_and(id))
 }
 
-/// Answers one request: the Host must be `127.0.0.1:<port>` or `localhost:<port>` (403 otherwise); behind AnyBoard Cloud the request must also name its guest (see `guest`); GET serves static files, translations and reads; POST (which needs `X-Board: 1` and, on this computer, the key of `App::refused`; `/mcp` needs neither) serves writes; other methods are 501.
+/// Answers one request: 403 when another account of this computer opened its connection (see `peer::Peer::refused`; never asked behind AnyBoard Cloud); the Host must be `127.0.0.1:<port>` or `localhost:<port>` (403 otherwise); behind AnyBoard Cloud the request must also name its guest (see `guest`); GET serves static files, translations and reads; POST (which needs `X-Board: 1` and, on this computer, the key of `App::refused`; `/mcp` needs neither) serves writes; other methods are 501.
 async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
+    if req.extensions().get::<ConnectInfo<peer::Peer>>().is_some_and(|c| c.0.refused()) {
+        return err(403, "AnyBoard is open for another account of this computer: only programs of the account that opened it may use it");
+    }
     let host = req.headers().get("host").and_then(|h| h.to_str().ok()).unwrap_or("").to_string();
     if host != format!("127.0.0.1:{}", app.port) && host != format!("localhost:{}", app.port) {
         return err(403, "bad Host header");
@@ -1296,6 +1313,24 @@ mod tests {
             assert_eq!(origin(no), None, "{no}");
         }
         assert_eq!(away_page("https://a.test/\"><b>", "pt-BR").status(), 200);
+    }
+
+    #[test]
+    fn another_account_of_the_computer_gets_no_route() {
+        use super::peer::Peer;
+        use super::{handle, App, Arc, Body, ConnectInfo, Request, State};
+        let t = tempfile::tempdir().unwrap();
+        let app = Arc::new(App::new(t.path().to_path_buf(), 8765, None).unwrap());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let ask = |method: &str, path: &str, who: Peer| {
+            let ping = Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+            let req = Request::builder().method(method).uri(path).header("host", "127.0.0.1:8765").header("content-type", "application/json").extension(ConnectInfo(who)).body(ping).unwrap();
+            rt.block_on(handle(State(app.clone()), req)).status().as_u16()
+        };
+        for (method, path) in [("GET", "/"), ("GET", "/api/config"), ("POST", "/mcp")] {
+            let got = [Peer::Same, Peer::Unknown, Peer::Other, Peer::Gone].map(|who| ask(method, path, who));
+            assert_eq!(got, [200, 200, 403, 403], "{path}");
+        }
     }
 
     #[test]

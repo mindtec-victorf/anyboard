@@ -93,7 +93,7 @@ curl -s http://127.0.0.1:8765/mcp -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"summary","arguments":{"board":"anyboard"}}}'
 ```
 
-The server listens on 127.0.0.1 only and refuses requests from web pages of other sites or of other ports of this computer
+The server listens on 127.0.0.1 only, refuses programs of other accounts of this computer on Windows and Linux (403), and refuses requests from web pages of other sites or of other ports of this computer
 (an `Origin` that is not its own) and bodies that are not `application/json`.
 
 ## HTTP API
