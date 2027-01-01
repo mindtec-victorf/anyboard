@@ -400,7 +400,7 @@ impl<'a> Sheet<'a> {
     /// Returns the last note of the card, whole and on one line, as `  <day and time> <who>: <note>` under a line of its own; what came after the next step is told by `since`. What the board records on its own (`auto`) and what only repeats the proof of a ticked item are no notes.
     fn note(&self) -> String {
         let events = self.detail.get("events").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object).cloned().collect();
-        let said = |e: &Map<String, Value>| e.get("kind").and_then(Value::as_str) == Some("note") && !truthy(e.get("auto")) && truthy(e.get("note")) && (!e.contains_key("proof") || e.contains_key("proves") || e.contains_key("unproven"));
+        let said = |e: &Map<String, Value>| e.get("kind").and_then(Value::as_str) == Some("note") && !truthy(e.get("auto")) && truthy(e.get("note")) && (!e.get("proof").is_some_and(Value::is_array) || e.contains_key("proves") || e.contains_key("unproven"));
         let told = crate::store::read::with_fixes(events).into_iter().rev().find(said);
         let get = |e: &Map<String, Value>, k: &str| e.get(k).map(plain).unwrap_or_default();
         told.map_or(String::new(), |e| format!("last note:\n  {} {}: {}\n", get(&e, "ts").chars().take(16).collect::<String>().replace('T', " "), signed(&e, "by"), flat(&e["note"])))

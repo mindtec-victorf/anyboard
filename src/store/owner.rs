@@ -165,7 +165,7 @@ pub fn theirs(v: &Map<String, Value>) -> Option<String> {
     (signed || v.contains_key("theirs")).then(|| owner.to_lowercase())
 }
 
-/// Returns the name in field `key` of `v`, on one line, followed in parentheses by `<owner>'s agent` when `v` is `theirs`, by `signed as <name>, unverified` when it said it was of someone else (see `vouched`), and by `from the command line` when it was signed as the person there (see `Board::append_event`); empty when there is no name.
+/// Returns the name in field `key` of `v`, on one line, followed in parentheses by `<owner>'s agent` when `v` is `theirs`, by `signed as <name>, unverified` when it said it was of someone else (see `vouched`), by `from the command line` when it was signed as the person there (see `Board::append_event`), and by `not from the app window` when AnyBoard Cloud marked it so (`unproven`, or `unsworn` on a note whose `unproven` lists points); empty when there is no name.
 pub fn signed(v: &Map<String, Value>, key: &str) -> String {
     let name = v.get(key).filter(|n| !n.is_null()).map(crate::model::text::flat).unwrap_or_default();
     format!("{name}{}", credit(v))
@@ -175,7 +175,7 @@ pub fn signed(v: &Map<String, Value>, key: &str) -> String {
 pub fn credit(v: &Map<String, Value>) -> String {
     let get = |k: &str| v.get(k).and_then(Value::as_str);
     let agent = get("owner").filter(|_| v.contains_key("theirs")).map(|o| format!("{o}'s agent"));
-    let said: Vec<String> = agent.into_iter().chain(get("unverified").map(|o| format!("signed as {o}, unverified"))).chain(get("via").map(|_| "from the command line".to_string())).collect();
+    let said: Vec<String> = agent.into_iter().chain(get("unverified").map(|o| format!("signed as {o}, unverified"))).chain(get("via").map(|_| "from the command line".to_string())).chain(["unproven", "unsworn"].iter().any(|k| v.get(*k) == Some(&json!(true))).then(|| "not from the app window".to_string())).collect();
     if said.is_empty() { String::new() } else { format!(" ({})", said.join(", ")) }
 }
 

@@ -1119,10 +1119,15 @@ pub fn etag_of(json: &[u8], md: &[u8]) -> String {
     hex[..12].to_string()
 }
 
-/// Adds to event `ev` of card `card` (empty for the board itself) of board `board` the `proof` that the window of the app wrote it (see `window::prove`), which AnyBoard Cloud checks. Only an event that may open what waits for a yes gets one: an approval, an answer, a change of the columns, and what creates a card or sets its status, its start, the card it is under or its kind. Does nothing for a write of anyone else, nor in the Cloud itself.
+/// Returns whether event `ev` is of a kind the window of the app signs (see `prove`): an approval, a message, an answer, a note, a change of the columns, and what creates a card or sets its status, its start, the card it is under or its kind. Not one of the sync, nor one that already has a `proof`, which on the note of a step is the list of what proves it.
+fn signable(ev: &Map<String, Value>) -> bool {
+    let of = ev.contains_key("approval") || ev.get("kind").and_then(Value::as_str).is_some_and(|k| matches!(k, "message" | "reply" | "note" | "columns" | "create")) || ev.get("changes").is_some_and(|c| ["status", "started", "parent", "kind"].iter().any(|k| c.get(k).is_some()));
+    of && !ev.contains_key("proof") && ev.get("by") != Some(&json!("sync"))
+}
+
+/// Adds to event `ev` of card `card` (empty for the board itself) of board `board` the `proof` that the window of the app wrote it (see `window::prove`), which AnyBoard Cloud checks, when it is one the window signs (see `signable`). Does nothing for a write of anyone else, nor in the Cloud itself.
 fn prove(ctx: &WriteCtx, board: &str, card: &str, ev: &mut Map<String, Value>) {
-    let opens = ev.contains_key("approval") || ev.get("kind").and_then(Value::as_str).is_some_and(|k| matches!(k, "reply" | "columns" | "create")) || ev.get("changes").is_some_and(|c| ["status", "started", "parent", "kind"].iter().any(|k| c.get(k).is_some()));
-    if ctx.window && ctx.person && opens && ev.get("by") != Some(&json!("sync")) && !crate::store::owner::behind(&ctx.tx) {
+    if ctx.window && ctx.person && signable(ev) && !crate::store::owner::behind(&ctx.tx) {
         if let Some(p) = crate::window::prove(ctx.home, board, card, ev) {
             ev.insert("proof".into(), json!(p));
         }
@@ -1313,5 +1318,28 @@ pub fn back_link(ev: &Map<String, Value>) -> Option<String> {
         Some(h) if h.starts_with("session_") || h.starts_with("cse_") => Some(format!("https://claude.ai/code/{h}")),
         _ if get("agent").or(get("by")).is_some_and(|a| a.starts_with("codex")) => Some(format!("codex resume {session}")),
         _ => Some(format!("claude --resume {session}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_signs_what_the_person_says_and_never_the_proofs_of_a_step() {
+        let signs = |v: Value| signable(v.as_object().unwrap());
+        for kind in ["message", "reply", "note", "columns", "create"] {
+            assert!(signs(json!({"by": "human", "kind": kind})), "{kind}");
+            assert!(!signs(json!({"by": "sync", "kind": kind})), "{kind}");
+        }
+        assert!(!signs(json!({"by": "human", "kind": "note", "proof": ["a.png"]})) && !signs(json!({"by": "human", "kind": "check"})));
+        let t = tempfile::tempdir().unwrap();
+        let mut db = Db::open_rw(t.path()).unwrap();
+        let b = Board::init(&mut db, "p", "P", &[], None, t.path()).unwrap();
+        b.add(&mut db, "1", "1", Map::new(), None, "ana", None).unwrap();
+        for (proof, proven) in [(json!("a signature"), false), (json!(["a.png"]), true)] {
+            db.write(|ctx| b.append_event(ctx, "1", "ana", "note", None, Some("x"), vec![("proof", proof)], None)).unwrap();
+            assert_eq!(b.proven(&db.conn, "1").unwrap(), proven);
+        }
     }
 }

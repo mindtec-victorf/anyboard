@@ -145,6 +145,7 @@
  "drawer.reply_thread": "Responder na thread",
  "drawer.save": "Salvar",
  "drawer.reword": "Editar",
+ "drawer.outside": "não veio da janela do app",
  "drawer.edited": "editado",
  "drawer.before": "Antes, {when}",
  "ap.tag": "Espera o seu sim",

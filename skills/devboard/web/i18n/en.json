@@ -145,6 +145,7 @@
  "drawer.reply_thread": "Reply in thread",
  "drawer.save": "Save",
  "drawer.reword": "Edit",
+ "drawer.outside": "not from the app window",
  "drawer.edited": "edited",
  "drawer.before": "Before, {when}",
  "ap.tag": "Waits for your yes",

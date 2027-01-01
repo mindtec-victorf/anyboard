@@ -25,6 +25,11 @@ fn writer(v: &Value) -> String {
     if has(v, "theirs") { crate::crew::called(v, "by") } else { who(&s(v, "by")) }
 }
 
+/// Returns what to show beside the writer of `v`, an event, a message or an answer, when AnyBoard Cloud could not tell it came from the window of the app: `unproven` is true, or `unsworn` is on a note whose `unproven` lists points; None otherwise.
+fn outside(v: &Value) -> Option<String> {
+    ["unproven", "unsworn"].iter().any(|k| *field(v, k) == json!(true)).then(|| format!(" · {}", t("drawer.outside")))
+}
+
 /// Returns the conversation items of the open card in time order, each with its time in milliseconds: one per message (with its answers) and one per history event other than the card's creation, the messages, answers, their edits and reactions themselves; the flag says whether it is a message.
 pub(super) fn timeline(d: &Value) -> Vec<(f64, bool, Value)> {
     let at = |v: &Value| {
@@ -125,7 +130,7 @@ pub(super) fn open_request(x: &St) -> Option<Value> {
     arr(&x.d, "messages").iter().filter(|m| asked.as_deref() != Some(s(m, "n").as_str())).find(|m| s(m, "to") == "user" && !has(m, "reply") && session_get(&format!("notnow:{b}:{c}:{}", s(m, "n"))).is_none()).cloned()
 }
 
-/// Returns a message: its writer's avatar and a bubble with the time, the "back to the session" button when an agent session wrote it (see `session::back_button`), a mark when it asks the person something, its text as markdown and its reactions (see `reactions`), then its thread under the bubble (see `thread`). A text who reads may edit (`mine`) has Edit, which puts the edit box in its place (see `reword_box`), and an edited one says so (see `edited_mark`). Reply, Edit, Quote and Delete show on hover; a right click opens the comment menu (see `comment_menu`) with Edit, Quote and Delete after its line. Reply opens the thread with a box at its end (on the open request `req`, the answer box that answers it), Delete asks first, then removes the message with its thread.
+/// Returns a message: its writer's avatar and a bubble with the time, whether it came from outside the window of the app (see `outside`), the "back to the session" button when an agent session wrote it (see `session::back_button`), a mark when it asks the person something, its text as markdown and its reactions (see `reactions`), then its thread under the bubble (see `thread`). A text who reads may edit (`mine`) has Edit, which puts the edit box in its place (see `reword_box`), and an edited one says so (see `edited_mark`). Reply, Edit, Quote and Delete show on hover; a right click opens the comment menu (see `comment_menu`) with Edit, Quote and Delete after its line. Reply opens the thread with a box at its end (on the open request `req`, the answer box that answers it), Delete asks first, then removes the message with its thread.
 pub(super) fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
     let asks = s(m, "to") == "user" && !has(m, "reply");
     let mn = s(m, "n");
@@ -172,7 +177,7 @@ pub(super) fn bubble(m: &Value, req: Option<&Value>, x: &St) -> El {
     });
     let mut msg = el("div.msg").cls(classes).data("n", &mn).c(face(&by))
         .c(el("div.bub")
-            .c(el("div.m").c(el("b").c(writer(m))).c(format!(" · {}", ago(&s(m, "ts")))).c(crate::session::back_button(m, &by)).c(edited_mark(m, &key, x)).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(decided).c(tools))
+            .c(el("div.m").c(el("b").c(writer(m))).c(format!(" · {}", ago(&s(m, "ts")))).c(outside(m)).c(crate::session::back_button(m, &by)).c(edited_mark(m, &key, x)).c(asks.then(|| el("span.tag").c(t("drawer.asks_you")))).c(decided).c(tools))
             .c(said(m, &mn, None, editing, x))
             .c((!editing).then(|| reactions(m, &mn, false, ro, reply.clone())).flatten()));
     let (mt, r2) = (s(m, "text"), reply.clone());
@@ -450,7 +455,7 @@ pub(super) fn unsay(n: String) {
     });
 }
 
-/// Returns the thread under message `m`, with `open_box` (a reply or answer box) at its end: every answer in order with its writer's avatar, time, "back to the session" button when an agent session wrote it, and markdown text, edited as a message is (see `bubble`). A thread of more than two answers with no box open starts folded as one line with the avatars of who answered, "N replies" and the time of the last one, and opens on click (it stays open while the card is open). Returns nothing when there are no answers and no box.
+/// Returns the thread under message `m`, with `open_box` (a reply or answer box) at its end: every answer in order with its writer's avatar, time, whether it came from outside the window of the app (see `outside`), "back to the session" button when an agent session wrote it, and markdown text, edited as a message is (see `bubble`). A thread of more than two answers with no box open starts folded as one line with the avatars of who answered, "N replies" and the time of the last one, and opens on click (it stays open while the card is open). Returns nothing when there are no answers and no box.
 pub(super) fn thread(m: &Value, x: &St, open_box: Option<El>, reply: Rc<dyn Fn()>) -> Option<El> {
     let list: Vec<Value> = if has(m, "replies") { arr(m, "replies").to_vec() } else if has(m, "reply") { vec![field(m, "reply").clone()] } else { Vec::new() };
     if list.is_empty() && open_box.is_none() {
@@ -486,7 +491,7 @@ pub(super) fn thread(m: &Value, x: &St, open_box: Option<El>, reply: Rc<dyn Fn()
             let k = key.clone();
             el("span.tools").c(el("button.q").a("title", t("drawer.reword")).on("click", move |_| start_reword(&k)).c(t("drawer.reword")))
         });
-        el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(writer(r))).c(format!(" · {}", ago(&s(r, "ts")))).c(crate::session::back_button(r, &by)).c(edited_mark(r, &key, x)).c(edit)).c(said(r, &mn, Some(r), editing, x)).c((!editing).then(|| reactions(r, &mn, true, ro, reply.clone())).flatten()))
+        el("div.rep").c(face(&by)).c(el("div").c(el("div.m").c(el("b").c(writer(r))).c(format!(" · {}", ago(&s(r, "ts")))).c(outside(r)).c(crate::session::back_button(r, &by)).c(edited_mark(r, &key, x)).c(edit)).c(said(r, &mn, Some(r), editing, x)).c((!editing).then(|| reactions(r, &mn, true, ro, reply.clone())).flatten()))
     }).collect::<Vec<_>>()).c(open_box))
 }
 
@@ -576,10 +581,10 @@ pub(super) fn reply_box(m: &Value) -> El {
         .c(el("button.btn#send-reply").on("click", move |_| send()).c(t("drawer.reply"))))
 }
 
-/// Returns a history event as one short line: the writer's avatar, what changed, the "back to the session" button when an agent session wrote it (see `session::back_button`), and the time.
+/// Returns a history event as one short line: the writer's avatar, what changed, whether it came from outside the window of the app (see `outside`), the "back to the session" button when an agent session wrote it (see `session::back_button`), and the time.
 pub(super) fn line(e: &Value) -> El {
     let by = s(e, "by");
-    el("div.ev").c(face(&by)).c(el("span").c(el("b").c(writer(e))).c(" ").c(describe(e))).c(crate::session::back_button(e, &by)).c(el("time").a("datetime", s(e, "ts")).a("title", s(e, "ts")).c(ago(&s(e, "ts"))))
+    el("div.ev").c(face(&by)).c(el("span").c(el("b").c(writer(e))).c(" ").c(describe(e)).c(outside(e))).c(crate::session::back_button(e, &by)).c(el("time").a("datetime", s(e, "ts")).a("title", s(e, "ts")).c(ago(&s(e, "ts"))))
 }
 
 /// Sets the quote of the message box to the first 200 characters of message `m` (whitespace runs as one space) and focuses the box.

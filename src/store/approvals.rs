@@ -1041,7 +1041,7 @@ impl Board {
         let at = |ev: &Map<String, Value>| crate::sync::past(ev.get("ts"));
         let (old, new): (Vec<_>, Vec<_>) = evs.partition(|(seq, _)| *seq <= was.seq);
         let last = old.iter().map(|(_, ev)| at(ev)).fold(0.0, f64::max);
-        let mut new: Vec<_> = new.into_iter().map(|(_, ev)| ev).filter(|ev| ev.contains_key("proof") && at(ev) >= last).collect();
+        let mut new: Vec<_> = new.into_iter().map(|(_, ev)| ev).filter(|ev| ev.get("proof").is_some_and(Value::is_string) && at(ev) >= last).collect();
         new.sort_by(|a, b| at(a).total_cmp(&at(b)));
         let (mut asked, mut base) = (was.gates, was.lanes);
         for ev in &new {
@@ -1317,10 +1317,11 @@ mod tests {
         db.conn.execute("UPDATE events SET actor = '@bia' WHERE seq > ?1", [at]).unwrap();
     }
 
-    /// Checks that a push of a program without the proof of the window (see `Board::keep_waiting`) neither starts a card that waits, nor takes the approval off, nor opens a column for new work; with the proof, both the start and the columns stand.
+    /// Checks that a push of a program without the proof of the window (see `Board::keep_waiting`) or with a list of proofs in its place, neither starts a card that waits, nor takes the approval off, nor opens a column for new work; with the proof, both the start and the columns stand.
     #[test]
     fn a_push_without_the_proof_of_the_window_opens_nothing() {
-        for proof in [false, true] {
+        for given in [json!(null), json!(["a.png"]), json!("checked by the Cloud")] {
+            let proof = given.is_string();
             let t = tempfile::tempdir().unwrap();
             let mut db = Db::open_rw(t.path()).unwrap();
             let mut b = Board::init(&mut db, "p", "P", &[], None, t.path()).unwrap();
@@ -1332,8 +1333,8 @@ mod tests {
             let line = |mut ev: Value| {
                 ev["ts"] = json!(crate::model::time::now());
                 ev["by"] = json!("human");
-                if proof {
-                    ev["proof"] = json!("checked by the Cloud");
+                if !given.is_null() {
+                    ev["proof"] = given.clone();
                 }
                 ev.to_string()
             };

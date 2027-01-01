@@ -394,8 +394,8 @@ wrote it. The image of an uploaded background goes apart, once, after the board:
 
 The app only syncs with AnyBoard Cloud or with the Cloud the person connected in its window (kept as `cloud.trusted` in `meta`); any other address,
 from `--cloud`, `DEVBOARD_CLOUD_URL` or a login, is refused before anything goes out. That sign-in also makes a key for the window (Windows only, in the Credential Manager):
-its public half goes to the consent page as `window_key`, and what the person does there that opens work carries `proof`, a signature of the event with its board and card. The Cloud keeps
-as `to_confirm` an approval that comes without a valid one, and keeps the approval columns and the cards that wait as they were.
+its public half goes to the consent page as `window_key`, and what the person does there that opens work, and every message, answer and note of theirs, carries `proof`, a signature of the event with its board and card. The Cloud keeps
+as `to_confirm` an approval that comes without a valid one, and keeps the approval columns and the cards that wait as they were. A message, an answer or a note that could pass for the person's and comes without one gets `unproven: true` (`unsworn: true` on a note whose `unproven` lists points), which the page shows beside its author.
 
 The server side, which AnyBoard Cloud reaches through `serve --behind`, is as follows. Without `--behind` both `POST` routes answer 403:
 

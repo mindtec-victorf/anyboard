@@ -61,8 +61,8 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                 m.insert("open".into(), json!(true));
                 m.insert("reply".into(), Value::Null);
                 m.insert("replies".into(), json!([]));
-                for k in ["prev_assignee", "session", "host", "options", "suggest", "meanwhile", "for", "for_session", "owner", "theirs", "unverified", "via", "eid", "platform"] {
-                    if let Some(v) = ev.get(k) {
+                for k in ["prev_assignee", "session", "host", "options", "suggest", "meanwhile", "for", "for_session", "owner", "theirs", "unverified", "via", "unproven", "eid", "platform"] {
+                    if let Some(v) = ev.get(k).filter(|v| k != "unproven" || **v == json!(true)) {
                         m.insert(k.into(), v.clone());
                     }
                 }
@@ -116,7 +116,7 @@ pub fn said_of(evs: &[Map<String, Value>]) -> (Vec<Map<String, Value>>, Vec<Map<
                 if let Some((_, m)) = pointed(&out, ev, n).map(|i| &mut out[i]) {
                     let mut r = json!({"ts": ev.get("ts").cloned().unwrap_or(Value::Null), "by": ev.get("by").cloned().unwrap_or(Value::Null), "text": ev.get("note").cloned().unwrap_or(json!(""))});
                     for k in ["session", "host", "owner", "theirs", "unverified", "via", "heard", "to_confirm", "unproven", "eid", "platform"] {
-                        if let Some(v) = ev.get(k) {
+                        if let Some(v) = ev.get(k).filter(|v| k != "unproven" || **v == json!(true)) {
                             r[k] = v.clone();
                         }
                     }
@@ -935,6 +935,19 @@ mod tests {
     fn with(mut e: Value, keys: Value) -> Value {
         e.as_object_mut().unwrap().extend(keys.as_object().unwrap().clone());
         e
+    }
+
+    #[test]
+    fn only_the_mark_of_the_cloud_says_a_text_did_not_come_from_the_window() {
+        let answer = json!({"ts": "2026-01-01T11:00:00+00:00", "by": "human", "kind": "reply", "reply_to": 1, "note": "yes", "owner": "ana"});
+        for (mark, shows) in [(json!(true), true), (json!(["offline"]), false)] {
+            let mark = json!({"unproven": mark});
+            let m = &said(&[with(asked(), mark.clone()), with(answer.clone(), mark)])[0];
+            assert_eq!((m["unproven"] == true, m["replies"][0]["unproven"] == true, m["open"] == true), (shows, shows, false));
+            assert_eq!(crate::store::owner::signed(m.as_object().unwrap(), "by"), if shows { "human (not from the app window)" } else { "human" });
+        }
+        let step = json!({"by": "human", "kind": "note", "unproven": ["offline"], "unsworn": true});
+        assert_eq!(crate::store::owner::signed(step.as_object().unwrap(), "by"), "human (not from the app window)");
     }
 
     #[test]

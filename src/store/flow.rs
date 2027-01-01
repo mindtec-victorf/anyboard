@@ -77,7 +77,7 @@ impl Board {
     pub fn proven(&self, conn: &Connection, cid: &str) -> Result<bool> {
         let evs = self.events(conn, cid)?;
         let kind = |e: &Map<String, Value>, k: &str| e.get("kind").and_then(Value::as_str) == Some(k);
-        Ok(evs.iter().any(|e| (kind(e, "note") && truthy(e.get("proof"))) || (kind(e, "verified") && e.get("ok") == Some(&json!(true)))) || !files_of(&evs).is_empty())
+        Ok(evs.iter().any(|e| (kind(e, "note") && e.get("proof").is_some_and(Value::is_array)) || (kind(e, "verified") && e.get("ok") == Some(&json!(true)))) || !files_of(&evs).is_empty())
     }
 
     /// Logs `step` on card `cid`, signed `by`, as one `note` event (see `step_note`); an empty step writes nothing.
