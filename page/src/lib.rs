@@ -22,6 +22,7 @@ mod live;
 mod md;
 mod menu;
 mod mine;
+mod outbox;
 mod palette;
 mod panel;
 mod picker;
@@ -1319,6 +1320,7 @@ pub fn start() {
         fly::install();
         drawer::install_pop();
         drawer::install_trap();
+        outbox::install();
         live::subscribe(Rc::new(refresh), Rc::new(|| with(|s| s.route.board.clone().filter(|_| s.route.name != "decision"))));
         on_route(|r| spawn(show(r)));
     });

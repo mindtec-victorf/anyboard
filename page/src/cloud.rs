@@ -280,6 +280,7 @@ fn act(action: String, body: Value) {
         match answer {
             Ok(_) if action == "logout" && crate::behind() => {
                 crate::mine::forget_drafts();
+                crate::outbox::forget();
                 let _ = window().location().set_href("/cloud/");
             }
             Ok(v) => {

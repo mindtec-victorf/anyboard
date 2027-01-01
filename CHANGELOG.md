@@ -20,6 +20,8 @@
 - **A yes given in the window of the app counts in the Cloud at once** on Windows, once the computer is connected from that window. A yes the Cloud cannot tell came from it waits there for your confirmation, and on Mac and Linux that is always so. Computers connected before this version connect once more from the window.
 - **The app syncs only with AnyBoard Cloud or the one you connected from its window.** To use another, set `DEVBOARD_CLOUD_URL` and connect from the window.
 - **A comment, an answer or a note that did not come from the window of the app says so** beside its author, in small text, when AnyBoard Cloud could not tell who typed it. It changes nothing else.
+- **On a phone with a short screen, a card opens on its content:** the fields and the message box stay closed until you tap them, and what you opened stays open.
+- **A comment written without a connection waits on the card,** marked, and goes out by itself once, in order, when the connection is back. "Do not send" gives the text back. An answer to a question of an agent does not wait: it returns to its box.
 - **Sync errors say what happened in plain words** on the command line, once, with the name of the board.
 - **Syncing a large board with an approval column is faster.**
 - **Syncing the same change again adds nothing:** no extra blank line between two sections, and no second entry of the same loss in Changes to check.

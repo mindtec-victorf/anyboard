@@ -11,6 +11,7 @@ use std::cell::RefCell;
 thread_local! {
     static KEY: RefCell<String> = const { RefCell::new(String::new()) };
     static WINDOW: RefCell<String> = const { RefCell::new(String::new()) };
+    static ME: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 pub struct ApiErr {
@@ -126,13 +127,19 @@ async fn fetch(method: &str, path: &str, headers: &[(&str, &str)], body: Option<
     Ok(body)
 }
 
-/// Reads a JSON route of the server, such as `/api/b/checkout`; the `key` of `/api/config` is kept for the writes (see `send`).
+/// Reads a JSON route of the server, such as `/api/b/checkout`; the `key` of `/api/config` is kept for the writes (see `send`), and its `me` for `me`.
 pub async fn get(path: &str) -> Result<Value, ApiErr> {
     let v = fetch("GET", path, &[], None).await?;
     if path == "/api/config" {
         KEY.with(|k| *k.borrow_mut() = val::s(&v, "key"));
+        ME.with(|m| *m.borrow_mut() = Some(val::s(&v, "me")));
     }
     Ok(v)
+}
+
+/// Returns the name the server last said the writes of this page go out as, empty when it knows none; None before its first answer.
+pub fn me() -> Option<String> {
+    ME.with(|m| m.borrow().clone())
 }
 
 /// Sends a JSON POST with the `X-Board` header the server requires for writes.

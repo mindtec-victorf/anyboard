@@ -314,7 +314,7 @@ fn languages() -> Vec<String> {
     out
 }
 
-/// Returns what the page needs first: the UI language (DEVBOARD_LANG matched exactly ignoring case, else by its primary subtag, else `en`), the languages available, the data folder with the home folder written as `~`, `key`, what every write of this computer sends back in `X-Board-Key` (see `App::refused`; absent behind AnyBoard Cloud), and `behind: true` when the server runs behind AnyBoard Cloud (`behind`; the field is absent otherwise) with `people`, the handles of `X-AnyBoard-People` when the Cloud sent any, where the page hides what a guest cannot do (move a card to another board).
+/// Returns what the page needs first: the UI language (DEVBOARD_LANG matched exactly ignoring case, else by its primary subtag, else `en`), the languages available, the data folder with the home folder written as `~`, `key`, what every write of this computer sends back in `X-Board-Key` (see `App::refused`; absent behind AnyBoard Cloud), `me`, the name who uses the page writes as (empty when unknown), and `behind: true` when the server runs behind AnyBoard Cloud (`behind`; the field is absent otherwise) with `people`, the handles of `X-AnyBoard-People` when the Cloud sent any, where the page hides what a guest cannot do (move a card to another board).
 fn config(home: &std::path::Path, key: &str, behind: Option<&Guest>) -> Value {
     let langs = languages();
     let want = std::env::var("DEVBOARD_LANG").unwrap_or_else(|_| "en".into()).to_lowercase();
@@ -331,11 +331,13 @@ fn config(home: &std::path::Path, key: &str, behind: Option<&Guest>) -> Value {
     let mut v = json!({"lang": lang, "langs": langs, "home": shown});
     if let Some(g) = behind {
         v["behind"] = json!(true);
+        v["me"] = json!(g.person);
         if !g.people.is_empty() {
             v["people"] = json!(g.people);
         }
     } else {
         v["key"] = json!(key);
+        v["me"] = json!(ro(home).ok().and_then(|db| crate::store::owner::me(&db.conn)).unwrap_or_default());
     }
     v
 }
@@ -655,7 +657,10 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
     let home = app.home.clone();
     let p: Vec<&str> = parts.iter().map(String::as_str).collect();
     match p.as_slice() {
-        ["api", "config"] => json_resp(200, &config(&home, &app.key, who.as_deref())),
+        ["api", "config"] => {
+            let key = app.key.clone();
+            blocking(move || Ok((200, config(&home, &key, who.as_deref()))), false).await
+        },
         ["api", "cloud"] if who.is_none() => blocking(move || cloud::status(&home), false).await,
         ["api", "sync"] => blocking(move || Ok((200, crate::sync::list(&ro_as(&home, &who)?)?)), false).await,
         ["api", "sync", bid] => {

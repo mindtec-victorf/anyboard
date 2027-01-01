@@ -736,3 +736,36 @@ fn a_board_template_keeps_the_automatic_photo_when_the_board_has_no_background()
     let (code, body) = ops(&s, "p", json!([{"op": "save_board_template", "name": "Mau", "background": true, "auto_background": "../x"}]));
     assert_eq!((code, body["error"].as_str()), (400, Some("op 1: auto_background must be a built-in background id")));
 }
+
+#[test]
+fn a_comment_sent_again_with_its_id_is_written_once_in_order_and_only_as_who_wrote_it() {
+    let s = start();
+    dev(&s.home, &["me", "ana"]);
+    assert_eq!(req(&s, "GET", "/api/config", None).1["me"], "ana");
+    let say = |eid: &str, text: &str, person: &str| ops(&s, "p", json!([{"op": "message", "card": "2", "text": text, "eid": eid, "person": person}]));
+    for (eid, text) in [("page-1", "one"), ("page-1", "one"), ("page-2", "two"), ("page-1", "one")] {
+        assert_eq!(say(eid, text, "ana").0, 200);
+    }
+    let texts = || card(&s, "2")["messages"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(texts(), ["one", "two"]);
+    let (code, body) = say("page-3", "three", "bia");
+    assert_eq!((code, body["code"].as_str()), (409, Some("person")), "{body}");
+    assert_eq!(say("cerne:1", "three", "ana").0, 400);
+    let answer = json!([{"op": "reply", "card": "2", "n": 1, "text": "more", "eid": "page-4", "person": "ana"}]);
+    assert_eq!((ops(&s, "p", answer.clone()).0, ops(&s, "p", answer).0), (200, 200));
+    assert_eq!(card(&s, "2")["messages"][0]["replies"].as_array().unwrap().len(), 1);
+    ops(&s, "p", json!([{"op": "unsay", "card": "2", "n": 2}]));
+    assert_eq!(say("page-2", "two", "ana").0, 200);
+    assert_eq!(texts(), ["one"]);
+}
+
+#[test]
+fn a_late_answer_never_settles_a_question_to_the_person() {
+    let s = start();
+    ops(&s, "p", json!([{"op": "ask", "card": "2", "text": "ok?"}]));
+    let (code, body) = ops(&s, "p", json!([{"op": "reply", "card": "2", "n": 1, "text": "yes", "eid": "page-1"}]));
+    assert_eq!((code, body["code"].as_str()), (409, Some("question")), "{body}");
+    assert_eq!(card(&s, "2")["messages"][0]["open"], true);
+    assert_eq!(ops(&s, "p", json!([{"op": "reply", "card": "2", "n": 1, "text": "yes"}])).0, 200);
+    assert_eq!(card(&s, "2")["messages"][0]["open"], false);
+}

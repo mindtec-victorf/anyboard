@@ -8,6 +8,21 @@ use crate::store::read::{first_text, hand_back, may_reword, messages_of};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Map, Value};
 
+/// What makes a comment of the page go out once however many times it is sent: `eid`, the id the page gave it, kept in its event, and `person`, who wrote it, empty when the page did not know.
+pub struct Once {
+    pub eid: String,
+    pub person: String,
+}
+
+/// Returns whether the history `evs` already has the comment `once` names, an event of `kind` with its `eid`, deleted since or not. Fails with a conflict when the connection writes as someone other than who wrote it.
+fn went_out(conn: &rusqlite::Connection, evs: &[Map<String, Value>], kind: &str, once: Option<&Once>) -> Result<bool> {
+    let Some(once) = once else { return Ok(false) };
+    if !once.person.is_empty() && crate::store::owner::me(conn).is_some_and(|m| m != once.person) {
+        return Err(BoardError::Conflict("another person wrote this comment".into(), Value::Null));
+    }
+    Ok(evs.iter().any(|e| e.get("kind").is_some_and(|k| k == kind) && e.get("eid").is_some_and(|v| *v == once.eid.as_str())))
+}
+
 impl Board {
     /// Returns the board title for notices: its `title`, else its id.
     pub fn notice_title(&self) -> String {
@@ -24,19 +39,32 @@ impl Board {
 
     /// Leaves a message for the agents on a card (number = highest so far + 1), telling the person when it mentions a person (see `tell_mentioned`); fails with `message is empty` for blank text.
     pub fn message(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
+        let n = self.message_once(db, cid, text, by, None, src)?.unwrap_or_default();
+        self.message_n(db, cid, n)
+    }
+
+    /// Leaves a message like `message` and returns its number; with `once`, one already there is not written again and gives None (see `went_out`).
+    pub fn message_once(&self, db: &mut Db, cid: &str, text: &str, by: &str, once: Option<&Once>, src: Option<&str>) -> Result<Option<i64>> {
         let by = check_by(by)?;
         let text = text.trim();
         if text.is_empty() {
             return Err(BoardError::Usage("message is empty".into()));
         }
-        let (n, title) = db.write(|ctx| {
+        let wrote = db.write(|ctx| {
             let (card, _, _) = self.read_card(&ctx.tx, cid)?;
-            let n = next_n(&self.events(&ctx.tx, cid)?);
-            self.append_event(ctx, cid, &by, "message", None, Some(text), vec![("n", json!(n))], src)?;
-            Ok((n, card.get("title").and_then(Value::as_str).unwrap_or("").to_string()))
+            let evs = self.events(&ctx.tx, cid)?;
+            if went_out(&ctx.tx, &evs, "message", once)? {
+                return Ok(None);
+            }
+            let n = next_n(&evs);
+            let mut keys = vec![("n", json!(n))];
+            keys.extend(once.map(|o| ("eid", json!(o.eid))));
+            self.append_event(ctx, cid, &by, "message", None, Some(text), keys, src)?;
+            Ok(Some((n, card.get("title").and_then(Value::as_str).unwrap_or("").to_string())))
         })?;
+        let Some((n, title)) = wrote else { return Ok(None) };
         self.tell_mentioned(cid, &title, text, &by);
-        self.message_n(db, cid, n)
+        Ok(Some(n))
     }
 
     /// Shows the person a desktop notice (see `notify::tell_user`, which keeps writes by `human` silent) when `text`, written by `by` on card `cid` titled `title`, mentions a person (see `text::mentions`).
@@ -144,9 +172,21 @@ impl Board {
         self.answer(db, cid, n, text, by, None, false, src)
     }
 
+    /// Answers message `n` like `reply`, for a comment the page sends until it goes out: one already there is not written again (see `went_out`), and an answer to a question to the person is refused with a conflict, so a late one never settles what the card asks now.
+    pub fn reply_once(&self, db: &mut Db, cid: &str, n: i64, text: &str, by: &str, once: &Once, src: Option<&str>) -> Result<()> {
+        self.say(db, cid, n, text, by, None, false, Some(once), src).map(|_| ())
+    }
+
     /// Does what `reply` says. `heard` says how the words are known to be the person's (see `Board::approve`) and stays in the event. Without it, what an agent answers to an open question that only the person's word settles, a divergence or the one that confirms an approval, is marked `to_confirm`: it goes to the thread and the question stays open; from a page that is not surely the person's (see `Board::by_hand`) it is refused. `settle` closes such a question without an answer, when a newer record replaces it.
     #[allow(clippy::too_many_arguments)]
     pub fn answer(&self, db: &mut Db, cid: &str, n: i64, text: &str, by: &str, heard: Option<&str>, settle: bool, src: Option<&str>) -> Result<Map<String, Value>> {
+        self.say(db, cid, n, text, by, heard, settle, None, src)?;
+        self.message_n(db, cid, n)
+    }
+
+    /// Writes what `answer` says, or what `reply_once` says with `once`.
+    #[allow(clippy::too_many_arguments)]
+    fn say(&self, db: &mut Db, cid: &str, n: i64, text: &str, by: &str, heard: Option<&str>, settle: bool, once: Option<&Once>, src: Option<&str>) -> Result<()> {
         let by = check_by(by)?;
         let text = text.trim();
         if text.is_empty() {
@@ -156,10 +196,16 @@ impl Board {
             let (mut card, _, _) = self.read_card(&ctx.tx, cid)?;
             let title = card.get("title").and_then(Value::as_str).unwrap_or("").to_string();
             let evs = self.events(&ctx.tx, cid)?;
+            if went_out(&ctx.tx, &evs, "reply", once)? {
+                return Ok(None);
+            }
             let msgs = messages_of(&evs);
             let Some(m) = msgs.iter().find(|m| m.get("n").and_then(Value::as_i64) == Some(n)).cloned() else {
                 return Err(BoardError::NotFound(format!("message {n} not found on card {}", quoted(cid))));
             };
+            if once.is_some() && (m.contains_key("prev_assignee") || m.get("to").is_some_and(|t| t == "user") || only_theirs(&evs, &m)) {
+                return Err(BoardError::Conflict("an answer to a question is not sent later".into(), Value::Null));
+            }
             let open = m.get("open").and_then(Value::as_bool).unwrap_or(false);
             let request = m.get("to").and_then(Value::as_str) == Some("user");
             let reopen = by == "human" && !(open && request);
@@ -168,6 +214,7 @@ impl Board {
                 fields.push(("reopen", json!(true)));
             }
             fields.extend(heard.map(|h| ("heard", json!(h))));
+            fields.extend(once.map(|o| ("eid", json!(o.eid))));
             if request && heard.is_none() && !settle && only_theirs(&evs, &m) && !self.by_hand(ctx)? {
                 if ctx.person {
                     return Err(super::approvals::only_by_hand());
@@ -175,11 +222,11 @@ impl Board {
                 fields.retain(|f| f.0 != "reopen");
                 fields.push(("to_confirm", json!(true)));
                 self.append_event(ctx, cid, &by, "reply", None, Some(text), fields, src)?;
-                return Ok(title);
+                return Ok(Some(title));
             }
             self.append_event(ctx, cid, &by, "reply", None, Some(text), fields, src)?;
             if reopen || !open {
-                return Ok(title);
+                return Ok(Some(title));
             }
             let still_open = msgs.iter().any(|x| {
                 x.get("open").and_then(Value::as_bool) == Some(true)
@@ -195,10 +242,12 @@ impl Board {
                 ch.insert("assignee".into(), json!(["user", back]));
                 self.append_event(ctx, cid, &by, "set", Some(ch), None, vec![], src)?;
             }
-            Ok(title)
+            Ok(Some(title))
         })?;
-        self.tell_mentioned(cid, &title, text, &by);
-        self.message_n(db, cid, n)
+        if let Some(title) = title {
+            self.tell_mentioned(cid, &title, text, &by);
+        }
+        Ok(())
     }
 
     /// Returns when message `n` of card `cid` asked the person something that only their word settles (see `only_theirs`); None for any other message.

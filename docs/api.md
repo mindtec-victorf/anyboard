@@ -169,6 +169,10 @@ each to refuse writing over a newer card.
 `{"op": "set", "card": "30", "item_text": {"2": "new text"}}` corrects the text of checklist item 2 (from 1) without
 changing its tick; the history gets an `items` event with `item` and `text: [old, new]`.
 
+`message` and `reply` take an optional `eid`, `page-` and letters, digits or hyphens: sent again with the same one, the comment is
+written once. `person` with it is the `me` of `GET /api/config`; when the server writes as someone else it answers 409 `person`. A
+`reply` with an `eid` to a question to the person answers 409 `question`.
+
 The page also sends `message`, `reply`, `unsay`, `resay`, `move`, `detach`, `reattach`, `react`, `free`, `type_time`, `fix_time` and `use_time`. `{"op": "react", "card": "30", "n": 2,
 "emoji": "👍"}` turns the writer's reaction on message 2 on, or off when it was on (`"reply_by"` and `"reply_ts"`, the `by` and `ts` of an
 answer, aim at that answer);
