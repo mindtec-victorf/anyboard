@@ -350,8 +350,10 @@ fn a_refused_refresh_asks_to_sign_in_again_and_keeps_the_file() {
     let e = devboard::login::access(t.path(), &url, false).unwrap_err().message();
     assert!(e.contains("expired or was revoked") && e.contains("devboard login"), "{e}");
     assert_eq!(saved(t.path())["refresh_token"], "ab_ort_1");
+    let e = devboard::login::access(t.path(), devboard::login::DEFAULT_CLOUD, false).unwrap_err().message();
+    assert!(e.contains(&format!("devboard login --cloud {}", devboard::login::DEFAULT_CLOUD)), "{e}");
     let e = devboard::login::access(t.path(), "https://other.example", false).unwrap_err().message();
-    assert!(e.contains("devboard login --cloud https://other.example"), "{e}");
+    assert!(e.starts_with("https://other.example") && !e.contains("--cloud"), "only the window of the app makes another Cloud trusted: {e}");
 }
 
 #[test]
