@@ -20,6 +20,9 @@
 - **The app syncs only with AnyBoard Cloud or the one you connected from its window.** To use another, set `DEVBOARD_CLOUD_URL` and connect from the window.
 - **Sync errors say what happened in plain words** on the command line, once, with the name of the board.
 - **Syncing a large board with an approval column is faster.**
+- **Syncing the same change again adds nothing:** no extra blank line between two sections, and no second entry of the same loss in Changes to check.
+- **A yes also covers what nobody signed on the card** when it was given, so it opens the card for the whole team.
+- **On Windows, a new card's text uses the same line endings** as on Mac and Linux.
 - **A yes to confirm is confirmed only by your answer to its own question** on the card.
 - **Approve a card on the card itself.** The box says what your yes covers, or what changed since the last one, and a card that changes while you decide is not approved.
 - **An agent cannot open a waiting card by changing the columns** of a board with an approval column, nor by turning a divider into a card. Other changes to columns work as before.

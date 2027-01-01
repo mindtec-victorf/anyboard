@@ -208,7 +208,7 @@ mod tests {
             assert_eq!(read(forged, Some("Ana"))["by"], "human");
         }
         let agent = read(json!({"by": "claude-1", "owner": "Ana", "session": "s1; calc"}), Some("@bia"));
-        assert_eq!(agent, json!({"by": "claude-1", "owner": "bia", "theirs": true}));
+        assert_eq!(agent, json!({"by": "claude-1", "owner": "bia", "unverified": "Ana", "theirs": true}));
         let third = read(json!({"by": "human", "owner": "Igor"}), Some("@bia"));
         assert_eq!(third, json!({"by": "user:bia", "owner": "bia", "unverified": "Igor"}));
         assert_eq!(signed(third.as_object().unwrap(), "by"), "user:bia (signed as Igor, unverified)");

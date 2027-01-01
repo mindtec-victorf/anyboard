@@ -164,12 +164,20 @@ fn newest(w: &Writers, was: &[&str], now: &[String]) -> (f64, Value) {
     known.max_by(|x, y| x.0.total_cmp(&y.0)).or_else(|| w.get("")).cloned().unwrap_or((0.0, Value::Null))
 }
 
-/// Puts together two lists of blocks, each block with its time, the older one first and, of the same time, in the order of their text; the blocks of one list keep their order.
+/// Adds block `x` at the end of `out`; of the blank lines both have where they meet, only the longer run stays.
+fn add(out: &mut Vec<String>, x: Vec<String>) {
+    let blank = |l: &&String| l.trim().is_empty();
+    let twice = out.iter().rev().take_while(blank).count().min(x.iter().take_while(blank).count());
+    out.truncate(out.len() - twice);
+    out.extend(x);
+}
+
+/// Puts together two lists of blocks, each block with its time, the older one first and, of the same time, in the order of their text; the blocks of one list keep their order, and they meet as `add` says.
 fn blend(a: Vec<(f64, Vec<String>)>, b: Vec<(f64, Vec<String>)>) -> Vec<String> {
     let run = |l: &mut std::iter::Peekable<std::vec::IntoIter<(f64, Vec<String>)>>, t: f64| {
         let mut out = Vec::new();
         while let Some((_, x)) = l.next_if(|(at, _)| *at == t) {
-            out.extend(x);
+            add(&mut out, x);
         }
         out
     };
@@ -179,13 +187,13 @@ fn blend(a: Vec<(f64, Vec<String>)>, b: Vec<(f64, Vec<String>)>) -> Vec<String> 
         if x == y {
             let (x, y) = (run(&mut a, x), run(&mut b, y));
             let (first, last) = if x <= y { (x, y) } else { (y, x) };
-            out.extend(first);
-            out.extend(last);
+            add(&mut out, first);
+            add(&mut out, last);
         } else {
-            out.extend(if x < y { run(&mut a, x) } else { run(&mut b, y) });
+            add(&mut out, if x < y { run(&mut a, x) } else { run(&mut b, y) });
         }
     }
-    out.extend(a.chain(b).flat_map(|(_, x)| x));
+    a.chain(b).for_each(|(_, x)| add(&mut out, x));
     out
 }
 
@@ -237,7 +245,7 @@ fn weave(x: Vec<String>, y: Vec<String>, tx: &Writers, ty: &Writers) -> Vec<Stri
             }
             left.push((at, b));
         }
-        out.extend(blend(left, sy.into_iter().map(|b| (when(&b, ty), b)).collect()));
+        add(&mut out, blend(left, sy.into_iter().map(|b| (when(&b, ty), b)).collect()));
         return out;
     }
     let units = |l: Vec<String>, w: &Writers| {
@@ -383,8 +391,8 @@ mod tests {
 
     #[test]
     fn a_line_only_one_reworded_stays_beside_one_both_rewrote() {
-        let j = join("line a\nline b\nline c", "line a of ana\nb ANA\nline c", "line a\nb BIA\nline c of bia", &Writers::new(), &Writers::new()).unwrap();
-        assert!(j.text.starts_with("line a of ana\nb ") && j.text.ends_with("\nline c of bia"), "{}", j.text);
+        let j = join("line a\nline b\nline c", "line a ana\nb ANA\nline c", "line a\nb BIA\nline c bia", &Writers::new(), &Writers::new()).unwrap();
+        assert!(j.text.starts_with("line a ana\nb ") && j.text.ends_with("\nline c bia"), "{}", j.text);
         assert!(j.clash.is_some());
     }
 

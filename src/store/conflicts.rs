@@ -269,8 +269,8 @@ mod tests {
         db.write(|ctx| b.append_event(ctx, "1", "sync", "conflict", None, None, vec![("fields", lost)], None).map(|_| ())).unwrap();
         let list = |db: &Db| open(db, "s", &json!({})).unwrap();
         let all = list(&db);
-        assert_eq!(all.iter().map(|c| c["field"].as_str().unwrap()).collect::<Vec<_>>(), ["md", "title"]);
-        assert_eq!((&all[1]["card"], &all[1]["kept_by"], &all[0]["lost"]), (&json!("1"), &json!("Bia"), &json!(["velho"])));
+        assert_eq!(all.iter().map(|c| c["field"].as_str().unwrap()).collect::<Vec<_>>(), ["title", "md"]);
+        assert_eq!((&all[0]["card"], &all[0]["kept_by"], &all[1]["lost"]), (&json!("1"), &json!("Bia"), &json!(["velho"])));
         let seq = all[0]["seq"].as_i64().unwrap();
         assert_eq!((unsaid(&mut db, "s"), unsaid(&mut db, "s"), list(&db).len()), (2, 0, 2));
         settle(&mut db, "s", seq, "title", true, "human").unwrap();

@@ -279,6 +279,7 @@ struct Mark {
     names: [String; 2],
     what: &'static str,
     who: Option<String>,
+    nobody: bool,
 }
 
 impl Mark {
@@ -547,7 +548,7 @@ impl<'a> Lock<'a> {
                 let to = |k: &str| [ev.get("changes").and_then(|c| c.get(k)?.get(1)), ev.get("fields").and_then(|f| f.get(k)?.get("kept"))].into_iter().flatten().next();
                 if who.is_some() || !sync {
                     let what = content(ev).or((who.is_some() && !born && !p.marks.iter().any(|m: &Mark| m.who.is_some())).then_some("created"));
-                    p.marks.extend(what.map(|what| Mark { seq: *seq, ts: time(ev), names: [name(line), unsigned(ev)], what, who: who.clone() }));
+                    p.marks.extend(what.map(|what| Mark { seq: *seq, ts: time(ev), names: [name(line), unsigned(ev)], what, who: who.clone(), nobody: self.me.is_some() && who.is_none() && !ev.contains_key("owner") }));
                 }
                 match &who {
                     None if sync => {}
@@ -593,13 +594,13 @@ impl<'a> Lock<'a> {
         Ok(self.past(cid)?.marks.iter().find(|m| !same(&m.who, &giver) && !(others && m.who.is_none()) && w.is_none_or(|w| !m.covered(w, far))).map(Mark::told))
     }
 
-    /// Returns the short names of the changes other people made on card `cid` and on every card under it: whole, and without who signed them (see `unsigned`).
+    /// Returns the short names of the changes other people made on card `cid` and on every card under it, and of the ones nobody signed, which each person reads as their own: whole, and without who signed them (see `unsigned`).
     fn seen(&mut self, cid: &str) -> Result<[Vec<String>; 2]> {
         let mut st = self.conn.prepare("WITH RECURSIVE t(id) AS (SELECT ?2 UNION SELECT c.id FROM cards c JOIN t ON json_extract(c.json, '$.parent') = t.id WHERE c.board = ?1) SELECT id FROM t").map_err(sql_err)?;
         let ids: Vec<String> = st.query_map(params![self.b.id, cid], |r| r.get(0)).map_err(sql_err)?.flatten().collect();
         let mut out = [Vec::new(), Vec::new()];
         for id in ids {
-            for m in self.past(&id)?.marks.iter().filter(|m| m.who.is_some()) {
+            for m in self.past(&id)?.marks.iter().filter(|m| m.who.is_some() || m.nobody) {
                 out[0].push(m.names[0].clone());
                 out[1].push(m.names[1].clone());
             }
@@ -1304,10 +1305,15 @@ mod tests {
         (db, b)
     }
 
-    /// Runs `write` and leaves every event it wrote as one that came in through bia.
+    /// Runs `write` as bia would by hand on their computer, and leaves every event it wrote as one that came in through them.
     fn as_bia(db: &mut Db, write: impl FnOnce(&mut Db)) {
         let at: i64 = db.conn.query_row("SELECT max(seq) FROM events", [], |r| r.get(0)).unwrap();
+        let was = (db.person, db.window);
+        (db.person, db.window) = (true, true);
+        crate::store::owner::set(db, "bia").unwrap();
         write(db);
+        crate::store::owner::set(db, "Ana").unwrap();
+        (db.person, db.window) = was;
         db.conn.execute("UPDATE events SET actor = '@bia' WHERE seq > ?1", [at]).unwrap();
     }
 
@@ -1333,7 +1339,7 @@ mod tests {
             };
             let mut card = b.read_card(&db.conn, "1").unwrap().0;
             card.insert("status".into(), json!("doing"));
-            let push = json!({"since": 0, "board": {"title": "P", "lanes": lanes, GATES: []}, "board_events": [line(json!({"kind": "columns", "lanes": lanes, GATES: []}))], "cards": [{"id": "1", "card": card, "md": "# 1\n\n- [ ] a\n", "events": [line(json!({"kind": "set", "changes": {"status": [null, "doing"]}}))]}]});
+            let push = json!({"since": 0, "board": {"title": "P", "lanes": lanes, GATES: []}, "board_events": [line(json!({"kind": "columns", "lanes": lanes})), line(json!({"kind": "columns", "lanes": lanes, GATES: []}))], "cards": [{"id": "1", "card": card, "md": "# 1\n\n- [ ] a\n", "events": [line(json!({"kind": "set", "changes": {"status": [null, "doing"]}}))]}]});
             let seq = crate::sync::max_seq(&db.conn).unwrap();
             crate::sync::merge(&mut db, "p", &push, seq).unwrap();
             let b = Board::open(&db.conn, t.path(), "p").unwrap();
@@ -1417,6 +1423,9 @@ mod tests {
             b.add(db, "3", "3", json!({"parent": "1"}).as_object().unwrap().clone(), None, "human", None).unwrap();
             b.set(db, "4", json!({"parent": "1"}).as_object().unwrap().clone(), None, "human", None, None).unwrap();
         });
+        assert_eq!(why(&db, &b, "3").as_deref(), Some("created by bia after your yes"));
+        assert_eq!(why(&db, &b, "4").as_deref(), Some("moved to another card by bia after your yes"));
+        b.approve(&mut db, "1", "go on", "all", "", false, Some("chat"), "ana").unwrap();
         assert_eq!(why(&db, &b, "3").as_deref(), Some("put under card 1 by bia"));
         assert_eq!(why(&db, &b, "4").as_deref(), Some("put under card 1 by bia"));
         assert_eq!(why(&db, &b, "2"), None);
@@ -1485,6 +1494,7 @@ mod tests {
     fn a_yes_ends_with_the_link_the_references_the_attachments_or_a_line_it_covered() {
         let t = tempfile::tempdir().unwrap();
         let (mut db, b) = approved(t.path());
+        b.set(&mut db, "1", json!({"status": "todo"}).as_object().unwrap().clone(), None, "ana", None, None).unwrap();
         let file = t.path().join("a.txt");
         let put = |db: &mut Db, text: &str| {
             std::fs::write(&file, text).unwrap();

@@ -435,11 +435,11 @@ fn texts_after(conn: &rusqlite::Connection, bid: &str, cid: &str, seq: i64) -> R
     Ok(seqs.into_iter().zip(evs).filter(|(n, _)| *n > seq).filter_map(|(_, e)| Some((e.get("was").and_then(Value::as_str).map(str::to_string), e.get("md")?.as_str()?.to_string()))).collect())
 }
 
-/// Returns whether a `conflict` event of card `cid` already keeps `lost`, written at `ts`, as what `key` lost.
+/// Returns whether a `conflict` event of card `cid` already keeps `lost`, written at `ts`, as what `key` lost; with `ts` null, when nothing says who wrote it, whenever it was written.
 fn told(conn: &rusqlite::Connection, bid: &str, cid: &str, key: &str, lost: Option<&Value>, ts: &Value) -> Result<bool> {
     let mut st = conn.prepare_cached("SELECT line FROM events WHERE board = ?1 AND card = ?2 AND kind = 'conflict'").map_err(sql_err)?;
     let rows: Vec<String> = st.query_map([bid, cid], |r| r.get(0)).map_err(sql_err)?.collect::<rusqlite::Result<_>>().map_err(sql_err)?;
-    Ok(rows.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|e| e["fields"].get(key).is_some_and(|f| same_value(f.get("lost"), lost) && f["ts"] == *ts)))
+    Ok(rows.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|e| e["fields"].get(key).is_some_and(|f| same_value(f.get("lost"), lost) && (ts.is_null() || f["ts"] == *ts))))
 }
 
 /// Returns the lines of `incoming`, the history an answer of the Cloud brings of card `cid`, that stay out because this computer knows better: an approval or an answer written here, which the Cloud keeps in its own words, so a yes given here is neither repeated nor taken back; and the note that the card still waits (see `Board::still_waits`) when it did not wait here and the answer tells of nothing new that moves it, `lanes` saying whether it brought new columns, since what moved it was done here. `known` has the lines the card has here.

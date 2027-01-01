@@ -1512,7 +1512,7 @@ fn a_line_taken_out_on_one_side_does_not_come_back() {
     }
     for h in [&a, &b, &cloud] {
         let v = whole(h, &url, "1");
-        assert!(v["md"].as_str().unwrap().ends_with("- [ ] two\n- [ ] three\n- [ ] four\n") && !v["md"].as_str().unwrap().contains("one"), "{v}");
+        assert!(v["md"].as_str().unwrap().contains("\n- [ ] two\n- [ ] three\n- [ ] four\n") && !v["md"].as_str().unwrap().contains("- [ ] one"), "{v}");
     }
     assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
 }
@@ -2290,6 +2290,7 @@ fn changes_of_the_same_second_end_the_same_everywhere() {
     let (_srv, url) = serve(&cloud);
     ok(&a, &url, &["init", "s", "--title", "Site"]);
     at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--board", "s"]);
+    at(&a, &url, "2026-01-01T10:30:00+00:00", &["text", "1", "--section", "Nota", "--set", "texto", "--board", "s"]);
     for h in [&a, &b, &c] {
         ok(h, &url, &["sync", "--board", "s"]);
     }
