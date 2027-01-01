@@ -666,17 +666,19 @@ mod tests {
 
     #[test]
     fn no_argument_becomes_an_option_and_a_text_that_starts_with_a_dash_stays_whole() {
-        use crate::cli::args::{parse_from, Cmd};
-        let line = |name: &str, a: Value| parse_from(&command(name, a.as_object().unwrap(), "ana", true).unwrap().0).unwrap().cmd;
-        for odd in ["--set=x", "--set", "-h", "--", "--board=q", "- item"] {
-            assert!(matches!(line("brief", json!({"board": "p", "card": odd})), Cmd::Brief { c, card: Some(card), set: None, replace: None, .. } if card == odd && c.board.as_deref() == Some("p")), "{odd}");
-            assert!(matches!(line("brief", json!({"board": "p", "set": odd})), Cmd::Brief { card: None, set: Some(t), .. } if t == odd), "{odd}");
-            assert!(matches!(line("ask", json!({"board": "p", "card": 3, "text": odd})), Cmd::Ask { card, text, .. } if card == "3" && text == odd), "{odd}");
-            assert!(matches!(line("reply", json!({"board": "p", "card": 3, "n": 1, "text": odd})), Cmd::Reply { n: 1, text: Some(t), .. } if t == odd), "{odd}");
-            assert!(matches!(line("release", json!({"board": "p", "card": 3, "note": odd})), Cmd::Release { note: Some(t), .. } if t == odd), "{odd}");
-            assert!(matches!(line("activity", json!({"board": "p", "who": odd})), Cmd::Activity { who: Some(w), .. } if w == odd), "{odd}");
-        }
-        assert!(matches!(line("tag", json!({"board": "p", "tag": "bug"})), Cmd::Tag { color, .. } if color.is_empty()));
+        std::thread::Builder::new().stack_size(crate::cli::args::STACK).spawn(|| {
+            use crate::cli::args::{parse_from, Cmd};
+            let line = |name: &str, a: Value| parse_from(&command(name, a.as_object().unwrap(), "ana", true).unwrap().0).unwrap().cmd;
+            for odd in ["--set=x", "--set", "-h", "--", "--board=q", "- item"] {
+                assert!(matches!(line("brief", json!({"board": "p", "card": odd})), Cmd::Brief { c, card: Some(card), set: None, replace: None, .. } if card == odd && c.board.as_deref() == Some("p")), "{odd}");
+                assert!(matches!(line("brief", json!({"board": "p", "set": odd})), Cmd::Brief { card: None, set: Some(t), .. } if t == odd), "{odd}");
+                assert!(matches!(line("ask", json!({"board": "p", "card": 3, "text": odd})), Cmd::Ask { card, text, .. } if card == "3" && text == odd), "{odd}");
+                assert!(matches!(line("reply", json!({"board": "p", "card": 3, "n": 1, "text": odd})), Cmd::Reply { n: 1, text: Some(t), .. } if t == odd), "{odd}");
+                assert!(matches!(line("release", json!({"board": "p", "card": 3, "note": odd})), Cmd::Release { note: Some(t), .. } if t == odd), "{odd}");
+                assert!(matches!(line("activity", json!({"board": "p", "who": odd})), Cmd::Activity { who: Some(w), .. } if w == odd), "{odd}");
+            }
+            assert!(matches!(line("tag", json!({"board": "p", "tag": "bug"})), Cmd::Tag { color, .. } if color.is_empty()));
+        }).unwrap().join().unwrap();
     }
 
     #[test]

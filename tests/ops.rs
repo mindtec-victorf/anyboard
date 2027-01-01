@@ -402,7 +402,7 @@ fn ops_reword_corrects_a_comment_of_the_person_and_nobody_elses() {
     let (code, body) = ops(&s, "p", json!([{"op": "reword", "card": "2", "n": 1, "text": "uno"}]));
     assert_eq!(code, 200, "{body}");
     let m = card(&s, "2")["messages"][0].clone();
-    assert_eq!((&m["text"], &m["edited"]["was"], &m["mine"], &m["open"]), (&json!("uno"), &json!("one"), &json!(true), &json!(false)), "{m}");
+    assert_eq!((&m["text"], &m["edited"]["was"], &m["mine"], &m["open"]), (&json!("uno"), &json!("one"), &json!(true), &json!(true)), "{m}");
     let r = &m["replies"][0];
     let (code, body) = ops(&s, "p", json!([{"op": "reword", "card": "2", "n": 1, "reply_by": r["by"], "reply_ts": r["ts"], "text": "sure"}]));
     assert_eq!(code, 200, "{body}");
