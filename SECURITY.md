@@ -13,4 +13,7 @@ the window of the desktop app, connected to the Cloud from that same window, or 
 Cloud any other way waits to be confirmed there. It is a gate for agents that work through AnyBoard, not a barrier against a
 program that controls the computer of the person: whatever runs as them can act as them. Install only what you trust.
 
+The connection to the Cloud follows the network settings of the computer, so it works behind a company proxy. On Linux these
+include the proxy and the certificates set for the user's programs: whoever sets them is trusted with that connection.
+
 Fixes go into the newest version. [Updating](README.md#storage-upgrades-and-going-back) keeps your boards.

@@ -501,7 +501,7 @@ pub fn merge(db: &mut Db, bid: &str, p: &Value, since: i64) -> Result<(usize, i6
             ctx.tx.execute("INSERT INTO boards (id, meta_json) VALUES (?1, ?2)", params![bid, meta.as_deref().unwrap_or("{}")]).map_err(sql_err)?;
             std::fs::create_dir_all(home.join(bid).join("cards"))?;
         }
-        let held = if exists && crate::store::owner::program(&ctx.tx) { Board::open(&ctx.tx, &home, bid)?.held(&ctx.tx, before)? } else { None };
+        let held = if exists && crate::store::owner::program(&ctx.tx) { Board::open(&ctx.tx, &home, bid)?.held(&ctx.tx, before, p)? } else { None };
         let (mut added, mut lanes) = (0, false);
         let lines = list(p.get("board_events"));
         let (incoming, came): (Vec<&str>, Vec<Option<String>>) = lines.iter().enumerate().filter_map(|(i, l)| Some((l.as_str().filter(portable)?, through(&p["board_from"], i)))).unzip();

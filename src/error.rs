@@ -9,22 +9,24 @@ pub enum BoardError {
     Conflict(String, serde_json::Value),
     Io(String),
     Findings,
+    Told(i32),
 }
 
 impl BoardError {
-    /// Returns the process exit code: 1 for `Findings` (validate/audit problems), 3 for `Claimed` and `Conflict`, 2 for every other error.
+    /// Returns the process exit code: 1 for `Findings` (validate/audit problems), the one `Told` carries, 3 for `Claimed` and `Conflict`, 2 for every other error.
     pub fn exit_code(&self) -> i32 {
         match self {
             BoardError::Findings => 1,
+            BoardError::Told(code) => *code,
             BoardError::Claimed(_) | BoardError::Conflict(..) => 3,
             _ => 2,
         }
     }
 
-    /// Returns what stderr gets without its last newline, the error always on the last line: a message of several lines has its first one moved to the end (see `headline_last`). It is `conflict: <msg>` for `Claimed`/`Conflict`, `error: <msg>` for the others, and an empty string for `Findings`, whose findings were already printed.
+    /// Returns what stderr gets without its last newline, the error always on the last line: a message of several lines has its first one moved to the end (see `headline_last`). It is `conflict: <msg>` for `Claimed`/`Conflict`, `error: <msg>` for the others, and an empty string for `Findings` and `Told`, which were already printed.
     pub fn render(&self) -> String {
         match self {
-            BoardError::Findings => String::new(),
+            BoardError::Findings | BoardError::Told(_) => String::new(),
             BoardError::Claimed(m) | BoardError::Conflict(m, _) => headline_last(&format!("conflict: {m}")),
             BoardError::Usage(m) | BoardError::NotFound(m) | BoardError::ReadOnly(m) | BoardError::Io(m) => headline_last(&format!("error: {m}")),
         }
@@ -40,10 +42,10 @@ pub fn headline_last(text: &str) -> String {
 }
 
 impl BoardError {
-    /// Returns the bare message of an error (without the `error: ` or `conflict: ` prefix); empty for `Findings`.
+    /// Returns the bare message of an error (without the `error: ` or `conflict: ` prefix); empty for `Findings` and `Told`.
     pub fn message(&self) -> String {
         match self {
-            BoardError::Findings => String::new(),
+            BoardError::Findings | BoardError::Told(_) => String::new(),
             BoardError::Usage(m) | BoardError::NotFound(m) | BoardError::ReadOnly(m) | BoardError::Claimed(m) | BoardError::Io(m) | BoardError::Conflict(m, _) => m.clone(),
         }
     }

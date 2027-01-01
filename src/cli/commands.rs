@@ -1815,13 +1815,10 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
                                 out(&format!("{b}: {n} of your changes lost to a newer one, see them with {} today --board {}\n", crate::cli::hook::cli_invocation(), navigate::arg(b)));
                             }
                         }
-                        Err(e) if e.message() == crate::sync::HELD => {
-                            out(&format!("{b}: {}\n", crate::sync::HELD));
-                            failed = Some(e);
-                        }
                         Err(e) => {
-                            out(&format!("{b}: {}\n", crate::cli::fmt::error_text(&e)));
-                            failed = Some(e);
+                            let told = if e.message() == crate::sync::HELD { e.message() } else { crate::cli::fmt::error_text(&e) };
+                            warn(&format!("{b}: {told}"));
+                            failed = Some(BoardError::Told(e.exit_code()));
                         }
                     }
                 }

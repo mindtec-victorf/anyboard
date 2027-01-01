@@ -3,7 +3,7 @@
 ## Unreleased
 - **Agents use only the boards of the computer.** AnyBoard Cloud no longer takes agent keys nor MCP: install the app, connect it once, and it syncs.
 - **A long card opens with the section written last,** whole or by its end, and the older ones by name. The decisions and limits kept in sections of their own still come whole; those written in the middle of another section are told by its name.
-- **Writing a whole text over a newer one is told.** When `text --set` takes out lines another agent wrote after you read the card, it says which ones and the command that brings each back, as it did for a saved file.
+- **Writing a whole text over a newer one is told.** When `text --set` takes out lines another agent, or another session of the same agent, wrote after you read the card, it says which ones and the command that brings each back, as it did for a saved file.
 - **A session opened before an update says so,** with the version it runs and the one installed.
 - **A card that got too large suggests a subcard for each front,** with the command that creates it, besides taking the old sections out.
 - **A change that lost in a sync is warned about once** in the terminal; `today` and the page go on listing it.
@@ -18,7 +18,9 @@
 - **Only you give the yes a card waits for.** On a board with an approval column, a yes, the answer to an agent's question that only you settle, starting a waiting card and turning the approval off count only from the window of the app or the page of AnyBoard Cloud. A program of the computer, the page open in a browser, the terminal and words quoted from the chat ask you instead. The column menu has **Wait for my yes**. A card that waits keeps waiting in whatever column an agent puts it. Without the app (Mac and Linux today) you approve in AnyBoard Cloud. It guides agents and programs that use devboard; it does not stop a program that writes straight to the database file. Boards without an approval column work as before, and what you approved stays approved.
 - **A yes given in the window of the app counts in the Cloud at once** on Windows, once the computer is connected from that window. A yes the Cloud cannot tell came from it waits there for your confirmation, and on Mac and Linux that is always so. Computers connected before this version connect once more from the window.
 - **The app syncs only with AnyBoard Cloud or the one you connected from its window.** To use another, set `DEVBOARD_CLOUD_URL` and connect from the window.
-- **Sync errors say what happened in plain words** on the command line.
+- **Sync errors say what happened in plain words** on the command line, once, with the name of the board.
+- **Syncing a large board with an approval column is faster.**
+- **A yes to confirm is confirmed only by your answer to its own question** on the card.
 - **Approve a card on the card itself.** The box says what your yes covers, or what changed since the last one, and a card that changes while you decide is not approved.
 - **An agent cannot open a waiting card by changing the columns** of a board with an approval column, nor by turning a divider into a card. Other changes to columns work as before.
 - **What you type survives a reload:** new cards, answers, comments and descriptions, until the tab closes.

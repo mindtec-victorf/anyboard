@@ -224,7 +224,7 @@ impl Board {
             extra.push(("session", json!(s)));
             extra.extend(host_session().map(|h| ("host", json!(h))));
         }
-        let lost = if whole { self.lost(&ctx.tx, cid, &was, extra[0].1.as_str().unwrap_or(""), by)? } else { Vec::new() };
+        let lost = if whole { self.lost(&ctx.tx, cid, &was, extra[0].1.as_str().unwrap_or(""), by, session)? } else { Vec::new() };
         if !lost.is_empty() {
             extra.push(("lost", json!(lost)));
         }
@@ -232,8 +232,8 @@ impl Board {
         Ok(true)
     }
 
-    /// Returns the lines of text `was` of card `cid` that text `md` no longer has and that someone other than `by` wrote, each as {line, by, section}: the writer is the one of the last `text` event that brought the line, of the last tick of that item or of the event that added it. An item ticked or unticked by `md` counts only when its tick is gone; a line nobody signed is left out.
-    fn lost(&self, conn: &Connection, cid: &str, was: &str, md: &str, by: &str) -> Result<Vec<Value>> {
+    /// Returns the lines of text `was` of card `cid` that text `md` no longer has and that someone other than `by`, or `by` in another agent session than `session` when both are known, wrote, each as {line, by, section}: the writer is the one of the last `text` event that brought the line, of the last tick of that item or of the event that added it. An item ticked or unticked by `md` counts only when its tick is gone; a line nobody signed is left out.
+    fn lost(&self, conn: &Connection, cid: &str, was: &str, md: &str, by: &str, session: Option<&str>) -> Result<Vec<Value>> {
         let now: std::collections::HashSet<&str> = md.lines().map(str::trim).collect();
         let mut gone = Vec::new();
         let mut section = "";
@@ -247,7 +247,8 @@ impl Board {
             return Ok(Vec::new());
         }
         let events = self.events(conn, cid)?;
-        let who = |l: &str| events.iter().rev().filter(|e| e.get("by").is_none_or(|b| b != "sync")).find(|e| brought(e, l)).and_then(|e| e.get("by")?.as_str()).filter(|w| *w != by && *w != OUTSIDE);
+        let apart = |e: &Map<String, Value>| session.zip(e.get("session").and_then(Value::as_str)).is_some_and(|(a, b)| a != b);
+        let who = |l: &str| events.iter().rev().filter(|e| e.get("by").is_none_or(|b| b != "sync")).find(|e| brought(e, l)).and_then(|e| e.get("by")?.as_str().filter(|w| (*w != by || apart(e)) && *w != OUTSIDE));
         Ok(gone.into_iter().filter_map(|(l, s)| who(l).map(|w| json!({"line": l, "by": w, "section": s}))).collect())
     }
 
@@ -269,7 +270,7 @@ impl Board {
             out.extend(lost.filter(|l| !events[i + 1..].iter().any(|e| brought(e, l["line"].as_str().unwrap_or("")))).cloned());
         }
         if let Some(was) = self.known_md(conn, cid)?.filter(|k| *k != md.as_bytes()) {
-            out.extend(self.lost(conn, cid, &decode(&was), &md, by)?);
+            out.extend(self.lost(conn, cid, &decode(&was), &md, by, None)?);
         }
         let mut met = std::collections::HashSet::new();
         out.retain(|l| !md.lines().any(|m| m.trim() == l["line"]) && met.insert(l["line"].to_string()));
@@ -374,7 +375,7 @@ impl Board {
             ev.insert(k.into(), v);
         }
         if !ctx.person && by != OUTSIDE && !ev.contains_key("session") {
-            if let Some(s) = std::env::var("DEVBOARD_SESSION").ok().filter(|s| !s.is_empty()) {
+            if let Some(s) = session(ctx) {
                 ev.insert("session".into(), json!(s));
                 if let Some(h) = host_session() {
                     ev.insert("host".into(), json!(h));
@@ -870,7 +871,7 @@ impl Board {
             let parts = derive::changed_sections(&md, &text).join(", ");
             let mut extra = vec![("md", json!(text)), ("was", json!(md))];
             if read.is_some_and(|n| self.text_seq(&ctx.tx, cid).is_ok_and(|now| now > n)) {
-                let lost = self.lost(&ctx.tx, cid, &md, &text, &by)?;
+                let lost = self.lost(&ctx.tx, cid, &md, &text, &by, session(ctx).as_deref())?;
                 extra.extend((!lost.is_empty()).then(|| ("lost", json!(lost))));
             }
             self.append_event(ctx, cid, &by, "text", None, Some(&parts).filter(|p| !p.is_empty()).map(String::as_str), extra, src)?;
@@ -1290,6 +1291,11 @@ pub fn raw_stamp(path: &Path) -> Option<(i64, i64)> {
 /// Returns the stamp of `raw_stamp` from a file's metadata.
 pub fn stamp_of(m: &std::fs::Metadata) -> Option<(i64, i64)> {
     Some((m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i64, m.len() as i64))
+}
+
+/// Returns the agent session that makes the write of `ctx`, from `DEVBOARD_SESSION`; None for a person and when it is unset or empty.
+fn session(ctx: &WriteCtx) -> Option<String> {
+    std::env::var("DEVBOARD_SESSION").ok().filter(|s| !ctx.person && !s.is_empty())
 }
 
 /// Returns the id under which the app running this agent session shows it: `CLAUDE_CODE_HOST_SESSION_ID` (a `local_…` session of the Claude desktop app), else `CLAUDE_CODE_REMOTE_SESSION_ID` (a `session_…` cloud session of claude.ai/code), else None; empty values count as unset.

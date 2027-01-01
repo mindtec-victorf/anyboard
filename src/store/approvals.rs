@@ -261,6 +261,12 @@ pub(crate) fn only_by_hand() -> BoardError {
     BoardError::Usage("only the person does this, in the window of the AnyBoard app or on the page of AnyBoard Cloud: ask them".into())
 }
 
+/// Returns the question that asks the person, in Portuguese with `pt`, whether the yes of words `quote`, which `covers` and does `not` cover what it says, is theirs (see `Board::approve`).
+fn question(pt: bool, quote: &str, covers: &str, not: &str) -> String {
+    let text = if pt { format!("Confirma o seu sim? \"{quote}\" · cobre: {covers}") } else { format!("Is this your yes? \"{quote}\" · covers: {covers}") };
+    if not.is_empty() { text } else { format!("{text} · {}: {not}", if pt { "não cobre" } else { "does not cover" }) }
+}
+
 struct Word {
     seq: i64,
     ev: Map<String, Value>,
@@ -319,6 +325,7 @@ pub(crate) struct Held {
     gates: Vec<String>,
     lanes: Vec<lanes::Lane>,
     cards: HashMap<String, (Map<String, Value>, bool)>,
+    only: Option<String>,
     seq: i64,
 }
 
@@ -454,22 +461,33 @@ impl<'a> Lock<'a> {
         admin || (!strict && w.who.is_none())
     }
 
-    /// Returns the question that asks whether the yes `w` on card `cid` is theirs (see `Board::approve`), as `messages_of` gives it; None for a yes that asked none.
+    /// Returns the question that asks whether the yes `w` on card `cid` is theirs (see `Board::approve`), as `messages_of` gives it; None for a yes that asked none. Only a question that says what this yes says (see `question`, in either language, without the name of its `owner` that AnyBoard Cloud puts before the quote) is its own, and only when it was on the card, with no answer yet, before the yes: the yes that names any other one asked none.
     fn question(&self, cid: &str, w: &Word) -> Result<Option<Map<String, Value>>> {
-        let ask = &w.ev["approval"]["ask"];
-        if !ask.is_object() {
+        let a = &w.ev["approval"];
+        let (ask, [quote, covers, not]) = (&a["ask"], ["quote", "covers", "not"].map(|k| a[k].as_str().unwrap_or("")));
+        let said = w.ev.get("owner").and_then(Value::as_str).and_then(|o| quote.strip_prefix(o)?.strip_prefix(": "));
+        if ![quote, said.unwrap_or(quote)].iter().any(|q| [false, true].iter().any(|pt| ask["text"] == json!(question(*pt, q, covers, not)))) {
             return Ok(None);
         }
-        Ok(messages_of(&self.b.events(self.conn, cid)?).into_iter().rfind(|m| m["ts"] == ask["ts"] && *crate::store::read::first_text(&json!(m)) == ask["text"]))
+        let evs = self.b.events(self.conn, cid)?;
+        let at = evs.iter().rposition(|e| e.contains_key("approval") && e.get("ts") == w.ev.get("ts")).unwrap_or(0);
+        let own = |m: &Map<String, Value>| m["ts"] == ask["ts"] && *crate::store::read::first_text(&json!(m)) == ask["text"];
+        if !messages_of(&evs[..at]).iter().any(|m| own(m) && m["replies"] == json!([])) {
+            return Ok(None);
+        }
+        Ok(messages_of(&evs).into_iter().rfind(own))
     }
 
-    /// Returns whether the yes `w` on card `cid` still has to be confirmed: it is marked `to_confirm` and the last answer the same person gave to its question (see `talk::person`), leaving out the ones the Cloud could not prove came from the window (`unproven`), after the last correction of it, is missing or a no (see `talk::refused`).
+    /// Returns whether the yes `w` on card `cid` still has to be confirmed: it is marked `to_confirm` and the last answer the same person gave to its question (see `talk::person`), leaving out the ones the Cloud could not prove came from the window (`unproven`), after the last correction of it, is missing or a no (see `talk::refused`). A question that no longer says what it said confirms nothing.
     fn to_confirm(&self, cid: &str, w: &Word) -> Result<bool> {
         if w.ev["approval"]["to_confirm"] != json!(true) {
             return Ok(false);
         }
         let Some(m) = self.question(cid, w)? else { return Ok(true) };
         let m = Value::Object(m);
+        if m["text"] != *crate::store::read::first_text(&m) {
+            return Ok(true);
+        }
         let last = m["replies"].as_array().into_iter().flatten().rfind(|r| r["unproven"].is_null() && crate::store::talk::person(r) && crate::store::read::settles(&m, r) && same(&r.as_object().and_then(crate::store::owner::theirs), &w.who));
         Ok(last.is_none_or(|r| crate::store::talk::refused(r)))
     }
@@ -741,9 +759,8 @@ impl Board {
             }
             let mut asked = None;
             if !withdrawn && heard.is_none() && self.waits_for_yes(&db.conn, cid)?.is_some() {
-                let (text, yes, no) = if pt { (format!("Confirma o seu sim? \"{quote}\" · cobre: {covers}"), "Sim", "Não") } else { (format!("Is this your yes? \"{quote}\" · covers: {covers}"), "Yes", "No") };
-                let text = if not.is_empty() { text } else { format!("{text} · {}: {not}", if pt { "não cobre" } else { "does not cover" }) };
-                asked = Some(self.ask(db, cid, &text, crate::store::talk::choices(&[yes.into(), no.into()], None, None)?, &by, None)?);
+                let (yes, no) = if pt { ("Sim", "Não") } else { ("Yes", "No") };
+                asked = Some(self.ask(db, cid, &question(pt, &quote, covers, not), crate::store::talk::choices(&[yes.into(), no.into()], None, None)?, &by, None)?);
             }
             let to_confirm = !withdrawn && heard.is_none();
             let mut note = format!("{}: \"{quote}\"", if withdrawn && page { "Not approved by the person" } else if withdrawn { "Approval taken back by the person" } else if to_confirm { "Approval by the person, to confirm" } else { "Approved by the person" });
@@ -977,23 +994,45 @@ impl Board {
         Ok(())
     }
 
-    /// Returns what `keep_waiting` needs to know of this board before a push is merged, `seq` being the last event of the data root; None when no column asks for approval.
-    pub(crate) fn held(&self, conn: &Connection, seq: i64) -> Result<Option<Held>> {
+    /// Returns, as the text of a JSON list, the ids of the cards whose column or wait a push of `cards` may change while the columns stay: those cards and every card above them, by the parent they have here and by the one the push gives them, since a card moves with the ones under it. A card under one of them only waits or not as its parent does, which opens nothing by itself (see `by_window`).
+    fn reached(&self, conn: &Connection, cards: &Value) -> Result<String> {
+        let mut up: HashMap<String, Vec<String>> = HashMap::new();
+        let mut st = conn.prepare_cached("SELECT id, json_extract(json, '$.parent') FROM cards WHERE board = ?1 AND json_type(json, '$.parent') = 'text'").map_err(sql_err)?;
+        for (id, parent) in st.query_map([&self.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.flatten() {
+            up.entry(id).or_default().push(parent);
+        }
+        let (mut next, mut out) = (Vec::new(), HashSet::new());
+        for c in cards.as_array().into_iter().flatten() {
+            let id = c["id"].as_str().unwrap_or_default().to_string();
+            up.entry(id.clone()).or_default().extend(c["card"]["parent"].as_str().map(str::to_string));
+            next.push(id);
+        }
+        while let Some(id) = next.pop() {
+            if out.insert(id.clone()) {
+                next.extend(up.get(&id).into_iter().flatten().cloned());
+            }
+        }
+        Ok(json!(out).to_string())
+    }
+
+    /// Returns what `keep_waiting` needs to know of this board before push `p` is merged, `seq` being the last event of the data root; None when no column asks for approval. A push with no event of the board changes no column, so only the cards it reaches are read (see `reached`); any other one may open any card, and all are.
+    pub(crate) fn held(&self, conn: &Connection, seq: i64, p: &Value) -> Result<Option<Held>> {
         let gates = gates(conn, self)?;
         if gates.is_empty() {
             return Ok(None);
         }
-        let lock = Lock::new(self, conn, gates.clone(), true)?;
+        let only = if p["board_events"].as_array().is_none_or(Vec::is_empty) { Some(self.reached(conn, &p["cards"])?) } else { None };
+        let lock = Lock::new(self, conn, gates.clone(), only.is_none())?;
         let mut cards = HashMap::new();
-        for v in self.all_cards(conn, false)? {
+        for v in self.views(conn, false, only.as_deref())?.0 {
             let id = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();
             let waits = v.contains_key("candidate") || lock.left(&id)?;
             cards.insert(id, (v, waits));
         }
-        Ok(Some(Held { gates, lanes: self.lanes(), cards, seq }))
+        Ok(Some(Held { gates, lanes: self.lanes(), cards, only, seq }))
     }
 
-    /// After the push of a program was merged into this board, which was `was` before, keeps what waited for the person's yes waiting, whatever the push did without the proof of their window (`proof`, which the Cloud only leaves on an event it checked). A column that asked for approval still asks, one that now offers work to start and did not before asks too, and so does the one new work lands in when it did. A card that waited and no longer does, one that started where work starts with a yes, and a new one started or put where nothing asks are noted as waiting (see `still_waits`), unless a yes covers them; a yes reached by putting a card that waited under another card does not count, and the card goes back under the one it had. Never fails because of what was pushed.
+    /// After the push of a program was merged into this board, which was `was` before, keeps what waited for the person's yes waiting, whatever the push did without the proof of their window (`proof`, which the Cloud only leaves on an event it checked). A column that asked for approval still asks, one that now offers work to start and did not before asks too, and so does the one new work lands in when it did. A card that waited and no longer does, one that started where work starts with a yes, and a new one started or put where nothing asks are noted as waiting (see `still_waits`), unless a yes covers them; a yes reached by putting a card that waited under another card does not count, and the card goes back under the one it had. It looks at the cards `held` read, and at the new ones among them. Never fails because of what was pushed.
     pub(crate) fn keep_waiting(&mut self, ctx: &WriteCtx, was: Held) -> Result<()> {
         let mut st = ctx.tx.prepare_cached("SELECT seq, line FROM events WHERE board = ?1 AND card = '' AND kind = 'columns' ORDER BY seq").map_err(sql_err)?;
         let rows = st.query_map([&self.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?;
@@ -1035,7 +1074,7 @@ impl Board {
         }
         let (same, asks) = (ls == base, self.asks_first(ctx.tx)?.is_some());
         let later = |v: &Map<String, Value>| ls.iter().any(|l| l.later && v.get("column") == Some(&json!(l.key)));
-        for v in self.all_cards(ctx.tx, false)? {
+        for v in self.views(ctx.tx, false, was.only.as_deref())?.0 {
             let cid = v.get("id").and_then(Value::as_str).unwrap_or("");
             let before = was.cards.get(cid).filter(|(o, _)| !o.contains_key("kind"));
             let (old, waited) = (before.map(|(o, _)| o), before.is_some_and(|(_, w)| *w));
@@ -1304,6 +1343,45 @@ mod tests {
         }
     }
 
+    /// Pushes the same changes of a program with and without an event of the board, which makes `held` read every card, and checks that both leave every card the same, that nothing that waited opened, and that without one only the cards the push reaches are read.
+    #[test]
+    fn a_push_that_changes_no_column_keeps_the_same_cards_waiting_as_one_read_whole() {
+        let run = |whole: bool| {
+            let t = tempfile::tempdir().unwrap();
+            let (mut db, b) = approved(t.path());
+            for (id, more) in [("10", json!({})), ("11", json!({"parent": "10"})), ("12", json!({"parent": "11"})), ("20", json!({})), ("21", json!({"parent": "20"})), ("30", json!({})), ("50", json!({"kind": "divider"}))] {
+                b.add(&mut db, id, id, more.as_object().unwrap().clone(), Some("- [ ] a\n".into()), "ana", None).unwrap();
+            }
+            let caller = crate::store::owner::Caller { person: "ana".into(), boards: vec!["p".into()], manages: vec!["p".into()], agent: true };
+            crate::store::owner::admit(&mut db, Some(&caller)).unwrap();
+            let change = |id: &str, k: &str, to: Value| {
+                let (mut card, md) = b.read_card(&db.conn, id).map_or((json!({"id": id, "title": id, "parent": "10"}).as_object().unwrap().clone(), "- [ ] a\n".into()), |c| (c.0, c.1));
+                let was = card.insert(k.into(), to.clone());
+                card.retain(|_, v| !v.is_null());
+                let kind = if was.is_none() && id == "40" { "create" } else { "set" };
+                json!({"id": id, "card": card, "md": md, "events": [json!({"ts": crate::model::time::now(), "by": "claude-1", "kind": kind, "changes": {k: [was, to]}}).to_string()]})
+            };
+            let cards = json!([change("12", "status", json!("doing")), change("20", "parent", json!("1")), change("40", "status", json!("doing")), change("50", "kind", Value::Null)]);
+            let mut push = json!({"since": 0, "cards": cards});
+            if whole {
+                push["board_events"] = json!([json!({"ts": crate::model::time::now(), "by": "claude-1", "kind": "tag_color"}).to_string()]);
+            }
+            let seq = crate::sync::max_seq(&db.conn).unwrap();
+            let mut read: Vec<String> = b.held(&db.conn, seq, &push).unwrap().unwrap().cards.into_keys().collect();
+            crate::store::read::sort_ids(&mut read);
+            crate::sync::merge(&mut db, "p", &push, seq).unwrap();
+            let left: Vec<Value> = b.all_cards(&db.conn, false).unwrap().iter().map(|v| json!([v["id"], v["column"], v.get("parent"), v.contains_key("candidate")])).collect();
+            (read, left)
+        };
+        let ((all, whole), (some, narrow)) = (run(true), run(false));
+        assert_eq!(whole, narrow);
+        assert!(all.len() == 9 && some == ["1", "10", "11", "12", "20", "50"], "{all:?} {some:?}");
+        for c in narrow.iter().filter(|c| !matches!(c[0].as_str(), Some("1" | "2"))) {
+            assert_eq!(c[3], true, "{c}");
+        }
+        assert!(narrow.contains(&json!(["20", "todo", null, true])), "it went back to where it was: {narrow:?}");
+    }
+
     /// Returns why card `cid` waits, None when it is offered.
     fn why(db: &Db, b: &Board, cid: &str) -> Option<String> {
         let v = Board::open(&db.conn, &db.home, &b.id).unwrap().view(&db.conn, cid).unwrap();
@@ -1455,6 +1533,53 @@ mod tests {
         db.person = false;
         assert_eq!(why(&db, &b, "4"), None);
         b.claim(&mut db, "4", "claude-1", "2h", None, None).unwrap();
+    }
+
+    #[test]
+    fn a_yes_is_confirmed_only_by_an_answer_to_its_own_question() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut db, b) = approved(t.path());
+        for id in ["4", "5", "6", "7"] {
+            b.add(&mut db, id, id, Map::new(), None, "ana", None).unwrap();
+        }
+        let yes = |db: &mut Db, cid: &str, not: &str, m: &Value| {
+            let a = json!({"quote": "go", "covers": "all", "not": not, "of": {"title": cid}, "seen": [], "saw": [], "to_confirm": true, "ask": {"ts": m["ts"], "text": m["text"]}});
+            db.write(|ctx| b.append_event(ctx, cid, "ana", "note", None, Some("Approval"), vec![("approval", a)], None)).unwrap();
+        };
+        let say = |db: &mut Db, cid: &str, n: i64, text: &str| {
+            (db.person, db.window) = (true, true);
+            b.reply(db, cid, n, text, "human", None).unwrap();
+            (db.person, db.window) = (false, false);
+        };
+        let other = json!(b.ask(&mut db, "4", "Blue or green?", vec![], "claude-1", None).unwrap());
+        say(&mut db, "4", 1, "Blue");
+        yes(&mut db, "4", "", &other);
+        assert_eq!(why(&db, &b, "4").as_deref(), Some("your yes is to confirm"), "the answer was to something else");
+
+        let n = b.approve(&mut db, "5", "go", "all", "the texts", false, None, "claude-1").unwrap().unwrap();
+        say(&mut db, "5", n, "Yes");
+        assert_eq!(why(&db, &b, "5"), None);
+        b.set(&mut db, "5", json!({"brief": "other"}).as_object().unwrap().clone(), None, "claude-1", None, None).unwrap();
+        assert!(why(&db, &b, "5").is_some());
+        let used = json!(messages_of(&b.events(&db.conn, "5").unwrap())[0]);
+        yes(&mut db, "5", "the texts", &used);
+        assert!(why(&db, &b, "5").is_some(), "the answer was to an earlier yes");
+
+        let n = b.approve(&mut db, "6", "go", "all", "", false, None, "claude-1").unwrap().unwrap();
+        b.reword(&mut db, "6", n, None, "Blue or green?", "claude-1", None).unwrap();
+        say(&mut db, "6", n, "Blue");
+        assert!(why(&db, &b, "6").is_some(), "the question says something else now");
+
+        b.add(&mut db, "8", "8", Map::new(), None, "ana", None).unwrap();
+        let n = b.approve(&mut db, "8", "go", "all", "", false, None, "claude-1").unwrap().unwrap();
+        stamp(&db, json!({"quote": "Ana: go"}));
+        say(&mut db, "8", n, "Yes");
+        assert_eq!(why(&db, &b, "8"), None, "the Cloud put the name of the person before the quote");
+
+        let own = json!(b.ask(&mut db, "7", &question(true, "go", "all", "os textos"), vec![], "claude-1", None).unwrap());
+        yes(&mut db, "7", "os textos", &own);
+        say(&mut db, "7", 1, "Sim");
+        assert_eq!(why(&db, &b, "7"), None, "a computer in the other language asked it");
     }
 
     #[test]

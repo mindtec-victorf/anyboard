@@ -673,16 +673,21 @@ impl Board {
 
     /// Returns what `all_cards` returns and, in the same order, the text of each card.
     pub fn cards_and_texts(&self, conn: &Connection, with_etag: bool) -> Result<(Vec<Map<String, Value>>, Vec<String>)> {
+        self.views(conn, with_etag, None)
+    }
+
+    /// Returns what `cards_and_texts` returns, of the cards whose ids are in `only`, the text of a JSON list, when given.
+    pub(super) fn views(&self, conn: &Connection, with_etag: bool, only: Option<&str>) -> Result<(Vec<Map<String, Value>>, Vec<String>)> {
         let p = self.projections(conn)?;
-        let mut st = conn.prepare_cached("SELECT id, json FROM cards WHERE board = ?1").map_err(sql_err)?;
+        let mut st = conn.prepare_cached("SELECT id, json FROM cards WHERE board = ?1 AND (?2 IS NULL OR id IN (SELECT value FROM json_each(?2)))").map_err(sql_err)?;
         let rows: Vec<(String, String)> =
-            st.query_map([&self.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
+            st.query_map(params![self.id, only], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?.filter_map(|r| r.ok()).collect();
         let mut by_id: HashMap<String, String> = rows.into_iter().collect();
         let mut ids: Vec<String> = by_id.keys().cloned().collect();
         sort_ids(&mut ids);
         let mut cache: HashMap<String, (i64, i64, Vec<u8>)> = HashMap::new();
-        if let Ok(mut st) = conn.prepare_cached("SELECT card, mtime_ns, size, text FROM md_cache WHERE board = ?1") {
-            if let Ok(rows) = st.query_map([&self.id], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))) {
+        if let Ok(mut st) = conn.prepare_cached("SELECT card, mtime_ns, size, text FROM md_cache WHERE board = ?1 AND (?2 IS NULL OR card IN (SELECT value FROM json_each(?2)))") {
+            if let Ok(rows) = st.query_map(params![self.id, only], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))) {
                 cache.extend(rows.flatten());
             }
         }

@@ -98,7 +98,8 @@ fn two_machines_meet_through_the_cloud_and_offline_work_waits() {
     ok(&a, &url, &["add", "2", "--title", "Rodape", "--board", "s"]);
     let off = dev(&a, "http://127.0.0.1:9", &["sync", "--board", "s"]);
     assert!(!off.status.success());
-    assert!(String::from_utf8_lossy(&off.stdout).contains("no connection to the Cloud"));
+    let told = format!("{}{}", String::from_utf8_lossy(&off.stdout), String::from_utf8_lossy(&off.stderr));
+    assert_eq!((off.status.code(), told.matches("no connection to the Cloud").count(), told.contains("s: error: ")), (Some(2), 1, true), "{told}");
 
     ok(&a, &url, &["sync", "--board", "s"]);
     ok(&b, &url, &["sync", "--board", "s"]);

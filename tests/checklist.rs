@@ -66,6 +66,29 @@ fn a_whole_text_over_lines_nobody_read_tells_what_it_took_out() {
 }
 
 #[test]
+fn a_whole_text_over_lines_of_another_session_of_the_same_agent_tells_what_it_took_out() {
+    let t = board();
+    let h = t.path();
+    let write = |session: Option<&str>, args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+        c.args(args).args(["--board", "p"]).env("DEVBOARD_HOME", h).env("DEVBOARD_NOTIFY", "0").env("DEVBOARD_AGENT", "claude").env_remove("DEVBOARD_LANG");
+        for k in ["DEVBOARD_SESSION", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID"] {
+            c.env_remove(k);
+        }
+        let o = c.envs(session.map(|s| ("DEVBOARD_SESSION", s))).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    write(Some("s1"), &["text", "1", "--set", "# Login\n\n## Notes\n\nfrom one\n"]);
+    write(Some("s2"), &["text", "1", "--section", "Notes", "--add", "from two"]);
+    let err = write(Some("s1"), &["text", "1", "--set", "# Login\n\n## Notes\n\nfrom one, again\n"]);
+    assert!(err.contains("claude wrote: from two") && !err.contains("wrote: from one"), "{err}");
+    write(None, &["text", "1", "--section", "Notes", "--add", "from nowhere"]);
+    let err = write(Some("s1"), &["text", "1", "--set", "# Login\n\n## Notes\n\nfrom one, last\n"]);
+    assert!(!err.contains("from nowhere") && !err.contains("wrote: from one"), "no session on one side, or its own lines: {err}");
+}
+
+#[test]
 fn sem_checklist_lets_the_claim_through_and_logs_why() {
     let t = board();
     let h = t.path();
