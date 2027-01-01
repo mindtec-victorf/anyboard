@@ -19,7 +19,7 @@
 - **Only you give the yes a card waits for.** On a board with an approval column, a yes, the answer to an agent's question that only you settle, starting a waiting card and turning the approval off count only from the window of the app or the page of AnyBoard Cloud. A program of the computer, the page open in a browser, the terminal and words quoted from the chat ask you instead. The column menu has **Wait for my yes**. A card that waits keeps waiting in whatever column an agent puts it. Without the app (Mac and Linux today) you approve in AnyBoard Cloud. It guides agents and programs that use devboard; it does not stop a program that writes straight to the database file. Boards without an approval column work as before, and what you approved stays approved.
 - **A yes given in the window of the app counts in the Cloud at once** on Windows, once the computer is connected from that window. A yes the Cloud cannot tell came from it waits there for your confirmation, and on Mac and Linux that is always so. Computers connected before this version connect once more from the window.
 - **The app syncs only with AnyBoard Cloud or the one you connected from its window.** To use another, set `DEVBOARD_CLOUD_URL` and connect from the window.
-- **A comment, an answer or a note that did not come from the window of the app says so** beside its author, in small text, when AnyBoard Cloud could not tell who typed it. It changes nothing else.
+- **A comment, an answer or a note that did not come from the window of the app says so** beside its author, in small text, when AnyBoard Cloud could not tell who typed it, and so does a text corrected that way. It changes nothing else.
 - **On a phone with a short screen, a card opens on its content:** the fields and the message box stay closed until you tap them, and what you opened stays open.
 - **A comment written without a connection waits on the card,** marked, and goes out by itself once, in order, when the connection is back. "Do not send" gives the text back. An answer to a question of an agent does not wait: it returns to its box.
 - **Sync errors say what happened in plain words** on the command line, once, with the name of the board.
@@ -27,7 +27,10 @@
 - **Syncing the same change again adds nothing:** no extra blank line between two sections, and no second entry of the same loss in Changes to check.
 - **A yes also covers what nobody signed on the card** when it was given, so it opens the card for the whole team.
 - **On Windows, a new card's text uses the same line endings** as on Mac and Linux.
-- **A yes to confirm is confirmed only by your answer to its own question** on the card.
+- **A yes to confirm is confirmed only by your answer to its own question** on the card, given after it, and the question must be as it was written.
+- **A column of started work may ask for approval too.** An agent neither puts a card there nor works on one that waits there, and it can ask you on the card before it starts.
+- **A busy board says so and asks to try again** (503, code `busy`) instead of an internal error, with nothing written.
+- **After a conflict, the title that stayed shows who wrote it.**
 - **Approve a card on the card itself.** The box says what your yes covers, or what changed since the last one, and a card that changes while you decide is not approved.
 - **An agent cannot open a waiting card by changing the columns** of a board with an approval column, nor by turning a divider into a card. Other changes to columns work as before.
 - **What you type survives a reload:** new cards, answers, comments and descriptions, until the tab closes.

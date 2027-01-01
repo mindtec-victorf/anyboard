@@ -277,11 +277,12 @@ impl Board {
         Ok(out)
     }
 
-    /// Records the edit the text file of card `cid` got without devboard, as `by` (`OUTSIDE` when nobody knows who), from agent session `session` when given: the event of `log_edit`, then what `rewrite` does after a new text (`updated`, Final instead of Done or none of them without what they need, `next`). Returns whether there was one; the file is never written. `whole` is as in `log_edit`.
+    /// Records the edit the text file of card `cid` got without devboard, as `by` (`OUTSIDE` when nobody knows who), from agent session `session` when given: the event of `log_edit`, then what `rewrite` does after a new text (`updated`, Final instead of Done or none of them without what they need, `next`). A card that waited for a yes, or needed one, and that an agent's edit takes past it goes on waiting (see `still_waits`). Returns whether there was one; the file is never written. `whole` is as in `log_edit`.
     pub fn record_edit(&self, db: &mut Db, cid: &str, by: &str, session: Option<&str>, whole: bool) -> Result<bool> {
         let by = check_by(by)?;
         db.write(|ctx| {
             let before = self.state(&ctx.tx, cid).unwrap_or_default();
+            let wait = self.before_yes(ctx, cid).unwrap_or_default();
             if !self.log_edit(ctx, cid, &by, session, whole)? {
                 return Ok(false);
             }
@@ -292,6 +293,11 @@ impl Board {
             let pin = self.hold_back(ctx, cid, before.as_deref(), pin)?;
             self.log_pin(ctx, cid, pin, &by, None)?;
             self.carry_next(ctx, cid, before.as_deref(), &by, None)?;
+            match self.require_yes(ctx, cid, wait, &by) {
+                Err(BoardError::Usage(_)) if self.waits_for_yes(ctx.tx, cid)?.is_none() => self.still_waits(ctx, cid, &by)?,
+                Err(BoardError::Usage(_)) => {}
+                r => r?,
+            }
             Ok(true)
         })
     }
@@ -847,7 +853,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back, with the names of the sections that changed as its note (see `derive::changed_sections`); an agent's text that completes the card takes it to Final, not Done (see `hold_final`), or leaves it open while Final would be refused (see `hold_back`), and `next` follows Done (see `carry_next`); writes nothing when the text is the same, and fails like `note` for a missing card.
+    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back, with the names of the sections that changed as its note (see `derive::changed_sections`); an agent's text that completes the card takes it to Final, not Done (see `hold_final`), or leaves it open while Final would be refused (see `hold_back`), and `next` follows Done (see `carry_next`); an agent's text neither starts a card that waits for a yes, nor ticks an item of a started one, nor leaves it waiting (see `require_yes`); writes nothing when the text is the same, and fails like `note` for a missing card.
     pub fn rewrite(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         self.rewrite_with(db, cid, by, src, None, |_| Ok(text.to_string()))?;
         self.view(&db.conn, cid)
@@ -863,6 +869,11 @@ impl Board {
                 return Ok((md, text));
             }
             let was = self.state(&ctx.tx, cid)?;
+            let wait = self.before_yes(ctx, cid)?;
+            let ticked = |t: &str| derive::checklist(t).into_iter().filter(|i| i.1).map(|i| i.2).collect::<std::collections::HashSet<_>>();
+            if !ticked(&text).is_subset(&ticked(&md)) {
+                self.refuse_work(ctx, cid, &wait)?;
+            }
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
             self.write_card_md(ctx, cid, &text)?;
@@ -877,6 +888,7 @@ impl Board {
             self.append_event(ctx, cid, &by, "text", None, Some(&parts).filter(|p| !p.is_empty()).map(String::as_str), extra, src)?;
             self.log_pin(ctx, cid, pin, &by, src)?;
             self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
+            self.require_yes(ctx, cid, wait, &by)?;
             Ok((md, text))
         })
     }
@@ -910,6 +922,7 @@ impl Board {
         db.write(|ctx| {
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
             let was = self.state(&ctx.tx, cid)?;
+            let wait = self.before_yes(ctx, cid)?;
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
             self.write_card_md(ctx, cid, &derive::add_items(&md, &items))?;
@@ -918,7 +931,7 @@ impl Board {
             self.append_event(ctx, cid, &by, "items", None, Some(&note), vec![("items", json!(items))], src)?;
             self.log_pin(ctx, cid, pin, &by, src)?;
             self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
-            Ok(())
+            self.require_yes(ctx, cid, wait, &by)
         })?;
         self.view(&db.conn, cid)
     }
@@ -939,13 +952,14 @@ impl Board {
             if changed.is_empty() {
                 return Ok(());
             }
+            let wait = self.before_yes(ctx, cid)?;
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
             self.write_card_md(ctx, cid, &md)?;
             for (n, old, new) in changed {
                 self.append_event(ctx, cid, &by, "items", None, Some(&format!("{n}: {old} → {new}")), vec![("item", json!(n)), ("text", json!([old, new]))], src)?;
             }
-            Ok(())
+            self.require_yes(ctx, cid, wait, &by)
         })?;
         self.view(&db.conn, cid)
     }
@@ -972,6 +986,8 @@ impl Board {
                 return Err(BoardError::Usage(format!("card {cid} would have no checklist; correct the item instead: devboard set {cid} --item-text <n> \"...\"")));
             }
             let was = self.state(&ctx.tx, cid)?;
+            let wait = self.before_yes(ctx, cid)?;
+            self.refuse_work(ctx, cid, &wait)?;
             let had_open = !self.open_items(&ctx.tx, cid)?.is_empty();
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
@@ -983,7 +999,7 @@ impl Board {
             self.require_tick(ctx, cid, was.as_deref(), had_open)?;
             self.log_pin(ctx, cid, pin, &by, src)?;
             self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
-            Ok(())
+            self.require_yes(ctx, cid, wait, &by)
         })?;
         self.view(&db.conn, cid)
     }
@@ -1022,7 +1038,7 @@ impl Board {
         self.check_all(db, cid, &[n], done, by, etag, src)
     }
 
-    /// Ticks (or unticks) the checklist items `ns` (1-based) in the card text, all of them or none: a number out of range writes nothing. Items that already have that state are left out, and nothing is written when all do; otherwise updates the text and `updated` and logs one `check` event per item changed (see `log_ticks`). An agent's tick that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`). An agent's tick does not start a card that waits for a yes (see `require_yes`).
+    /// Ticks (or unticks) the checklist items `ns` (1-based) in the card text, all of them or none: a number out of range writes nothing. Items that already have that state are left out, and nothing is written when all do; otherwise updates the text and `updated` and logs one `check` event per item changed (see `log_ticks`). An agent's tick that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`). An agent's tick does not start a card that waits for a yes (see `require_yes`), and an agent ticks nothing on a started one that waits (see `refuse_work`).
     #[allow(clippy::too_many_arguments)]
     pub fn check_all(&self, db: &mut Db, cid: &str, ns: &[i64], done: bool, by: &str, etag: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
@@ -1035,6 +1051,7 @@ impl Board {
             }
             let was = self.state(&ctx.tx, cid)?;
             let wait = self.before_yes(ctx, cid)?;
+            self.refuse_work(ctx, cid, &wait)?;
             let had_open = !self.open_items(&ctx.tx, cid)?.is_empty();
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
@@ -1119,9 +1136,9 @@ pub fn etag_of(json: &[u8], md: &[u8]) -> String {
     hex[..12].to_string()
 }
 
-/// Returns whether event `ev` is of a kind the window of the app signs (see `prove`): an approval, a message, an answer, a note, a change of the columns, and what creates a card or sets its status, its start, the card it is under or its kind. Not one of the sync, nor one that already has a `proof`, which on the note of a step is the list of what proves it.
+/// Returns whether event `ev` is of a kind the window of the app signs (see `prove`): an approval, a message, an answer, the correction of one, a note, a change of the columns, and what creates a card or sets its status, its start, the card it is under or its kind. Not one of the sync, nor one that already has a `proof`, which on the note of a step is the list of what proves it.
 fn signable(ev: &Map<String, Value>) -> bool {
-    let of = ev.contains_key("approval") || ev.get("kind").and_then(Value::as_str).is_some_and(|k| matches!(k, "message" | "reply" | "note" | "columns" | "create")) || ev.get("changes").is_some_and(|c| ["status", "started", "parent", "kind"].iter().any(|k| c.get(k).is_some()));
+    let of = ev.contains_key("approval") || ev.get("kind").and_then(Value::as_str).is_some_and(|k| matches!(k, "message" | "reply" | "reword" | "note" | "columns" | "create")) || ev.get("changes").is_some_and(|c| ["status", "started", "parent", "kind"].iter().any(|k| c.get(k).is_some()));
     of && !ev.contains_key("proof") && ev.get("by") != Some(&json!("sync"))
 }
 
@@ -1328,7 +1345,7 @@ mod tests {
     #[test]
     fn the_window_signs_what_the_person_says_and_never_the_proofs_of_a_step() {
         let signs = |v: Value| signable(v.as_object().unwrap());
-        for kind in ["message", "reply", "note", "columns", "create"] {
+        for kind in ["message", "reply", "reword", "note", "columns", "create"] {
             assert!(signs(json!({"by": "human", "kind": kind})), "{kind}");
             assert!(!signs(json!({"by": "sync", "kind": kind})), "{kind}");
         }

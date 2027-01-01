@@ -57,10 +57,11 @@ fn forget(undo: &[Undo]) {
     }
 }
 
-/// Converts a SQLite error into `BoardError::Io` with its message; for a damaged database file, also what to do about it.
+/// Converts a SQLite error into `BoardError::Io` with its message; for a damaged database file, also what to do about it, and for one another program kept busy for longer than a connection waits, `board is busy` before it.
 pub fn sql_err(e: rusqlite::Error) -> BoardError {
     match e.sqlite_error_code() {
         Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt) => BoardError::Io(format!("the file devboard.db of the data folder is damaged ({e}); nothing was changed. Copy the whole data folder somewhere safe, then put back the devboard.db of a backup")),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => BoardError::Io(format!("board is busy ({e})")),
         _ => BoardError::Io(e.to_string()),
     }
 }

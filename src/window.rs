@@ -103,6 +103,22 @@ pub fn prove(home: &Path, board: &str, card: &str, ev: &Map<String, Value>) -> O
 mod tests {
     use super::*;
 
+    /// Signature, by the key of seed 7 repeated, of the correction in `a_correction_is_signed_with_its_text_and_its_target`, which `sworn` of the Cloud takes.
+    const CLOUD_TAKES: &str = "4lnyfqrWyoS1IH4M_bWvzeoBz8rQFMVWJn88_dmLdRQkBD3mMMLyJ3UjdlEptb7z-nBHuqOnsRD5elWTiWmRBA";
+
+    #[test]
+    fn a_correction_is_signed_with_its_text_and_its_target() {
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+        let sign = |ev: &Value| b64(pair.sign(vow("site", "1", ev.as_object().unwrap()).as_bytes()).as_ref());
+        let ev = json!({"ts": "2026-12-31T10:00:00-03:00", "by": "human", "kind": "reword", "note": "ação nova", "n": 1, "of": {"ts": "2026-12-31T09:00:00-03:00", "by": "human"}, "was": "old", "reply_by": "human", "reply_ts": "2026-12-31T09:30:00-03:00", "owner": "ana"});
+        assert_eq!(sign(&ev), CLOUD_TAKES);
+        for (k, v) in [("note", json!("x")), ("of", json!({"ts": "2026-12-31T09:00:01-03:00", "by": "human"})), ("of_eid", json!("cerne:1")), ("reply_ts", json!("2026-12-31T09:31:00-03:00")), ("reply_by", json!("bia"))] {
+            let mut other = ev.clone();
+            other[k] = v;
+            assert_ne!(sign(&other), CLOUD_TAKES, "{k}");
+        }
+    }
+
     /// Checks the signed text against the one the Cloud writes for the same event, and that what each side writes its own way is not in it.
     #[test]
     fn the_signed_text_is_the_one_the_cloud_writes() {

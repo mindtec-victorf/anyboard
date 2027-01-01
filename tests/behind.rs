@@ -984,3 +984,22 @@ fn only_who_manages_the_board_approves_on_the_page_and_never_an_agent() {
     assert!(seen("ana", "p", "0").is_null());
     assert!(ask("bia", "", "0", "GET", "/api/b/p/cards/1", None).1["candidate"].is_null());
 }
+
+#[test]
+fn a_busy_board_answers_503_and_keeps_nothing_of_the_write() {
+    let s = start();
+    let before = call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None).1;
+    let other = rusqlite::Connection::open(s._home.join("devboard.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let line = json!({"ts": "2026-01-01T00:00:01-03:00", "by": "human", "kind": "note", "note": "pushed"}).to_string();
+    let push = json!({"since": 0, "cards": [{"id": "1", "events": [line]}]});
+    let busy = |r: (u16, Value)| assert_eq!((r.0, r.1["code"].as_str()), (503, Some("busy")), "{}", r.1);
+    busy(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(json!({"board": "p", "ops": [{"op": "note", "card": "1", "text": "x"}]}))));
+    busy(call(&s, "POST", "/api/b/p/cards/1/message", "ana", "editor", "p", Some(json!({"text": "x"}))));
+    busy(call(&s, "POST", "/api/sync/p", "ana", "editor", "p", Some(push.clone())));
+    let (code, all) = call(&s, "POST", "/api/sync", "ana", "editor", "p", Some(json!({"boards": {"p": push.clone()}})));
+    assert_eq!((code, &all["boards"]["p"]["status"]), (200, &json!(503)), "{all}");
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None).1, before);
+    assert_eq!(call(&s, "POST", "/api/sync/p", "ana", "editor", "p", Some(push)).0, 200);
+}

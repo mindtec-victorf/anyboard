@@ -401,9 +401,15 @@ fn err(code: u16, msg: &str) -> Response {
     json_resp(code, &codes::add(json!({"error": msg}), msg))
 }
 
-/// Maps an error to its HTTP answer: a stale etag is 409 with the current card, read-only boards 405 (writes only), missing things 404, other devboard errors 400, and anything else (I/O, malformed data) 500 `<Type>: <message>`.
+/// Returns whether error `e` says that another program kept the board busy for too long: nothing was written, and the same request may work in a moment.
+fn is_busy(e: &BoardError) -> bool {
+    codes::of(&e.message()) == Some("busy")
+}
+
+/// Maps an error to its HTTP answer: a stale etag is 409 with the current card, read-only boards 405 (writes only), a board another program keeps busy 503 (see `is_busy`), missing things 404, other devboard errors 400, and anything else (I/O, malformed data) 500 `<Type>: <message>`.
 fn error_resp(e: BoardError, post: bool) -> Response {
     match e {
+        e if is_busy(&e) => err(503, &e.message()),
         BoardError::Conflict(m, card) => json_resp(409, &codes::add(json!({"error": m, "card": card}), &m)),
         BoardError::ReadOnly(m) if post => err(405, &m),
         BoardError::NotFound(m) => err(404, &m),
@@ -1176,6 +1182,7 @@ fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&G
         });
         let mut answer = told.unwrap_or_else(|e| {
             let status = match e {
+                _ if is_busy(&e) => 503,
                 BoardError::NotFound(_) => 404,
                 BoardError::ReadOnly(_) => 405,
                 BoardError::Conflict(..) => 409,
@@ -1192,31 +1199,36 @@ fn sync_batch(home: &std::path::Path, boards: Map<String, Value>, who: Option<&G
     Ok((200, json!({"seq": crate::sync::max_seq(&db.conn)?, "boards": out})))
 }
 
-/// Runs one card write from the page on the open board, written as a person, or as an agent when `who` is one (see `Db::person`; linked cards are written on their source board and answered with their linked id; with `who`, a guest, as that person, and a linked card of a board they may not open is not found, see `owner::admit`).
+/// Runs one card write from the page on the open board, written as a person, or as an agent when `who` is one (see `Db::person`; linked cards are written on their source board and answered with their linked id; with `who`, a guest, as that person, and a linked card of a board they may not open is not found, see `owner::admit`), in one transaction: a write that fails leaves nothing.
 fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, Value>, by: &str, who: Option<&Caller>, window: bool) -> Result<(u16, Value)> {
     let mut db = Db::open_rw(home)?;
     db.person = !who.is_some_and(|w| w.agent);
     db.window = window;
     admit(&mut db, who)?;
-    let b = crate::special::open(&db, bid)?;
+    db.batch(|db| card_write(db, bid, rest, body, by))
+}
+
+/// Does the card write `write` says in the open transaction of `db`.
+fn card_write(db: &mut Db, bid: &str, rest: &[String], body: Map<String, Value>, by: &str) -> Result<(u16, Value)> {
+    let b = crate::special::open(db, bid)?;
     let text = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let r: Vec<&str> = rest.iter().map(String::as_str).collect();
     match r.as_slice() {
         [cid, "message"] => {
-            let (tb, tc, _) = b.target(&db, cid)?;
-            return Ok((201, Value::Object(tb.message(&mut db, &tc, &text("text"), by, None)?)));
+            let (tb, tc, _) = b.target(db, cid)?;
+            return Ok((201, Value::Object(tb.message(db, &tc, &text("text"), by, None)?)));
         }
         [cid, "reply"] => {
             let n = match body.get("n") {
                 Some(Value::Number(n)) if !n.is_f64() => n.as_i64().unwrap_or(0),
                 _ => return Err(BoardError::Usage("n must be the message number".into())),
             };
-            let (tb, tc, _) = b.target(&db, cid)?;
-            return Ok((200, Value::Object(tb.reply(&mut db, &tc, n, &text("text"), by, None)?)));
+            let (tb, tc, _) = b.target(db, cid)?;
+            return Ok((200, Value::Object(tb.reply(db, &tc, n, &text("text"), by, None)?)));
         }
         [cid, "detach"] => {
-            let (tb, tc, linked) = b.target(&db, cid)?;
-            let v = tb.detach(&mut db, &tc, &text("name"), by, None)?;
+            let (tb, tc, linked) = b.target(db, cid)?;
+            let v = tb.detach(db, &tc, &text("name"), by, None)?;
             return Ok((200, Value::Object(if linked { link_view(&tb, v) } else { v })));
         }
         [] => {
@@ -1234,7 +1246,7 @@ fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, V
                 Some(_) => return Err(BoardError::Usage("md must be text".into())),
             };
             let title = body.get("title").and_then(Value::as_str).unwrap_or("").to_string();
-            return Ok((201, Value::Object(b.writable()?.add(&mut db, &id, &title, fields, md, by, None)?)));
+            return Ok((201, Value::Object(b.writable()?.add(db, &id, &title, fields, md, by, None)?)));
         }
         _ => {}
     }
@@ -1245,10 +1257,10 @@ fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, V
     let shown = |tb: &crate::store::board::Board, linked: bool, v: Map<String, Value>| Value::Object(if linked { link_view(tb, v) } else { v });
     match r.as_slice() {
         [cid] => {
-            let (tb, tc, linked) = b.target(&db, cid)?;
+            let (tb, tc, linked) = b.target(db, cid)?;
             let changes = body.get("changes").and_then(Value::as_object).cloned().unwrap_or_default();
             let note = body.get("note").and_then(Value::as_str).map(str::to_string);
-            let (v, _) = tb.set(&mut db, &tc, changes, note.as_deref(), by, etag.as_deref(), None)?;
+            let (v, _) = tb.set(db, &tc, changes, note.as_deref(), by, etag.as_deref(), None)?;
             Ok((200, shown(&tb, linked, v)))
         }
         [cid, "check"] => {
@@ -1261,14 +1273,14 @@ fn write(home: &std::path::Path, bid: &str, rest: &[String], body: Map<String, V
                 Some(Value::Bool(d)) => *d,
                 _ => return Err(BoardError::Usage("done must be true/false".into())),
             };
-            let (tb, tc, linked) = b.target(&db, cid)?;
-            let v = tb.check(&mut db, &tc, index, done, by, etag.as_deref(), None)?;
+            let (tb, tc, linked) = b.target(db, cid)?;
+            let v = tb.check(db, &tc, index, done, by, etag.as_deref(), None)?;
             Ok((200, shown(&tb, linked, v)))
         }
         [cid, "move"] => {
-            let (tb, tc, linked) = b.target(&db, cid)?;
+            let (tb, tc, linked) = b.target(db, cid)?;
             let rank = if linked { None } else { body.get("rank").filter(|r| !r.is_null()).cloned() };
-            let v = tb.move_(&mut db, &tc, &text("status"), by, etag.as_deref(), None, rank)?;
+            let v = tb.move_(db, &tc, &text("status"), by, etag.as_deref(), None, rank)?;
             Ok((200, shown(&tb, linked, v)))
         }
         _ => Err(BoardError::NotFound("not found".into())),

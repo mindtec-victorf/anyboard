@@ -114,6 +114,7 @@ impl Board {
             let had_open = !self.open_items(&ctx.tx, cid)?.is_empty();
             let (text, ticks) = tick(&card, &md, did, true)?;
             if !ticks.is_empty() {
+                self.refuse_work(ctx, cid, &wait)?;
                 card.insert("updated".into(), json!(now()));
                 self.store_card(ctx, &card)?;
                 self.write_card_md(ctx, cid, &text)?;

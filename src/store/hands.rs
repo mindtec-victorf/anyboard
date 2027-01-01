@@ -30,7 +30,7 @@ pub(super) fn known(l: &str) -> String {
 }
 
 impl Hands {
-    /// Returns who wrote the fields and the lines of a card last, by its events `evs` (see `Board::events`) read as `me`; None when nobody else wrote on it. A line no event tells of is of who created the card, or of `?` once a sync settled two versions of the text, unless who created the card had it in the text they edited before that; the events of the sync itself write nothing.
+    /// Returns who wrote the fields and the lines of a card last, by its events `evs` (see `Board::events`) read as `me`; None when nobody else wrote on it. A line no event tells of is of who created the card, or of `?` once a sync settled two versions of the text, unless who created the card had it in the text they edited before that; the events of the sync itself write nothing, but a field one of them settled is of who it says wrote the value that stayed (`now`).
     pub fn of(evs: &[Map<String, Value>], me: Option<&str>) -> Option<Hands> {
         if !evs.iter().any(|e| other(e, me).is_some()) {
             return None;
@@ -40,7 +40,12 @@ impl Hands {
         for e in evs {
             let who = other(e, me);
             if who.is_none() && e.get("by").is_some_and(|b| b == "sync") {
-                mixed |= e.get("fields").is_some_and(|f| f.get(crate::sync::TEXT).is_some());
+                for (k, x) in e.get("fields").and_then(Value::as_object).into_iter().flatten() {
+                    mixed |= k == crate::sync::TEXT;
+                    if let Some(now) = x.get("now").and_then(Value::as_object).filter(|_| k != crate::sync::TEXT) {
+                        h.wrote(k, x.get("kept"), other(now, me));
+                    }
+                }
                 continue;
             }
             let kind = e.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -48,13 +53,7 @@ impl Hands {
                 h.creator = who.clone();
             }
             for (k, pair) in e.get("changes").and_then(Value::as_object).into_iter().flatten() {
-                match &who {
-                    Some(w) => h.fields.insert(k.clone(), w.clone()),
-                    None => h.fields.remove(k),
-                };
-                if let Some(t) = pair.get(1).and_then(Value::as_str).filter(|_| k == "title") {
-                    h.lines.insert(known(&format!("# {t}")), who.clone());
-                }
+                h.wrote(k, pair.get(1), who.clone());
             }
             let text = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("");
             if kind == "text" {
@@ -75,6 +74,17 @@ impl Hands {
             h.creator = Some("?".into());
         }
         Some(h)
+    }
+
+    /// Keeps `who` (None for the person here) as who wrote value `v` of field `k` last and, for the title, the heading of the text that says it.
+    fn wrote(&mut self, k: &str, v: Option<&Value>, who: Option<String>) {
+        if let Some(t) = v.and_then(Value::as_str).filter(|_| k == "title") {
+            self.lines.insert(known(&format!("# {t}")), who.clone());
+        }
+        match who {
+            Some(w) => self.fields.insert(k.to_string(), w),
+            None => self.fields.remove(k),
+        };
     }
 
     /// Returns the other person who wrote field `k` last, None when it was the person here.
@@ -257,6 +267,21 @@ mod tests {
         assert_eq!((h.field("title"), h.field("next")), (Some("bia"), None));
         assert_eq!((h.line("- [x] mine"), h.line("- [ ] other"), h.line("# T")), (None, Some("bia"), Some("bia")));
         assert!(Hands::of(&evs(json!([{"by": "ana", "kind": "create"}])), Some("ana")).is_none());
+    }
+
+    #[test]
+    fn a_field_a_sync_settled_is_of_who_wrote_the_value_that_stayed() {
+        let settled = |by: &str, kept: &str| {
+            let h = Hands::of(&evs(json!([
+                {"by": "ana", "kind": "create", "changes": {"title": [null, "T"]}},
+                {"by": "ana", "kind": "set", "changes": {"title": ["T", "mine"]}},
+                {"by": "user:bia", "owner": "bia", "kind": "set", "changes": {"title": ["T", "theirs"]}},
+                {"by": "sync", "kind": "conflict", "fields": {"title": {"lost": "x", "kept": kept, "now": {"by": by, "owner": by, "ts": "2026-01-01T00:00:00+00:00"}}}},
+            ])), Some("ana")).unwrap();
+            (h.field("title").map(str::to_string), h.line(&format!("# {kept}")).map(str::to_string))
+        };
+        assert_eq!(settled("ana", "mine"), (None, None));
+        assert_eq!(settled("bia", "theirs"), (Some("bia".into()), Some("bia".into())));
     }
 
     #[test]

@@ -479,17 +479,18 @@ impl<'a> Lock<'a> {
         Ok(messages_of(&evs).into_iter().rfind(own))
     }
 
-    /// Returns whether the yes `w` on card `cid` still has to be confirmed: it is marked `to_confirm` and the last answer the same person gave to its question (see `talk::person`), leaving out the ones the Cloud could not prove came from the window (`unproven`), after the last correction of it, is missing or a no (see `talk::refused`). A question that no longer says what it said confirms nothing.
+    /// Returns whether the yes `w` on card `cid` still has to be confirmed: it is marked `to_confirm` and the last answer the same person gave to its question (see `talk::person`), leaving out the ones the Cloud could not prove came from the window (`unproven`), is missing, older than the yes or a no (see `talk::refused`). A question that was ever corrected confirms nothing, whatever it says now.
     fn to_confirm(&self, cid: &str, w: &Word) -> Result<bool> {
         if w.ev["approval"]["to_confirm"] != json!(true) {
             return Ok(false);
         }
         let Some(m) = self.question(cid, w)? else { return Ok(true) };
         let m = Value::Object(m);
-        if m["text"] != *crate::store::read::first_text(&m) {
+        if !m["edited"].is_null() {
             return Ok(true);
         }
-        let last = m["replies"].as_array().into_iter().flatten().rfind(|r| r["unproven"].is_null() && crate::store::talk::person(r) && crate::store::read::settles(&m, r) && same(&r.as_object().and_then(crate::store::owner::theirs), &w.who));
+        let after = |r: &Value| r.as_object().is_some_and(|r| time(r) >= time(&w.ev));
+        let last = m["replies"].as_array().into_iter().flatten().rfind(|r| r["unproven"].is_null() && crate::store::talk::person(r) && after(r) && same(&r.as_object().and_then(crate::store::owner::theirs), &w.who));
         Ok(last.is_none_or(|r| crate::store::talk::refused(r)))
     }
 
@@ -732,7 +733,7 @@ impl<'a> Lock<'a> {
 }
 
 impl Board {
-    /// Records that the person approved card `cid`: a `note` event whose text is their words `quote`, what the yes `covers` and what it does `not`, and which carries them as `approval` with what the card was then (see `basis`) and, in `seen` and `saw`, the changes other people had made on it and on the cards under it (see `Lock::seen`), so a later change shows. `heard` says how the words are known to be theirs: `chat`, typed to an agent on this computer, or `terminal`, typed by them in the command. Without it the yes is only `to_confirm`, and holds nothing open; when the card waits for one (see `waits_for_yes`), the person is asked on the card, and their answer there confirms it. A question an earlier yes left open is closed first. With `withdrawn`, records that they took it back, which needs no proof. Returns the number of the question asked. Fails with `quote what the person said` for a blank quote and with `say what the approval covers` for a blank `covers` on an approval. On the page `heard` is `page` (see `Board::decide`), and there `withdrawn` is a no, kept as `refused`; behind AnyBoard Cloud such a word says who gave it and that they manage the board (`admin`), as the Cloud signs the ones it receives.
+    /// Records that the person approved card `cid`: a `note` event whose text is their words `quote`, what the yes `covers` and what it does `not`, and which carries them as `approval` with what the card was then (see `basis`) and, in `seen` and `saw`, the changes other people had made on it and on the cards under it (see `Lock::seen`), so a later change shows. `heard` says how the words are known to be theirs: `chat`, typed to an agent on this computer, or `terminal`, typed by them in the command. Without it the yes is only `to_confirm`, and holds nothing open; when the card waits for one (see `waits_for_yes`) or needs one to start or to be done (see `yes_ahead`), the person is asked on the card, and their answer there confirms it. A question an earlier yes left open is closed first. With `withdrawn`, records that they took it back, which needs no proof. Returns the number of the question asked. Fails with `quote what the person said` for a blank quote and with `say what the approval covers` for a blank `covers` on an approval. On the page `heard` is `page` (see `Board::decide`), and there `withdrawn` is a no, kept as `refused`; behind AnyBoard Cloud such a word says who gave it and that they manage the board (`admin`), as the Cloud signs the ones it receives.
     #[allow(clippy::too_many_arguments)]
     pub fn approve(&self, db: &mut Db, cid: &str, quote: &str, covers: &str, not: &str, withdrawn: bool, heard: Option<&str>, by: &str) -> Result<Option<i64>> {
         let by = check_by(by)?;
@@ -759,7 +760,7 @@ impl Board {
                 self.answer(db, cid, n, if pt { "não vale mais: há um registro mais novo" } else { "no longer counts: there is a newer record" }, &by, None, true, None)?;
             }
             let mut asked = None;
-            if !withdrawn && heard.is_none() && self.waits_for_yes(&db.conn, cid)?.is_some() {
+            if !withdrawn && heard.is_none() && (self.waits_for_yes(&db.conn, cid)?.is_some() || self.yes_ahead(&db.conn, cid)?) {
                 let (yes, no) = if pt { ("Sim", "Não") } else { ("Yes", "No") };
                 asked = Some(self.ask(db, cid, &question(pt, &quote, covers, not), crate::store::talk::choices(&[yes.into(), no.into()], None, None)?, &by, None)?);
             }
@@ -897,12 +898,21 @@ impl Board {
         Ok(BoardError::Usage(format!("card {cid} waits for the person's yes{why}: {who}: devboard approve {cid} --quote \"<their words>\" --covers \"...\"")))
     }
 
-    /// Returns what `require_yes` needs to know of card `cid` before an agent writes on it: why it waits for a yes, None when it waits for none, and its view. None when the person writes by hand (see `by_hand`) or no column of the board asks for approval.
+    /// Returns what `require_yes` needs to know of card `cid` before an agent writes on it: why it waits for a yes, None when it waits for none, and its view. A card that only ticks made straight in its file started, not logged yet, is where it was before them (see `state`). None when the person writes by hand (see `by_hand`) or no column of the board asks for approval.
     pub(crate) fn before_yes(&self, ctx: &WriteCtx, cid: &str) -> Result<Option<(Option<String>, Map<String, Value>)>> {
         if self.by_hand(ctx)? || gates(ctx.tx, self)?.is_empty() {
             return Ok(None);
         }
-        Ok(Some((self.waits_for_yes(ctx.tx, cid)?, self.view(ctx.tx, cid)?)))
+        let (mut why, mut was) = (self.waits_for_yes(ctx.tx, cid)?, self.view(ctx.tx, cid)?);
+        if let Some(st) = self.state(ctx.tx, cid)?.filter(|st| !begun(Some(st)) && begun(state_of(&was))) {
+            let column = lanes::landing(&self.lanes(), &st).to_string();
+            if why.is_none() && gates(ctx.tx, self)?.contains(&column) && !self.approved(ctx.tx, cid)? {
+                why = Some(String::new());
+            }
+            was.insert("state".into(), json!(st));
+            was.insert("column".into(), json!(column));
+        }
+        Ok(Some((why, was)))
     }
 
     /// Returns the column new work of the board lands in when it asks for approval (see `gates`), None when it does not.
@@ -912,13 +922,33 @@ impl Board {
         Ok(gates(conn, self)?.iter().any(|g| g == first).then(|| first.to_string()))
     }
 
+    /// Returns whether card `cid`, which no yes covers, needs one further on: a column that stands for doing or done asks for approval (see `gates`).
+    fn yes_ahead(&self, conn: &Connection, cid: &str) -> Result<bool> {
+        let gates = gates(conn, self)?;
+        Ok(self.lanes().iter().any(|l| matches!(l.status.as_deref(), Some("doing" | "done")) && gates.contains(&l.key)) && !self.approved(conn, cid)?)
+    }
+
+    /// Returns whether the card of view `v` is in final or done without the yes that the column where work starts asks for.
+    fn skips_yes(&self, conn: &Connection, cid: &str, v: &Map<String, Value>) -> Result<bool> {
+        let ls = self.lanes();
+        Ok(matches!(state_of(v), Some("final" | "done")) && gates(conn, self)?.iter().any(|g| g == lanes::landing(&ls, "doing")) && !self.approved(conn, cid)?)
+    }
+
+    /// Fails with `needs_yes` when an agent works on card `cid`, which by `before` (from `before_yes`) is started and waits for a yes.
+    pub(super) fn refuse_work(&self, ctx: &WriteCtx, cid: &str, before: &Option<(Option<String>, Map<String, Value>)>) -> Result<()> {
+        match before {
+            Some((Some(why), was)) if begun(state_of(was)) => Err(self.needs_yes(ctx.tx, cid, why)?),
+            _ => Ok(()),
+        }
+    }
+
     /// Writes in the history of card `cid`, in the open transaction, that it still waits for the person's yes in a place where nothing asks for one, so it keeps waiting (see `Lock::left`).
     pub(crate) fn still_waits(&self, ctx: &WriteCtx, cid: &str, by: &str) -> Result<()> {
         let text = if crate::cli::fmt::portuguese() { "Continua esperando o sim da pessoa" } else { "Still waits for the person's yes" };
         self.append_event(ctx, cid, by, "note", None, Some(text), vec![("waits", json!(true))], None).map(|_| ())
     }
 
-    /// Fails with `needs_yes` when a write of an agent `by`, already made in the open transaction, starts card `cid`, which waited for a yes (`before`, from `before_yes`): it went to doing, final or done, was marked as started, or left what holds it, by its column or by the card it is under, for a place where its work is offered. A card that goes to any other place keeps waiting there (see `still_waits`), and a divider or a link that becomes a card counts as a new one (see `require_new_yes`). One in a column for later that never waited starts only through the column new work lands in, when that one asks for approval, unless a yes covers it.
+    /// Fails with `needs_yes` when a write of an agent `by`, already made in the open transaction, starts card `cid`, which waited for a yes (`before`, from `before_yes`): it went to doing, final or done, was marked as started, or left what holds it, by its column or by the card it is under, for a place where its work is offered. A card that goes to any other place keeps waiting there (see `still_waits`), and a divider or a link that becomes a card counts as a new one (see `require_new_yes`). A write that leaves a started card waiting fails too, by where it puts the card or by what it changes on a card that did not wait; only a card put in final may wait there, for the person to check it. So does one that takes a card not started to final or done past the column where work starts, when that one asks for a yes it does not have. One in a column for later that never waited starts only through the column new work lands in, when that one asks for approval, unless a yes covers it.
     pub(super) fn require_yes(&self, ctx: &WriteCtx, cid: &str, before: Option<(Option<String>, Map<String, Value>)>, by: &str) -> Result<()> {
         let Some((why, was)) = before else { return Ok(()) };
         let now = self.view(ctx.tx, cid)?;
@@ -927,6 +957,16 @@ impl Board {
         }
         let text = |v: &Map<String, Value>, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let started = begun(state_of(&now));
+        let moved_to = text(&now, "column") != text(&was, "column");
+        if started && now.contains_key("candidate") && (moved_to || why.is_none()) && !(moved_to && why.is_none() && state_of(&now) == Some("final")) {
+            if !moved_to && begun(state_of(&was)) {
+                return Err(BoardError::Usage(format!("card {cid} is started, and this change needs a new yes of the person: put it back in column {} first, change it there, then ask: devboard approve {cid} --quote \"<their words>\" --covers \"...\"", lanes::landing(&self.lanes(), "todo"))));
+            }
+            return Err(self.needs_yes(ctx.tx, cid, &text(&now, "waits"))?);
+        }
+        if !begun(state_of(&was)) && self.skips_yes(ctx.tx, cid, &now)? {
+            return Err(self.needs_yes(ctx.tx, cid, "")?);
+        }
         let Some(why) = why else {
             let later = self.lanes().iter().any(|l| l.key == text(&was, "column") && l.later);
             return match self.asks_first(ctx.tx)?.filter(|_| later && started && !begun(state_of(&was))) {
@@ -947,12 +987,15 @@ impl Board {
         Ok(())
     }
 
-    /// Fails when an agent `by` creates card `cid`, already stored in the open transaction, as started where it waits for a yes or, when the column new work lands in asks for approval, anywhere without a yes that covers it. One created outside the columns that offer work, and not in one for later, waits there (see `still_waits`).
+    /// Fails when an agent `by` creates card `cid`, already stored in the open transaction, as started where it waits for a yes or, when the column new work lands in asks for approval, anywhere without a yes that covers it, or in final or done when the column where work starts asks for one (see `skips_yes`). One created outside the columns that offer work, and not in one for later, waits there (see `still_waits`).
     pub(crate) fn require_new_yes(&self, ctx: &WriteCtx, cid: &str, by: &str) -> Result<()> {
         let Some((why, v)) = self.before_yes(ctx, cid)? else { return Ok(()) };
         let started = begun(state_of(&v));
         if let Some(why) = why {
             return if started { Err(self.needs_yes(ctx.tx, cid, &why)?) } else { Ok(()) };
+        }
+        if !v.contains_key("kind") && self.skips_yes(ctx.tx, cid, &v)? {
+            return Err(self.needs_yes(ctx.tx, cid, "")?);
         }
         let Some(first) = self.asks_first(ctx.tx)? else { return Ok(()) };
         if v.contains_key("kind") || self.approved(ctx.tx, cid)? {
@@ -969,7 +1012,7 @@ impl Board {
         Ok(())
     }
 
-    /// Fails with `only_by_hand` when the columns this board has now, already stored in the open transaction by a write not made by hand (see `by_hand`), open what waited for a yes with the ones it had as `was`, whose cards are `cards`: a card that waited no longer does, a card without a yes is now started, or a column that does not ask for approval now offers work to start and did not before. Does nothing on a board where no column asks for approval.
+    /// Fails with `only_by_hand` when the columns this board has now, already stored in the open transaction by a write not made by hand (see `by_hand`), open what waited for a yes with the ones it had as `was`, whose cards are `cards`: a card that waited no longer does, a started card that did not wait now does, a card without a yes is now started, or a column that does not ask for approval now offers work to start and did not before, or takes started work on a board where a column of started work asks for it. Does nothing on a board where no column asks for approval.
     pub(crate) fn keeps_waiting(&self, ctx: &WriteCtx, was: &Board, cards: &[Map<String, Value>]) -> Result<()> {
         if self.by_hand(ctx)? {
             return Ok(());
@@ -978,9 +1021,11 @@ impl Board {
         if gates.is_empty() && had.is_empty() {
             return Ok(());
         }
-        let open = |b: &Board| b.lanes().into_iter().filter(|l| l.status.as_deref() == Some("todo") && !l.later && !gates.contains(&l.key)).map(|l| l.key).collect::<Vec<_>>();
+        let doing = was.lanes().iter().any(|l| l.status.as_deref() == Some("doing") && had.contains(&l.key));
+        let open = |b: &Board| b.lanes().into_iter().filter(|l| (l.status.as_deref() == Some("todo") || (doing && l.status.as_deref() == Some("doing"))) && !l.later && !gates.contains(&l.key)).map(|l| l.key).collect::<Vec<_>>();
         let before = open(was);
-        if self.asks_first(ctx.tx)?.is_none() && was.asks_first(ctx.tx)?.is_some() || open(self).iter().any(|k| !before.contains(k)) {
+        let starts_with_yes = |b: &Board, g: &[String]| g.iter().any(|k| k == lanes::landing(&b.lanes(), "doing"));
+        if (starts_with_yes(was, &had) && !starts_with_yes(self, &gates)) || self.asks_first(ctx.tx)?.is_none() && was.asks_first(ctx.tx)?.is_some() || open(self).iter().any(|k| !before.contains(k)) {
             return Err(only_by_hand());
         }
         let now: std::collections::HashMap<String, Map<String, Value>> = self.all_cards(ctx.tx, false)?.into_iter().filter_map(|v| Some((v.get("id")?.as_str()?.to_string(), v))).collect();
@@ -988,7 +1033,7 @@ impl Board {
             let id = c.get("id").and_then(Value::as_str).unwrap_or("");
             let Some(v) = now.get(id) else { continue };
             let starts = begun(state_of(v)) && !begun(state_of(c));
-            if (c.contains_key("candidate") && (starts || !v.contains_key("candidate"))) || (starts && !self.approved(ctx.tx, id)?) {
+            if (c.contains_key("candidate") && (starts || !v.contains_key("candidate"))) || (begun(state_of(v)) && v.contains_key("candidate") && !c.contains_key("candidate")) || (starts && !self.approved(ctx.tx, id)?) {
                 return Err(only_by_hand());
             }
         }
@@ -1525,6 +1570,121 @@ mod tests {
         assert_eq!(why(&db, &b, "1").as_deref(), Some("text changed after your yes"));
     }
 
+    /// Returns a board of Ana whose column `key` asks for approval, with cards 1, 2 and 3 to do, of two open items each.
+    fn gated(dir: &std::path::Path, key: &str) -> (Db, Board) {
+        let mut db = Db::open_rw(dir).unwrap();
+        crate::store::owner::set(&mut db, "Ana").unwrap();
+        let mut b = Board::init(&mut db, "p", "P", &[], None, dir).unwrap();
+        set_gate(&mut db, &mut b, key, true, "ana").unwrap();
+        for id in ["1", "2", "3"] {
+            b.add(&mut db, id, id, Map::new(), Some("- [ ] a\n- [ ] b\n".into()), "ana", None).unwrap();
+        }
+        (db, b)
+    }
+
+    /// Runs `write` as the person by hand, in the window of the app.
+    fn by_ana<T>(db: &mut Db, write: impl FnOnce(&mut Db) -> T) -> T {
+        (db.person, db.window) = (true, true);
+        let out = write(db);
+        (db.person, db.window) = (false, false);
+        out
+    }
+
+    #[test]
+    fn an_agent_starts_no_card_where_started_work_asks_for_a_yes() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut db, b) = gated(t.path(), "doing");
+        let map = |v: Value| v.as_object().unwrap().clone();
+        let end = |db: &mut Db, did: &[i64], test: bool| b.end(db, "1", "claude-1", did, None, test, None, &Default::default(), None).is_ok();
+        for status in ["doing", "final", "done"] {
+            assert!(b.move_(&mut db, "1", status, "claude-1", None, None, None).is_err(), "{status}");
+            assert!(b.add(&mut db, "4", "4", map(json!({"status": status})), None, "claude-1", None).is_err(), "{status}");
+        }
+        assert!(b.set(&mut db, "1", map(json!({"started": true})), None, "claude-1", None, None).is_err());
+        assert!(b.check(&mut db, "1", 1, true, "claude-1", None, None).is_err() && b.check_all(&mut db, "1", &[1, 2], true, "claude-1", None, None).is_err());
+        assert!(!end(&mut db, &[1], false) && !end(&mut db, &[1, 2], false) && !end(&mut db, &[], true));
+        assert!(b.rewrite(&mut db, "1", "# 1\n\n- [x] a\n- [ ] b\n", "claude-1", None).is_err());
+        assert_eq!(b.view(&db.conn, "1").unwrap()["column"], "todo");
+        b.rewrite(&mut db, "1", "# 1\n\nmore\n\n- [ ] a\n- [ ] b\n", "claude-1", None).unwrap();
+        b.claim(&mut db, "1", "claude-1", "2h", None, None).unwrap();
+
+        let n = b.approve(&mut db, "1", "go", "all", "", false, None, "claude-1").unwrap().expect("the person is asked before it starts");
+        assert!(b.move_(&mut db, "1", "doing", "claude-1", None, None, None).is_err());
+        by_ana(&mut db, |db| b.reply(db, "1", n, "Yes", "human", None).map(|_| ()).unwrap());
+        b.move_(&mut db, "1", "doing", "claude-1", None, None, None).unwrap();
+        b.check(&mut db, "1", 1, true, "claude-1", None, None).unwrap();
+        assert_eq!(b.view(&db.conn, "1").unwrap()["column"], "doing");
+    }
+
+    #[test]
+    fn an_agent_does_not_work_on_a_started_card_that_waits_nor_leaves_one_waiting() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut db, b) = gated(t.path(), "doing");
+        let brief = json!({"brief": "other"}).as_object().unwrap().clone();
+        b.approve(&mut db, "1", "go", "all", "", false, Some("chat"), "ana").unwrap();
+        b.move_(&mut db, "1", "doing", "claude-1", None, None, None).unwrap();
+        assert!(b.set(&mut db, "1", brief.clone(), None, "claude-1", None, None).unwrap_err().message().contains("put it back in column todo"));
+        assert!(b.add_items(&mut db, "1", &["c".into()], "claude-1", None).is_err() && b.set_items(&mut db, "1", &[(1, "c".into())], "claude-1", None).is_err());
+        assert!(b.rewrite(&mut db, "1", "# 1\n\n- [ ] delete it all\n- [ ] b\n", "claude-1", None).is_err());
+        b.check(&mut db, "1", 1, true, "claude-1", None, None).unwrap();
+        by_ana(&mut db, |db| b.set(db, "1", brief, None, "human", None, None).map(|_| ()).unwrap());
+        by_ana(&mut db, |db| b.move_(db, "2", "doing", "human", None, None, None).map(|_| ()).unwrap());
+        for id in ["1", "2"] {
+            assert!(b.view(&db.conn, id).unwrap().contains_key("candidate"));
+            assert!(b.check(&mut db, id, 2, true, "claude-1", None, None).is_err() && b.remove_items(&mut db, id, &[2], "claude-1", None).is_err());
+            assert!(b.end(&mut db, id, "claude-1", &[2], None, false, None, &Default::default(), None).is_err());
+            assert!(b.claim(&mut db, id, "claude-1", "2h", None, None).is_err());
+            b.end(&mut db, id, "claude-1", &[], None, false, Some("stopped"), &Default::default(), None).unwrap();
+        }
+        b.approve(&mut db, "3", "go", "all", "", false, Some("chat"), "ana").unwrap();
+        for status in ["doing", "todo"] {
+            b.move_(&mut db, "3", status, "claude-1", None, None, None).unwrap();
+        }
+        b.add_items(&mut db, "3", &["c".into()], "claude-1", None).unwrap();
+        assert!(b.approve(&mut db, "3", "go", "all", "", false, None, "claude-1").unwrap().is_some());
+        by_ana(&mut db, |db| b.check(db, "2", 1, true, "human", None, None).map(|_| ()).unwrap());
+    }
+
+    #[test]
+    fn the_columns_an_agent_changes_leave_no_started_card_waiting() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut db, mut b) = gated(t.path(), "doing");
+        let change = |default| lanes::Change { title: Some(Some("Rev".into())), status: Some(Some("doing".into())), default: Some(default), next: None, when: None, after: None, color: None, archived: None, remove: false };
+        for default in [true, false] {
+            assert!(b.set_lane(&mut db, "rev", change(default), "claude-1").is_err(), "a new column where work starts without a yes");
+        }
+        by_ana(&mut db, |db| b.set_lane(db, "rev", change(false), "human").map(|_| ()).unwrap());
+        assert!(b.set_lane(&mut db, "rev", change(true), "claude-1").is_err(), "work would start there");
+        by_ana(&mut db, |db| b.set_lane(db, "rev", change(true), "human").map(|_| ()).unwrap());
+        b.check(&mut db, "1", 1, true, "claude-1", None, None).unwrap();
+        assert_eq!(b.view(&db.conn, "1").unwrap()["column"], "rev");
+        assert!(b.set_lane(&mut db, "rev", change(false), "claude-1").is_err());
+        by_ana(&mut db, |db| b.set_lane(db, "rev", change(false), "human").map(|_| ()).unwrap());
+    }
+
+    #[test]
+    fn a_file_edit_takes_no_card_past_its_yes_and_final_still_takes_what_waits_to_be_checked() {
+        for key in ["todo", "doing"] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut db, b) = gated(t.path(), key);
+            for (id, md) in [("1", "# 1\n\n- [x] a\n- [ ] b\n"), ("2", "# 2\n\n- [x] a\n- [x] b\n")] {
+                std::fs::write(b.md_path(id), md).unwrap();
+                assert!(id == "2" || b.check(&mut db, id, 2, true, "claude-1", None, None).is_err(), "ticks no event tells of start nothing");
+                assert!(b.record_edit(&mut db, id, "claude-1", None, true).unwrap());
+                let v = b.view(&db.conn, id).unwrap();
+                assert!(begun(state_of(&v)) && v.contains_key("candidate"), "{key}: {id}");
+                assert!(b.check(&mut db, id, 1, false, "claude-1", None, None).is_err());
+            }
+        }
+        let t = tempfile::tempdir().unwrap();
+        let (mut db, b) = gated(t.path(), "final");
+        b.check(&mut db, "1", 1, true, "claude-1", None, None).unwrap();
+        b.check(&mut db, "1", 2, true, "claude-1", None, None).unwrap();
+        b.move_(&mut db, "2", "doing", "claude-1", None, None, None).unwrap();
+        let v = b.view(&db.conn, "1").unwrap();
+        assert!(v["column"] == "final" && v.contains_key("candidate"), "{v:?}");
+    }
+
     #[test]
     fn a_yes_to_confirm_opens_nothing_until_the_person_answers() {
         let t = tempfile::tempdir().unwrap();
@@ -1580,6 +1740,25 @@ mod tests {
         b.reword(&mut db, "6", n, None, "Blue or green?", "claude-1", None).unwrap();
         say(&mut db, "6", n, "Blue");
         assert!(why(&db, &b, "6").is_some(), "the question says something else now");
+
+        let raw = |db: &Db, cid: &str, ev: Value| db.conn.execute("INSERT INTO events (board, card, ts, by_, kind, line) VALUES ('p', ?1, ?2, ?3, ?4, ?5)", params![cid, ev["ts"].as_str(), ev["by"].as_str(), ev["kind"].as_str(), ev.to_string()]).unwrap();
+        for id in ["9", "10"] {
+            b.add(&mut db, id, id, Map::new(), None, "ana", None).unwrap();
+        }
+        let n = b.approve(&mut db, "9", "go", "all", "", false, None, "claude-1").unwrap().unwrap();
+        let asked = json!(messages_of(&b.events(&db.conn, "9").unwrap())[0]);
+        for text in ["A or B?", asked["text"].as_str().unwrap()] {
+            raw(&db, "9", json!({"ts": asked["ts"], "by": "claude-1", "owner": asked["owner"], "session": asked["session"], "kind": "reword", "n": n, "of": {"ts": asked["ts"], "by": "claude-1"}, "note": text}));
+        }
+        assert!(messages_of(&b.events(&db.conn, "9").unwrap())[0]["edited"].is_object());
+        say(&mut db, "9", n, "B");
+        assert!(why(&db, &b, "9").is_some(), "the question said something else for a while");
+
+        let own = json!(b.ask(&mut db, "10", &question(false, "go", "all", ""), vec![], "claude-1", None).unwrap());
+        yes(&mut db, "10", "", &own);
+        db.conn.execute("UPDATE events SET ts = '2099-01-01T00:00:00+00:00', line = json_set(line, '$.ts', '2099-01-01T00:00:00+00:00') WHERE seq = (SELECT max(seq) FROM events)", []).unwrap();
+        say(&mut db, "10", 1, "Yes");
+        assert!(why(&db, &b, "10").is_some(), "the answer is older than the yes");
 
         b.add(&mut db, "8", "8", Map::new(), None, "ana", None).unwrap();
         let n = b.approve(&mut db, "8", "go", "all", "", false, None, "claude-1").unwrap().unwrap();

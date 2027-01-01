@@ -216,7 +216,7 @@ pub(crate) fn refusal(ev: &Map<String, Value>, live: &[Map<String, Value>], gone
     })
 }
 
-/// Puts the corrections of `evs`, its `reword` events, on the messages `live` and `gone` and their answers: from the oldest to the newest, of two at the same instant the one with the greater text last, whatever order they came in, so every computer ends with the same text. The corrected one gets `text`, the new one, and `edited`: {ts, by, was: the text just before, first: the one it was written with}, with `after_reply` on a question to the person that already had an answer by then. One with no text, or older than what it corrects, is left out.
+/// Puts the corrections of `evs`, its `reword` events, on the messages `live` and `gone` and their answers: from the oldest to the newest, of two at the same instant the one with the greater text last, whatever order they came in, so every computer ends with the same text. The corrected one gets `text`, the new one, and `edited`: {ts, by, was: the text just before, first: the one it was written with}, with `after_reply` on a question to the person that already had an answer by then. It gets `unproven` from a correction AnyBoard Cloud marked so, and loses it with one that carries the `proof` of the window; any other leaves it as it was. One with no text, or older than what it corrects, is left out.
 fn reword(live: &mut [(i64, Map<String, Value>)], gone: &mut [(i64, Map<String, Value>)], evs: &[Map<String, Value>]) {
     let at = |v: Option<&Value>| v.and_then(Value::as_str).and_then(crate::model::time::parse_ts);
     let note = |e: &Map<String, Value>| e.get("note").and_then(Value::as_str).unwrap_or_default().trim().to_string();
@@ -241,6 +241,11 @@ fn reword(live: &mut [(i64, Map<String, Value>)], gone: &mut [(i64, Map<String, 
             }
             x.insert("text".into(), json!(text));
             x.insert("edited".into(), e);
+            if ev.get("unproven") == Some(&json!(true)) {
+                x.insert("unproven".into(), json!(true));
+            } else if ev.get("proof").is_some_and(Value::is_string) {
+                x.remove("unproven");
+            }
         };
         let Some(j) = j else {
             change(m);
@@ -948,6 +953,20 @@ mod tests {
         }
         let step = json!({"by": "human", "kind": "note", "unproven": ["offline"], "unsworn": true});
         assert_eq!(crate::store::owner::signed(step.as_object().unwrap(), "by"), "human (not from the app window)");
+    }
+
+    #[test]
+    fn a_corrected_text_has_the_mark_of_its_last_correction() {
+        let (mark, proof) = (json!({"unproven": true}), json!({"proof": "a signature"}));
+        let late = "2026-01-01T13:00:00+00:00";
+        let answer = with(asked(), json!({"ts": "2026-01-01T11:00:00+00:00", "kind": "reply", "reply_to": 1, "to": null}));
+        let to_answer = |e: Value| with(e, json!({"reply_ts": "2026-01-01T11:00:00+00:00", "reply_by": "human"}));
+        let (plain, outside, by_hand) = (fix(late, "c"), with(fix("2026-01-01T12:00:00+00:00", "b"), mark.clone()), with(fix(late, "c"), proof));
+        for (first, fixes, shows) in [(json!({}), vec![outside.clone()], true), (json!({}), vec![outside.clone(), by_hand.clone()], false), (mark.clone(), vec![by_hand], false), (mark, vec![plain.clone()], true), (json!({}), vec![outside, plain], true)] {
+            let list: Vec<Value> = [with(asked(), first.clone()), with(answer.clone(), first)].into_iter().chain(fixes.iter().cloned()).chain(fixes.iter().cloned().map(to_answer)).collect();
+            let m = &said(&list)[0];
+            assert_eq!([m, &m["replies"][0], &m["reply"]].map(|x| x["unproven"] == true), [shows; 3], "{list:?}");
+        }
     }
 
     #[test]

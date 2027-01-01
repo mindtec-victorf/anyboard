@@ -20,7 +20,7 @@ fn marks_of(ops: &[Value], mark: &str) -> Result<Vec<(String, bool)>> {
     Ok(marks)
 }
 
-/// Runs a `POST /api/ops` body {board, ops, by?} as one validated batch with the page op set, written as a person (see `Db::person`; not when a program of a guest asks), surely by their hand when `window` says so (see `Board::by_hand`), and, with `who` (a guest), as that person and not finding linked cards of boards they may not open (see `owner::admit`): nothing is written unless every op is valid. A `column` op may carry `later` (see `later_marks`), written after the batch. `by` defaults to `human`. Answers 200 with {applied, seq: the highest event number after the batch, cards: {card id as sent: its view}, and `warnings`, the notices of the writes, when there are any}; errors are a usage error (400, `op <n>: ...`), a conflict (409, with the card view) or a read-only board (405).
+/// Runs a `POST /api/ops` body {board, ops, by?} as one validated batch with the page op set, written as a person (see `Db::person`; not when a program of a guest asks), surely by their hand when `window` says so (see `Board::by_hand`), and, with `who` (a guest), as that person and not finding linked cards of boards they may not open (see `owner::admit`): nothing is written unless every op is valid. A `column` op may carry `later` (see `later_marks`), written after the ops, in the same transaction. `by` defaults to `human`. Answers 200 with {applied, seq: the highest event number after the batch, cards: {card id as sent: its view}, and `warnings`, the notices of the writes, when there are any}; errors are a usage error (400, `op <n>: ...`), a conflict (409, with the card view) or a read-only board (405).
 pub fn batch(home: &Path, body: Map<String, Value>, who: Option<&Caller>, window: bool) -> Result<(u16, Value)> {
     let bid = body.get("board").and_then(Value::as_str).filter(|b| !b.is_empty()).ok_or_else(|| BoardError::Usage("board required".into()))?;
     let ops = body.get("ops").and_then(Value::as_array).ok_or_else(|| BoardError::Usage("ops must be a list".into()))?;
@@ -33,15 +33,18 @@ pub fn batch(home: &Path, body: Map<String, Value>, who: Option<&Caller>, window
     let (later, gates) = (marks_of(ops, "later")?, marks_of(ops, "approval")?);
     let planned = apply::plan(&db, &b, ops, OpSet::Page)?;
     let touched: Vec<String> = planned.iter().filter_map(|o| o.card().map(str::to_string)).collect();
-    let applied = apply::run(&mut db, &b, planned, None, &by)?;
-    for (key, on) in later {
-        let mut tb = Board::open(&db.conn, &db.home, bid)?;
-        crate::special::today::set_later(&mut db, &mut tb, &key, on, &by)?;
-    }
-    for (key, on) in gates {
-        let mut tb = Board::open(&db.conn, &db.home, bid)?;
-        crate::store::approvals::set_gate(&mut db, &mut tb, &key, on, &by)?;
-    }
+    let applied = db.batch(|db| {
+        let applied = apply::run(db, &b, planned, None, &by)?;
+        for (key, on) in later {
+            let mut tb = Board::open(&db.conn, &db.home, bid)?;
+            crate::special::today::set_later(db, &mut tb, &key, on, &by)?;
+        }
+        for (key, on) in gates {
+            let mut tb = Board::open(&db.conn, &db.home, bid)?;
+            crate::store::approvals::set_gate(db, &mut tb, &key, on, &by)?;
+        }
+        Ok(applied)
+    })?;
     let mut cards = Map::new();
     for cid in touched {
         if let Ok(v) = b.view(&db, &cid) {
