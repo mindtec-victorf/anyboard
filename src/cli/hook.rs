@@ -243,6 +243,22 @@ fn downloaded(path: &str) -> bool {
     folder.starts_with("devboard") && name.strip_prefix("devboard-").is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
 }
 
+/// Returns the line that tells a session, once per version, that this binary, one the plugin launcher downloaded (see `downloaded`), is older than another in the same folder, as happens in a session opened before an update; None when it is the newest, when someone chose it or when `seen` has the line already, which it records.
+fn outdated(seen: &mut Vec<String>) -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    if !downloaded(exe.to_string_lossy().replace('\\', "/").trim_start_matches("//?/")) {
+        return None;
+    }
+    let names = std::fs::read_dir(exe.parent()?).ok()?.flatten().map(|f| f.file_name().to_string_lossy().into_owned());
+    let new = crate::release::beside(names, env!("CARGO_PKG_VERSION"))?;
+    let key = format!("s:old:{new}");
+    if seen.contains(&key) {
+        return None;
+    }
+    seen.push(key);
+    Some(format!("This session runs AnyBoard {}, and {new} is installed: tell the person that it changes when the session is opened again.", env!("CARGO_PKG_VERSION")))
+}
+
 const DIRECT: &str = r#"devboard() {
   [ -x "${DEVBOARD_BINARY:-}" ] || { command devboard "$@"; return; }
   case "$*" in
@@ -762,6 +778,10 @@ pub fn hook(home: &Path, stdin: &str, process_cwd: &Path) -> crate::error::Resul
         start_text(&db, &f, &session, &cwd, &mut seen, taken)?
     };
     seen.retain(|k| !left.contains(k));
+    let text = match if seen_path.is_some() { outdated(&mut seen) } else { None } {
+        Some(l) => Some(text.map(|t| format!("{l}\n{t}")).unwrap_or(l)),
+        None => text,
+    };
     let text = if own.is_empty() { text } else { Some(own + text.as_deref().unwrap_or("")).map(|t| t.trim_end().to_string()) };
     if let Some(path) = seen_path {
         notice::save(&path, seen)?;

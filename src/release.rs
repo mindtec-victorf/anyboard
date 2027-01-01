@@ -14,14 +14,34 @@ pub fn newer() -> Option<String> {
 
 /// Returns the version of the release address `url` (`…/tag/v1.24.0`) when it is three numbers and above `current`.
 fn above(url: &str, current: &str) -> Option<String> {
-    let parts = |v: &str| v.split('.').map(|n| n.parse::<u32>().ok()).collect::<Option<Vec<_>>>().filter(|n| n.len() == 3);
     let version = url.rsplit_once("/tag/v")?.1;
-    (parts(version)? > parts(current)?).then(|| version.to_string())
+    (numbers(version)? > numbers(current)?).then(|| version.to_string())
+}
+
+/// Returns the three numbers of version `v`, None when it is anything else.
+fn numbers(v: &str) -> Option<Vec<u32>> {
+    v.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<_>>>().filter(|n| n.len() == 3)
+}
+
+/// Returns the highest version above `current` among the binaries the plugin launcher downloaded next to this one, `names` being the files of its folder: `devboard-<version>`, with or without `.exe`. A version that is not three numbers does not count, and the part of `current` after a `-` is left out.
+pub fn beside(names: impl Iterator<Item = String>, current: &str) -> Option<String> {
+    let mine = numbers(current.split('-').next()?)?;
+    names.filter_map(|n| n.strip_prefix("devboard-").map(|v| v.trim_end_matches(".exe").to_string())).filter(|v| numbers(v).is_some_and(|n| n > mine)).max_by_key(|v| numbers(v))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::above;
+    use super::{above, beside};
+
+    #[test]
+    fn a_newer_binary_beside_this_one_is_found() {
+        let of = |names: &[&str], at: &str| beside(names.iter().map(|n| n.to_string()), at);
+        let all = ["devboard-1.9.0.exe", "devboard-1.23.0.exe", "devboard-1.100.0", "devboard-2.0.0-local.1.exe", "versoes-antigas"];
+        assert_eq!(of(&all, "1.22.1").as_deref(), Some("1.100.0"));
+        assert_eq!(of(&all, "1.20.0-local.2").as_deref(), Some("1.100.0"));
+        assert_eq!(of(&all, "1.100.0"), None);
+        assert_eq!(of(&[], "1.22.1"), None);
+    }
 
     #[test]
     fn only_a_higher_version_is_new() {

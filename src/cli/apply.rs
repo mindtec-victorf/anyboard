@@ -592,7 +592,7 @@ fn step(db: &mut Db, board: &AnyBoard, op: Op, src: Option<&str>, by: &str) -> R
             tb.relate(db, &tc, &to, on, by, src)?;
         }
         (Op::Append { section, text, near, .. }, Some((tb, tc))) => {
-            tb.rewrite_with(db, &tc, by, src, |md| crate::cli::handoff::put(md, section.as_deref(), &text, near.as_ref().map(|n| (n.0, n.1.as_str()))))?;
+            tb.rewrite_with(db, &tc, by, src, None, |md| crate::cli::handoff::put(md, section.as_deref(), &text, near.as_ref().map(|n| (n.0, n.1.as_str()))))?;
         }
         (Op::Text { md, .. }, Some((tb, tc))) => {
             tb.rewrite(db, &tc, &md, by, src)?;

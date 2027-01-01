@@ -2,6 +2,9 @@
 
 ## Unreleased
 - **Agents use only the boards of the computer.** AnyBoard Cloud no longer takes agent keys nor MCP: install the app, connect it once, and it syncs.
+- **A long card opens with the section written last,** whole or by its end, and the older ones by name. The decisions and limits kept in sections of their own still come whole; those written in the middle of another section are told by its name.
+- **Writing a whole text over a newer one is told.** When `text --set` takes out lines another agent wrote after you read the card, it says which ones and the command that brings each back, as it did for a saved file.
+- **A session opened before an update says so,** with the version it runs and the one installed.
 - **A card that got too large suggests a subcard for each front,** with the command that creates it, besides taking the old sections out.
 - **A change that lost in a sync is warned about once** in the terminal; `today` and the page go on listing it.
 - **`show` says who left each point not proven.** Exporting back to 0.7 files no longer loses a write made at the same moment, and a second conflicting 0.x file keeps the first.

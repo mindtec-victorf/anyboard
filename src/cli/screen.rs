@@ -35,6 +35,10 @@ const SINCE_LINE: usize = 140;
 
 const STEP: usize = 200;
 
+const LAST: usize = 1200;
+
+const LAST_LEAST: usize = 500;
+
 pub const ABOVE: usize = 1000;
 
 static BINDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s>*_\-–•\d.)]*(?:decis|decid|limit|restri|constrain|(?:nunca|never|nao pod(?:e|em)|must not|cannot|can't)\b|proibid|forbidden|prohibited)").expect("decision line pattern"));
@@ -426,7 +430,24 @@ impl<'a> Sheet<'a> {
         left.sort_by_key(|(n, _)| wrote.iter().rposition(|l| format!(", {l},").contains(&format!(", {n},"))));
     }
 
-    /// Returns the short screen of a card whose text is too long to come whole, and what it leaves out, as parts of a line. In this order: the goal and the request, in their own words; the decisions and limits, which are the sections `binds` names, the lines elsewhere that start as one, of which only the limits when the card has a section of decisions (see `bound` and `decides`), the decisions of the parent card (see `above`), and the answers to questions for the person; the open items; what nobody proved; the open questions; the next step with what was recorded after it (see `since`), without the notes shown already; the summary, when there is room; and the index of the other sections. With `brief`, the brief of the card comes with the goal; with `resumed`, for who had the card already, the last notes come whole after the decisions (see `notes`), and on a card that is not small they and the next step come before the decisions, with the sections of the index by when they were last written (see `by_age`), of the open items only the first with how many more there are, a text with up to `room` characters keeps its other sections but the reports, without their items, and how to open a section is left for whoever prints the screen to say. `room` bounds the items and the summary; nothing else is cut, so the screen may pass it.
+    /// Returns section `name`, the one of the card written last, with text `body` without its checklist items: whole when it has up to `room` characters, else its last lines that fit in them, or the end of the last line alone, with the command that gives the rest.
+    fn latest(&self, name: &str, body: &str, room: usize) -> String {
+        let body = crate::cli::context::without_items(body);
+        let size = body.chars().count();
+        if size <= room {
+            return format!("last section written, {}\n", self.section(name, ":\n", &body));
+        }
+        let mut free = room;
+        let lines: Vec<&str> = body.lines().rev().take_while(|l| { let n = l.chars().count() + 1; let some = n <= free; free = free.saturating_sub(n); some }).collect();
+        let end = match lines.is_empty() {
+            true => format!("…{}", body.chars().skip(size - room + 1).collect::<String>()),
+            false => lines.into_iter().rev().collect::<Vec<_>>().join("\n"),
+        };
+        let end = end.trim();
+        format!("end of the last section written, {name} ({} of {size} characters; whole: {} text {} --section {}):\n{}\n", end.chars().count(), cli_invocation(), self.at(), crate::cli::navigate::arg(name), self.marked(end))
+    }
+
+    /// Returns the short screen of a card whose text is too long to come whole, and what it leaves out, as parts of a line. In this order: the goal and the request, in their own words; the decisions and limits, which are the sections `binds` names, the names of the others with a line that starts as one, of which only the limits count when the card has a section of decisions (see `bound` and `decides`), the decisions of the parent card (see `above`), and the answers to questions for the person; the open items; what nobody proved; the open questions; the next step with what was recorded after it (see `since`), without the notes shown already; the section written last, in what the rest leaves of `room`, from `LAST_LEAST` to `LAST` characters (see `latest`), unless the whole text but the reports is shown; the summary, when there is room; and the index of the other sections. With `brief`, the brief of the card comes with the goal; with `resumed`, for who had the card already, the last notes come whole after the decisions (see `notes`), and on a card that is not small they and the next step come before the decisions, with the sections of the index by when they were last written (see `by_age`), of the open items only the first with how many more there are, a text with up to `room` characters keeps its other sections but the reports, without their items, and how to open a section is left for whoever prints the screen to say. `room` bounds the items and the summary; nothing else is cut, so the screen may pass it.
     pub fn short(&self, room: usize, brief: bool, resumed: bool) -> (String, Vec<String>) {
         let kept = handoff::tidy(self.md, &self.template);
         let all: Vec<(&str, String)> = sections(&kept).into_iter().filter(|(_, body)| handoff::size(body, &self.template) > 0).collect();
@@ -444,9 +465,12 @@ impl<'a> Sheet<'a> {
         }
         let mut limits: Vec<String> = told.iter().filter(|s| !asks(s.0)).map(|(n, body)| self.section(n, ":\n", &prose(body)) + "\n").collect();
         let decided = told.iter().any(|s| decides(s.0));
-        let loose: Vec<String> = left.iter().flat_map(|(_, body)| bound(body, decided)).map(|l| format!("  {l}\n")).collect();
+        let mut aged: Vec<(&str, String)> = left.iter().filter(|(n, body)| !handoff::is_summary(n) && !crate::cli::context::without_items(body).is_empty()).cloned().collect();
+        self.by_age(&mut aged);
+        let last = aged.pop().filter(|_| !small);
+        let loose: Vec<String> = left.iter().filter(|(n, _)| last.as_ref().is_none_or(|l| l.0 != *n)).filter(|(_, body)| !bound(body, decided).is_empty()).map(|(n, _)| format!("\"{}\"", clip(n, 60))).collect();
         if !loose.is_empty() {
-            limits.push(format!("decided or limited in other sections:\n{}\n\n", self.marked(loose.concat().trim_end())));
+            limits.push(format!("decisions or limits are also in {}: read them before you change what they cover\n", self.marked(&loose.join(", "))));
         }
         limits.push(self.above(if resumed { room.min(ABOVE) } else { ABOVE }));
         let answered = self.answered();
@@ -471,9 +495,11 @@ impl<'a> Sheet<'a> {
         let left: Vec<(&str, String)> = left.into_iter().filter(|s| !(fits && handoff::is_summary(s.0))).collect();
         let done = checklist(self.md).iter().filter(|i| i.1).count();
         let settled = self.messages().iter().filter(|m| m["open"] != true).count() - answered.len();
+        let taken = used + count(&items) + if fits { count(&summary) } else { 0 };
+        let last = last.map(|(n, body)| self.latest(n, &body, room.saturating_sub(taken).clamp(LAST_LEAST, LAST))).unwrap_or_default();
         let out = [(done, "done item(s)".to_string()), (settled, "settled message(s)".to_string()), (left.len(), format!("section(s) with {} characters", left.iter().map(|s| count(s.1.trim())).sum::<usize>()))];
         let out = out.into_iter().filter(|o| o.0 > 0).map(|(n, what)| format!("{n} {what}")).collect();
-        (before + &items + &pending + &next + if fits { &summary } else { "" } + &self.index(&left, resumed), out)
+        (if ahead { goal.concat() + &first + &last + &limits.concat() } else { before } + &items + &pending + &next + if ahead { "" } else { &last } + if fits { &summary } else { "" } + &self.index(&left, resumed), out)
     }
 
     /// Returns what who has not taken the card reads of it, in at most `room` characters, and whether some decision is in it: the brief and the goal, cut to what the rest leaves; the decisions, limits and answers of the person, each whole (see `rules`), when all of them fit, else none of them, only how many there are and that `claim` prints them; the next step, cut to 300, with who wrote it when that is another person and what was recorded after it; and how many items are open.
@@ -593,9 +619,9 @@ mod tests {
             {"n": 2, "to": "user", "by": "ana", "text": "Qual cor?", "open": true}]});
         let s = sheet(&mut d, &md, more).opening(OPENING, 0, false);
         let at = |t: &str| s.find(t).unwrap_or_else(|| panic!("{t}: {s}"));
-        let order = ["com as MINHAS palavras", "Decisões do Victor:", "**Limite:** duas telas", "Sim, sempre", "open items: 1 of 2 (1 done)\n  2. falta", "not proven yet:\n  1. a cópia offline", "#2 ana asks the user: Qual cor?", "next step: abrir a tela", "sections, in characters: Relatório da rodada 2 (4) · Relatório (24, older than \"Relatório da rodada 2\" · commit 1a2b3c4d) · Plano (", "the whole text ("];
+        let order = ["com as MINHAS palavras", "Decisões do Victor:", "also in \"Plano\"", "Sim, sempre", "open items: 1 of 2 (1 done)\n  2. falta", "not proven yet:\n  1. a cópia offline", "#2 ana asks the user: Qual cor?", "next step: abrir a tela", "last section written, Relatório da rodada 2:\nnovo\n", "sections, in characters: Relatório da rodada 2 (4) · Relatório (24, older than \"Relatório da rodada 2\" · commit 1a2b3c4d) · Plano (", "the whole text ("];
         assert!(order.windows(2).all(|w| at(w[0]) < at(w[1])), "{s}");
-        assert!(s.contains(rules.trim()) && !s.contains("passo\n") && !s.contains("feito no"), "{s}");
+        assert!(s.contains(rules.trim()) && !s.contains("passo\n") && !s.contains("duas telas") && !s.contains("feito no"), "{s}");
     }
 
     #[test]
@@ -694,7 +720,7 @@ mod tests {
         let md = format!("# T\n\n## Goal\n\nONE\n\n## Decisions\n\n- one tab\n\n## Tests\n\nt\n\n## Plan\n\n{}\n\n## Why\n\nw\n", "x".repeat(2000));
         let s = sheet(&mut d, &md, json!({"next": "ship", "events": events})).short(OPENING, true, true).0;
         let at = |t: &str| s.find(t).unwrap_or_else(|| panic!("{t}: {s}"));
-        let order = ["Goal: ONE", "next step: ship", "last note:", "Decisions:", "sections, in characters: Tests (1) · Plan (2000) · Why (1)"];
+        let order = ["Goal: ONE", "next step: ship", "last note:", "last section written, Tests:\nt\n", "Decisions:", "sections, in characters: Tests (1) · Plan (2000) · Why (1)"];
         assert!(order.windows(2).all(|w| at(w[0]) < at(w[1])), "{s}");
         assert_eq!(s.matches("next step: ").count(), 1, "{s}");
     }
@@ -716,11 +742,21 @@ mod tests {
     fn a_section_of_decisions_leaves_the_old_ones_of_a_report_in_the_index() {
         let report = "## Report\n\nNovember.\nDecisions of November:\n- cut at 6000\n";
         let mut d = Map::new();
-        let s = sheet(&mut d, &format!("# T\n\n## Decisions\n\n- cut at 5000\n\n{report}"), json!({})).short(OPENING, false, true).0;
+        let s = sheet(&mut d, &format!("# T\n\n## Decisions\n\n- cut at 5000\n\n{report}\n## Plan\n\ngo\n"), json!({})).short(OPENING, false, true).0;
         assert!(s.contains("- cut at 5000") && !s.contains("6000") && s.contains("Report ("), "{s}");
         let mut d = Map::new();
-        let s = sheet(&mut d, &format!("# T\n\n## Limits\n\n- two screens\n\n{report}"), json!({})).short(OPENING, false, true).0;
-        assert!(s.contains("decided or limited in other sections:") && s.contains("cut at 6000"), "{s}");
+        let s = sheet(&mut d, &format!("# T\n\n## Limits\n\n- two screens\n\n{report}\n## Plan\n\ngo\n"), json!({})).short(OPENING, false, true).0;
+        assert!(s.contains("also in \"Report\"") && !s.contains("cut at 6000") && s.contains("last section written, Plan:\ngo"), "{s}");
+    }
+
+    #[test]
+    fn the_section_written_last_comes_whole_or_by_its_end() {
+        let mut d = Map::new();
+        let s = sheet(&mut d, "# T\n", json!({}));
+        assert_eq!(s.latest("Report", "one\n- [ ] item\ntwo", 20), "last section written, Report:\none\ntwo\n");
+        let cut = s.latest("Report", "first\nsecond\nthird", 13);
+        assert!(cut.starts_with("end of the last section written, Report (12 of 18 characters; whole: ") && cut.ends_with("):\nsecond\nthird\n"), "{cut}");
+        assert!(s.latest("Report", &"x".repeat(50), 10).ends_with(&format!(":\n…{}\n", "x".repeat(9))));
     }
 
     #[test]

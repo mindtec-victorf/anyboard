@@ -251,7 +251,13 @@ impl Board {
         Ok(gone.into_iter().filter_map(|(l, s)| who(l).map(|w| json!({"line": l, "by": w, "section": s}))).collect())
     }
 
-    /// Returns what files saved over card `cid` took out of its text in the last day and nobody brought back, as `lost` gives it: the `lost` of its `text` events and, when the file changed and nobody signed that yet, what it lacks now, `by` being who asks.
+    /// Returns the number of the newest event that changed the text of card `cid`, 0 without any.
+    pub fn text_seq(&self, conn: &Connection, cid: &str) -> Result<i64> {
+        let sql = "SELECT coalesce(max(seq), 0) FROM events WHERE board = ?1 AND card = ?2 AND kind IN ('text', 'items', 'check')";
+        conn.query_row(sql, params![self.id, cid], |r| r.get(0)).map_err(sql_err)
+    }
+
+    /// Returns what files saved over card `cid`, and whole texts written over it (see `rewrite_with`), took out of its text in the last day and nobody brought back, as `lost` gives it: the `lost` of its `text` events and, when the file changed and nobody signed that yet, what it lacks now, `by` being who asks.
     pub fn missing(&self, conn: &Connection, cid: &str, by: &str) -> Result<Vec<Value>> {
         let md = decode(&self.read_md(conn, cid));
         let mut st = conn.prepare_cached("SELECT 1 FROM events WHERE board = ?1 AND card = ?2 AND kind = 'text' AND line LIKE '%\"lost\":%'").map_err(sql_err)?;
@@ -842,12 +848,12 @@ impl Board {
 
     /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back, with the names of the sections that changed as its note (see `derive::changed_sections`); an agent's text that completes the card takes it to Final, not Done (see `hold_final`), or leaves it open while Final would be refused (see `hold_back`), and `next` follows Done (see `carry_next`); writes nothing when the text is the same, and fails like `note` for a missing card.
     pub fn rewrite(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
-        self.rewrite_with(db, cid, by, src, |_| Ok(text.to_string()))?;
+        self.rewrite_with(db, cid, by, src, None, |_| Ok(text.to_string()))?;
         self.view(&db.conn, cid)
     }
 
-    /// Does what `rewrite` says with the text `make` returns for the current one, read in the same transaction, so what another session wrote just before is never lost; returns the text before and the one after. Writes nothing when `make` fails.
-    pub fn rewrite_with(&self, db: &mut Db, cid: &str, by: &str, src: Option<&str>, make: impl FnOnce(&str) -> Result<String>) -> Result<(String, String)> {
+    /// Does what `rewrite` says with the text `make` returns for the current one, read in the same transaction, so what another session wrote just before is never lost; returns the text before and the one after. Writes nothing when `make` fails. With `read`, the number of the newest event of the card when `by` last read its text (0 when unknown), the text may come from an older copy: when it changed since, the event says in `lost` what it takes out of others (see `lost`).
+    pub fn rewrite_with(&self, db: &mut Db, cid: &str, by: &str, src: Option<&str>, read: Option<i64>, make: impl FnOnce(&str) -> Result<String>) -> Result<(String, String)> {
         let by = check_by(by)?;
         db.write(|ctx| {
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
@@ -862,7 +868,12 @@ impl Board {
             let pin = self.hold_final(ctx, cid, was.as_deref())?;
             let pin = self.hold_back(ctx, cid, was.as_deref(), pin)?;
             let parts = derive::changed_sections(&md, &text).join(", ");
-            self.append_event(ctx, cid, &by, "text", None, Some(&parts).filter(|p| !p.is_empty()).map(String::as_str), vec![("md", json!(text)), ("was", json!(md))], src)?;
+            let mut extra = vec![("md", json!(text)), ("was", json!(md))];
+            if read.is_some_and(|n| self.text_seq(&ctx.tx, cid).is_ok_and(|now| now > n)) {
+                let lost = self.lost(&ctx.tx, cid, &md, &text, &by)?;
+                extra.extend((!lost.is_empty()).then(|| ("lost", json!(lost))));
+            }
+            self.append_event(ctx, cid, &by, "text", None, Some(&parts).filter(|p| !p.is_empty()).map(String::as_str), extra, src)?;
             self.log_pin(ctx, cid, pin, &by, src)?;
             self.carry_next(ctx, cid, was.as_deref(), &by, src)?;
             Ok((md, text))

@@ -42,6 +42,29 @@ fn claim_and_start_refuse_a_card_without_checklist_and_show_how_to_write_one() {
     assert!(out.contains("checklist:\n  1 [ ] login refuses a wrong password (cargo test --test login)\n  2 [ ] page shows the error"), "claim shows the checklist: {out}");
 }
 
+/// Runs the binary like `dev`, as session `who` and its agent `claude-<who>`.
+fn by(home: &Path, who: &str, args: &[&str]) -> (String, String) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+    c.args(args).args(["--board", "p"]).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").env("DEVBOARD_AGENT", format!("claude-{who}")).env("DEVBOARD_SESSION", who);
+    let o = c.output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    (String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into())
+}
+
+#[test]
+fn a_whole_text_over_lines_nobody_read_tells_what_it_took_out() {
+    let t = board();
+    let h = t.path();
+    by(h, "ana", &["text", "1", "--set", "# Login\n\n## Notes\n\nfrom ana\n"]);
+    by(h, "bia", &["text", "1", "--section", "Notes", "--add", "from bia"]);
+    let (_, err) = by(h, "ana", &["text", "1", "--set", "# Login\n\n## Notes\n\nfrom ana, again\n"]);
+    assert!(err.contains("claude-bia wrote: from bia") && err.contains("bring it back:") && !err.contains("wrote: from ana"), "{err}");
+    by(h, "bia", &["text", "1", "--section", "Notes", "--add", "from bia, later"]);
+    by(h, "ana", &["text", "1"]);
+    let (_, err) = by(h, "ana", &["text", "1", "--set", "# Login\n\n## Notes\n\nfrom ana\n"]);
+    assert!(!err.contains("later"), "what one read and took out is no surprise: {err}");
+}
+
 #[test]
 fn sem_checklist_lets_the_claim_through_and_logs_why() {
     let t = board();

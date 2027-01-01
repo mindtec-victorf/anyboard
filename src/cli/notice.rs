@@ -139,7 +139,7 @@ pub fn save(mark: &Path, mut seen: Vec<String>) -> Result<()> {
 
 /// Returns whether seen-file key `k` is of what a command told once in the session (see `once` and `flow::claimed`), which says nothing about whether the session was opened by a hook.
 pub fn is_told(k: &str) -> bool {
-    ["brief:", "sum:", "add:"].iter().any(|t| k.starts_with(t))
+    ["brief:", "sum:", "add:", "at:"].iter().any(|t| k.starts_with(t))
 }
 
 /// Returns whether this is the first time `key` comes up in the session of the caller (see `caller`), and records it in the seen-file; None outside a session, where nothing remembers. A `sum:` key lasts as long as the session; the others are forgotten when it starts again or is compacted.
@@ -161,7 +161,32 @@ pub fn once_by(home: &Path, who: &str, key: &str) -> Option<bool> {
     Some(true)
 }
 
-/// Returns the lines that tell session or agent `who`, whose writes are signed `by`, once each, what a file saved over a newer text took out of card `cid` of `b` (see `Board::missing`): that nothing is to be done when it was on purpose, whose each line was and the command that brings it back; at most 5, the rest counted. Empty without any.
+/// Remembers that the session of the caller (see `caller`) knows the text of card `cid` of board `bid`, or only its section `part`, as event `seq` left it (see `Board::text_seq`), for `read_at`. Does nothing outside a session.
+pub fn read_now(home: &Path, bid: &str, cid: &str, part: Option<&str>, seq: i64) {
+    let Ok(Who::Session(s)) = caller(None) else { return };
+    let Some(mark) = crate::cli::hook::seen_file(home, &s) else { return };
+    let _lock = lock(&mark);
+    let key = read_key(bid, cid, part);
+    let mut seen = crate::cli::hook::load_seen(&mark);
+    seen.retain(|k| !k.starts_with(&key));
+    seen.push(format!("{key}{seq}"));
+    let _ = save(&mark, seen);
+}
+
+/// Returns the number `read_now` kept last in this session for the whole text of card `cid` of board `bid` or for its section `part`, the newest of both; 0 when it kept none.
+pub fn read_at(home: &Path, bid: &str, cid: &str, part: Option<&str>) -> i64 {
+    let Ok(Who::Session(s)) = caller(None) else { return 0 };
+    let seen = crate::cli::hook::seen_file(home, &s).map(|m| crate::cli::hook::load_seen(&m)).unwrap_or_default();
+    let keys = [read_key(bid, cid, None), read_key(bid, cid, part)];
+    seen.iter().filter_map(|k| keys.iter().find_map(|p| k.strip_prefix(p.as_str()))?.parse().ok()).max().unwrap_or(0)
+}
+
+/// Returns how the seen-file names the text of card `cid` of board `bid`, or its section `part`, before the number `read_now` keeps.
+fn read_key(bid: &str, cid: &str, part: Option<&str>) -> String {
+    format!("at:{bid}:{cid}:{}=", part.map(|p| crate::query::fold(p.trim_start_matches('#').trim())).unwrap_or_default())
+}
+
+/// Returns the lines that tell session or agent `who`, whose writes are signed `by`, once each, what a file saved, or a whole text written, over a newer text took out of card `cid` of `b` (see `Board::missing`): that nothing is to be done when it was on purpose, whose each line was and the command that brings it back; at most 5, the rest counted. Empty without any.
 pub fn lost(db: &Db, b: &Board, cid: &str, who: &str, by: &str) -> Result<String> {
     let new: Vec<Value> = b.missing(&db.conn, cid, by)?.into_iter().filter(|l| once_by(&db.home, who, &format!("{}/c:{cid}:lost:{}", b.id, plain(&l["line"]))) != Some(false)).collect();
     if new.is_empty() {
@@ -169,7 +194,7 @@ pub fn lost(db: &Db, b: &Board, cid: &str, who: &str, by: &str) -> Result<String
     }
     let items = crate::model::derive::checklist(&crate::model::text::decode(&b.read_md(&db.conn, cid)));
     let (cli, id, at) = (cli_invocation(), arg(cid), arg(&b.id));
-    let mut s = format!("card {}:{cid}: {} line(s) are no longer in the text since its file was saved, and who saved it had not written them. Taken out on purpose? Nothing to do. If not:", b.id, new.len());
+    let mut s = format!("card {}:{cid}: {} line(s) are no longer in the text since it was saved whole, and who saved it had not written them. Taken out on purpose? Nothing to do. If not:", b.id, new.len());
     for l in new.iter().take(5) {
         let line = plain(&l["line"]);
         let item = line.strip_prefix("- [x] ").or(line.strip_prefix("- [ ] "));
