@@ -1,6 +1,5 @@
 use std::net::SocketAddr;
 
-/// Who is at the other end of a connection to this server: a program of the account that opened it (or, on Linux, of root), one of another account, one that is not there any more, or one the system does not tell.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Peer {
     Same,
@@ -9,7 +8,6 @@ pub(super) enum Peer {
     Unknown,
 }
 
-/// One end of a TCP connection as the system lists it: its address, the address it talks to, whether the connection is open both ways, and the id of who owns it (the process on Windows, the account on Linux), None when no program holds it any more.
 #[derive(Clone, Copy, Debug)]
 struct End {
     at: SocketAddr,

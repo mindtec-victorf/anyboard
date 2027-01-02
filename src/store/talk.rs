@@ -8,7 +8,6 @@ use crate::store::read::{first_text, hand_back, may_reword, messages_of};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Map, Value};
 
-/// What makes a comment of the page go out once however many times it is sent: `eid`, the id the page gave it, kept in its event, and `person`, who wrote it, empty when the page did not know.
 pub struct Once {
     pub eid: String,
     pub person: String,

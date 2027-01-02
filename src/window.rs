@@ -103,7 +103,6 @@ pub fn prove(home: &Path, board: &str, card: &str, ev: &Map<String, Value>) -> O
 mod tests {
     use super::*;
 
-    /// Signature, by the key of seed 7 repeated, of the correction in `a_correction_is_signed_with_its_text_and_its_target`, which `sworn` of the Cloud takes.
     const CLOUD_TAKES: &str = "4lnyfqrWyoS1IH4M_bWvzeoBz8rQFMVWJn88_dmLdRQkBD3mMMLyJ3UjdlEptb7z-nBHuqOnsRD5elWTiWmRBA";
 
     #[test]
