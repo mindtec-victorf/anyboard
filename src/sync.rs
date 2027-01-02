@@ -442,7 +442,7 @@ fn told(conn: &rusqlite::Connection, bid: &str, cid: &str, key: &str, lost: Opti
     Ok(rows.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|e| e["fields"].get(key).is_some_and(|f| same_value(f.get("lost"), lost) && (ts.is_null() || f["ts"] == *ts))))
 }
 
-/// Returns the lines of `incoming`, the history an answer of the Cloud brings of card `cid`, that stay out because this computer knows better: an approval or an answer written here, which the Cloud keeps in its own words, so a yes given here is neither repeated nor taken back; and the note that the card still waits (see `Board::still_waits`) when it did not wait here and the answer tells of nothing new that moves it, `lanes` saying whether it brought new columns, since what moved it was done here. `known` has the lines the card has here.
+/// Returns the lines of `incoming`, the history an answer of the Cloud brings of card `cid`, that stay out because this computer knows better: an approval or an answer written here, which the Cloud keeps in its own words, so a yes given here is neither repeated nor taken back; and the note that the card still waits (see `Board::still_waits`) when it did not wait here, or its work was going on, and the answer tells of nothing new that moves it, `lanes` saying whether it brought new columns, since what moved it was done here. `known` has the lines the card has here.
 fn echoes(board: &Board, conn: &rusqlite::Connection, cid: &str, incoming: &[&str], known: &HashSet<String>, lanes: bool) -> Result<HashSet<String>> {
     let read = |l: &str| serde_json::from_str::<Map<String, Value>>(l).unwrap_or_default();
     let said = |e: &Map<String, Value>| e.contains_key("approval") || e.get("kind").is_some_and(|k| k == "reply");
@@ -458,9 +458,9 @@ fn echoes(board: &Board, conn: &rusqlite::Connection, cid: &str, incoming: &[&st
         let mine: HashSet<String> = known.iter().map(|l| read(l)).filter(said).map(bare).collect();
         out.extend(new.iter().filter(|(_, e)| said(e) && mine.contains(&bare(e.clone()))).map(|(l, _)| l.to_string()));
     }
-    let moves = |e: &Map<String, Value>| e.get("changes").is_some_and(|c| ["status", "started", "parent", "kind"].iter().any(|k| c.get(k).is_some()));
+    let moves = |e: &Map<String, Value>| e.get("changes").is_some_and(|c| ["status", "started", "parent", "kind"].iter().any(|k| c.get(k).is_some())) || e.get("kind").is_some_and(|k| k == "check");
     let waits: Vec<String> = new.iter().filter(|(_, e)| e.get("waits") == Some(&json!(true)) && e.get("by") == Some(&json!("sync"))).map(|(l, _)| l.to_string()).collect();
-    if !waits.is_empty() && !lanes && !new.iter().any(|(_, e)| moves(e)) && board.waits_for_yes(conn, cid)?.is_none() {
+    if !waits.is_empty() && !lanes && !new.iter().any(|(_, e)| moves(e)) && (board.waits_for_yes(conn, cid)?.is_none() || board.runs(conn, &board.view(conn, cid)?)?) {
         out.extend(waits);
     }
     Ok(out)

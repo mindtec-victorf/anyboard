@@ -204,6 +204,11 @@ impl Board {
         conn.query_row("SELECT text FROM md_cache WHERE board = ?1 AND card = ?2", params![self.id, cid], |r| r.get(0)).optional().map_err(sql_err)
     }
 
+    /// Returns how many checklist items the last text of card `cid` that devboard knows has ticked (see `known_md`), None when it knows none.
+    pub(super) fn ticked(&self, conn: &Connection, cid: &str) -> Result<Option<i64>> {
+        Ok(self.known_md(conn, cid)?.map(|md| derive::checklist(&decode(&md)).iter().filter(|i| i.1).count() as i64))
+    }
+
     /// Logs the edit the text file of card `cid` got without devboard, in the open transaction, and returns whether there was one: a `text` event by `by`, from agent session `session` when given, like the one of `rewrite` (`md`, `was`), whose note names the sections that changed and has the old and the new lines (see `derive::edit_note`). The text before is the last one devboard knows (see `cache_md`); the file's becomes that one, so an edit is logged once. Logs nothing when both are the same, when no text is known yet, and for a card or a file that does not exist. With `whole`, the file may have been saved from an older copy: the event says in `lost` what it took out of others (see `lost`).
     fn log_edit(&self, ctx: &WriteCtx, cid: &str, by: &str, session: Option<&str>, whole: bool) -> Result<bool> {
         let path = self.md_path(cid);
@@ -294,8 +299,7 @@ impl Board {
             self.log_pin(ctx, cid, pin, &by, None)?;
             self.carry_next(ctx, cid, before.as_deref(), &by, None)?;
             match self.require_yes(ctx, cid, wait, &by) {
-                Err(BoardError::Usage(_)) if self.waits_for_yes(ctx.tx, cid)?.is_none() => self.still_waits(ctx, cid, &by)?,
-                Err(BoardError::Usage(_)) => {}
+                Err(BoardError::Usage(_)) => self.still_waits(ctx, cid, &by)?,
                 r => r?,
             }
             Ok(true)
@@ -853,7 +857,7 @@ impl Board {
         self.view(&db.conn, cid)
     }
 
-    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back, with the names of the sections that changed as its note (see `derive::changed_sections`); an agent's text that completes the card takes it to Final, not Done (see `hold_final`), or leaves it open while Final would be refused (see `hold_back`), and `next` follows Done (see `carry_next`); an agent's text neither starts a card that waits for a yes, nor ticks an item of a started one, nor leaves it waiting (see `require_yes`); writes nothing when the text is the same, and fails like `note` for a missing card.
+    /// Replaces a card's text with `text`, updates `updated` and logs a `text` event carrying the new text as `md` and the one it replaced as `was`, so any earlier version can be written back, with the names of the sections that changed as its note (see `derive::changed_sections`); an agent's text that completes the card takes it to Final, not Done (see `hold_final`), or leaves it open while Final would be refused (see `hold_back`), and `next` follows Done (see `carry_next`); an agent's text ticks no item of a card that needs a yes first (see `require_yes`); writes nothing when the text is the same, and fails like `note` for a missing card.
     pub fn rewrite(&self, db: &mut Db, cid: &str, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         self.rewrite_with(db, cid, by, src, None, |_| Ok(text.to_string()))?;
         self.view(&db.conn, cid)
@@ -870,10 +874,6 @@ impl Board {
             }
             let was = self.state(&ctx.tx, cid)?;
             let wait = self.before_yes(ctx, cid)?;
-            let ticked = |t: &str| derive::checklist(t).into_iter().filter(|i| i.1).map(|i| i.2).collect::<std::collections::HashSet<_>>();
-            if !ticked(&text).is_subset(&ticked(&md)) {
-                self.refuse_work(ctx, cid, &wait)?;
-            }
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
             self.write_card_md(ctx, cid, &text)?;
@@ -987,7 +987,6 @@ impl Board {
             }
             let was = self.state(&ctx.tx, cid)?;
             let wait = self.before_yes(ctx, cid)?;
-            self.refuse_work(ctx, cid, &wait)?;
             let had_open = !self.open_items(&ctx.tx, cid)?.is_empty();
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
@@ -1038,7 +1037,7 @@ impl Board {
         self.check_all(db, cid, &[n], done, by, etag, src)
     }
 
-    /// Ticks (or unticks) the checklist items `ns` (1-based) in the card text, all of them or none: a number out of range writes nothing. Items that already have that state are left out, and nothing is written when all do; otherwise updates the text and `updated` and logs one `check` event per item changed (see `log_ticks`). An agent's tick that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`). An agent's tick does not start a card that waits for a yes (see `require_yes`), and an agent ticks nothing on a started one that waits (see `refuse_work`).
+    /// Ticks (or unticks) the checklist items `ns` (1-based) in the card text, all of them or none: a number out of range writes nothing. Items that already have that state are left out, and nothing is written when all do; otherwise updates the text and `updated` and logs one `check` event per item changed (see `log_ticks`). An agent's tick that completes the card takes it to Final, not Done (see `hold_final`), and `next` follows Done (see `carry_next`). An agent ticks nothing on a card that needs a yes first (see `require_yes`).
     #[allow(clippy::too_many_arguments)]
     pub fn check_all(&self, db: &mut Db, cid: &str, ns: &[i64], done: bool, by: &str, etag: Option<&str>, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
@@ -1051,7 +1050,6 @@ impl Board {
             }
             let was = self.state(&ctx.tx, cid)?;
             let wait = self.before_yes(ctx, cid)?;
-            self.refuse_work(ctx, cid, &wait)?;
             let had_open = !self.open_items(&ctx.tx, cid)?.is_empty();
             card.insert("updated".into(), json!(now()));
             self.store_card(ctx, &card)?;
@@ -1136,9 +1134,9 @@ pub fn etag_of(json: &[u8], md: &[u8]) -> String {
     hex[..12].to_string()
 }
 
-/// Returns whether event `ev` is of a kind the window of the app signs (see `prove`): an approval, a message, an answer, the correction of one, a note, a change of the columns, and what creates a card or sets its status, its start, the card it is under or its kind. Not one of the sync, nor one that already has a `proof`, which on the note of a step is the list of what proves it.
+/// Returns whether event `ev` is of a kind the window of the app signs (see `prove`): an approval, a message, an answer, the correction of one, a note, a change of the columns, a tick, and what creates a card or sets its status, its start, the card it is under or its kind. Not one of the sync, nor one that already has a `proof`, which on the note of a step is the list of what proves it.
 fn signable(ev: &Map<String, Value>) -> bool {
-    let of = ev.contains_key("approval") || ev.get("kind").and_then(Value::as_str).is_some_and(|k| matches!(k, "message" | "reply" | "reword" | "note" | "columns" | "create")) || ev.get("changes").is_some_and(|c| ["status", "started", "parent", "kind"].iter().any(|k| c.get(k).is_some()));
+    let of = ev.contains_key("approval") || ev.get("kind").and_then(Value::as_str).is_some_and(|k| matches!(k, "message" | "reply" | "reword" | "note" | "columns" | "create" | "check")) || ev.get("changes").is_some_and(|c| ["status", "started", "parent", "kind"].iter().any(|k| c.get(k).is_some()));
     of && !ev.contains_key("proof") && ev.get("by") != Some(&json!("sync"))
 }
 
@@ -1349,7 +1347,7 @@ mod tests {
             assert!(signs(json!({"by": "human", "kind": kind})), "{kind}");
             assert!(!signs(json!({"by": "sync", "kind": kind})), "{kind}");
         }
-        assert!(!signs(json!({"by": "human", "kind": "note", "proof": ["a.png"]})) && !signs(json!({"by": "human", "kind": "check"})));
+        assert!(!signs(json!({"by": "human", "kind": "note", "proof": ["a.png"]})) && signs(json!({"by": "human", "kind": "check"})) && !signs(json!({"by": "human", "kind": "items"})));
         let t = tempfile::tempdir().unwrap();
         let mut db = Db::open_rw(t.path()).unwrap();
         let b = Board::init(&mut db, "p", "P", &[], None, t.path()).unwrap();

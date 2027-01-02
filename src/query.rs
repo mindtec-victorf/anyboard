@@ -374,7 +374,7 @@ pub fn deep(db: &crate::store::db::Db, q: &Query, pool: &[Read]) -> Result<Vec<(
         }
         let Some(b) = &open else { continue };
         let evs = b.events(&db.conn, &cid)?;
-        let hands = crate::store::hands::Hands::of(&evs, crate::store::owner::me(&db.conn).as_deref());
+        let hands = crate::store::hands::Hands::of(&evs, c, crate::store::owner::me(&db.conn).as_deref());
         let list = |rows: Vec<Map<String, Value>>| Value::Array(rows.into_iter().map(Value::Object).collect());
         let mut d: Map<String, Value> = ["title", "next", "situation"].iter().filter_map(|k| Some((k.to_string(), c.get(*k)?.clone()))).collect();
         d.insert("md".into(), Value::String(md.clone()));

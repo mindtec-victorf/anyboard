@@ -223,7 +223,7 @@ impl<'a> Sheet<'a> {
         });
         let past = detail.get("next").and_then(Value::as_str).map(|n| done_in(db, b, cid, n)).unwrap_or_default();
         let evs: Vec<Map<String, Value>> = detail.get("events").and_then(Value::as_array).into_iter().flatten().filter_map(|e| e.as_object().cloned()).collect();
-        let hands = Hands::of(&evs, me(&db.conn).as_deref());
+        let hands = Hands::of(&evs, detail, me(&db.conn).as_deref());
         let yes = evs.iter().any(|e| e.contains_key("approval")).then(|| b.approval(&db.conn, cid).ok().flatten()).flatten().map(|a| approval_line(&a)).unwrap_or_default();
         Sheet { detail, board: b.id.clone(), card: cid.to_string(), template, md, newer, above, past, yes, hands }
     }
@@ -573,7 +573,7 @@ pub fn approval_line(a: &crate::store::approvals::Approval) -> String {
     } else if a.withdrawn {
         a.other.as_ref().map_or("approval taken back".to_string(), |o| format!("approval taken back by {o}"))
     } else if a.to_confirm {
-        format!("approval by {who}, to confirm: their words were not found in what they typed here, so it opens nothing until they confirm it")
+        format!("approval by {who}, to confirm: nobody checked that these words are theirs, so it opens nothing")
     } else if !a.counts {
         format!("approved by {who}, who does not manage this board: it opens nothing")
     } else if a.holds() {

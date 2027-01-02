@@ -27,10 +27,12 @@
 - **Syncing the same change again adds nothing:** no extra blank line between two sections, and no second entry of the same loss in Changes to check.
 - **A yes also covers what nobody signed on the card** when it was given, so it opens the card for the whole team.
 - **On Windows, a new card's text uses the same line endings** as on Mac and Linux.
-- **A yes to confirm is confirmed only by your answer to its own question** on the card, given after it, and the question must be as it was written.
-- **A column of started work may ask for approval too.** An agent neither puts a card there nor works on one that waits there, and it can ask you on the card before it starts.
+- **Only the Approve button approves a card** on a board with an approval column. What an agent records with `approve` tells you on the card, and an answer written there is conversation. That message is not edited: the agent asks again. What you approved before stays approved.
+- **The box with Approve also shows on a card that needs your yes to start,** before it gets to the column that asks for it.
+- **A column of started work may ask for approval too.** When a column of To do or Doing asks for it, an agent starts no card without your yes: not in another column, nor on another board, nor by ticking an item. It still takes notes, plans and parks the card. Work that was going on when you turned the approval on, or that you started yourself, goes on. `next` and `claim` say when a card still needs your yes.
+- **A card that arrives started or done without the yes it needed waits for it,** in any column.
 - **A busy board says so and asks to try again** (503, code `busy`) instead of an internal error, with nothing written.
-- **After a conflict, the title that stayed shows who wrote it.**
+- **After a conflict, the title that stayed shows who wrote it,** also when the sync of another person settled it.
 - **Approve a card on the card itself.** The box says what your yes covers, or what changed since the last one, and a card that changes while you decide is not approved.
 - **An agent cannot open a waiting card by changing the columns** of a board with an approval column, nor by turning a divider into a card. Other changes to columns work as before.
 - **What you type survives a reload:** new cards, answers, comments and descriptions, until the tab closes.

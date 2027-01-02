@@ -18,7 +18,7 @@ You keep the cards, the order and the decisions in agreement, and bring the pers
 6. **Receive.** `show <card>`: is each item proven? Is something under `not proven yet`? Then `move <card> done`, or say on the
    card what is missing. What will not be delivered is `diverge <card> --item <n> "<why>"`.
 7. **Ask the person** only their decisions: `ask <card> "..." --option "..." --suggest 1`, and the same question in the chat.
-   Their yes goes on the card: `approve <card> --quote "<their words, exactly>" --covers "..." --not "..."`.
+   Their yes goes on the card: `approve <card> --quote "<their words, exactly>" --covers "..." --not "..."`; on a board with an approval column, only the Approve button of the card gives it.
    What they must try: `finish <card> --did 1-4 --test "<what to test>"`.
 
 **Before you go on after a pause,** compare the next step with what was recorded after it, which comes under it. When

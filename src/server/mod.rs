@@ -758,8 +758,7 @@ async fn get(app: Arc<App>, path: &str, parts: Vec<String>, q: &str, headers: He
                     }
                     ["cards", cid] => {
                         let mut v = b.detail(&db, cid, events)?;
-                        if v.contains_key("candidate") && who.as_ref().is_none_or(|g| !g.agent) {
-                            let (tb, tc) = crate::cli::apply::locate(&db, &b, cid)?;
+                        if let (true, Ok((tb, tc))) = (who.as_ref().is_none_or(|g| !g.agent), crate::cli::apply::locate(&db, &b, cid)) {
                             v.extend(tb.approval_request(&db.conn, &tc)?.map(|r| ("approval_request".to_string(), r)));
                         }
                         Value::Object(v)

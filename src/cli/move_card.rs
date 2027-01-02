@@ -1,6 +1,7 @@
 use crate::error::{BoardError, Result};
 use crate::model::derive::COLUMNS;
 use crate::model::text::quoted;
+use crate::store::approvals::gates;
 use crate::store::board::{insert_event, Board};
 use crate::store::db::{sql_err, Db};
 use rusqlite::{params, OptionalExtension};
@@ -107,7 +108,7 @@ pub fn move_cards(db: &mut Db, from: &Board, cards: &[String], to: &str, by: &st
     }
     for (cid, _) in &moved {
         db.write(|ctx| match from.before_yes(ctx, cid)? {
-            Some((Some(why), _)) => Err(from.needs_yes(ctx.tx, cid, &why)?),
+            Some(b) if b.held().is_some() || b.lacks() => Err(from.needs_yes(ctx.tx, cid, b.held().unwrap_or(""))?),
             _ => Ok(()),
         })?;
     }
@@ -161,7 +162,7 @@ pub fn renumber(db: &mut Db, board: &Board, cid: &str, over: i64, by: &str) -> R
     Ok(nid)
 }
 
-/// Writes card `cid` of `from` as card `nid` of `dest` (see `move_cards`); `here` gives the new id of a card that moves too.
+/// Writes card `cid` of `from` as card `nid` of `dest` (see `move_cards`); `here` gives the new id of a card that moves too. A yes quoted from the chat or the terminal on a board without an approval column is only to confirm on one that has it (see `Board::approve`).
 fn copy(db: &mut Db, from: &Board, dest: &Board, cid: &str, nid: &str, here: &dyn Fn(&str) -> Option<String>, by: &str) -> Result<()> {
     let (was, md, _) = from.read_card(&db.conn, cid)?;
     let (old, new) = (format!("/api/b/{}/cards/{cid}/files/", from.id), format!("/api/b/{}/cards/{nid}/files/", dest.id));
@@ -206,10 +207,14 @@ fn copy(db: &mut Db, from: &Board, dest: &Board, cid: &str, nid: &str, here: &dy
     copy_dir(&from.files_dir(cid), &dest.files_dir(nid))?;
     copy_dir(&from.archived_dir(cid), &dest.archived_dir(nid))?;
     db.write(|ctx| {
+        let quoted = from.id != dest.id && gates(&ctx.tx, from)?.is_empty() && !gates(&ctx.tx, dest)?.is_empty();
         for (line, actor) in &lines {
             let line = line.replace(&old, &new);
             let Ok(Value::Object(said)) = serde_json::from_str::<Value>(&line) else { continue };
-            let ev = crate::store::owner::vouched(said.clone(), actor.as_deref(), me.as_deref());
+            let mut ev = crate::store::owner::vouched(said.clone(), actor.as_deref(), me.as_deref());
+            if quoted && matches!(ev.get("approval").and_then(|a| a["heard"].as_str()), Some("chat" | "terminal")) {
+                ev["approval"]["to_confirm"] = json!(true);
+            }
             let line = if ev == said { line } else { crate::model::text::json_text(&Value::Object(ev.clone())) };
             insert_event(&ctx.tx, &dest.id, nid, &ev, Some(&line))?;
         }

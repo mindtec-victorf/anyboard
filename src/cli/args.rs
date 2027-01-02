@@ -364,7 +364,7 @@ pub enum Cmd {
         #[arg(long, value_name = "#RRGGBB", help = "color line on top of the column (empty = the color of its status)")] color: Option<String>,
         #[arg(long, conflicts_with_all = ["no_later", "remove"], help = "ideas and future: the cards of the column stay out of today")] later: bool,
         #[arg(long, conflicts_with = "remove", help = "the cards of the column show in today again")] no_later: bool,
-        #[arg(long, conflicts_with_all = ["no_approval", "remove"], help = "the cards of the column are candidates: next offers one only after the person approves it (devboard approve)")] approval: bool,
+        #[arg(long, conflicts_with_all = ["no_approval", "remove"], help = "the cards of the column are candidates: next offers one only after the person presses Approve on it, and on a column for todo or doing agents start no card of the board without that")] approval: bool,
         #[arg(long, conflicts_with = "remove", help = "the cards of the column need no approval again")] no_approval: bool,
         #[arg(long, help = "remove the column (it must be empty; a base column only when another column is default for its status)")] remove: bool,
     },
@@ -410,7 +410,7 @@ pub enum Cmd {
         #[arg(long, help = "the name is a card (when a column has it too)")] card: bool,
         #[arg(long, default_value_t = 1, help = "page of the list (--json has every card)")] page: usize,
     },
-    #[command(about = "record that the person approved a card, in their words; a later change of its title, brief, link, references, checklist items, attachments or approved text ends the approval, and the yes to a card covers its subcards; the quote is checked against what the person typed on this computer, and one not found there is to confirm and opens nothing; it answers no open question, and lists those with the command that records each answer")]
+    #[command(about = "record that the person approved a card, in their words; a later change of its title, brief, link, references, checklist items, attachments or approved text ends the approval, and the yes to a card covers its subcards; the quote is checked against what the person typed on this computer, and one not found there is to confirm and opens nothing; on a board with an approval column only the Approve button of the card gives the yes, and this tells them there; it answers no open question, and lists those with the command that records each answer")]
     Approve { #[command(flatten)] c: Common, card: String, #[arg(long, value_name = "WORDS", allow_hyphen_values = true, help = "what the person typed, word for word; under 4 words, their whole last message, for one card")] quote: String, #[arg(long, value_name = "TEXT", required_unless_present = "withdraw", allow_hyphen_values = true, help = "what the yes covers")] covers: Option<String>, #[arg(long = "not", value_name = "TEXT", allow_hyphen_values = true, help = "what it does not cover")] not: Option<String>, #[arg(long, conflicts_with_all = ["covers", "not"], help = "the person took the approval back")] withdraw: bool },
     #[command(about = "whose computer this is: every record made here carries the name, so other people see <name>'s agent; without a name, prints it")]
     Me { #[command(flatten)] c: Common, name: Option<String> },

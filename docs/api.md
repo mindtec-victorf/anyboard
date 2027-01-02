@@ -143,8 +143,8 @@ that is not the server's own page is refused. This keeps out web pages of other 
 It does not keep out a program running as you, which can read the key, use `/mcp` or open the database. Behind AnyBoard Cloud
 the sign-in takes the place of the key.
 
-On a board with an approval column, what opens a card that waits for the person (`approve`, the answer to a question that only
-they settle, starting the card, turning the approval off) is taken only from the window of the app or from AnyBoard Cloud: any
+On a board with an approval column, what opens a card that waits for the person (`approve`, starting the card, turning the approval off) and the answer to a question
+that only they settle is taken only from the window of the app or from AnyBoard Cloud: any
 other caller gets 400 with `"code": "window"`. `{"op": "column", "key": "next", "approval": true|false}` turns the approval of a column on or off.
 
 `POST /api/ops` runs a batch. Its answer has
@@ -180,9 +180,9 @@ the card's `messages` (and their `replies`) then list `reactions: [{emoji, by: [
 mentions someone with `@[label](user:<name>)`, `@[label](agent:<name>)` or `@[label](board:<id>)`; one an agent
 writes that mentions a person shows the person a desktop notice.
 
-A card that waits for a yes, read by a person who manages the board, has `approval_request: {state: new|changed, covers:
+A card that waits for a yes, or needs one to start, read by a person who manages the board, has `approval_request: {state: new|changed, covers:
 [{kind: text|items|link|ref|file, label, from?, to?}], by?, approved_at?, etag, n?}`: what the yes covers or, when `changed`,
-what changed since the last one and who changed it; `n` is the open question that asks to confirm an approval. The page answers with
+what changed since the last one and who changed it; `n` is the open message that tells them about an approval; an answer to it approves nothing. The page answers with
 `{"op": "approve", "card": "30", "yes": true, "etag": "...", "text"?}`, the `etag` being the one of the request: 409 with code
 `stale` when anything it names changed. `"yes": false` holds the card until a yes. The op is refused to agents, to who does not
 manage the board (code `admin`), in `devboard apply` and in MCP.

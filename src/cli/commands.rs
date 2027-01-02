@@ -1130,11 +1130,16 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let b = board_of(&ctx, Some(&db), &c)?;
             let (tb, tc, _) = b.target(&db, &card)?;
             let place = format!("{}:{tc}", tb.id);
-            let heard = if withdraw || ctx.only.is_some() || !crate::store::approvals::gates(&db.conn, &tb)?.is_empty() || crate::store::talk::refuses(&quote) { None } else { crate::cli::heard::heard(&ctx.home, &quote, &place, tb.asked_at(&db.conn, &tc, false)?, tb.asked_at(&db.conn, &tc, true)?) };
+            let gated = !crate::store::approvals::gates(&db.conn, &tb)?.is_empty();
+            let heard = if withdraw || ctx.only.is_some() || gated || crate::store::talk::refuses(&quote) { None } else { crate::cli::heard::heard(&ctx.home, &quote, &place, tb.asked_at(&db.conn, &tc, false)?, tb.asked_at(&db.conn, &tc, true)?) };
             let asked = tb.approve(&mut db, &tc, &quote, covers.as_deref().unwrap_or(""), not.as_deref().unwrap_or(""), withdraw, heard, &by_of(&c))?;
             let mut a = tb.approval(&db.conn, &tc)?.map(|a| crate::cli::screen::approval_line(&a)).unwrap_or_default();
             if !withdraw && heard.is_none() {
-                a.push_str(&asked.map_or_else(|| "  quote word for word what they typed after you asked; a short answer counts for one card, when it is their whole last message\n".to_string(), |n| format!("  #{n} asks them to confirm it on the card, in the AnyBoard app or on the page of AnyBoard Cloud\n")));
+                a.push_str(&match asked {
+                    Some(n) => format!("  only the Approve button of the card, in the AnyBoard app or on the page of AnyBoard Cloud, gives the yes; #{n} tells them so there, and an answer to it opens nothing\n"),
+                    None if gated => "  on this board only the Approve button of the card, in the AnyBoard app or on the page of AnyBoard Cloud, gives the yes; the card shows it when it waits for one\n".to_string(),
+                    None => "  quote word for word what they typed after you asked; a short answer counts for one card, when it is their whole last message\n".to_string(),
+                });
             }
             let open = if withdraw { String::new() } else { unanswered(&tb, &db, &tc)? };
             out(&format!("saved · card {card} · {a}{open}"));
@@ -1440,7 +1445,9 @@ fn execute(cli: Cli, only: Option<Caller>) -> Result<()> {
             let m = tb.answer(&mut db, &tc, n, &text, &by_of(&c), heard, false, None)?;
             auto_claim(&tb, &mut db, &tc, &by_of(&c), false);
             let kept = m["replies"].as_array().and_then(|l| l.last()).is_some_and(|r| r["to_confirm"] == true);
-            let more = if kept && ask.is_none() {
+            let more = if kept && ask.is_none() && gated {
+                ". It stays open: on this board only the person settles it, on the card, in the AnyBoard app or on the page of AnyBoard Cloud".to_string()
+            } else if kept && ask.is_none() {
                 ", to confirm: only the person's word settles this question, and these words were not found in what they typed here after it. It stays open: they answer on the card, or you quote them word for word".to_string()
             } else if let Some(q) = ask {
                 let q = tb.ask(&mut db, &tc, &q, Vec::new(), &by_of(&c), None)?;

@@ -167,7 +167,7 @@ impl Board {
         self.message_n(db, cid, n)
     }
 
-    /// Answers message `n` of a card, adding the answer to its thread. The person (`by` = `human`) answering an open request to the user closes it, and when it was the last open request and the card is still for the user, the card goes back to whoever should have it (see `hand_back`) in a `set` event. Any other answer by the person leaves the message open for the agents (the event is marked `reopen`), so they read it in their inbox. An agent's answer closes an open message and only adds to the thread of a closed one. An answer that mentions a person tells the person (see `tell_mentioned`). Fails with `reply is empty` or `message <n> not found on card <repr>`. An agent's answer to a divergence or to the question that confirms an approval is only `to_confirm` (see `answer`).
+    /// Answers message `n` of a card, adding the answer to its thread. The person (`by` = `human`) answering an open request to the user closes it, and when it was the last open request and the card is still for the user, the card goes back to whoever should have it (see `hand_back`) in a `set` event. Any other answer by the person leaves the message open for the agents (the event is marked `reopen`), so they read it in their inbox. An agent's answer closes an open message and only adds to the thread of a closed one. An answer that mentions a person tells the person (see `tell_mentioned`). Fails with `reply is empty` or `message <n> not found on card <repr>`. An agent's answer to a divergence or to the message about an approval is only `to_confirm` (see `answer`).
     pub fn reply(&self, db: &mut Db, cid: &str, n: i64, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         self.answer(db, cid, n, text, by, None, false, src)
     }
@@ -177,7 +177,7 @@ impl Board {
         self.say(db, cid, n, text, by, None, false, Some(once), src).map(|_| ())
     }
 
-    /// Does what `reply` says. `heard` says how the words are known to be the person's (see `Board::approve`) and stays in the event. Without it, what an agent answers to an open question that only the person's word settles, a divergence or the one that confirms an approval, is marked `to_confirm`: it goes to the thread and the question stays open; from a page that is not surely the person's (see `Board::by_hand`) it is refused. `settle` closes such a question without an answer, when a newer record replaces it.
+    /// Does what `reply` says. `heard` says how the words are known to be the person's (see `Board::approve`) and stays in the event. Without it, what an agent answers to an open question that only the person's word settles, a divergence or the message about an approval, is marked `to_confirm`: it goes to the thread and the question stays open; from a page that is not surely the person's (see `Board::by_hand`) it is refused. `settle` closes such a question without an answer, when a newer record replaces it.
     #[allow(clippy::too_many_arguments)]
     pub fn answer(&self, db: &mut Db, cid: &str, n: i64, text: &str, by: &str, heard: Option<&str>, settle: bool, src: Option<&str>) -> Result<Map<String, Value>> {
         self.say(db, cid, n, text, by, heard, settle, None, src)?;
@@ -273,7 +273,7 @@ impl Board {
         Ok(json!({"n": n, "deleted": true}).as_object().cloned().unwrap_or_default())
     }
 
-    /// Corrects the text of message `n` of a card, or of its answer `reply` = (writer, time) when given: a `reword` event {n, of, was, note, reply_by, reply_ts} keeps both texts in the history, and the number, the thread and whether it waits for an answer stay as they are (see `read::reword`). Its time is never before that of what it corrects nor that of an earlier correction. The same text again writes nothing. Fails with `message is empty` for blank text, `message <n> not found on card <repr>`, `answer by <writer> at <time> not found on message <n>`, and with `only who wrote it edits a comment` for the words of anyone else (see `read::may_reword`).
+    /// Corrects the text of message `n` of a card, or of its answer `reply` = (writer, time) when given: a `reword` event {n, of, was, note, reply_by, reply_ts} keeps both texts in the history, and the number, the thread and whether it waits for an answer stay as they are (see `read::reword`). Its time is never before that of what it corrects nor that of an earlier correction. The same text again writes nothing. Fails with `message is empty` for blank text, `message <n> not found on card <repr>`, `answer by <writer> at <time> not found on message <n>`, with `only who wrote it edits a comment` for the words of anyone else (see `read::may_reword`) and, for the message that tells the person about an approval (see `Board::approve`), by saying to ask again.
     #[allow(clippy::too_many_arguments)]
     pub fn reword(&self, db: &mut Db, cid: &str, n: i64, reply: Option<(&str, &str)>, text: &str, by: &str, src: Option<&str>) -> Result<Map<String, Value>> {
         let by = check_by(by)?;
@@ -283,7 +283,8 @@ impl Board {
         }
         db.write(|ctx| {
             self.read_card(&ctx.tx, cid)?;
-            let msgs = messages_of(&self.events(&ctx.tx, cid)?);
+            let evs = self.events(&ctx.tx, cid)?;
+            let msgs = messages_of(&evs);
             let Some(m) = msgs.iter().find(|m| m.get("n").and_then(Value::as_i64) == Some(n)) else {
                 return Err(BoardError::NotFound(format!("message {n} not found on card {}", quoted(cid))));
             };
@@ -291,6 +292,9 @@ impl Board {
                 Some((rb, rt)) => m["replies"].as_array().into_iter().flatten().filter_map(Value::as_object).find(|r| r["by"] == rb && r["ts"] == rt).ok_or_else(|| BoardError::NotFound(format!("answer by {rb} at {rt} not found on message {n}")))?,
                 None => m,
             };
+            if reply.is_none() && asks_yes(&evs, m) {
+                return Err(BoardError::Usage(format!("the message that asks for an approval is not edited: ask again with devboard approve {cid} --quote \"<their words>\" --covers \"...\"")));
+            }
             if of["text"] == text {
                 return Ok(());
             }
@@ -353,13 +357,19 @@ impl Board {
     }
 }
 
-/// Returns whether only the person's word settles question `m`, of a card with events `evs`: it is a divergence, or asks whether an approval is theirs (see `Board::approve`).
+/// Returns whether message `m` is the one that `x` names by when it was written and, when it says so, by whom and its first text.
+fn is(m: &Map<String, Value>, x: &Value) -> bool {
+    m["ts"] == x["ts"] && x.get("by").is_none_or(|b| *b == m["by"]) && x.get("text").is_none_or(|t| t == first_text(&json!(m)))
+}
+
+/// Returns whether message `m`, of a card with events `evs`, tells the person about an approval to confirm (see `Board::approve`).
+fn asks_yes(evs: &[Map<String, Value>], m: &Map<String, Value>) -> bool {
+    evs.iter().filter_map(|e| e.get("approval")).any(|a| a["ask"].is_object() && is(m, &a["ask"]))
+}
+
+/// Returns whether only the person's word settles question `m`, of a card with events `evs`: it is a divergence, or tells them about an approval (see `asks_yes`).
 fn only_theirs(evs: &[Map<String, Value>], m: &Map<String, Value>) -> bool {
-    evs.iter().any(|e| {
-        let ask = e.get("approval").map(|a| &a["ask"]).filter(|a| a.is_object());
-        let of = |x: &Value| m["ts"] == x["ts"] && x.get("by").is_none_or(|b| *b == m["by"]) && x.get("text").is_none_or(|t| t == first_text(&json!(m)));
-        ask.is_some_and(of) || (e.get("kind").is_some_and(|k| k == "diverged") && e.get("of").map_or_else(|| e.get("n") == m.get("n"), of))
-    })
+    asks_yes(evs, m) || evs.iter().any(|e| e.get("kind").is_some_and(|k| k == "diverged") && e.get("of").map_or_else(|| e.get("n") == m.get("n"), |x| is(m, x)))
 }
 
 /// Returns whether answer `r` is known to be a person's: `heard` tells how (see `Board::approve`), or they wrote it on the page, signed as a person, from no agent session and not from the command line.

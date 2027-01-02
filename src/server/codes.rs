@@ -83,8 +83,9 @@ const TERMINAL: &[(&str, &str)] = &[
     ("checklist has {} item(s); got {}", "o checklist tem {} item(ns); você pediu o {}"),
     ("card {} needs proof before {}: {} (run {})", "o card {} precisa de prova antes de {}: {} (rode {})"),
     ("card {} has open checklist items before {}: {} (tick each with {}, or declare the gap with {})", "o card {} tem itens abertos no checklist antes de {}: {} (marque cada um com {}, ou declare a diferença com {})"),
-    ("card {} waits for the person's yes{}: they give it on the card, in the AnyBoard app or on the page of AnyBoard Cloud; to ask them there: {}", "o card {} espera o sim da pessoa{}: ela responde no card, no app AnyBoard ou na página do AnyBoard Cloud; para pedir: {}"),
-    ("card {} waits for the person's yes{}: only who manages this board gives it, on the card; to ask: {}", "o card {} espera o sim da pessoa{}: só quem administra este quadro responde, no card; para pedir: {}"),
+    ("card {} waits for the person's yes{}: they give it with the Approve button of the card, in the AnyBoard app or on the page of AnyBoard Cloud; to ask them there: {}", "o card {} espera o sim da pessoa{}: ela aprova no botão Aprovar do card, no app AnyBoard ou na página do AnyBoard Cloud; para pedir: {}"),
+    ("card {} waits for the person's yes{}: only who manages this board gives it, with the Approve button of the card; to ask: {}", "o card {} espera o sim da pessoa{}: só quem administra este quadro aprova, no botão Aprovar do card; para pedir: {}"),
+    ("the message that asks for an approval is not edited: ask again with {}", "a mensagem que pede uma aprovação não se edita: peça de novo com {}"),
     ("progress comes from the checklist; use check", "o progresso vem do checklist; use check"),
     ("nothing to change (see devboard set --help)", "nada a mudar (veja devboard set --help)"),
     ("note is empty", "a nota está vazia"),
@@ -198,7 +199,7 @@ mod tests {
         let told = [
             ("card \"7\" not found in board \"p\"", Some("o card \"7\" não existe no quadro \"p\"")),
             ("status must be one of todo, doing (or null for automatic)", Some("a coluna precisa ser uma destas: todo, doing")),
-            ("card 7 waits for the person's yes: only who manages this board gives it, on the card; to ask: devboard approve 7", Some("o card 7 espera o sim da pessoa: só quem administra este quadro responde, no card; para pedir: devboard approve 7")),
+            ("card 7 waits for the person's yes: only who manages this board gives it, with the Approve button of the card; to ask: devboard approve 7", Some("o card 7 espera o sim da pessoa: só quem administra este quadro aprova, no botão Aprovar do card; para pedir: devboard approve 7")),
             ("board \"x\" not found (devboard boards lists them)\n  q · A", Some("o quadro \"x\" não existe (devboard boards mostra os que existem)\n  q · A")),
             ("reaction must be an emoji", None),
         ];

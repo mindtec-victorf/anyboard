@@ -30,20 +30,23 @@ pub(super) fn known(l: &str) -> String {
 }
 
 impl Hands {
-    /// Returns who wrote the fields and the lines of a card last, by its events `evs` (see `Board::events`) read as `me`; None when nobody else wrote on it. A line no event tells of is of who created the card, or of `?` once a sync settled two versions of the text, unless who created the card had it in the text they edited before that; the events of the sync itself write nothing, but a field one of them settled is of who it says wrote the value that stayed (`now`).
-    pub fn of(evs: &[Map<String, Value>], me: Option<&str>) -> Option<Hands> {
+    /// Returns who wrote the fields and the lines of `card` last, by its events `evs` (see `Board::events`) read as `me`; None when nobody else wrote on it. A line no event tells of is of who created the card, or of `?` once a sync settled two versions of the text, unless who created the card had it in the text they edited before that; the events of the sync itself write nothing, but a field one of them settled is of who it says wrote the value that stayed (`now`) or, when it says nobody, of the last one before it in the history to write that value, while the card still has it.
+    pub fn of(evs: &[Map<String, Value>], card: &Map<String, Value>, me: Option<&str>) -> Option<Hands> {
         if !evs.iter().any(|e| other(e, me).is_some()) {
             return None;
         }
         let mut h = Hands::default();
         let mut mixed = false;
-        for e in evs {
+        for (i, e) in evs.iter().enumerate() {
             let who = other(e, me);
             if who.is_none() && e.get("by").is_some_and(|b| b == "sync") {
                 for (k, x) in e.get("fields").and_then(Value::as_object).into_iter().flatten() {
                     mixed |= k == crate::sync::TEXT;
-                    if let Some(now) = x.get("now").and_then(Value::as_object).filter(|_| k != crate::sync::TEXT) {
-                        h.wrote(k, x.get("kept"), other(now, me));
+                    let kept = x.get("kept");
+                    let told = x.get("now").and_then(Value::as_object);
+                    let found = || evs[..i].iter().rev().find(|p| p.get("by").is_none_or(|b| b != "sync") && kept.is_some() && p.get("changes").and_then(|c| c.get(k)?.get(1)) == kept).filter(|_| card.get(k) == kept);
+                    if let Some(now) = told.or_else(found).filter(|_| k != crate::sync::TEXT) {
+                        h.wrote(k, kept, other(now, me));
                     }
                 }
                 continue;
@@ -145,7 +148,7 @@ impl Board {
         if some.is_none() {
             return Ok(None);
         }
-        Ok(Hands::of(&self.events(conn, cid)?, me.as_deref()))
+        Ok(Hands::of(&self.events(conn, cid)?, &self.read_card(conn, cid)?.0, me.as_deref()))
     }
 
     /// Returns card view `v` as a text answer tells it: each of its fields that another person wrote last comes as `credited` gives it, and its next checklist item, `item`, and the condition to advance, `when` of `advance` (see `signed_when`), too.
@@ -252,7 +255,7 @@ mod tests {
         let h = Hands::of(&evs(json!([
             {"by": "ana", "kind": "create"},
             {"by": "user:bia", "owner": "bia", "kind": "text", "was": "mine", "md": "mine\n\nwritten by ana:\ntheirs"},
-        ])), Some("ana")).unwrap();
+        ])), &Map::new(), Some("ana")).unwrap();
         let md = "mine\n\nwritten by ana:\ntheirs\n\nmine too";
         assert_eq!(h.text(md, md), "mine\n\nwritten by bia:\n> written by ana:\n> theirs\n>\nmine too");
     }
@@ -263,10 +266,10 @@ mod tests {
             {"by": "user:bia", "owner": "bia", "kind": "create", "changes": {"title": [null, "T"], "next": [null, "n"]}},
             {"by": "ana", "kind": "set", "changes": {"next": ["n", "m"]}},
             {"by": "claude", "kind": "items", "items": ["mine"]},
-        ])), Some("ana")).unwrap();
+        ])), &Map::new(), Some("ana")).unwrap();
         assert_eq!((h.field("title"), h.field("next")), (Some("bia"), None));
         assert_eq!((h.line("- [x] mine"), h.line("- [ ] other"), h.line("# T")), (None, Some("bia"), Some("bia")));
-        assert!(Hands::of(&evs(json!([{"by": "ana", "kind": "create"}])), Some("ana")).is_none());
+        assert!(Hands::of(&evs(json!([{"by": "ana", "kind": "create"}])), &Map::new(), Some("ana")).is_none());
     }
 
     #[test]
@@ -277,11 +280,30 @@ mod tests {
                 {"by": "ana", "kind": "set", "changes": {"title": ["T", "mine"]}},
                 {"by": "user:bia", "owner": "bia", "kind": "set", "changes": {"title": ["T", "theirs"]}},
                 {"by": "sync", "kind": "conflict", "fields": {"title": {"lost": "x", "kept": kept, "now": {"by": by, "owner": by, "ts": "2026-01-01T00:00:00+00:00"}}}},
-            ])), Some("ana")).unwrap();
+            ])), &Map::new(), Some("ana")).unwrap();
             (h.field("title").map(str::to_string), h.line(&format!("# {kept}")).map(str::to_string))
         };
         assert_eq!(settled("ana", "mine"), (None, None));
         assert_eq!(settled("bia", "theirs"), (Some("bia".into()), Some("bia".into())));
+    }
+
+    /// Checks that a conflict that says nobody credits the value that stayed to who wrote it before in the history, and only while the card has it.
+    #[test]
+    fn a_value_that_stayed_is_of_who_wrote_it_when_the_sync_of_another_says_nobody() {
+        let of = |kept: &str, now: &str| {
+            let card = json!({"title": now}).as_object().unwrap().clone();
+            let h = Hands::of(&evs(json!([
+                {"by": "ana", "kind": "set", "changes": {"title": ["T", "mine"]}},
+                {"by": "user:bia", "owner": "bia", "kind": "set", "changes": {"title": ["T", "theirs"]}},
+                {"by": "user:leo", "owner": "leo", "kind": "set", "changes": {"title": ["T", "other"]}},
+                {"by": "sync", "from": "leo", "kind": "conflict", "fields": {"title": {"lost": "other", "kept": kept}}},
+            ])), &card, Some("ana")).unwrap();
+            (h.field("title").map(str::to_string), h.line(&format!("# {kept}")).map(str::to_string))
+        };
+        assert_eq!(of("mine", "mine"), (None, None));
+        assert_eq!(of("theirs", "theirs"), (Some("bia".into()), Some("bia".into())));
+        assert_eq!(of("mine", "other").0.as_deref(), Some("leo"), "the card does not have it");
+        assert_eq!(of("nobody wrote", "nobody wrote").0.as_deref(), Some("leo"));
     }
 
     #[test]
@@ -290,14 +312,14 @@ mod tests {
             {"by": "ana", "kind": "create"},
             {"by": "user:bia", "owner": "bia", "kind": "check"},
             {"by": "sync", "kind": "conflict", "fields": {"md": {"lost": "mine"}}},
-        ])), Some("ana")).unwrap();
+        ])), &Map::new(), Some("ana")).unwrap();
         assert_eq!(h.line("anything"), Some("?"));
         let h = Hands::of(&evs(json!([
             {"by": "ana", "kind": "create"},
             {"by": "user:bia", "owner": "bia", "kind": "text", "was": "a\nb", "md": "a\nbia"},
             {"by": "ana", "kind": "text", "was": "a\nbia", "md": "ana\nbia"},
             {"by": "sync", "kind": "conflict", "fields": {"md": {"lost": "mine"}}},
-        ])), Some("ana")).unwrap();
+        ])), &Map::new(), Some("ana")).unwrap();
         assert_eq!(["a", "bia", "other"].map(|l| h.line(l)), [None, Some("bia"), Some("?")], "what the creator had before the sync stays theirs");
     }
 }

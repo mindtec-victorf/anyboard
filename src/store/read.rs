@@ -743,7 +743,7 @@ impl Board {
         let evs = self.events(conn, cid)?;
         let shown: Vec<Value> = tail_of(&evs, events).iter().cloned().map(|e| Value::Object(with_back(e))).collect();
         v.insert("md".into(), json!(md));
-        let by = crate::store::hands::Hands::of(&evs, crate::store::owner::me(conn).as_deref()).map(|h| h.told(&v)).unwrap_or_default();
+        let by = crate::store::hands::Hands::of(&evs, &v, crate::store::owner::me(conn).as_deref()).map(|h| h.told(&v)).unwrap_or_default();
         if !by.is_empty() {
             v.insert("written_by".into(), Value::Object(by));
         }

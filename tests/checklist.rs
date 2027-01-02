@@ -481,6 +481,20 @@ fn approvals_open_lists_only_what_was_approved_and_is_not_delivered() {
 }
 
 #[test]
+fn next_and_claim_say_that_the_card_needs_a_yes_before_it_starts() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["item", "1", "a", "b"]).2, 0);
+    assert!(!dev(h, &["next"]).0.contains("before you start it"));
+    assert_eq!(dev(h, &["column", "doing", "--approval"]).2, 0);
+    for args in [&["next"][..], &["next", "--claim"], &["claim", "1"]] {
+        let (out, err, code) = dev(h, args);
+        assert!(code == 0 && out.contains("before you start it needs the person's yes") && out.contains("approve 1 --quote"), "{args:?}: {out}{err}");
+    }
+    assert_ne!(dev(h, &["check", "1", "1"]).2, 0);
+}
+
+#[test]
 fn an_approval_column_does_not_open_with_words_an_agent_brings() {
     let t = board();
     let h = t.path();
@@ -492,13 +506,15 @@ fn an_approval_column_does_not_open_with_words_an_agent_brings() {
     }
     let yes = ["approve", "1", "--quote", "pode fazer o login agora", "--covers", "all"];
     let (out, _, code) = dev(h, &yes);
-    assert!(code == 0 && out.contains("to confirm") && out.contains("#1 asks them"), "{out}");
+    assert!(code == 0 && out.contains("to confirm") && out.contains("#1 tells them") && out.contains("Approve button"), "{out}");
     assert_ne!(dev(h, &["claim", "1"]).2, 0);
     devboard::cli::heard::keep(h, "s1", "Gostei. Pode fazer o login agora!").unwrap();
     let (out, _, code) = dev(h, &yes);
     assert!(code == 0 && out.contains("to confirm") && out.contains("in the AnyBoard app"), "{out}");
     let (out, _, code) = dev(h, &["reply", "1", "2", "pode fazer o login agora"]);
-    assert!(code == 0 && out.contains("to confirm"), "{out}");
+    assert!(code == 0 && out.contains("It stays open"), "{out}");
+    let (_, err, code) = dev(h, &["reword", "1", "2", "Azul ou verde?"]);
+    assert!(code != 0 && err.contains("ask again with devboard approve 1"), "{err}");
     assert_ne!(dev(h, &["claim", "1"]).2, 0);
     for off in ["--no-approval", "--remove"] {
         assert_ne!(dev(h, &["column", "todo", off]).2, 0, "{off}");

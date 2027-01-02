@@ -49,26 +49,33 @@ fn next_lines(ctx: &Ctx, b: &Board, db: &Db, agent: Option<&str>, but: Option<&s
         let line = if under.is_none() { crate::cli::screen::upcoming(db, b, &id(c)) } else { String::new() };
         if line.is_empty() { line } else { format!("  {line}") }
     };
+    let yes = |c: &Map<String, Value>| needs_yes(b, db, &id(c));
     let told = match (picked, started) {
         (Some((c, None)), _) => {
             let take = if under.is_some() { format!("claim {}", arg(&id(&c))) } else { "next --claim".into() };
-            format!("next ready card: {} · {}\n{}  start: {} {take} --board {}\n", id(&c), title(&c), ahead(&c), cli_invocation(), b.id)
+            format!("next ready card: {} · {}\n{}{}  start: {} {take} --board {}\n", id(&c), title(&c), ahead(&c), yes(&c)?, cli_invocation(), b.id)
         }
         (Some((c, Some((n, text)))), _) => {
             let text = crate::store::hands::item(b.hands(&db.conn, &id(&c))?.as_ref(), text, text);
-            format!("next free item: {} · {} · {n}. {text}\n  start: {} claim {} --item {n} --board {}\n", id(&c), title(&c), cli_invocation(), id(&c), b.id)
+            format!("next free item: {} · {} · {n}. {text}\n{}  start: {} claim {} --item {n} --board {}\n", id(&c), title(&c), yes(&c)?, cli_invocation(), id(&c), b.id)
         }
         (None, Some(c)) => format!("started, and nobody is on it: {} · {}\n{}  go on with it: {} claim {} --board {}\n", id(&c), title(&c), ahead(&c), cli_invocation(), arg(&id(&c)), arg(&b.id)),
         (None, None) if under.is_some() => String::new(),
         (None, None) if !ready.candidates.is_empty() => {
             let why: String = ready.candidates.iter().filter(|c| c.contains_key("waits")).take(3).map(|c| b.signed_view(&db.conn, c)).map(|c| format!("  {} · {}: {}\n", id(&c), clip(&title(&c), 60), c.get("waits").map(plain).unwrap_or_default())).collect();
             let bare = if ready.unplanned > 0 { format!("  {} more need no yes but have no checklist: devboard set <card> --item \"...\"\n", ready.unplanned) } else { String::new() };
-            format!("no card is ready: {} are candidates and wait for the person's yes; ask them which ones, then: approve <card> --quote \"<what they typed, word for word>\" --covers \"...\"\n{why}{bare}", ready.candidates.len())
+            format!("no card is ready: {} are candidates and wait for the person's yes; they give it with the Approve button of each card; to ask them there: approve <card> --quote \"<what they typed, word for word>\" --covers \"...\"\n{why}{bare}", ready.candidates.len())
         }
         (None, None) if ready.unplanned > 0 => format!("no card is ready: {} in To do need a checklist first (devboard set <card> --item \"...\")\n", ready.unplanned),
         (None, None) => "no card is ready\n".into(),
     };
     Ok(told + &if under.is_none() { settled(db, b)? } else { String::new() })
+}
+
+/// Returns the line that says card `cid` of `b` needs the person's yes before an agent works on it (see `Board::lacks_yes`), empty when it does not.
+fn needs_yes(b: &Board, db: &Db, cid: &str) -> Result<String> {
+    let needs = b.lacks_yes(&db.conn, &b.view(&db.conn, cid)?)?;
+    Ok(if needs { format!("  before you start it needs the person's yes, with the Approve button of the card; to ask them there: {} approve {} --quote \"<their words>\" --covers \"...\" --board {}\n", cli_invocation(), arg(cid), arg(&b.id)) } else { String::new() })
 }
 
 /// Returns the cards that `text`, what a card of board `bid` waits for, names, as (board, card) that exist: each part between commas or semicolons that is a card id of `bid`, alone or after `#` or `card `, and each word written `<board>:<card>` or `<board>/<card>`.
@@ -437,7 +444,7 @@ fn briefs(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, agent: &str) -> Result<Stri
     Ok(s)
 }
 
-/// Returns what a claim of `agent` prints: the item it took, when it took one, the card line, the briefs to work from (see `briefs`), where a report goes (see `handoff::place`), what else to record, once for each session (see `handoff::duties`), the card itself, whole or as the short screen with the index of its sections, by its size (see `Sheet::opening` and `screen::OPENING`), and, for an agent session no watch serves, how to start one (see `how_to_watch`).
+/// Returns what a claim of `agent` prints: the item it took, when it took one, the card line, that it still needs the person's yes, when it does (see `needs_yes`), the briefs to work from (see `briefs`), where a report goes (see `handoff::place`), what else to record, once for each session (see `handoff::duties`), the card itself, whole or as the short screen with the index of its sections, by its size (see `Sheet::opening` and `screen::OPENING`), and, for an agent session no watch serves, how to start one (see `how_to_watch`).
 pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Value>, linked: bool, agent: &str) -> Result<String> {
     let detail = tb.detail(&db.conn, cid, 0)?;
     let sheet = Sheet::new(db, tb, cid, &detail);
@@ -448,7 +455,7 @@ pub fn claimed(ctx: &Ctx, tb: &Board, db: &Db, cid: &str, view: Map<String, Valu
     }
     let first_words = handoff::undecided(detail.get("md").and_then(Value::as_str).unwrap_or(""), &tb.render_template(detail.get("title").and_then(Value::as_str).unwrap_or("")));
     let duties = if once(&ctx.home, "add:duties") == Some(false) { String::new() } else { handoff::duties(&format!("{}:{cid}", tb.id)) + "\n" };
-    let head = format!("{first}{}\n{}{}\n{}", line(&tb.signed_view(&db.conn, &card)), briefs(ctx, tb, db, cid, agent)?, handoff::place(tb, cid, ctx.only.is_none(), first_words), duties);
+    let head = format!("{first}{}\n{}{}{}\n{}", line(&tb.signed_view(&db.conn, &card)), needs_yes(tb, db, cid)?, briefs(ctx, tb, db, cid, agent)?, handoff::place(tb, cid, ctx.only.is_none(), first_words), duties);
     once(&ctx.home, &format!("add:here:{}:{cid}", tb.id));
     let watch = how_to_watch(&ctx.home);
     Ok(format!("{head}{}{watch}", sheet.opening(OPENING, head.chars().count() + watch.chars().count(), false)))

@@ -44,15 +44,16 @@ A long project has a roadmap: one board per module, and on it these columns befo
 | ideas | no date yet; out of `today` and `next` | `column ideas --status todo --first --later` |
 | next | candidates for the next package, not a promise | `column next --status todo --after ideas --approval` |
 
-With `--approval`, an agent starts a card (`next --claim`, `claim`, `set --start`, `move`, `apply`) only after the
-person's yes, which they give on the card, in the AnyBoard app or on the page of AnyBoard Cloud. The yes to a card covers its subcards and ends when its title, brief, link, references,
+With `--approval` on a column of To do or Doing, an agent works on a card (start, tick, `move` to started work, in any column or
+board) only after the person's yes, which they give with the Approve button of the card, in the AnyBoard app or on the page of
+AnyBoard Cloud. Notes, planning and parking it stay free, and so does work that was going on. `next` and `claim` say when a card needs the yes. The yes to a card covers its subcards and ends when its title, brief, link, references,
 checklist items or attachments change, or a line of the approved text does. New lines, new attachments, ticks and the
 summary do not end it. `approvals` lists each one, whether it still holds and what changed.
 
 - **Whose yes counts:** in an approval column, only that of who manages the board. The yes of an editor shows with their
   name and opens nothing. A board only on this computer is of the person here.
-- **On a board with an approval column,** `approve` records their words and asks them to confirm on the card; nothing opens
-  before that. Only the person turns the approval of a column off, in the column's menu of the app.
+- **On a board with an approval column,** `approve` records their words and tells them on the card; only the Approve button
+  opens it, never an answer there or in the chat. To change what you asked, run `approve` again. Only the person turns the approval of a column off, in the column's menu of the app.
 - **On a board without one,** `approve` checks the quote against what the person typed to an agent on this computer in the
   last 24 hours, after you asked. Quote word for word. Under 4 words (`ok`, `pode`), it must be their whole last message, and
   it counts for one card. Words not found there stay `to confirm`.

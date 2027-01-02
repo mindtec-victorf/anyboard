@@ -74,6 +74,9 @@ fn only_the_window_of_the_app_gives_the_yes_a_card_waits_for() {
     for op in &ops[..2] {
         assert_eq!(send(&window, op.clone()).0, 200, "{op}");
     }
+    assert!(!dev(&["claim", "2"]).status.success(), "an answer opens nothing");
+    let etag = read("/api/b/p/cards/2")["approval_request"]["etag"].clone();
+    assert_eq!(send(&window, json!({"op": "approve", "card": "2", "yes": true, "etag": etag})).0, 200);
     for id in ["1", "2"] {
         assert!(dev(&["claim", id]).status.success(), "{id}");
     }
