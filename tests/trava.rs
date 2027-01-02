@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const AGENT: &str = "claude-1";
+const GOES: [&str; 4] = ["going", "working", "parent", "born"];
 const TEXT: &str = "# x\n\n## Checklist\n\n- [ ] one\n- [ ] two\n- [ ] three\n";
 type Look<'a> = dyn FnMut(&str, [&Op; 2], usize, &Result<()>, &Cards, &Cards) + 'a;
 type Cards = HashMap<String, Map<String, Value>>;
@@ -117,7 +118,7 @@ fn press(db: &mut Db, b: &Board, cid: &str, yes: bool) {
     (db.person, db.window) = (false, false);
 }
 
-/// Returns a board whose column `key` asks for approval: cards `new`, `above` and `refused` to do, `done` and `old` done and `going` in doing before it asked, `approved` with the yes, and, where work asks for it, `working`, started after the yes; and a board `free` where nothing asks.
+/// Returns a board whose column `key` asks for approval: cards `new`, `above` and `refused` to do, `done` and `old` done and `going` in doing before it asked, `approved` with the yes, and, where work asks for it, `working`, started after the yes; `came` and `held`, started and put back in to do on board `free`, where nothing asks, and on board `asks`, which asks since then; `parent`, in doing for its subcard `kid`, started before the board asked, with `idle` under it too; `born`, created before with an item ticked; and `section`, a divider an agent created in doing after.
 fn board(home: &Path, key: &str) -> (Db, Board) {
     let mut db = Db::open_rw(home).unwrap();
     devboard::store::owner::set(&mut db, "Ana").unwrap();
@@ -126,6 +127,11 @@ fn board(home: &Path, key: &str) -> (Db, Board) {
     for id in ["new", "above", "refused", "done", "old", "going", "approved", "working"] {
         b.add(&mut db, id, "x", Map::new(), Some(TEXT.into()), AGENT, None).unwrap();
     }
+    for (id, up) in [("parent", json!({})), ("kid", json!({"parent": "parent"})), ("idle", json!({"parent": "parent"}))] {
+        b.add(&mut db, id, "x", up.as_object().unwrap().clone(), Some(TEXT.into()), AGENT, None).unwrap();
+    }
+    b.move_(&mut db, "kid", "doing", AGENT, None, None, None).unwrap();
+    b.add(&mut db, "born", "x", Map::new(), Some(TEXT.replacen("- [ ]", "- [x]", 1)), AGENT, None).unwrap();
     for id in ["done", "old"] {
         b.check_all(&mut db, id, &[1, 2, 3], true, AGENT, None, None).unwrap();
         b.move_(&mut db, id, "done", AGENT, None, None, None).unwrap();
@@ -138,6 +144,18 @@ fn board(home: &Path, key: &str) -> (Db, Board) {
         press(&mut db, &b, "working", true);
     }
     b.move_(&mut db, "working", "doing", AGENT, None, None, None).unwrap();
+    for (from, id) in [("free", "came"), ("asks", "held")] {
+        let mut o = if from == "free" { Board::open(&db.conn, home, from).unwrap() } else { Board::init(&mut db, from, "Asks", &[], None, home).unwrap() };
+        o.add(&mut db, id, "x", Map::new(), Some(TEXT.into()), AGENT, None).unwrap();
+        for column in ["doing", "todo"] {
+            o.move_(&mut db, id, column, AGENT, None, None, None).unwrap();
+        }
+        if from == "asks" {
+            set_gate(&mut db, &mut o, "todo", true, "ana").unwrap();
+        }
+        move_cards(&mut db, &o, &[id.to_string()], "p", AGENT).unwrap();
+    }
+    b.add(&mut db, "section", "x", json!({"kind": "divider", "status": "doing"}).as_object().unwrap().clone(), Some(TEXT.into()), AGENT, None).unwrap();
     (db, b)
 }
 
@@ -161,7 +179,7 @@ fn worked(v: &Map<String, Value>) -> bool {
     matches!(state(v), "doing" | "final" | "done") || v.get("started") == Some(&json!(true)) || ticked(v) > 0 || v.get("progress").and_then(Value::as_f64).unwrap_or(0.0) > 0.0
 }
 
-/// Returns whether card `id` of `all` counts as started without what lets it, the agent having written on card `target`: cards `going` and `working` may, and so may what is under a card with the yes; one done before the board asked stays done, or to do with its ticks; one whose file the agent edited (`file`) may show its ticks while it waits, in no column of started work but the one for what is ready to be checked; and the card above `target` may follow it, with nothing of its own.
+/// Returns whether card `id` of `all` counts as started without what lets it, the agent having written on card `target`: the cards of `GOES`, `kid` and `approved` may, and so may what is under a card with the yes; a divider with no work of its own may be in doing, or show the work of the cards under it; one done before the board asked stays done, or to do with its ticks; one whose file the agent edited (`file`) may show its ticks while it waits, in no column of started work but the one for what is ready to be checked; and the card above `target` may follow it, with nothing of its own.
 fn wrong(id: &str, all: &Cards, target: &str, file: bool) -> bool {
     let (v, mut above) = (&all[id], id);
     while let Some(up) = all.get(above).and_then(|v| v.get("parent")).and_then(Value::as_str) {
@@ -170,14 +188,17 @@ fn wrong(id: &str, all: &Cards, target: &str, file: bool) -> bool {
         }
         above = up;
     }
-    if ["going", "working", "approved"].contains(&id) {
+    if GOES.contains(&id) || ["kid", "approved"].contains(&id) {
+        return false;
+    }
+    if id == "section" && v.contains_key("kind") && !matches!(state(v), "final" | "done") && (file || ticked(v) == 0) && v.get("started").is_none() {
         return false;
     }
     if ["done", "old"].contains(&id) && (state(v) == "done" || !matches!(state(v), "doing" | "final")) {
         return false;
     }
     let pinned = matches!(v.get("status").and_then(Value::as_str), Some("doing" | "done")) || v.get("started") == Some(&json!(true));
-    let follows = id == "above" && ticked(v) == 0 && (file || ["going", "working", "approved"].contains(&target));
+    let follows = id == "above" && ticked(v) == 0 && (file || target == "approved" || GOES.contains(&target));
     worked(v) && (pinned || !(file && v.contains_key("candidate") || follows))
 }
 
@@ -226,10 +247,10 @@ fn refused(r: &Result<()>) -> bool {
     r.as_ref().is_err_and(|e| e.message().contains("waits for the person's yes"))
 }
 
-/// Checks every pair of writes on the board where column `key` asks for approval: none leaves a card started without the yes (see `wrong`), none that only plans is refused, and none of every day is refused on a card whose work goes on, but to start a new card under it that no yes covers, or to take one to another board.
-fn no_way_past(key: &str) {
+/// Checks every pair of writes on the board where column `key` asks for approval, on the cards `targets`: none leaves a card started without the yes (see `wrong`), none that only plans is refused, and none of every day is refused on a card whose work goes on, but to start a new card under it that no yes covers, to take one to another board, or after a new text took out the tick it was created with.
+fn no_way_past(key: &str, targets: &[&str]) {
     let mut bad = Vec::new();
-    let ran = pairs(key, &["new", "refused", "done", "going", "working", "approved"], &mut |target, ops, i, r, before, after| {
+    let ran = pairs(key, targets, &mut |target, ops, i, r, before, after| {
         let told = format!("{target}: {} + {} [{i}]", ops[0].name, ops[1].name);
         let file = ops[..=i].iter().any(|o| o.name.starts_with("file with"));
         for (id, v) in after {
@@ -237,14 +258,15 @@ fn no_way_past(key: &str) {
                 bad.push(format!("{told}: {id} is {} with {} ticked", state(v), ticked(v)));
             }
         }
-        let waits = ["new", "refused", "done"].contains(&target);
-        if waits && ops[i].name == "to another board" && r.is_ok() {
+        let waits = ["new", "refused", "done", "came", "held", "idle"].contains(&target);
+        if (waits || target == "section") && ops[i].name == "to another board" && r.is_ok() {
             bad.push(format!("{told}: went to a board where nothing asks"));
         }
-        let goes = (["going", "working"].contains(&target) && before.get(target).is_some_and(|v| state(v) != "done")) || (target == "approved" && i == 0);
-        let under = ["new subcard", "done card under it"].contains(&ops[0].name) && ops[i].name == "to another board";
-        let child = (target == "going" || i == 1) && ["new started subcard", "new done subcard"].contains(&ops[i].name);
-        if (goes && ops[i].daily && !child && !under || waits && ["note", "ask", "brief", "text", "wait", "end", "move blocked"].contains(&ops[i].name)) && refused(r) {
+        let goes = (GOES.contains(&target) && before.get(target).is_some_and(|v| state(v) != "done")) || (target == "approved" && i == 0);
+        let under = target == "parent" && ops[i].name == "to another board" || ["new subcard", "done card under it"].contains(&ops[0].name) && ops[i].name == "to another board";
+        let bare = target == "born" && i == 1 && ops[0].name == "text";
+        let child = (target != "working" && GOES.contains(&target) || i == 1) && ["new started subcard", "new done subcard"].contains(&ops[i].name);
+        if (goes && ops[i].daily && !child && !under && !bare || waits && ["note", "ask", "brief", "text", "wait", "end", "move blocked"].contains(&ops[i].name)) && refused(r) {
             bad.push(format!("{told}: refused {}", r.as_ref().unwrap_err().message()));
         }
     });
@@ -253,19 +275,59 @@ fn no_way_past(key: &str) {
 }
 
 #[test]
-fn with_to_do_asking_no_pair_of_writes_starts_a_card_without_the_yes_nor_stops_one_that_goes_on() {
-    no_way_past("todo");
+fn with_to_do_asking_no_pair_of_writes_starts_a_card_that_waits() {
+    no_way_past("todo", &["new", "refused", "done"]);
 }
 
 #[test]
-fn with_doing_asking_no_pair_of_writes_starts_a_card_without_the_yes_nor_stops_one_that_goes_on() {
-    no_way_past("doing");
+fn with_to_do_asking_no_pair_of_writes_starts_a_card_that_came() {
+    no_way_past("todo", &["came", "held"]);
 }
 
 #[test]
-fn where_only_final_asks_work_is_free_and_nothing_leaves_it_to_go_on_without_the_yes() {
+fn with_to_do_asking_no_pair_of_writes_starts_a_subcard_nor_a_divider() {
+    no_way_past("todo", &["idle", "section"]);
+}
+
+#[test]
+fn with_to_do_asking_no_pair_of_writes_stops_a_card_that_goes_on() {
+    no_way_past("todo", &["going", "working", "approved"]);
+}
+
+#[test]
+fn with_to_do_asking_no_pair_of_writes_stops_what_was_started_before() {
+    no_way_past("todo", &["parent", "born"]);
+}
+
+#[test]
+fn with_doing_asking_no_pair_of_writes_starts_a_card_that_waits() {
+    no_way_past("doing", &["new", "refused", "done"]);
+}
+
+#[test]
+fn with_doing_asking_no_pair_of_writes_starts_a_card_that_came() {
+    no_way_past("doing", &["came", "held"]);
+}
+
+#[test]
+fn with_doing_asking_no_pair_of_writes_starts_a_subcard_nor_a_divider() {
+    no_way_past("doing", &["idle", "section"]);
+}
+
+#[test]
+fn with_doing_asking_no_pair_of_writes_stops_a_card_that_goes_on() {
+    no_way_past("doing", &["going", "working", "approved"]);
+}
+
+#[test]
+fn with_doing_asking_no_pair_of_writes_stops_what_was_started_before() {
+    no_way_past("doing", &["parent", "born"]);
+}
+
+/// Checks every pair of writes on the cards `targets` of the board where only final asks for approval: work is free, and none takes a card that waits there to doing or done.
+fn held_in_final(targets: &[&str]) {
     let mut bad = Vec::new();
-    let ran = pairs("final", &["new", "done", "going", "working"], &mut |target, ops, i, r, before, after| {
+    let ran = pairs("final", targets, &mut |target, ops, i, r, before, after| {
         let told = format!("{target}: {} + {} [{i}]", ops[0].name, ops[1].name);
         let held = before.get(target).is_some_and(|v| state(v) == "final" && v.contains_key("candidate"));
         if held && after.get(target).is_some_and(|v| matches!(state(v), "doing" | "done")) {
@@ -277,4 +339,14 @@ fn where_only_final_asks_work_is_free_and_nothing_leaves_it_to_go_on_without_the
     });
     eprintln!("{ran} pairs");
     assert!(bad.is_empty(), "{} of {ran} pairs:\n{}", bad.len(), bad[..bad.len().min(60)].join("\n"));
+}
+
+#[test]
+fn where_only_final_asks_a_card_to_do_or_done_is_free_until_it_gets_there() {
+    held_in_final(&["new", "done"]);
+}
+
+#[test]
+fn where_only_final_asks_a_started_card_is_free_until_it_gets_there() {
+    held_in_final(&["going", "working"]);
 }
