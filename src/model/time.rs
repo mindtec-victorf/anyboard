@@ -1,8 +1,8 @@
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
 
-/// Returns the current time as an epoch in seconds; `DEVBOARD_NOW` (RFC 3339) overrides the clock for tests.
+/// Returns the current time as an epoch in seconds; in a build with debug assertions, `DEVBOARD_NOW` (RFC 3339) overrides the clock.
 pub fn now_ts() -> f64 {
-    if let Some(t) = std::env::var("DEVBOARD_NOW").ok().and_then(|v| parse_ts(&v)) {
+    if let Some(t) = std::env::var("DEVBOARD_NOW").ok().filter(|_| cfg!(debug_assertions)).and_then(|v| parse_ts(&v)) {
         return t;
     }
     let n = Local::now();

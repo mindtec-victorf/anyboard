@@ -231,8 +231,8 @@ fn gates_before(conn: &Connection, b: &Board, end: i64) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Returns when board `b` last began to ask for a yes to start (see `Board::asks`), by the time and the number of that event: the first of the last run of `columns` events that leave a column for todo or doing, or one the board no longer has, asking for approval. What another person turns off ends no run (see `gates`), nor does what the sync turns back on. None when no event tells.
-fn asked_since(conn: &Connection, b: &Board) -> Result<Option<(f64, i64)>> {
+/// Returns when board `b` last began to ask for a yes to start (see `Board::asks`), by the number of that event in the history here: the first of the last run of `columns` events that leave a column for todo or doing, or one the board no longer has, asking for approval. What another person turns off ends no run (see `gates`), nor does what the sync turns back on. None when no event tells.
+fn asked_since(conn: &Connection, b: &Board) -> Result<Option<i64>> {
     let (me, ls) = (me(conn), b.lanes());
     let mut st = conn.prepare_cached("SELECT seq, line, actor FROM events WHERE board = ?1 AND card = '' AND kind = 'columns' ORDER BY seq").map_err(sql_err)?;
     let rows = st.query_map([&b.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql_err)?;
@@ -244,7 +244,7 @@ fn asked_since(conn: &Connection, b: &Board) -> Result<Option<(f64, i64)>> {
             continue;
         }
         if listed(ev.get(GATES)).iter().any(|k| to_start(&ls, k)) {
-            since = since.or(ended.filter(|_| ev.get("by") == Some(&json!("sync")))).or(Some((time(&ev), seq)));
+            since = since.or(ended.filter(|_| ev.get("by") == Some(&json!("sync")))).or(Some(seq));
         } else if sent_by(&ev, actor.as_deref(), me.as_deref()).is_none() {
             ended = since.take().or(ended);
         }
@@ -820,13 +820,13 @@ impl<'a> Lock<'a> {
         Ok(false)
     }
 
-    /// Returns whether work on card `cid` is from before this board began to ask for a yes to start (see `asked_since`) where no event of its own says that it goes on: it was created with an item ticked, as it still is or as the tick taken back since says, and nothing started it after, or, never done itself, it was in doing then for the cards under it: by its history from that time one of them had started or was created so, whatever it is now, and one was not done. A card under it does not count when it is a divider, was noted as waiting (see `left`), or came under this one or to this board later. `path` has the cards already looked at.
+    /// Returns whether work on card `cid` is from before this board began to ask for a yes to start (see `asked_since`) where no event of its own says that it goes on: it was created with an item ticked, as it still is or as the tick taken back since says, and nothing started it after, or, never done itself, it was in doing then for the cards under it: by what had reached the history here by then, whatever time the events give, one of them had started or was created so, whatever it is now, and one was not done. A card under it does not count when it is a divider, was noted as waiting (see `left`), or came under this one or to this board later. `path` has the cards already looked at.
     fn early(&self, cid: &str, path: &mut HashSet<String>) -> Result<bool> {
-        let Some((at, n)) = asked_since(self.conn, self.b)? else { return Ok(false) };
+        let Some(n) = asked_since(self.conn, self.b)? else { return Ok(false) };
         let ls = self.b.lanes();
         let split = |cid: &str| -> Result<(Vec<Map<String, Value>>, Vec<Map<String, Value>>)> {
             let mut old = history(self.conn, self.b, cid)?;
-            let cut = old.iter().position(|(seq, e)| !(time(e) < at || time(e) == at && *seq < n)).unwrap_or(old.len());
+            let cut = old.partition_point(|e| e.0 < n);
             let new = old.split_off(cut);
             Ok((old.into_iter().map(|e| e.1).collect(), new.into_iter().map(|e| e.1).collect()))
         };
@@ -1332,7 +1332,7 @@ impl Board {
         Ok(Some(Held { gates, lanes: self.lanes(), cards, only, seq }))
     }
 
-    /// After the push of a program was merged into this board, which was `was` before, keeps what waited for the person's yes waiting, whatever the push did without the proof of their window (`proof`, which the Cloud only leaves on an event it checked). A column that asked for approval still asks, one that now offers work to start and did not before asks too, and so does the one new work lands in when it did. A card that waited and no longer does, one that is worked on without the yes its board asks for first (see `advances`) or whose history now tells of a start (see `Lock::running`), unless its work was going on, the yes came in the same push or a yes held before it and the push started the card before changing what it says (see `starts_first`), and a new one put where nothing asks are noted as waiting (see `still_waits`), unless a yes covers them; a yes reached by putting a card that waited under another card does not count, and the card goes back under the one it had. It looks at the cards `held` read, and at the new ones among them. Never fails because of what was pushed.
+    /// After the push of a program was merged into this board, which was `was` before, keeps what waited for the person's yes waiting, whatever the push did without the proof of their window (`proof`, which the Cloud only leaves on an event it checked). A column that asked for approval still asks, one that now offers work to start and did not before asks too, and so does the one new work lands in when it did. A card that waited and no longer does, one that is worked on without the yes its board asks for first (see `advances`) or whose history now tells of a start (see `Lock::running`), unless its work was going on, the yes came in the same push or a yes held before it and still did when the push started the card (see `starts_first`), and a new one put where nothing asks are noted as waiting (see `still_waits`), unless a yes covers them; a yes reached by putting a card that waited under another card does not count, and the card goes back under the one it had. It looks at the cards `held` read, and at the new ones among them. Never fails because of what was pushed.
     pub(crate) fn keep_waiting(&mut self, ctx: &WriteCtx, was: Held) -> Result<()> {
         let mut st = ctx.tx.prepare_cached("SELECT seq, line FROM events WHERE board = ?1 AND card = '' AND kind = 'columns' ORDER BY seq").map_err(sql_err)?;
         let rows = st.query_map([&self.id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)?;
@@ -1418,10 +1418,45 @@ impl Board {
         Ok(work.peek().is_some() && since.is_some_and(|at| work.all(|e| time(e) < at)))
     }
 
-    /// Returns whether, of the events of card `cid` after event `seq`, one that starts it (see `starts`) comes before any that changes what a yes covers (see `content`).
+    /// Returns whether an event of card `cid` after event `seq`, when a yes held, starts it (see `starts`) while that yes still held. A yes on the card itself holds as in `Lock::consent`: until what it approved changes (see `changed`), an item is added, changed or removed, or someone other than who gave it changes what it does not cover. One on a card above it holds until anything of `content` changes on this one.
     fn starts_first(&self, conn: &Connection, cid: &str, seq: i64) -> Result<bool> {
-        let ls = self.lanes();
-        Ok(history(conn, self, cid)?.iter().filter(|e| e.0 > seq).find_map(|(_, e)| if starts(&ls, e) { Some(true) } else { content(e).map(|_| false) }).unwrap_or(false))
+        let (ls, evs) = (self.lanes(), history(conn, self, cid)?);
+        let Some(start) = evs.iter().find(|(n, e)| *n > seq && starts(&ls, e)).map(|e| e.0) else { return Ok(false) };
+        let mut before = evs.iter().filter(|(n, _)| *n > seq && *n < start).map(|e| &e.1);
+        let mut lock = Lock::new(self, conn, Vec::new(), false)?;
+        let words: Vec<Word> = lock.words(cid, false)?.iter().filter(|w| w.seq <= seq).cloned().collect();
+        let Some(yes) = lock.newest(&words, true) else { return Ok(!before.any(|e| content(e).is_some())) };
+        if lock.past(cid)?.marks.iter().any(|m| m.seq < start && !same(&m.who, &yes.who) && !m.covered(yes, false)) {
+            return Ok(false);
+        }
+        let of = &yes.ev["approval"]["of"];
+        let mut now = of.clone();
+        for e in before {
+            match e.get("kind").and_then(Value::as_str) {
+                Some("items") => return Ok(false),
+                Some("conflict") if content(e).is_some() => return Ok(false),
+                Some("text") => {
+                    let said = basis(&Map::new(), e.get("md").and_then(Value::as_str).unwrap_or(""), &[]);
+                    (now["items"], now["text"]) = (said["items"].clone(), said["text"].clone());
+                }
+                Some(k @ ("attach" | "detach")) => {
+                    let mut files = now["files"].as_array().cloned().unwrap_or_default();
+                    files.retain(|f| Some(&f[0]) != e.get("name"));
+                    if k == "attach" {
+                        files.push(json!([e.get("name"), e.get("sha1")]));
+                    }
+                    now["files"] = json!(files);
+                }
+                _ => {
+                    for k in ["title", "brief", "url", "refs"] {
+                        if let Some((_, v)) = change(e, k) {
+                            now[k] = if *v == json!([]) { Value::Null } else { v.clone() };
+                        }
+                    }
+                }
+            }
+        }
+        Ok(changed(of, &now).is_empty())
     }
 
     /// Returns whether the last word on card `cid` that counts and came after event `seq` is a yes, whatever changed on the card since.
@@ -2456,6 +2491,89 @@ mod tests {
             let noted = |id: &str| b.events(&db.conn, id).unwrap().iter().any(|e| e.get("waits") == Some(&json!(true)));
             assert_eq!([noted("1"), noted("2")], [false, true], "{key}");
             assert!(ticks_it(&mut db, &b, "1", 1) && !ticks_it(&mut db, &b, "2", 1), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_time_before_the_board_asked_makes_no_start_an_old_one() {
+        for key in ["todo", "doing"] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut db, b) = gated(t.path(), key);
+            let under = |up: &str| Map::from_iter([("parent".to_string(), json!(up))]);
+            press(&mut db, &b, "1", true);
+            b.add(&mut db, "4", "4", under("1"), Some("- [ ] a\n- [ ] b\n".into()), "claude-1", None).unwrap();
+            assert!(goes(&mut db, &b, "4", "doing") && goes(&mut db, &b, "4", "todo"), "{key}");
+            b.set(&mut db, "4", under("2"), None, "claude-1", None, None).unwrap();
+            db.conn.execute("UPDATE events SET line = json_set(line, '$.ts', '2026-01-01T10:00:00-03:00') WHERE card = '4'", []).unwrap();
+            assert!(!ticks_it(&mut db, &b, "2", 1) && !goes(&mut db, &b, "2", "doing"), "{key}");
+        }
+    }
+
+    #[test]
+    fn subcards_a_push_dates_before_the_board_asked_open_no_card() {
+        for (key, cloud) in [("todo", true), ("doing", true), ("todo", false), ("doing", false)] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut db, b) = gated(t.path(), key);
+            let card = |id: &str, status: &str, md: &str| {
+                let ev = json!({"ts": "2026-01-01T10:00:00-03:00", "by": "claude-1", "kind": "create", "changes": {"title": [null, id], "parent": [null, "2"], "status": [null, status]}});
+                json!({"id": id, "card": {"id": id, "title": id, "parent": "2", "status": status}, "md": md, "events": [ev.to_string()]})
+            };
+            let mut p = json!({"cards": [card("4", "done", "- [x] a\n"), card("5", "todo", "- [ ] a\n")]});
+            if cloud {
+                p["since"] = json!(0);
+                let caller = crate::store::owner::Caller { person: "Ana".into(), boards: vec!["p".into()], manages: vec!["p".into()], agent: true };
+                crate::store::owner::admit(&mut db, Some(&caller)).unwrap();
+            }
+            let seq = crate::sync::max_seq(&db.conn).unwrap();
+            crate::sync::merge(&mut db, "p", &p, seq).unwrap();
+            assert!(!ticks_it(&mut db, &b, "2", 1) && !goes(&mut db, &b, "2", "doing"), "{key} {cloud}");
+        }
+    }
+
+    #[test]
+    fn what_the_yes_bears_before_the_start_brings_no_new_wait_in_the_cloud() {
+        for key in ["todo", "doing"] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut db, b) = gated(t.path(), key);
+            by_ana(&mut db, |db| b.add(db, "4", "4", Map::new(), Some("- [ ] a\n- [ ] b\n".into()), "ana", None).map(|_| ())).unwrap();
+            let ev = |more: Value| {
+                let mut e = json!({"ts": crate::model::time::now(), "by": "claude-1"});
+                e.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                e.to_string()
+            };
+            let mut cards = Vec::new();
+            for id in ["1", "2", "3", "4"] {
+                press(&mut db, &b, id, true);
+                let (mut card, md, _) = b.read_card(&db.conn, id).unwrap();
+                card.insert("status".into(), json!("doing"));
+                let planned = match id {
+                    "1" | "2" => format!("{md}\n## Decisions\n\n- use X\n"),
+                    _ => md.replace("] a", "] another"),
+                };
+                let first = match id {
+                    "2" => {
+                        card.insert("next".into(), json!("open X"));
+                        vec![ev(json!({"kind": "set", "changes": {"next": [null, "open X"]}})), ev(json!({"kind": "attach", "name": "a.txt", "sha1": "0"})), ev(json!({"kind": "text", "was": md, "md": planned}))]
+                    }
+                    "4" => {
+                        card.insert("brief".into(), json!("other"));
+                        vec![ev(json!({"kind": "set", "changes": {"brief": [null, "other"]}}))]
+                    }
+                    _ => vec![ev(json!({"kind": "text", "was": md, "md": planned}))],
+                };
+                let planned = if id == "4" { md.clone() } else { planned };
+                let more = format!("{planned}- [ ] c\n");
+                let after = vec![ev(json!({"kind": "set", "changes": {"status": [null, "doing"]}})), ev(json!({"kind": "text", "was": planned, "md": more}))];
+                let events = [first, after].concat();
+                cards.push(json!({"id": id, "card": card, "md": more, "events": events}));
+            }
+            let caller = crate::store::owner::Caller { person: "Ana".into(), boards: vec!["p".into()], manages: vec!["p".into()], agent: true };
+            crate::store::owner::admit(&mut db, Some(&caller)).unwrap();
+            let seq = crate::sync::max_seq(&db.conn).unwrap();
+            crate::sync::merge(&mut db, "p", &json!({"since": 0, "cards": cards}), seq).unwrap();
+            let noted = |id: &str| b.events(&db.conn, id).unwrap().iter().any(|e| e.get("waits") == Some(&json!(true)));
+            assert_eq!(["1", "2", "3", "4"].map(noted), [false, false, true, true], "{key}");
+            assert!(ticks_it(&mut db, &b, "1", 1) && ticks_it(&mut db, &b, "2", 1) && !ticks_it(&mut db, &b, "3", 1), "{key}");
         }
     }
 
