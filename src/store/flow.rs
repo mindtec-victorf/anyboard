@@ -120,6 +120,7 @@ impl Board {
             }
             let (mut pin, mut held) = (None, None);
             if test {
+                self.require_start(&ctx.tx, cid, &wait)?;
                 self.store_test(ctx, cid, before.as_deref(), had_open, ticks, next.clone(), &agent, src)?;
                 self.write_step(ctx, cid, &agent, step, src)?;
                 self.append_event(ctx, cid, &agent, "release", None, note, vec![("agent", json!(agent))], src)?;

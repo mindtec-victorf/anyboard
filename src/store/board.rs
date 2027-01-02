@@ -554,6 +554,9 @@ impl Board {
                 self.check_parent(&ctx.tx, cid, p)?;
             }
             self.check_status(changes.get("status"))?;
+            if crate::store::approvals::begins(&self.lanes(), &changes) {
+                self.require_start(&ctx.tx, cid, &wait)?;
+            }
             if let Some(list) = changes.get_mut("related") {
                 *list = crate::store::veil::Veil::read(&ctx.tx).whole(list, card.get("related"));
             }
