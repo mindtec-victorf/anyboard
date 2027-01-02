@@ -1,5 +1,5 @@
 use crate::cli::today::clip;
-use crate::model::text::pretty;
+use crate::model::text::{flat, pretty};
 use crate::model::text::truthy;
 use crate::store::read::state_of;
 use serde_json::{Map, Value};
@@ -20,6 +20,39 @@ pub fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
     let r = f();
     let text = CAPTURE.with(|c| std::mem::replace(&mut *c.borrow_mut(), outer)).unwrap_or_default();
     (r, text)
+}
+
+/// Returns whether `DEVBOARD_LANG` asks for Portuguese; every other value, and none, means English.
+pub fn portuguese() -> bool {
+    std::env::var("DEVBOARD_LANG").is_ok_and(|l| l.to_lowercase().starts_with("pt"))
+}
+
+/// Returns whether what this command prints is in Portuguese: `DEVBOARD_LANG` asks for it (see `portuguese`), whoever runs the command, and no program reads the text, which is so with `--json`, whole or shortened, and while `capture` runs, as for MCP.
+fn speaks_portuguese() -> bool {
+    portuguese() && !CAPTURE.with(|c| c.borrow().is_some()) && !std::env::args_os().any(|a| a.to_str().is_some_and(|a| a.len() > 2 && "--json".starts_with(a)))
+}
+
+/// Returns `pt` when this command answers in Portuguese (see `speaks_portuguese`), else `en`.
+pub fn either(en: impl Into<String>, pt: impl Into<String>) -> String {
+    if speaks_portuguese() { pt.into() } else { en.into() }
+}
+
+/// Returns error `e` as the terminal shows it, empty for one that shows nothing. In English it is `BoardError::render`. When the command answers in Portuguese (see `speaks_portuguese`) it starts with `erro: ` or `conflito: ` and the error, and what helps comes after: the words of the terminal (see `codes::terminal`), else those of the page with the original message on the next line, else the message in English. A failure of the Cloud is told in the words of the page (see `codes::cloud`) in both languages.
+pub fn error_text(e: &crate::error::BoardError) -> String {
+    use crate::error::BoardError::{Claimed, Conflict};
+    use crate::server::codes;
+    let pt = speaks_portuguese();
+    let told = codes::cloud(e, pt);
+    if !pt {
+        return told.map_or_else(|| e.render(), |t| format!("error: {t}"));
+    }
+    let text = e.message();
+    if text.is_empty() {
+        return text;
+    }
+    let head = if matches!(e, Claimed(_) | Conflict(..)) { "conflito" } else { "erro" };
+    let said = told.or_else(|| codes::terminal(&text)).or_else(|| codes::portuguese(&text).map(|pt| format!("{pt}\n{text}")));
+    format!("{head}: {}", said.unwrap_or(text))
 }
 
 /// Writes one warning line to stderr, or into the buffer of a running `capture`.
@@ -47,13 +80,13 @@ pub fn say(text: &str) -> std::io::Result<()> {
 
 pub use crate::model::text::plain;
 
-/// Returns a value as devboard prints it in history and show: `—` for null or an empty list, a list joined with `, `, anything else through `plain`.
+/// Returns a value as devboard prints it in history and show: `—` for null or an empty list, a list joined with `, `, anything else through `flat`.
 pub fn fmt_value(v: &Value) -> String {
     match v {
         Value::Null => "—".into(),
         Value::Array(a) if a.is_empty() => "—".into(),
-        Value::Array(a) => a.iter().map(plain).collect::<Vec<_>>().join(", "),
-        other => plain(other),
+        Value::Array(a) => a.iter().map(flat).collect::<Vec<_>>().join(", "),
+        other => flat(other),
     }
 }
 
@@ -83,7 +116,7 @@ pub fn line(c: &Map<String, Value>) -> String {
         ljust(&plain(get("column")), 7),
         rjust(&pct, 4),
         ljust(&prio, 3),
-        plain(get("title"))
+        flat(get("title"))
     );
     if truthy(c.get("parent")) {
         s.push_str(&format!(" | subtask of: {}", plain(get("parent"))));
@@ -100,7 +133,7 @@ pub fn line(c: &Map<String, Value>) -> String {
     for key in ["assignee", "blocked", "waiting", "next"] {
         if truthy(c.get(key)) && !(key == "next" && state_of(c) == Some("done")) {
             let label = if key == "assignee" { "for" } else { key };
-            s.push_str(&format!(" | {label}: {}", plain(get(key))));
+            s.push_str(&format!(" | {label}: {}", flat(get(key))));
         }
     }
     if truthy(c.get("messages_open")) {
@@ -116,7 +149,10 @@ pub fn line(c: &Map<String, Value>) -> String {
         s.push_str(" | archived");
     }
     if truthy(c.get("candidate")) {
-        s.push_str(" | candidate, not approved");
+        s.push_str(&match c.get("waits") {
+            Some(why) => format!(" | waits for the person's yes: {}", flat(why)),
+            None => " | candidate, not approved".to_string(),
+        });
     }
     if truthy(c.get("stale")) {
         s.push_str(" | stale");
@@ -127,7 +163,7 @@ pub fn line(c: &Map<String, Value>) -> String {
     s
 }
 
-/// Returns the one-line answer of a write on a card whose view went from `was` to `now`: `saved`, each field that changed as `<field>: <new value>`, or only its name when the value has more than 20 characters, `column <a> → <b>` and the texts of `more`, joined by ` · `; `nothing changed` when there is none of these. The fields that only put the card in its column are left out when the column changed.
+/// Returns the one-line answer of a write on a card whose view went from `was` to `now`: `saved`, each field that changed as `<field>: <new value>`, or only its name when the value has more than 20 characters, `column <a> → <b>` and the texts of `more`, joined by ` · `; `nothing changed` when there is none of these; in Portuguese when the command answers in it (see `either`). The fields that only put the card in its column are left out when the column changed.
 pub fn told(was: &Map<String, Value>, now: &Map<String, Value>, more: &[String]) -> String {
     let get = |m: &Map<String, Value>, k: &str| m.get(k).filter(|v| truthy(Some(v))).cloned().unwrap_or(Value::Null);
     let moved = get(was, "column") != get(now, "column");
@@ -140,16 +176,28 @@ pub fn told(was: &Map<String, Value>, now: &Map<String, Value>, more: &[String])
         }
     }
     if moved {
-        parts.push(format!("column {} → {}", plain(&get(was, "column")), plain(&get(now, "column"))));
+        parts.push(format!("{} {} → {}", either("column", "coluna"), plain(&get(was, "column")), plain(&get(now, "column"))));
     }
     parts.extend(more.iter().cloned());
     if parts.is_empty() {
-        return "nothing changed".into();
+        return either("nothing changed", "nada mudou");
     }
-    format!("saved · {}", parts.join(" · "))
+    format!("{} · {}", either("saved", "salvo"), parts.join(" · "))
 }
 
-/// Returns the one-line form of an event: the first 16 characters of its time with `T` as a space, `#<card>` when the event carries a card, who, the kind, the changes as `k: old → new` joined by `; `, the note, with ` (corrects "<old text>")` when it corrects another (see `Board::renote`) and, when it has one, `(back: <way back to the agent session>)`, joined by single spaces.
+/// Returns what field `k` lost in a sync, by `x` ({kept, lost}, and for the text `gone`, the lines that went), each value cut to 60 characters: `k: "<lost>" went, "<kept>" stayed`, or for the text how many lines went and the first of them.
+fn left(k: &str, x: &Value) -> String {
+    if k != crate::sync::TEXT {
+        return format!("{k}: \"{}\" went, \"{}\" stayed", clip(&fmt_value(&x["lost"]), 60), clip(&fmt_value(&x["kept"]), 60));
+    }
+    let gone = x["gone"].as_array().map(Vec::as_slice).unwrap_or_default();
+    match gone.first() {
+        Some(l) => format!("text: \"{}\" went{}", clip(&plain(l), 60), if gone.len() > 1 { format!(" (+{} more lines)", gone.len() - 1) } else { String::new() }),
+        None => "text: the older version went".into(),
+    }
+}
+
+/// Returns the one-line form of an event, but for the lines a `text` event lists: the first 16 characters of its time with `T` as a space, `#<card>` when the event carries a card, who, the kind, the changes as `k: old → new` joined by `; `, what a `conflict` left out (see `left`), the note, with ` (corrects "<old text>")` when it corrects another (see `Board::renote`) and, when it has one, `(back: <way back to the agent session>)`, joined by single spaces.
 pub fn ev_line(e: &Map<String, Value>) -> String {
     let changes = match e.get("changes") {
         Some(Value::Object(ch)) => ch
@@ -174,11 +222,12 @@ pub fn ev_line(e: &Map<String, Value>) -> String {
     if !changes.is_empty() {
         head.push(changes);
     }
+    head.extend(e.get("fields").and_then(Value::as_object).filter(|_| e.get("kind").is_some_and(|k| k == "conflict")).map(|f| f.iter().map(|(k, x)| left(k, x)).collect::<Vec<_>>().join("; ")));
     if let Some(n) = e.get("note").filter(|n| truthy(Some(n))) {
-        head.push(plain(n));
+        head.push(if e.get("kind").is_some_and(|k| k == "text") { plain(n) } else { flat(n) });
     }
     if let Some(was) = e.get("was").filter(|_| e.contains_key("fixes")) {
-        head.push(format!("(corrects \"{}\")", plain(was)));
+        head.push(format!("(corrects \"{}\")", flat(was)));
     }
     if let Some(b) = e.get("back").and_then(Value::as_str) {
         head.push(format!("(back: {b})"));

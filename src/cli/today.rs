@@ -1,6 +1,7 @@
 use crate::cli::fmt::plain;
 use crate::cli::navigate::arg;
 use crate::model::time::{parse_ts, short_time};
+use crate::store::db::Db;
 use serde_json::Value;
 
 pub const LIMIT: usize = 2000;
@@ -52,6 +53,50 @@ fn line(g: &str, r: &Value) -> String {
         parts.push(format!("+{n} under it"));
     }
     parts.join(" · ") + "\n"
+}
+
+const SWAPS: usize = 5;
+
+/// Returns the changes of the person here that lost to a newer one in a sync (see `conflicts::open`) on board `only`, or on every board For you reads, each with its `board`.
+pub fn swaps(db: &Db, only: Option<&str>) -> Vec<Value> {
+    let boards = crate::special::userboard::sources(db).unwrap_or_default().into_iter().filter(|b| only.is_none_or(|o| o == b.id));
+    let mut out = Vec::new();
+    for b in boards {
+        for mut x in crate::store::conflicts::open(db, &b.id, &Value::Object(b.meta.clone())).unwrap_or_default() {
+            x["board"] = Value::String(b.id.clone());
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// Returns the part of Today that lists `swaps`, empty without any: how many they are and where to take one back, then up to `SWAPS`, one a line, with what went, what stayed and who kept theirs.
+pub fn swapped(swaps: &[Value]) -> String {
+    if swaps.is_empty() {
+        return String::new();
+    }
+    let mut s = format!("Changes of yours that lost to a newer one ({}); to take one back: the page, Settings > Cloud\n", swaps.len());
+    for x in swaps.iter().take(SWAPS) {
+        let place = x["card"].as_str().map_or_else(|| plain(&x["board"]), |c| format!("{} [{}:{c}]", clip(x["card_title"].as_str().unwrap_or_default(), 40), plain(&x["board"])));
+        let who = x["kept_by"].as_str().map(|w| format!(" ({})", clip(w, 30))).unwrap_or_default();
+        let what = if x["field"] == crate::sync::TEXT && !x["card"].is_null() {
+            let kept = x["kept"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let gone: Vec<&Value> = x["lost"].as_array().into_iter().flatten().filter(|l| !kept.contains(l)).collect();
+            let more = if gone.len() > 1 { format!(" (+{} more lines)", gone.len() - 1) } else { String::new() };
+            match gone.iter().map(|l| plain(l)).find(|l| !l.trim().is_empty()) {
+                Some(l) => format!("text: yours \"{}\"{more}, theirs stayed{who}", clip(&l, 60)),
+                None => format!("text: you took lines out, and they stayed{who}"),
+            }
+        } else {
+            let show = |v: &Value| if v.is_object() || v.as_array().is_some_and(|l| l.iter().any(Value::is_object)) { "…".to_string() } else { clip(&crate::cli::fmt::fmt_value(v), 40) };
+            format!("{}: yours \"{}\", stayed \"{}\"{who}", plain(&x["field"]), show(&x["lost"]), show(&x["kept"]))
+        };
+        s.push_str(&format!("- {place} · {what}\n"));
+    }
+    if swaps.len() > SWAPS {
+        s.push_str(&format!("  +{} more\n", swaps.len() - SWAPS));
+    }
+    s
 }
 
 /// Returns whether row `r` of the day `day` had its last change more than `RECENT_DAYS` before the start of that day; a row or a day without a time has not.
@@ -126,6 +171,17 @@ pub fn text(day: &Value, cli: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn what_lost_in_a_sync_is_listed_with_who_kept_theirs() {
+        assert_eq!(swapped(&[]), "");
+        let text = json!({"board": "s", "card": "1", "card_title": "Hero", "field": "md", "lost": ["# Hero", "- [ ] from a"], "kept": ["# Hero", "- [ ] from b"], "kept_by": "bia"});
+        let title = json!({"board": "s", "card": "1", "card_title": "Hero", "field": "title", "lost": "Hero A", "kept": "Hero", "kept_by": "bia"});
+        let said = swapped(&[text, title.clone()]);
+        assert!(said.starts_with("Changes of yours that lost to a newer one (2)"), "{said}");
+        assert!(said.contains("- Hero [s:1] · text: yours \"- [ ] from a\", theirs stayed (bia)\n- Hero [s:1] · title: yours \"Hero A\", stayed \"Hero\" (bia)\n"), "{said}");
+        assert!(swapped(&vec![title; 7]).ends_with("  +2 more\n"));
+    }
 
     #[test]
     fn text_shows_what_matters_in_each_group() {

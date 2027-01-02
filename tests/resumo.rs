@@ -215,7 +215,8 @@ fn a_divergence_waits_for_the_person_before_done() {
     let (_, err, code) = dev(h, &["move", "1", "done"]);
     assert_ne!(code, 0);
     assert!(err.contains("divergence"), "{err}");
-    assert_eq!(dev(h, &["reply", "1", "1", "aceito"]).2, 0);
+    devboard::cli::heard::keep(h, "s1", "aceito assim, pode seguir").unwrap();
+    assert_eq!(dev(h, &["reply", "1", "1", "aceito assim, pode seguir"]).2, 0);
     let (_, err, code) = dev(h, &["move", "1", "done"]);
     assert_eq!(code, 0, "{err}");
 }

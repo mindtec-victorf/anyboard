@@ -3,7 +3,7 @@ use crate::model::card::due_key;
 use crate::model::derive::checklist;
 use crate::model::ids::check_by;
 use crate::model::lanes::{self, Lane};
-use crate::model::text::{pretty, truthy};
+use crate::model::text::truthy;
 use crate::model::time::{now, parse_ts};
 use crate::special::userboard::sources;
 use crate::store::board::{append_board_event, Board};
@@ -43,6 +43,11 @@ fn open_group(lanes: &[Lane], c: &Map<String, Value>) -> Option<usize> {
         return Some(2);
     }
     (matches!(state_of(c), Some("doing" | "final")) || truthy(c.get("claimed_by"))).then_some(1)
+}
+
+/// Returns whether card `c` waits for the person on a board with columns `lanes` (see `open_group`).
+pub fn for_person(lanes: &[Lane], c: &Map<String, Value>) -> bool {
+    open_group(lanes, c) == Some(0)
 }
 
 /// Returns the group (an index of `GROUPS`) a card belongs to: that of `open_group`, or finished for a done card that was finished today and is neither a divider or link card nor in a `later` column.
@@ -99,7 +104,7 @@ pub fn waiting(db: &Db, board: Option<&str>) -> Result<Vec<(String, Map<String, 
     let mut out = Vec::new();
     for b in sources(db)?.into_iter().filter(|b| board.is_none_or(|id| id == b.id)) {
         let lanes = b.lanes();
-        out.extend(b.cards_with(&db.conn, false)?.into_iter().filter(|c| open_group(&lanes, c) == Some(0)).map(|c| (b.id.clone(), c)));
+        out.extend(b.cards_with(&db.conn, false)?.into_iter().filter(|c| for_person(&lanes, c)).map(|c| (b.id.clone(), c)));
     }
     Ok(out)
 }
@@ -252,7 +257,7 @@ fn last_work(db: &Db, board: &str, ids: &[&str]) -> Result<HashMap<String, Strin
         .conn
         .prepare_cached(
             "SELECT card, ts, max(julianday(ts)) FROM events WHERE board = ?1 AND card IN (SELECT value FROM json_each(?2)) \
-             AND kind NOT IN ('claim', 'release', 'message', 'reply', 'react', 'unsay', 'resay') GROUP BY card",
+             AND kind NOT IN ('claim', 'release', 'message', 'reply', 'react', 'unsay', 'resay', 'reword') GROUP BY card",
         )
         .map_err(sql_err)?;
     let rows = st.query_map(params![board, json!(ids).to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default()))).map_err(sql_err)?;
@@ -302,26 +307,27 @@ pub fn gather(db: &Db, board: Option<&str>) -> Result<Value> {
 /// Marks column `key` of board `b` as "ideas and future" (`on`: its cards stay out of Today) or clears the mark, stores the columns in the board metadata and logs a `columns` board event with the key and the columns, in one transaction; writes nothing when the column already is that way. Returns the columns. Fails with `unknown column <repr>; columns: <keys>`.
 pub fn set_later(db: &mut Db, b: &mut Board, key: &str, on: bool, by: &str) -> Result<Vec<Lane>> {
     let by = check_by(by)?;
-    let mut ls = b.lanes();
-    if lanes::find(&ls, key)?.later == on {
-        return Ok(ls);
-    }
-    for l in ls.iter_mut().filter(|l| l.key == key) {
-        l.later = on;
-    }
-    let mut meta = b.meta.clone();
-    meta.insert("lanes".into(), lanes::to_meta(&ls));
-    let stored = pretty(&Value::Object(meta.clone())) + "\n";
+    let home = db.home.clone();
     db.write(|ctx| {
-        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", params![stored, b.id]).map_err(sql_err)?;
+        *b = Board::open(ctx.tx, &home, &b.id)?;
+        let mut ls = b.lanes();
+        if lanes::find(&ls, key)?.later == on {
+            return Ok(ls);
+        }
+        let cards = b.all_cards(ctx.tx, false)?;
+        for l in ls.iter_mut().filter(|l| l.key == key) {
+            l.later = on;
+        }
+        let (meta, _) = crate::store::board::edit_meta(ctx, &b.id, |m| Ok(m.insert("lanes".into(), lanes::to_meta(&ls))))?;
         let mut payload = Map::new();
         payload.insert("key".into(), json!(key));
         payload.insert("lanes".into(), lanes::to_meta(&ls));
         append_board_event(ctx, &b.id, "columns", payload, &by)?;
-        Ok(())
-    })?;
-    b.meta = meta;
-    Ok(ls)
+        let was = b.clone();
+        b.meta = meta;
+        b.keeps_waiting(ctx, &was, &cards)?;
+        Ok(ls)
+    })
 }
 
 #[cfg(test)]
@@ -460,7 +466,7 @@ mod tests {
         a.add(&mut db, "2", "Shipped", obj(json!({"status": "done"})), None, "claude", None).unwrap();
         let mut meta = b.meta.clone();
         meta.insert("links".into(), json!(["a:1"]));
-        db.conn.execute("UPDATE boards SET meta_json = ?1 WHERE id = 'b'", [pretty(&Value::Object(meta))]).unwrap();
+        db.conn.execute("UPDATE boards SET meta_json = ?1 WHERE id = 'b'", [crate::model::text::pretty(&Value::Object(meta))]).unwrap();
         let day = gather(&db, None).unwrap();
         assert_eq!((ids(&day, "doing"), ids(&day, "finished")), (vec!["a:1".to_string()], vec!["a:2".to_string()]));
         set_later(&mut db, &mut a, "doing", true, "claude").unwrap();

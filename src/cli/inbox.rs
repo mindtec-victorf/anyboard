@@ -12,7 +12,7 @@ const TITLE: usize = 160;
 
 /// Returns the title of the inbox board: Portuguese when `DEVBOARD_LANG` starts with `pt`, else English.
 fn title() -> &'static str {
-    if std::env::var("DEVBOARD_LANG").is_ok_and(|l| l.to_lowercase().starts_with("pt")) { "Caixa de entrada" } else { "Inbox" }
+    if crate::cli::fmt::portuguese() { "Caixa de entrada" } else { "Inbox" }
 }
 
 /// Keeps `text` for the user as a card of the inbox board, creating the board when missing and bringing it back when archived, and returns the card's id and view. The card is for the user, signed by `by`, with the first line of `text` as the title, cut to `TITLE` characters, and the rest of `text` and `note` as its text. An open card with the same title is returned as it is, so saying it twice keeps one. Fails when `text` is blank.

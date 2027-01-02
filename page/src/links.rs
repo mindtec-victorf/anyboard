@@ -1,5 +1,5 @@
 use crate::api::ops;
-use crate::dom::{by_id, el, focus, icon, key, q, spawn, target_value, El};
+use crate::dom::{by_id, el, focus, icon, key, q, spawn, target_value, window, El};
 use crate::i18n::{t, tf};
 use crate::sites::{host, icon_for, ICONS};
 use crate::ui::toast;
@@ -24,9 +24,16 @@ struct St {
 type Done = Rc<dyn Fn()>;
 
 /// Returns whether `url` is an http or https address, the only links the page opens.
-fn web(url: &str) -> bool {
+pub fn web(url: &str) -> bool {
     let l = url.trim_start().to_ascii_lowercase();
     l.starts_with("https://") || l.starts_with("http://")
+}
+
+/// Opens `url` in another tab, which gets no hold of this page, when it is a web address (see `web`); does nothing otherwise.
+pub fn open_web(url: &str) {
+    if web(url) {
+        let _ = window().open_with_url_and_target_and_features(url, "_blank", "noopener");
+    }
 }
 
 /// Returns a board's links (`bookmarks` of its metadata) that are http or https addresses, favorites first, each group in the order it was added.
@@ -252,6 +259,13 @@ fn set_on(row: &Element, k: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_web_address_opens_and_only_a_hex_color_is_a_color() {
+        assert!(web("https://a.com") && web(" HTTP://a.com") && !web("javascript:0") && !web("//a.com") && !web("#/b/x"));
+        let v = json!({"a": "#1F6f5c", "b": "red;x", "c": "#fff", "d": 1});
+        assert_eq!(["a", "b", "c", "d"].map(|k| crate::val::hex(&v, k)), [Some("#1F6f5c".to_string()), None, None, None]);
+    }
 
     #[test]
     fn only_web_links_show_and_favorites_come_first() {

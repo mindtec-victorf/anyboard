@@ -16,12 +16,13 @@ pub fn since(db: &Db, bid: &str, since: i64) -> Result<Value> {
     }
     let b = Board::open(&db.conn, &db.home, bid)?;
     let seq = crate::sync::max_seq(&db.conn)?;
-    let me = owner::me(&db.conn);
-    let mut st = db.conn.prepare("SELECT card, line FROM events WHERE board = ?1 AND card <> '' AND seq > ?2 AND seq <= ?3 ORDER BY seq").map_err(sql_err)?;
-    let rows = st.query_map(params![bid, since, seq], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(sql_err)?;
+    let (me, veil) = (owner::me(&db.conn), crate::store::veil::Veil::read(&db.conn));
+    let mut st = db.conn.prepare("SELECT card, line, actor FROM events WHERE board = ?1 AND card <> '' AND seq > ?2 AND seq <= ?3 ORDER BY seq").map_err(sql_err)?;
+    let rows = st.query_map(params![bid, since, seq], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))).map_err(sql_err)?;
     let mut changed: Vec<(String, Vec<Map<String, Value>>)> = Vec::new();
-    for (card, line) in rows.flatten() {
-        let Ok(ev) = serde_json::from_str(&line).map(|e| owner::seen(e, me.as_deref())) else { continue };
+    for (card, line, actor) in rows.flatten() {
+        let Ok(mut ev) = serde_json::from_str(&line).map(|e| owner::seen(owner::vouched(e, actor.as_deref(), me.as_deref()), me.as_deref())) else { continue };
+        veil.event(&mut ev);
         match changed.iter_mut().find(|(id, _)| *id == card) {
             Some((_, l)) => l.push(ev),
             None => changed.push((card, vec![ev])),
@@ -80,7 +81,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Db::open_rw(dir.path()).unwrap();
         Board::init(&mut db, "a", "A", &[], None, dir.path()).unwrap();
-        let send = |ops: Value| crate::server::ops::batch(dir.path(), json!({"board": "a", "by": "cerne", "ops": ops}).as_object().cloned().unwrap(), None).unwrap();
+        let send = |ops: Value| crate::server::ops::batch(dir.path(), json!({"board": "a", "by": "cerne", "ops": ops}).as_object().cloned().unwrap(), None, false).unwrap();
         send(json!([{"op": "add", "card": "1", "title": "One", "md": "- [ ] x\n"}, {"op": "add", "card": "2", "title": "Two"}]));
         let all = since(&db, "a", 0).unwrap();
         assert_eq!((all["cards"].as_array().unwrap().len(), &all["cards"][0]["items"][0]["text"]), (2, &json!("x")));

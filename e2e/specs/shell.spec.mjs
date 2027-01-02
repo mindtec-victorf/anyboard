@@ -50,14 +50,14 @@ test('the avatar menu with an account lists the Cloud items', async ({ open, pag
   await page.route('**/api/cloud', (r) => r.fulfill({ json: {
     cloud: 'https://c.example.test', signed: true, connecting: false, start: null, opens: false, error: null, failed: 0, key: '', boards: [],
     account: { name: 'Ana Souza', email: 'ana@example.test', photo: null, space: 'Casa', role: 'owner', agents: 2 },
-    links: { account: 'https://c.example.test/cloud/#/conta', agents: 'https://c.example.test/cloud/#/agentes', teams: 'https://c.example.test/cloud/#/times', panel: 'https://c.example.test/cloud/#/pessoas' },
+    links: { account: 'https://c.example.test/cloud/#/conta', agents: 'https://c.example.test/cloud/#/conta', teams: 'https://c.example.test/cloud/#/times', panel: 'https://c.example.test/cloud/#/pessoas' },
   } }));
   await open('#/');
   await expect(page.locator('#profile .mav b')).toHaveText('AS');
   await page.click('#profile');
   await expect(page.locator('#ctx-menu .mwho > div > b')).toHaveText('Ana Souza');
   await expect(page.locator('#ctx-menu .mwho small')).toHaveText('Casa · Owner');
-  await expect(page.locator(ITEMS)).toHaveText(['My account', /^Connected agents\s*2$/, 'Spaces and teams', 'Management panel', /^My deadlines/, 'Settings', 'Sign out']);
+  await expect(page.locator(ITEMS)).toHaveText(['My account', /^Computers and platforms\s*2$/, 'Spaces and teams', 'Management panel', /^My deadlines/, 'Settings', 'Sign out']);
   await expect(page.locator('#ctx-menu .mtheme')).toContainText('Theme');
 });
 
@@ -150,4 +150,25 @@ test('each signal dot of a card says only its own meaning', async ({ open, page 
   const dot = page.locator('.c[data-id="4"] .dots i').nth(2);
   await dot.hover();
   await expect(page.locator('[role=tooltip]')).toHaveText('State: Waiting for you');
+});
+
+test('at 320 px the top bar fits, with Today and the profile in sight and targets of 44 px', async ({ open, page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await open('#/b/checkout');
+  expect(await page.evaluate(() => document.querySelector('#top').scrollWidth <= 320)).toBe(true);
+  for (const s of ['#tb-name', '#tb-more', '.foryou-pill', '#profile']) {
+    const box = await page.locator(`#top ${s}`).boundingBox();
+    expect(box.x + box.width).toBeLessThanOrEqual(320);
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  }
+  await page.click('#tb-more');
+  await expect(page.locator('#ctx-menu')).toContainText('Filters');
+});
+
+test('archiving a board offers Undo, which brings it back', async ({ open, page }) => {
+  await open('#/b/checkout');
+  await page.click('#tb-name');
+  await page.locator('#ctx-menu button', { hasText: 'Archive board' }).click();
+  await page.locator('#toast button', { hasText: 'Undo' }).click();
+  await expect(page.locator('#home')).toContainText('Acme Checkout');
 });

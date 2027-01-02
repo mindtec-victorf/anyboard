@@ -1,6 +1,6 @@
 use crate::deadlines::{board_dot, open, with};
 use crate::dom::{by_id, el, icon, key, now, parse_date, set_timeout, spawn, El, Kid};
-use crate::i18n::{t, tf};
+use crate::i18n::{counted, t, tf};
 use crate::md::{inline_tokens, Tok};
 use crate::router::go;
 use crate::card::robot;
@@ -37,11 +37,6 @@ pub async fn load() -> bool {
 /// Returns whether Today was loaded since the page opened.
 pub fn loaded() -> bool {
     DAY_DATA.with(|x| !x.borrow().is_null())
-}
-
-/// Returns the text of `key` for `count` things: `<key>_one` for exactly one, else `key` with its `{n}`.
-fn counted(key: &str, count: usize) -> String {
-    if count == 1 { t(&format!("{key}_one")) } else { tf(key, &[("n", &count)]) }
 }
 
 /// Returns how many rows each group of Today has, in the order of `GROUPS`.
@@ -197,11 +192,8 @@ pub fn line(to: &str, main: &[String], mark: Option<El>, small: &[String]) -> El
     row.c(el("span.pz-t").c(title).c(gobs(&urls)).c(mark).c(el("small").c(small.join(" · "))))
 }
 
-/// Returns who works on row `r`: "With you" when it waits for the person (`mine`); every agent of its `agents` else, by name when it is one, or, when there are several, the bot avatars of the first two, a third one with `+<how many more>` when there are others, and how many they are, with all the names on hover and for screen readers; "Nobody now" without any.
-fn people(r: &Value, mine: bool) -> Kid {
-    if mine {
-        return with(&json!({"assignee": "user"}));
-    }
+/// Returns who works on row `r`: every agent of its `agents`, by name when it is one, or, when there are several, the bot avatars of the first two, a third one with `+<how many more>` when there are others, and how many they are, with all the names on hover and for screen readers; "Nobody now" without any.
+fn people(r: &Value) -> Kid {
     let names: Vec<String> = arr(r, "agents").iter().map(crate::val::text).collect();
     match names.len() {
         0 => el("span.wh").c(t("today.nobody")).into(),
@@ -217,16 +209,12 @@ fn people(r: &Value, mine: bool) -> Kid {
     }
 }
 
-/// Returns one row of group `i` (see `line`): what to do or the card's title, why it is behind, and in small text the card it is about, its next action or when it was finished, with how many other cards the row stands for; then the board with its color dot, who works on it (see `people`) and its progress.
+/// Returns one row of group `i` (see `line`): the card's title, why it is behind, and in small text the card it is about, its next action or when it was finished, with how many other cards the row stands for; then the board with its color dot, who works on it (see `people`) and its progress.
 fn row(r: &Value, i: usize) -> El {
     let title = s(r, "title");
-    let action = [s(r, "ask"), s(r, "next")].into_iter().find(|x| i == 0 && !x.is_empty());
     let mut small: Vec<String> = Vec::new();
     if has(r, "parent") {
         small.push(s(get(r, "parent"), "title"));
-    }
-    if action.is_some() {
-        small.push(title.clone());
     }
     if (i == 1 || i == 2) && has(r, "next") {
         small.push(tf("today.next", &[("text", &s(r, "next"))]));
@@ -237,11 +225,10 @@ fn row(r: &Value, i: usize) -> El {
     if has(r, "more") {
         small.push(tf("today.under", &[("n", &s(r, "more"))]));
     }
-    let main: Vec<String> = action.into_iter().chain([title]).collect();
     let progress = n(r, "progress").map(num_text).map(|p| el("span.td-p").c(el("span.bar").c(el("b").style(format!("width:{p}%")))).c(format!("{p}%")));
-    line(&format!("{}:{}", s(r, "board"), s(r, "id")), &main, (i == 2).then(|| stale_mark(r, "stale.long")).flatten(), &small)
+    line(&format!("{}:{}", s(r, "board"), s(r, "id")), &[title], (i == 2).then(|| stale_mark(r, "stale.long")).flatten(), &small)
         .c(board_cell(&s(r, "board"), s(r, "board_title")))
-        .c(people(r, i == 0))
+        .c(people(r))
         .c(progress.unwrap_or_else(|| el("span")))
 }
 
@@ -265,14 +252,15 @@ pub fn over(view: web_sys::Element) -> web_sys::Element {
     el("div.td-v").c(filters("#/for-you")).c(el("div.td-in").c(view)).e()
 }
 
-/// Renders Today unfiltered: the title, how many things wait for the person and the count of each group; the filters; then the groups waiting for you, in progress, behind and finished today, each with its count and its newest rows, `SHOWN` of them until the person asks for the rest (empty groups are left out, and a text takes their place when all are empty); and a last discreet line with how many cards are blocked by others.
+/// Renders Today unfiltered: the title, how many things wait for the person and the count of each group; the filters; then what waits for the person with the same rows and buttons as Para você (see `mine::groups`), and the groups in progress, behind and finished today, each with its count and its newest rows, `SHOWN` of them until the person asks for the rest (empty groups are left out, and a text takes their place when all are empty); and a last discreet line with how many cards are blocked by others.
 pub fn render() -> web_sys::Element {
     let day = DAY_DATA.with(|x| x.borrow().clone());
-    let count = counts(&day);
+    let mut count = counts(&day);
+    count[0] = crate::mine::waiting();
     let whole = WHOLE.with(|w| *w.borrow());
     let sum: Vec<El> = (0..4).filter(|i| count[*i] > 0).map(|i| el("span").c(el("i").style(format!("background:{}", GROUPS[i].1))).c(count_text(i, count[i]))).collect();
-    let mut body: Vec<Kid> = Vec::new();
-    for (i, (g, _)) in GROUPS.iter().enumerate().filter(|(i, _)| count[*i] > 0) {
+    let mut body = crate::mine::groups();
+    for (i, (g, _)) in GROUPS.iter().enumerate().skip(1).filter(|(i, _)| count[*i] > 0) {
         let shown = if whole[i] { count[i] } else { SHOWN };
         let rows: Vec<El> = arr(&day, g).iter().take(shown).map(|r| row(r, i)).collect();
         let more = (count[i] > shown).then(|| {

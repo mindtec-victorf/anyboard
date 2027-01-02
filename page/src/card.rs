@@ -1,7 +1,7 @@
 use crate::dom::{due_end, due_time, el, brand_icon, icon, now, parse_date, El};
 use crate::i18n::{t, tf};
 use crate::ui::{agent_brand, prio_label, status_of};
-use crate::val::{arr, get, has, n, s, text};
+use crate::val::{arr, get, has, hex, n, s, text};
 use serde_json::{json, Value};
 use wasm_bindgen::JsCast;
 use web_sys::Element;
@@ -24,7 +24,10 @@ fn kind_card(c: &Value, o: &CardOpts) -> Option<Element> {
         _ => return None,
     };
     let b = b.data("id", &id).a("title", if url.is_empty() { title.clone() } else { format!("{title} · {url}") }).a("aria-label", format!("#{id} {title}"));
-    let b = if has(c, "color") { b.style(format!("--ct:{}", s(c, "color"))) } else { b };
+    let b = match hex(c, "color") {
+        Some(color) => b.style(format!("--ct:{color}")),
+        None => b,
+    };
     let b = if o.draggable { b.a("draggable", "true") } else { b };
     Some(if o.selected { b.cls("sel") } else { b }.e())
 }
@@ -84,7 +87,8 @@ pub fn render_card(c: &Value, o: &CardOpts) -> Element {
     if o.selected {
         classes.push("sel");
     }
-    if has(c, "color") {
+    let color = hex(c, "color");
+    if color.is_some() {
         classes.push("tint");
     }
     if cls == "you" {
@@ -98,8 +102,8 @@ pub fn render_card(c: &Value, o: &CardOpts) -> Element {
         b = b.a("draggable", "true");
     }
     let asker = o.request.as_ref().map(|(by, _)| by.as_str());
-    if has(c, "color") {
-        b = b.style(format!("--ct:{}", s(c, "color")));
+    if let Some(color) = color {
+        b = b.style(format!("--ct:{color}"));
     }
     b.a("title", s(c, "title")).a("aria-label", format!("#{id} {} · {st_text}", s(c, "title")))
         .c(cover(c))
@@ -127,7 +131,7 @@ pub fn file_url(board: &str, card: &str, name: &str) -> String {
     format!("/api/b/{}/cards/{}/files/{}", crate::dom::enc(board), crate::dom::enc(card), crate::dom::enc(name))
 }
 
-/// Returns who has a card, in one muted line that ellipsizes: the agent holding it ("claude-main · working") or how many are on it ("3 agents working", with their open questions to the person), what it is blocked by or waits on, the agent or "any agent" it is for, or "With you".
+/// Returns who has a card, in one muted line that ellipsizes: the agent holding it ("claude-main · working") or how many are on it ("3 agents working", with their open questions to the person), what it is blocked by or waits on, the agent or "any agent" it is for, "With you" when it waits for the person, else "No owner".
 fn holder(c: &Value) -> El {
     let a = s(c, "assignee");
     let crew = crate::crew::agents(c).len();
@@ -146,8 +150,12 @@ fn holder(c: &Value) -> El {
         x.to_string()
     } else if a == "agent" {
         t("for.agent")
-    } else {
+    } else if status_of(c).0 == "you" {
         t("resp.you")
+    } else if let Some(name) = a.strip_prefix("user:") {
+        tf("resp.person", &[("name", &name)])
+    } else {
+        t("resp.none")
     };
     el("span.rwho").a("title", &txt).c(txt)
 }
@@ -215,7 +223,7 @@ pub fn tipped(e: El, rows: Vec<Value>) -> El {
     e.a("title", "").data("tip", &Value::Array(rows).to_string())
 }
 
-/// Returns the overlapping avatars of everyone on a card, each once and each drawn over the next, three at most: the agents on it (green dot and a turning ring; when the claim leads back to its session, class `back` and the claim as JSON in `data-claim`, so a click on it opens that menu), the agent it is for, the agent asking the person a question, a bot for "any agent", and last the person when the card is for them, an agent is asking them, or no agent is on it. When they do not fit, `+X` stands for the ones left out, always before the person. Each has its own tooltip (see `tipped`); that of `+X` lists who it stands for.
+/// Returns the overlapping avatars of everyone on a card, each once and each drawn over the next, three at most: the agents on it (green dot and a turning ring; when the claim leads back to its session, class `back` and the claim as JSON in `data-claim`, so a click on it opens that menu), the agent it is for, the agent asking the person a question, a bot for "any agent", and last the person when the card is for them or an agent is asking them; none on a card nobody has. When they do not fit, `+X` stands for the ones left out, always before the person. Each has its own tooltip (see `tipped`); that of `+X` lists who it stands for.
 fn people(c: &Value, asker: Option<&str>) -> El {
     let crew = crate::crew::agents(c);
     let on = |name: &str| crew.iter().any(|a| s(a, "agent") == name);
@@ -246,7 +254,7 @@ fn people(c: &Value, asker: Option<&str>) -> El {
         list.push(plain("agent", t("for.agent")));
     }
     let asking = asker.is_some_and(|q| !q.is_empty());
-    let you = (list.is_empty() || asking || a == "user" || a.starts_with("user:")).then(|| {
+    let you = (asking || status_of(c).0 == "you" || a == "user").then(|| {
         let mut tip = json!({"b": t("for.you")});
         if asking {
             tip["t"] = json!(t("crew.you_asked"));

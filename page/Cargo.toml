@@ -20,7 +20,7 @@ web-sys = { version = "0.3.107", features = [
   "HtmlInputElement", "HtmlTextAreaElement", "HtmlSelectElement", "HtmlButtonElement", "HtmlImageElement",
   "HtmlCollection", "DomTokenList", "DomStringMap", "CssStyleDeclaration", "DomRect", "Location", "Storage",
   "MediaQueryList", "Navigator", "EventSource", "MessageEvent", "Request", "RequestInit", "Response", "Headers",
-  "File", "FileList", "RequestCache", "Blob", "ScrollIntoViewOptions", "ScrollLogicalPosition", "SvgElement", "HtmlOptionElement",
+  "File", "FileList", "RequestCache", "Blob", "ScrollIntoViewOptions", "ScrollLogicalPosition", "SvgElement", "HtmlOptionElement", "console",
 ] }
 
 [profile.release]

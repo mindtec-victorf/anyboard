@@ -9,6 +9,7 @@ use crate::model::derive::{changed_sections, checklist, sections};
 use crate::query::fold;
 use crate::store::board::Board;
 use crate::store::db::Db;
+use crate::store::hands::{by_line, credited, Hands};
 use crate::store::read::state_of;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -338,15 +339,18 @@ fn tree(db: &Db, b: &Board, cid: &str) -> Result<String> {
             continue;
         }
         let (_, md, _) = b.read_card(&db.conn, &id)?;
-        let mut part = format!("=== {}\n", card_line(&view).trim());
+        let (hands, told) = (b.hands(&db.conn, &id)?, b.signed_view(&db.conn, &view));
+        let mut part = format!("=== {}\n", card_line(&told).trim());
         if !get(&view, "brief").is_empty() {
-            part.push_str(&format!("brief: {}\n", get(&view, "brief")));
+            part.push_str(&format!("brief: {}\n", get(&told, "brief")));
         }
         for m in said.iter().filter(|m| get(m, "card") == id) {
             let what = if get(m, "to") == "user" { "question to the person" } else { "message for you" };
-            part.push_str(&format!("{what} #{} from {}: {}\n", m.get("n").and_then(Value::as_i64).unwrap_or(0), get(m, "by"), get(m, "text")));
+            part.push_str(&format!("{what} #{} from {}: {}\n", m.get("n").and_then(Value::as_i64).unwrap_or(0), crate::store::owner::signed(m, "by"), m.get("text").map(crate::model::text::flat).unwrap_or_default()));
         }
-        out.push(part + &numbered(&tidy(&md, &b.render_template(&get(&view, "title")))));
+        let kept = tidy(&md, &b.render_template(&get(&view, "title")));
+        let shown = numbered(&kept);
+        out.push(part + &hands.map_or(shown.clone(), |h| h.text(&kept, &shown)));
     }
     Ok(out.iter().map(|p| p.trim_end()).collect::<Vec<_>>().join("\n\n"))
 }
@@ -356,9 +360,14 @@ pub fn tail(at: &str) -> String {
     format!("whole text: {} text {at}", cli_invocation())
 }
 
-/// Returns the whole text `md` of a card as one reads it to start or to close the work: without what nobody wrote (see `tidy`), its items with their numbers (see `numbered`) and, on a card agents divided, their owners, by the card view `view`; empty when it hands nothing over beyond its items (see `size`).
-pub fn whole(md: &str, view: &Map<String, Value>, template: &str) -> String {
-    if size(md, template) == 0 { String::new() } else { format!("{}\n", numbered(&crate::cli::crew::marked(&tidy(md, template), view)).trim()) }
+/// Returns the whole text `md` of a card as one reads it to start or to close the work: without what nobody wrote (see `tidy`), its items with their numbers (see `numbered`) and, on a card agents divided, their owners, by the card view `view`, and with what other people wrote marked, by `hands` (see `Hands::text`); empty when it hands nothing over beyond its items (see `size`).
+pub fn whole(md: &str, view: &Map<String, Value>, template: &str, hands: Option<&Hands>) -> String {
+    if size(md, template) == 0 {
+        return String::new();
+    }
+    let kept = tidy(md, template);
+    let shown = numbered(&crate::cli::crew::marked(&kept, view));
+    format!("{}\n", hands.map_or(shown.clone(), |h| h.text(&kept, &shown)).trim())
 }
 
 /// Returns the file with the text of card `cid` of `b`, as the shell of the caller takes the path.
@@ -456,15 +465,15 @@ fn written(name: &str, body: &str) -> Vec<String> {
 
 const LARGE: usize = 30_000;
 
-/// Returns what to tell who writes on card `cid` of board `bid`, whose text is `md` now, when the text passed `LARGE` characters: its size, its largest section without checklist items and the command that takes that section out; None below that.
+/// Returns what to tell who writes on card `cid` of board `bid`, whose text is `md` now, when the text passed `LARGE` characters: its size, the command that gives a front its own subcard, its largest section without checklist items and the command that takes that section out; None below that.
 fn bloated(md: &str, cid: &str, bid: &str) -> Option<String> {
     let size = md.chars().count();
     let all = sections(md);
     let (name, len) = all.iter().filter(|(n, b)| checklist(b).is_empty() && !is_summary(n)).map(|(n, b)| (*n, b.chars().count())).max_by_key(|s| s.1).filter(|_| size > LARGE)?;
-    Some(format!("the card has {size} characters in {} sections, too much to read; take the old ones out, the largest first ({len}): text {} --section {} --move-to {} --board {}", all.len(), arg(cid), arg(name), arg(&format!("{cid}-old")), arg(bid)))
+    Some(format!("the card has {size} characters in {} sections, too much to read; when it holds more than one front, give each its own subcard and write there: add {} --title \"<front>\" --parent {} --board {}; take the old sections out, the largest first ({len}): text {} --section {} --move-to {} --board {}", all.len(), arg(&format!("{cid}-<front>")), arg(cid), arg(bid), arg(cid), arg(name), arg(&format!("{cid}-old")), arg(bid)))
 }
 
-/// Runs `text --section <name> --move-to <to>`: appends the section to card `to` of the same board, created archived and related to this one when there is none, then leaves a line with its link in its place. The copy is written first, so a
+/// Runs `text --section <name> --move-to <to>`: appends the section to card `to` of the same board, created archived and related to this one when there is none, with what another person wrote told as `Hands::text` tells it, then leaves a line with its link in its place. The copy is written first, so a
 /// failure in between leaves the section in both. Refuses a section with checklist items, which count for the card.
 pub fn shed(ctx: &Ctx, c: &Common, card: &str, name: &str, to: &str) -> Result<()> {
     let mut db = ctx.rw()?;
@@ -480,16 +489,16 @@ pub fn shed(ctx: &Ctx, c: &Common, card: &str, name: &str, to: &str) -> Result<(
     }
     let title = fields.get("title").and_then(Value::as_str).unwrap_or(&tc);
     let name = name.trim_start_matches('#').trim();
-    let kept = format!("## {name}\n\n{body}\n");
+    let kept = format!("## {name}\n\n{}\n", by_line(tb.hands(&db.conn, &tc)?.as_ref(), &body));
     if tb.read_card(&db.conn, to).is_ok() {
-        tb.rewrite_with(&mut db, to, &by, None, |md| Ok(format!("{}\n\n{kept}", md.trim_end()).trim_start().to_string()))?;
+        tb.rewrite_with(&mut db, to, &by, None, None, |md| Ok(format!("{}\n\n{kept}", md.trim_end()).trim_start().to_string()))?;
     } else {
         tb.add(&mut db, to, &format!("{title} (old sections)"), Map::new(), Some(kept), &by, None)?;
         tb.set(&mut db, to, Map::from_iter([("archived".to_string(), json!(true))]), None, &by, None, None)?;
         tb.relate(&mut db, &tc, &format!("{}:{to}", tb.id), true, &by, None)?;
     }
     let link = format!("Moved to {}:{to}: devboard text {} --section {} --board {}", tb.id, arg(to), arg(name), arg(&tb.id));
-    tb.rewrite_with(&mut db, &tc, &by, None, |md| {
+    tb.rewrite_with(&mut db, &tc, &by, None, None, |md| {
         if md[within(md, name)?].trim() != body {
             return Err(BoardError::Usage(format!("section {name:?} changed meanwhile; it is copied in {to}, run it again")));
         }
@@ -499,12 +508,29 @@ pub fn shed(ctx: &Ctx, c: &Common, card: &str, name: &str, to: &str) -> Result<(
     Ok(())
 }
 
-/// Runs `text`: a reading, but with `--json`, first tells on stderr, apart from the text, that the parent card has decisions and rules that hold here too (see `screen::above`). With `find`, prints the lines that have every word of it, each as `<number in the file> · <section> · <line>`; else prints the text of a card without what nobody wrote (see `tidy`), or its section `part` as it is, or with `under` the card and the open ones under it (see `tree`); a card whose text hands nothing over yet starts with its brief. Or writes the text as `rewritten` says, or with `add` puts those lines at the end of the text or of `part` (see `put`, for `near`), `set` or `add` being `-` for the text on stdin, and with `next` the card's next step too. A write logs a `text` event that keeps the text before it (see `Board::rewrite`). With a blank `short` and nothing to write, prints the summary and its `tail`. With any other `short` it also writes the summary of the card, up to `SUMMARY` characters, in the section the text has for it or a new one; the answer to a write is one line that names every section it wrote, with its size: a `## ` heading inside the new content makes one of its own. After a write other than `add` that leaves a text longer than that without a summary, or with an older one, the line says how to write it, each once per session and card. The text is read and written in one transaction. Fails when the section to read does not exist, naming the ones there are, and for `next` without a text to write.
+/// Fails when summary `short` has more than `SUMMARY` characters, saying what goes in one.
+pub fn check_summary(short: Option<&str>) -> Result<()> {
+    match short.map(|s| s.trim().chars().count()).filter(|n| *n > SUMMARY) {
+        Some(n) => Err(BoardError::Usage(format!("a summary has up to {SUMMARY} characters, got {n}: what was decided and why, where it stands, what to avoid; the detail stays in its sections"))),
+        None => Ok(()),
+    }
+}
+
+/// Returns the heading of the summary of card text `md`: the one it has, else `Resumo` when `DEVBOARD_LANG` is Portuguese and `Summary` in any other language.
+fn summed(md: &str) -> String {
+    let own = sections(md).into_iter().map(|s| s.0.to_string()).find(|n| is_summary(n));
+    own.unwrap_or_else(|| if std::env::var("DEVBOARD_LANG").is_ok_and(|l| l.starts_with("pt")) { "Resumo".into() } else { "Summary".into() })
+}
+
+/// Writes `short` as the summary of the text of card `cid` of `b`, signed `by`, in the place of the one it has.
+pub fn summarize(b: &Board, db: &mut Db, cid: &str, by: &str, short: &str) -> Result<()> {
+    b.rewrite_with(db, cid, by, None, None, |cur| Ok(with_section(cur, &summed(cur), short.trim()))).map(|_| ())
+}
+
+/// Runs `text`: a reading, but with `--json`, first tells on stderr, apart from the text, that the parent card has decisions and rules that hold here too and what other people wrote on the card (see `screen::above`). With `find`, prints the lines that have every word of it, each as `<number in the file> · <section> · <line>`; else prints the text of a card without what nobody wrote (see `tidy`), or its section `part` as it is, or with `under` the card and the open ones under it (see `tree`); a card whose text hands nothing over yet starts with its brief. Or writes the text as `rewritten` says, or with `add` puts those lines at the end of the text or of `part` (see `put`, for `near`), `set` or `add` being `-` for the text on stdin, and with `next` the card's next step too. A write logs a `text` event that keeps the text before it (see `Board::rewrite`). With a blank `short` and nothing to write, prints the summary and its `tail`. With any other `short` it also writes the summary of the card, up to `SUMMARY` characters, in the section the text has for it or a new one; the answer to a write is one line that names every section it wrote, with its size: a `## ` heading inside the new content makes one of its own. After a write other than `add` that leaves a text longer than that without a summary, or with an older one, the line says how to write it, each once per session and card. The text is read and written in one transaction. Fails when the section to read does not exist, naming the ones there are, and for `next` without a text to write.
 #[allow(clippy::too_many_arguments)]
 pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<String>, near: Option<(bool, String)>, replace: Option<(String, String)>, part: Option<&str>, next: Option<&str>, under: bool, short: Option<&str>, find: Option<&str>) -> Result<()> {
-    if let Some(n) = short.map(|s| s.trim().chars().count()).filter(|n| *n > SUMMARY) {
-        return Err(BoardError::Usage(format!("a summary has up to {SUMMARY} characters, got {n}: what was decided and why, where it stands, what to avoid; the detail stays in its sections")));
-    }
+    check_summary(short)?;
     if next.is_some() && set.is_none() && add.is_none() && replace.is_none() && short.is_none() {
         return Err(BoardError::Usage("--next goes with a new text (--add, --set, --replace or --summary); alone, use set <card> --next".into()));
     }
@@ -522,16 +548,17 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
         return Ok(());
     }
     let (fields, cur, _) = tb.read_card(&db.conn, &tc)?;
+    let hands = if writes { None } else { tb.hands(&db.conn, &tc)? };
     if let Some(said) = find {
         let found = having(&cur, part, said)?;
         if found.is_empty() {
             return Err(no_line(&cur, part, said));
         }
-        out(&found.iter().map(|r| format!("{} · {}{}\n", r.n, if r.section.is_empty() { String::new() } else { format!("{} · ", r.section) }, r.line)).collect::<String>());
+        out(&found.iter().map(|r| format!("{} · {}{}\n", r.n, if r.section.is_empty() { String::new() } else { format!("{} · ", r.section) }, credited(r.line, hands.as_ref().and_then(|h| h.line(r.line))))).collect::<String>());
         return Ok(());
     }
     if short.is_some_and(|s| s.trim().is_empty()) && set.is_none() && add.is_none() && replace.is_none() {
-        let told = summary(&cur).unwrap_or_else(|| "no summary yet; write one: --summary \"...\"".into());
+        let told = summary(&cur).map(|s| by_line(hands.as_ref(), &s)).unwrap_or_else(|| "no summary yet; write one: --summary \"...\"".into());
         out(&format!("{told}\n{}\n", tail(&format!("{} --board {}", arg(&tc), arg(&tb.id)))));
         return Ok(());
     }
@@ -542,15 +569,18 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
     };
     let (set, add) = (typed(set)?, typed(add)?);
     let replace = replace.as_ref().map(|(old, with)| (old.as_str(), with.as_str()));
-    let summed = |md: &str| sections(md).into_iter().map(|s| s.0.to_string()).find(|n| is_summary(n)).unwrap_or_else(|| if std::env::var("DEVBOARD_LANG").is_ok_and(|l| l.starts_with("pt")) { "Resumo".into() } else { "Summary".into() });
     if set.is_some() || add.is_some() || replace.is_some() || short.is_some() {
-        let (cur, new) = tb.rewrite_with(&mut db, &tc, &by_of(c), None, |cur| {
+        let read = set.is_some().then(|| crate::cli::notice::read_at(&ctx.home, &tb.id, &tc, part));
+        let (cur, new) = tb.rewrite_with(&mut db, &tc, &by_of(c), None, read, |cur| {
             let new = match add.as_deref() {
                 Some(body) => put(cur, part, body, near.as_ref().map(|(after, said)| (*after, said.as_str())))?,
                 None => rewritten(cur, set.as_deref(), replace, part)?.unwrap_or_else(|| cur.to_string()),
             };
             Ok(short.map(|s| with_section(&new, &summed(&new), s)).unwrap_or(new))
         })?;
+        if set.is_some() {
+            crate::cli::notice::read_now(&ctx.home, &tb.id, &tc, part, tb.text_seq(&db.conn, &tc)?);
+        }
         let named = short.map(|_| summed(&new));
         if let Some(n) = next {
             tb.set(&mut db, &tc, Map::from_iter([("next".to_string(), json!(n))]), None, &by_of(c), None, None)?;
@@ -589,14 +619,15 @@ pub fn text(ctx: &Ctx, c: &Common, card: &str, set: Option<String>, add: Option<
         out(&format!("saved · {}\n{}", told.join(" · "), unlisted(&cur, &new, &tc, &tb.id)));
         return Ok(());
     }
+    crate::cli::notice::read_now(&ctx.home, &tb.id, &tc, part, tb.text_seq(&db.conn, &tc)?);
     let shown = match part {
         None => {
             let field = |k: &str| fields.get(k).and_then(Value::as_str).unwrap_or("");
             let template = tb.render_template(field("title"));
             let brief = Some(field("brief")).filter(|b| !b.is_empty() && size(&cur, &template) == 0);
-            brief.map(|b| format!("brief: {b}\n\n")).unwrap_or_default() + &tidy(&cur, &template)
+            brief.map(|b| format!("brief: {}\n\n", credited(b, hands.as_ref().and_then(|h| h.field("brief"))))).unwrap_or_default() + &by_line(hands.as_ref(), &tidy(&cur, &template))
         }
-        Some(name) => cur[within(&cur, name)?].to_string(),
+        Some(name) => by_line(hands.as_ref(), &cur[within(&cur, name)?]),
     };
     out(&format!("{}\n", shown.trim_end().trim_start_matches(['\r', '\n'])));
     Ok(())

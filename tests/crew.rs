@@ -48,6 +48,23 @@ fn agents_share_a_card_by_item() {
 }
 
 #[test]
+fn finish_says_when_the_next_step_stays_because_others_hold_items() {
+    let t = root();
+    let run = |who: &str, args: &[&str]| dev(t.path(), who, &[args, &["--board", "p"]].concat());
+    run("setup", &["release", "1"]);
+    run("setup", &["set", "1", "--next", "review"]);
+    run("ana", &["claim", "1", "--item", "1"]);
+    run("bia", &["claim", "1", "--item", "2"]);
+    let (out, err, code) = run("ana", &["finish", "1", "--did", "1", "--next", "publish"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("next step NOT changed while others hold items; yours is in your release note, and set 1 --next \"...\" changes it"), "{out}");
+    let shown = run("bia", &["show", "1"]).0;
+    assert!(shown.contains("next: review") && shown.contains("ana release next: publish"), "{shown}");
+    let out = run("bia", &["finish", "1", "--did", "2", "--next", "ship"]).0;
+    assert!(out.contains("next step: ship") && !out.contains("NOT changed"), "{out}");
+}
+
+#[test]
 fn time_is_added_and_imported_once() {
     let t = root();
     let run = |args: &[&str]| dev(t.path(), "setup", &[args, &["--board", "p"]].concat());
@@ -128,6 +145,7 @@ fn a_line_lost_to_an_old_copy_is_told_once_with_the_way_back() {
     std::fs::write(&file, format!("{old}\n- from beto\n")).unwrap();
     std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
     let (_, err, _) = dev(t.path(), "dani", &["show", "p/1"]);
+    assert!(err.contains("Taken out on purpose? Nothing to do."), "{err}");
     assert!(err.contains("cris wrote: - use A, because B") && err.contains("text 1 --section Decisions --add \"use A, because B\" --board p"), "{err}");
     assert!(!dev(t.path(), "dani", &["show", "p:1"]).1.contains("cris wrote"), "once for each");
     assert!(dev(t.path(), "cris", &["note", "p:1", "x"]).1.contains("cris wrote"), "who lost it is told too");

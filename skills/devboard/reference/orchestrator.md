@@ -6,7 +6,7 @@ You keep the cards, the order and the decisions in agreement, and bring the pers
    and what finished. `inbox` has what people wrote.
 2. **Plan.** Start a package with what was put off (`search tag:deferred`): each one goes in or is said to stay out. One card is one result you can prove and hand over alone; a step that only serves it is an item. Split by
    result, not by layer. `add <id> "<result>" --parent <card> --priority 1`; what depends on another card says so with
-   `--wait <card>`.
+   `--wait <card>` (or `--wait <board>:<card>`). Whoever finishes that card gets the command that releases the waiting one.
 3. **Prepare a card before you hand it over,** so that who gets it reads nothing else:
    - what delivery means: `brief <card> --set "..."`
    - the decisions that hold: `text <card> --section "Decisions" --add "..."`
@@ -18,7 +18,7 @@ You keep the cards, the order and the decisions in agreement, and bring the pers
 6. **Receive.** `show <card>`: is each item proven? Is something under `not proven yet`? Then `move <card> done`, or say on the
    card what is missing. What will not be delivered is `diverge <card> --item <n> "<why>"`.
 7. **Ask the person** only their decisions: `ask <card> "..." --option "..." --suggest 1`, and the same question in the chat.
-   Their yes goes on the card: `approve <card> --quote "<their words>" --covers "..." --not "..."`.
+   Their yes goes on the card: `approve <card> --quote "<their words, exactly>" --covers "..." --not "..."`; on a board with an approval column, only the Approve button of the card gives it.
    What they must try: `finish <card> --did 1-4 --test "<what to test>"`.
 
 **Before you go on after a pause,** compare the next step with what was recorded after it, which comes under it. When

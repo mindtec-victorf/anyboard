@@ -39,7 +39,7 @@ impl Resp {
 
 /// Runs the devboard CLI against a data root.
 fn dev(home: &Path, args: &[&str]) {
-    let st = Command::new(env!("CARGO_BIN_EXE_devboard")).args(args).env_remove("DEVBOARD_ROLLOUTS").env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").status().unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_devboard")).args(args).env_remove("DEVBOARD_ROLLOUTS").env_remove("DEVBOARD_SESSION").env_remove("CLAUDE_CODE_SESSION_ID").env_remove("CLAUDE_CODE_HOST_SESSION_ID").env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").status().unwrap();
     assert!(st.success(), "{args:?}");
 }
 
@@ -111,12 +111,18 @@ fn dechunk(mut b: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Sends a JSON request (`X-Board: 1` when `board_header`) and returns the response.
+/// Returns the key the server at `port` asks of its writes, as `GET /api/config` gives it.
+fn key_of(port: u16) -> String {
+    raw(port, "GET", "/api/config", &[], b"", None).json()["key"].as_str().unwrap().to_string()
+}
+
+/// Sends a JSON request (`X-Board: 1` and the key of the server when `board_header`) and returns the response.
 fn req(srv: &Srv, method: &str, path: &str, body: Option<Value>, board_header: bool) -> Resp {
     let data = body.map(|b| b.to_string().into_bytes()).unwrap_or_default();
     let mut h: Vec<(&str, String)> = vec![("Content-Length", data.len().to_string()), ("Content-Type", "application/json".into())];
     if board_header {
         h.push(("X-Board", "1".into()));
+        h.push(("X-Board-Key", key_of(srv.port)));
     }
     raw(srv.port, method, path, &h, &data, None)
 }
@@ -126,6 +132,7 @@ fn upload(srv: &Srv, name: &str, data: &[u8], board_header: bool) -> Resp {
     let mut h: Vec<(&str, String)> = vec![("Content-Length", data.len().to_string()), ("X-Filename", name.into())];
     if board_header {
         h.push(("X-Board", "1".into()));
+        h.push(("X-Board-Key", key_of(srv.port)));
     }
     raw(srv.port, "POST", "/api/b/p/cards/1/files", &h, data, None)
 }
@@ -273,12 +280,13 @@ fn upload_range_types_and_detach() {
     assert_eq!((r.status, r.body.as_slice(), r.header("accept-ranges").as_deref()), (200, &data[..], Some("bytes")));
     assert_eq!(req(&s, "POST", "/api/b/p/cards/1/detach", Some(json!({"name": "final video.mp4"})), true).status, 200);
     assert_eq!(req(&s, "GET", "/api/b/p/cards/1/files/final%20video.mp4", None, false).status, 404);
-    assert_eq!(raw(s.port, "POST", "/api/b/p/cards/1/files", &[("X-Board", "1".into()), ("Content-Length", "1".into())], b"x", None).status, 400);
-    assert_eq!(raw(s.port, "POST", "/api/b/p/cards/1/files", &[("X-Board", "1".into()), ("X-Filename", "a".into()), ("Content-Length", "-1".into())], b"", None).status, 400);
+    assert_eq!(raw(s.port, "POST", "/api/b/p/cards/1/files", &[("X-Board", "1".into()), ("X-Board-Key", key_of(s.port)), ("Content-Length", "1".into())], b"x", None).status, 400);
+    assert_eq!(raw(s.port, "POST", "/api/b/p/cards/1/files", &[("X-Board", "1".into()), ("X-Board-Key", key_of(s.port)), ("X-Filename", "a".into()), ("Content-Length", "-1".into())], b"", None).status, 400);
     for (name, sandboxed) in [("a.pdf", false), ("b.html", true)] {
         upload(&s, name, b"x", true);
         let r = raw(s.port, "GET", &format!("/api/b/p/cards/1/files/{name}"), &[], b"", None);
-        assert_eq!(r.header("content-security-policy").is_some_and(|c| c.contains("sandbox")), sandboxed, "{name}");
+        let policy = r.header("content-security-policy").unwrap_or_default().to_string();
+        assert_eq!((policy.contains("sandbox"), policy.contains("default-src 'none'")), (sandboxed, !sandboxed), "{name}");
     }
     let body = "# PRD ç".as_bytes();
     upload(&s, "prd.md", body, true);
@@ -358,7 +366,7 @@ fn claims_requests_reply_rank_and_user_board() {
     let r = req(&s, "POST", "/api/b/p/cards/1/reply", Some(json!({"n": 1, "text": "app.example.com"})), true);
     assert_eq!((r.status, r.json()["open"].as_bool()), (200, Some(false)));
     let c = req(&s, "GET", "/api/b/p/cards/1", None, false).json();
-    assert_eq!(c["assignee"], "agent:codex");
+    assert_eq!(c["assignee"], "agent");
     let r = req(&s, "POST", "/api/b/p/cards/1/move", Some(json!({"etag": c["etag"], "status": c["column"], "rank": -2})), true);
     assert_eq!((r.status, r.json()["rank"].as_i64(), r.json().get("status").cloned()), (200, Some(-2), None));
 }
@@ -378,6 +386,9 @@ fn mcp_over_http_runs_tools_and_refuses_foreign_pages() {
     let body = call(json!({"board": "p", "ops": []})).to_string().into_bytes();
     let foreign = raw(s.port, "POST", "/mcp", &[("Content-Length", body.len().to_string()), ("Content-Type", "application/json".into()), ("Origin", "https://evil.example".into())], &body, None);
     assert_eq!(foreign.status, 403);
+    for (origin, status) in [(format!("http://localhost:{}", s.port), 200), ("http://localhost:9999".into(), 403)] {
+        assert_eq!(raw(s.port, "POST", "/mcp", &[("Content-Length", body.len().to_string()), ("Content-Type", "application/json".into()), ("Origin", origin.clone())], &body, None).status, status, "{origin}");
+    }
     let form = raw(s.port, "POST", "/mcp", &[("Content-Length", body.len().to_string()), ("Content-Type", "text/plain".into())], &body, None);
     assert_eq!(form.status, 415);
 }
@@ -452,4 +463,63 @@ fn every_card_field_has_a_name_in_english_and_portuguese() {
         let missing: Vec<&str> = devboard::model::card::allowed_fields().into_iter().filter(|f| !texts[format!("f.{f}")].is_string()).collect();
         assert!(missing.is_empty(), "{lang}: {missing:?}");
     }
+}
+
+#[test]
+fn a_batch_with_a_refused_op_writes_nothing() {
+    let s = start(|_| {});
+    let before = req(&s, "GET", "/api/b/p/cards/1?events=0", None, false).json();
+    dev(&s.home, &["diverge", "1", "falta algo", "--board", "p"]);
+    std::fs::write(s.home.join("p/x.txt"), "bytes").unwrap();
+    dev(&s.home, &["attach", "1", s.home.join("p/x.txt").to_str().unwrap(), "--board", "p"]);
+    let mine = req(&s, "GET", "/api/b/p/cards/1?events=0", None, false).json();
+    assert_ne!(before["events"], mine["events"]);
+    let ops = json!([{"op": "message", "card": "1", "text": "oi"}, {"op": "text", "card": "1", "md": "outro texto"}, {"op": "detach", "card": "1", "name": "x.txt"}, {"op": "add", "card": "2", "title": "Novo"}, {"op": "move", "card": "1", "status": "done"}]);
+    let r = req(&s, "POST", "/api/ops", Some(json!({"board": "p", "ops": ops})), true);
+    assert_eq!(r.status, 400, "{}", r.json());
+    assert_eq!(req(&s, "GET", "/api/b/p/cards/1?events=0", None, false).json(), mine);
+    assert_eq!(req(&s, "GET", "/api/b/p", None, false).json()["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(std::fs::read_to_string(s.home.join("p/files/1/x.txt")).unwrap(), "bytes");
+}
+
+#[test]
+fn a_write_needs_the_key_of_this_start_and_no_foreign_origin() {
+    let s = start(|_| {});
+    let key = key_of(s.port);
+    assert!(key.len() >= 32, "{}", key.len());
+    let body = json!({"board": "p", "ops": [{"op": "message", "card": "1", "text": "oi"}]}).to_string().into_bytes();
+    let post = |extra: &[(&str, String)]| {
+        let mut h = vec![("Content-Length", body.len().to_string()), ("Content-Type", "application/json".into()), ("X-Board", "1".into())];
+        h.extend(extra.iter().cloned());
+        raw(s.port, "POST", "/api/ops", &h, &body, None)
+    };
+    for (extra, code) in [(vec![], "key"), (vec![("X-Board-Key", "x".repeat(key.len()))], "key")] {
+        let r = post(&extra);
+        assert_eq!((r.status, r.json()["code"].as_str()), (403, Some(code)));
+    }
+    let own = ("Origin", format!("http://127.0.0.1:{}", s.port));
+    assert_eq!(post(&[("X-Board-Key", key.clone()), ("Origin", "https://example.com".into())]).status, 403);
+    assert_eq!(post(&[("X-Board-Key", key.clone()), ("Origin", "null".into())]).status, 403);
+    assert_eq!(post(&[("X-Board-Key", key.clone()), own]).status, 200);
+    assert_eq!(post(&[("X-Board-Key", key.clone())]).status, 200);
+    assert_ne!(key, key_of(start(|_| {}).port));
+}
+
+#[test]
+fn an_upload_that_does_not_say_its_size_is_refused() {
+    let s = start(|_| {});
+    let h = [("Transfer-Encoding", "chunked".to_string()), ("X-Filename", "a.txt".into()), ("X-Board", "1".into()), ("X-Board-Key", key_of(s.port))];
+    let r = raw(s.port, "POST", "/api/b/p/cards/1/files", &h, b"3\r\nabc\r\n0\r\n\r\n", None);
+    assert_eq!(r.status, 411);
+    assert!(!s.home.join("p/files/1/a.txt").exists());
+}
+
+#[test]
+fn the_next_number_of_a_board_counts_its_archived_cards() {
+    let s = start(|h| {
+        dev(h, &["add", "2", "--title", "Dois", "--board", "p"]);
+        dev(h, &["archive", "--card", "2", "--board", "p"]);
+    });
+    let b = req(&s, "GET", "/api/b/p", None, false).json();
+    assert_eq!((b["cards"].as_array().unwrap().len(), &b["next_id"]), (1, &json!(3)));
 }

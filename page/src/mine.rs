@@ -1,8 +1,8 @@
 use crate::compose::enter_sends;
 use crate::datefield::{date_field, page_iso};
 use crate::deadlines::open;
-use crate::dom::{by_id, el, enc, focus, icon, listen, now, spawn, target_value, today_iso, El, Kid};
-use crate::i18n::{t, tf};
+use crate::dom::{by_id, el, enc, focus, icon, listen, now, session_get, session_set, spawn, target_value, today_iso, El, Kid};
+use crate::i18n::{counted, t, tf};
 use crate::router::go;
 use crate::today::{board_cell, filters, gobs, head, plain};
 use crate::ui::toast;
@@ -15,6 +15,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlTextAreaElement};
 
 const DAY: f64 = 86_400_000.0;
+const DRAFTS_AT: &str = "devboard.drafts";
 const SHOWN: usize = 3;
 const GROUPS: [&str; 3] = ["answer", "test", "do"];
 const OLD_GROUPS: [&str; 3] = ["solved", "idle", "open"];
@@ -25,7 +26,7 @@ thread_local! {
     static MADE: RefCell<(String, Value)> = const { RefCell::new((String::new(), Value::Null)) };
     static HIDDEN: RefCell<HashSet<String>> = RefCell::default();
     static WHOLE: RefCell<HashSet<&'static str>> = RefCell::default();
-    static DRAFTS: RefCell<HashMap<String, String>> = RefCell::default();
+    static DRAFTS: RefCell<HashMap<String, String>> = RefCell::new(session_get(DRAFTS_AT).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default());
     static PICKED: RefCell<HashMap<String, bool>> = RefCell::default();
     static ARCHIVED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
 }
@@ -109,7 +110,7 @@ fn act_on(keys: Vec<String>, act: impl std::future::Future<Output = bool> + 'sta
     crate::draw(false);
     spawn(async move {
         if act.await {
-            return DRAFTS.with(|d| d.borrow_mut().retain(|k, _| !keys.contains(k)));
+            return drafts(|d| d.retain(|k, _| !keys.contains(k)));
         }
         HIDDEN.with(|h| h.borrow_mut().retain(|k| !keys.contains(k)));
         crate::draw(false);
@@ -127,11 +128,6 @@ fn when(ts: &str) -> String {
 /// Returns how many whole days ago `ts` was, at least 1.
 fn days(ts: &str) -> i64 {
     ((now() - crate::dom::parse_date(ts)) / DAY).floor().max(1.0) as i64
-}
-
-/// Returns the text of `key` for `count` things: `<key>_one` for exactly one, else `key` with its `{n}`.
-fn counted(key: &str, count: usize) -> String {
-    if count == 1 { t(&format!("{key}_one")) } else { tf(key, &[("n", &count)]) }
 }
 
 /// Returns a small button with `label`, `main` for the one the row suggests, that runs `run`.
@@ -156,10 +152,36 @@ pub fn choices(q: &Value, send: Rc<dyn Fn(String)>, other: Option<El>) -> Option
     Some(el("div.dvc").c(held).c((!list.is_empty()).then(|| el("div.dvo").c(list))))
 }
 
+/// Returns the text kept as draft `key` (see `keep_draft`), None when there is none.
+pub fn draft(key: &str) -> Option<String> {
+    DRAFTS.with(|d| d.borrow().get(key).cloned())
+}
+
+/// Changes the drafts with `f` and saves them in `sessionStorage`, so they outlive a reload of the page but not its tab.
+fn drafts<R>(f: impl FnOnce(&mut HashMap<String, String>) -> R) -> R {
+    DRAFTS.with(|d| {
+        let r = f(&mut d.borrow_mut());
+        session_set(DRAFTS_AT, &json!(*d.borrow()).to_string());
+        r
+    })
+}
+
+/// Keeps `text` as draft `key` until the tab closes, or drops the draft with None or an empty text.
+pub fn keep_draft(key: &str, text: Option<String>) {
+    drafts(|d| match text.filter(|x| !x.is_empty()) {
+        Some(x) => d.insert(key.to_string(), x),
+        None => d.remove(key),
+    });
+}
+
+/// Drops every draft, as when the person signs out: the next one to use this tab does not find them.
+pub fn forget_drafts() {
+    drafts(|d| d.clear());
+}
+
 /// Opens or closes the text box of row `key`, focused when it opens.
 fn toggle_box(key: &str) {
-    let opened = DRAFTS.with(|d| {
-        let mut d = d.borrow_mut();
+    let opened = drafts(|d| {
         if d.remove(key).is_some() {
             return false;
         }
@@ -179,7 +201,7 @@ fn writer(key: &str, hint: String, label: String, send: Rc<dyn Fn(String)>) -> O
     area.set_value(&draft);
     let k = key.to_string();
     listen(&area, "input", false, move |e| {
-        DRAFTS.with(|d| d.borrow_mut().insert(k.clone(), target_value(&e)));
+        drafts(|d| d.insert(k.clone(), target_value(&e)));
     });
     let a = area.clone();
     let go: Rc<dyn Fn()> = Rc::new(move || {
@@ -356,24 +378,27 @@ fn page(id: &str, name: String, sub: String, on: &str, body: Vec<Kid>) -> Elemen
     el("section.home").a("id", id).c(head(name.clone(), sub, Vec::new())).c(filters(on)).c(el("div.pz-wrap").a("role", "region").a("aria-label", name).c(body)).e()
 }
 
-/// Renders Para você as a list: how many agents stopped to wait for the person, then the questions to answer, the cards to test and the things to do, each group with its first `SHOWN` rows until the person asks for the rest; or a text when nothing waits. The board, the table and the timeline of the same place are drawn by `today::over`.
-pub fn render() -> Element {
+/// Returns the groups of what waits for the person (see `render`), each a heading and its rows with their buttons; empty when nothing waits.
+pub fn groups() -> Vec<Kid> {
     let data = MINE.with(|m| m.borrow().clone());
     let mut body: Vec<Kid> = Vec::new();
-    let mut stopped = HashSet::new();
     for g in GROUPS {
         let all = rows(&data, g);
         if all.is_empty() {
             continue;
-        }
-        if g == "answer" {
-            stopped.extend(all.iter().filter(|r| has(r, "stopped")).map(|r| s(r, "by")));
         }
         let shown = if WHOLE.with(|w| w.borrow().contains(g)) { all.len() } else { SHOWN };
         let row = match g { "answer" => ask_row, "test" => test_row, _ => do_row };
         body.push(heading(g, all.len()).into());
         body.push(el("div.pz-l").c(all.iter().take(shown).map(row).collect::<Vec<_>>()).c(more(g, all.len().saturating_sub(shown))).into());
     }
+    body
+}
+
+/// Renders Para você as a list: how many agents stopped to wait for the person, then the questions to answer, the cards to test and the things to do, each group with its first `SHOWN` rows until the person asks for the rest; or a text when nothing waits. The board, the table and the timeline of the same place are drawn by `today::over`.
+pub fn render() -> Element {
+    let mut body = groups();
+    let stopped: HashSet<String> = MINE.with(|m| rows(&m.borrow(), "answer").iter().filter(|r| has(r, "stopped")).map(|r| s(r, "by")).collect());
     let count = waiting();
     let sub = if count == 0 { t("today.sub_none") } else if stopped.is_empty() { counted("today.sub", count) } else { counted("mine.agents_stopped", stopped.len()) };
     if body.is_empty() {
@@ -522,7 +547,7 @@ fn decide(text: String) {
     let (key, before) = MADE.with(|m| m.borrow().clone());
     let ts = format!("{}T{}", today_iso(), js_sys::Date::new_0().to_time_string().as_string().unwrap_or_default().get(..8).unwrap_or("00:00:00"));
     MADE.with(|m| m.borrow_mut().1 = decided(&before, &text, &ts));
-    let draft = DRAFTS.with(|d| d.borrow_mut().remove(&key));
+    let draft = drafts(|d| d.remove(&key));
     let going = crate::guess::begin();
     crate::draw(false);
     spawn(async move {
@@ -537,7 +562,7 @@ fn decide(text: String) {
                 m.borrow_mut().1 = before;
             }
         });
-        DRAFTS.with(|d| draft.map(|x| d.borrow_mut().insert(key, x)));
+        drafts(|d| draft.map(|x| d.insert(key, x)));
         crate::draw(false);
     });
 }

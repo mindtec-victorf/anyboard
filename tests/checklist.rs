@@ -42,6 +42,52 @@ fn claim_and_start_refuse_a_card_without_checklist_and_show_how_to_write_one() {
     assert!(out.contains("checklist:\n  1 [ ] login refuses a wrong password (cargo test --test login)\n  2 [ ] page shows the error"), "claim shows the checklist: {out}");
 }
 
+/// Runs the binary like `dev`, as session `who` and its agent `claude-<who>`.
+fn by(home: &Path, who: &str, args: &[&str]) -> (String, String) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+    c.args(args).args(["--board", "p"]).env("DEVBOARD_HOME", home).env("DEVBOARD_NOTIFY", "0").env("DEVBOARD_AGENT", format!("claude-{who}")).env("DEVBOARD_SESSION", who);
+    let o = c.output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    (String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into())
+}
+
+#[test]
+fn a_whole_text_over_lines_nobody_read_tells_what_it_took_out() {
+    let t = board();
+    let h = t.path();
+    by(h, "ana", &["text", "1", "--set", "# Login\n\n## Notes\n\nfrom ana\n"]);
+    by(h, "bia", &["text", "1", "--section", "Notes", "--add", "from bia"]);
+    let (_, err) = by(h, "ana", &["text", "1", "--set", "# Login\n\n## Notes\n\nfrom ana, again\n"]);
+    assert!(err.contains("claude-bia wrote: from bia") && err.contains("bring it back:") && !err.contains("wrote: from ana"), "{err}");
+    by(h, "bia", &["text", "1", "--section", "Notes", "--add", "from bia, later"]);
+    by(h, "ana", &["text", "1"]);
+    let (_, err) = by(h, "ana", &["text", "1", "--set", "# Login\n\n## Notes\n\nfrom ana\n"]);
+    assert!(!err.contains("later"), "what one read and took out is no surprise: {err}");
+}
+
+#[test]
+fn a_whole_text_over_lines_of_another_session_of_the_same_agent_tells_what_it_took_out() {
+    let t = board();
+    let h = t.path();
+    let write = |session: Option<&str>, args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+        c.args(args).args(["--board", "p"]).env("DEVBOARD_HOME", h).env("DEVBOARD_NOTIFY", "0").env("DEVBOARD_AGENT", "claude").env_remove("DEVBOARD_LANG");
+        for k in ["DEVBOARD_SESSION", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID"] {
+            c.env_remove(k);
+        }
+        let o = c.envs(session.map(|s| ("DEVBOARD_SESSION", s))).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    write(Some("s1"), &["text", "1", "--set", "# Login\n\n## Notes\n\nfrom one\n"]);
+    write(Some("s2"), &["text", "1", "--section", "Notes", "--add", "from two"]);
+    let err = write(Some("s1"), &["text", "1", "--set", "# Login\n\n## Notes\n\nfrom one, again\n"]);
+    assert!(err.contains("claude wrote: from two") && !err.contains("wrote: from one"), "{err}");
+    write(None, &["text", "1", "--section", "Notes", "--add", "from nowhere"]);
+    let err = write(Some("s1"), &["text", "1", "--set", "# Login\n\n## Notes\n\nfrom one, last\n"]);
+    assert!(!err.contains("from nowhere") && !err.contains("wrote: from one"), "no session on one side, or its own lines: {err}");
+}
+
 #[test]
 fn sem_checklist_lets_the_claim_through_and_logs_why() {
     let t = board();
@@ -86,7 +132,11 @@ fn final_and_done_refuse_open_items_unless_a_divergence_names_them() {
     assert_eq!(dev(h, &["diverge", "1", "b: out of scope", "--item", "2"]).2, 0);
     let (_, err, code) = dev(h, &["move", "1", "final"]);
     assert!(code != 0 && err.contains("divergence waiting for the person"), "the person answers first: {err}");
-    assert_eq!(dev(h, &["reply", "1", "1", "ok", "--by", "human"]).2, 0);
+    let (out, _, code) = dev(h, &["reply", "1", "1", "ok", "--by", "human"]);
+    assert!(code == 0 && out.contains("to confirm"), "{out}");
+    assert_ne!(dev(h, &["move", "1", "final"]).2, 0, "nobody typed that");
+    devboard::cli::heard::keep(h, "s1", "Pode entregar sem o item dois").unwrap();
+    assert_eq!(dev(h, &["reply", "1", "1", "pode entregar sem o item dois"]).2, 0);
     let (_, err, code) = dev(h, &["move", "1", "final"]);
     assert_eq!(code, 0, "{err}");
 }
@@ -214,7 +264,8 @@ fn an_item_is_taken_out_and_the_history_keeps_it() {
     let h = t.path();
     assert_eq!(dev(h, &["item", "1", "a", "b", "c", "d", "e"]).2, 0);
     assert_eq!(dev(h, &["diverge", "1", "e: outra", "--item", "5"]).2, 0);
-    assert_eq!(dev(h, &["reply", "1", "1", "aceito"]).2, 0);
+    devboard::cli::heard::keep(h, "s1", "aceito entregar sem isso").unwrap();
+    assert_eq!(dev(h, &["reply", "1", "1", "aceito entregar sem isso"]).2, 0);
     assert_ne!(dev(h, &["item", "1", "--remove", "2", "9"]).2, 0);
     assert_ne!(dev(h, &["item", "1", "--remove", "1-5"]).2, 0, "a checklist never ends up empty");
     assert!(dev(h, &["show", "1", "--json"]).0.contains("- [ ] b"), "nothing was written");
@@ -405,6 +456,7 @@ fn a_large_card_is_told_and_its_old_section_moves_to_an_archived_card() {
     let (out, err, code) = dev(h, &["text", "1", "--section", "Goal", "--add", "one more, because it is asked"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("--section Report --move-to 1-old"), "{out}");
+    assert!(out.contains("add \"1-<front>\" --title \"<front>\" --parent 1 --board p"), "{out}");
     let (_, err, code) = dev(h, &["text", "1", "--section", "Goal", "--move-to", "1-old"]);
     assert!(code != 0 && err.contains("checklist items"), "{err}");
     let (out, err, code) = dev(h, &["text", "1", "--section", "Report", "--move-to", "1-old"]);
@@ -425,7 +477,50 @@ fn approvals_open_lists_only_what_was_approved_and_is_not_delivered() {
     }
     assert_eq!(dev(h, &["move", "2", "done"]).2, 0);
     let out = dev(h, &["approvals", "--open"]).0;
-    assert!(out.contains("1 · Login") && !out.contains("Export"), "{out}");
+    assert!(out.contains("1 · Login") && !out.contains("Export") && out.contains("to confirm"), "{out}");
+}
+
+#[test]
+fn next_and_claim_say_that_the_card_needs_a_yes_before_it_starts() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["item", "1", "a", "b"]).2, 0);
+    assert!(!dev(h, &["next"]).0.contains("before you start it"));
+    assert_eq!(dev(h, &["column", "doing", "--approval"]).2, 0);
+    for args in [&["next"][..], &["next", "--claim"], &["claim", "1"]] {
+        let (out, err, code) = dev(h, args);
+        assert!(code == 0 && out.contains("before you start it needs the person's yes") && out.contains("approve 1 --quote"), "{args:?}: {out}{err}");
+    }
+    assert_ne!(dev(h, &["check", "1", "1"]).2, 0);
+}
+
+#[test]
+fn an_approval_column_does_not_open_with_words_an_agent_brings() {
+    let t = board();
+    let h = t.path();
+    assert_eq!(dev(h, &["item", "1", "a"]).2, 0);
+    assert_eq!(dev(h, &["column", "todo", "--approval"]).2, 0);
+    for args in [&["claim", "1"][..], &["set", "1", "--start"], &["move", "1", "doing"]] {
+        let (_, err, code) = dev(h, args);
+        assert!(code != 0 && err.contains("waits for the person's yes"), "{args:?}: {err}");
+    }
+    let yes = ["approve", "1", "--quote", "pode fazer o login agora", "--covers", "all"];
+    let (out, _, code) = dev(h, &yes);
+    assert!(code == 0 && out.contains("to confirm") && out.contains("#1 tells them") && out.contains("Approve button"), "{out}");
+    assert_ne!(dev(h, &["claim", "1"]).2, 0);
+    devboard::cli::heard::keep(h, "s1", "Gostei. Pode fazer o login agora!").unwrap();
+    let (out, _, code) = dev(h, &yes);
+    assert!(code == 0 && out.contains("to confirm") && out.contains("in the AnyBoard app"), "{out}");
+    let (out, _, code) = dev(h, &["reply", "1", "2", "pode fazer o login agora"]);
+    assert!(code == 0 && out.contains("It stays open"), "{out}");
+    let (_, err, code) = dev(h, &["reword", "1", "2", "Azul ou verde?"]);
+    assert!(code != 0 && err.contains("ask again with devboard approve 1"), "{err}");
+    assert_ne!(dev(h, &["claim", "1"]).2, 0);
+    for off in ["--no-approval", "--remove"] {
+        assert_ne!(dev(h, &["column", "todo", off]).2, 0, "{off}");
+    }
+    let open = dev(h, &["requests"]).0;
+    assert!(open.contains("1#2 ") && !open.contains("1#1 "), "the question it replaces is closed: {open}");
 }
 
 #[test]

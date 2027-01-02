@@ -93,8 +93,8 @@ curl -s http://127.0.0.1:8765/mcp -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"summary","arguments":{"board":"anyboard"}}}'
 ```
 
-The server listens on 127.0.0.1 only and refuses requests from web pages of other sites
-(`Origin` not local) and bodies that are not `application/json`.
+The server listens on 127.0.0.1 only, refuses programs of other accounts of this computer on Windows and Linux (403), and refuses requests from web pages of other sites or of other ports of this computer
+(an `Origin` that is not its own) and bodies that are not `application/json`.
 
 ## HTTP API
 
@@ -137,11 +137,22 @@ what another person wrote is signed `user:<name>`.
 
 ### Write
 
-`POST /api/ops` with the header `X-Board: 1` (it keeps web pages of other sites out) runs a batch. Its answer has
+Every `POST` under `/api/` needs two headers: `X-Board: 1` and `X-Board-Key`, with the `key` that `GET /api/config` of the same
+server gives. The key is new each time the server starts: on a 403 with `"code": "key"`, read it again and repeat. An `Origin`
+that is not the server's own page is refused. This keeps out web pages of other sites and programs that post without reading.
+It does not keep out a program running as you, which can read the key, use `/mcp` or open the database. Behind AnyBoard Cloud
+the sign-in takes the place of the key.
+
+On a board with an approval column, what opens a card that waits for the person (`approve`, starting the card, turning the approval off) and the answer to a question
+that only they settle is taken only from the window of the app or from AnyBoard Cloud: any
+other caller gets 400 with `"code": "window"`. `{"op": "column", "key": "next", "approval": true|false}` turns the approval of a column on or off.
+
+`POST /api/ops` runs a batch. Its answer has
 `warnings` when a write passed with a notice, such as a card moved to Final or Done with open checklist items:
 
 ```bash
-curl -s http://127.0.0.1:8765/api/ops -H 'X-Board: 1' -H 'Content-Type: application/json' -d '{
+KEY=$(curl -s http://127.0.0.1:8765/api/config | sed -n 's/.*"key": *"\([^"]*\)".*/\1/p')
+curl -s http://127.0.0.1:8765/api/ops -H 'X-Board: 1' -H "X-Board-Key: $KEY" -H 'Content-Type: application/json' -d '{
   "board": "anyboard", "by": "cerne",
   "ops": [
     {"op": "add", "card": "30", "title": "Weekly report", "fields": {"priority": 2}},
@@ -158,12 +169,23 @@ each to refuse writing over a newer card.
 `{"op": "set", "card": "30", "item_text": {"2": "new text"}}` corrects the text of checklist item 2 (from 1) without
 changing its tick; the history gets an `items` event with `item` and `text: [old, new]`.
 
+`message` and `reply` take an optional `eid`, `page-` and letters, digits or hyphens: sent again with the same one, the comment is
+written once. `person` with it is the `me` of `GET /api/config`; when the server writes as someone else it answers 409 `person`. A
+`reply` with an `eid` to a question to the person answers 409 `question`.
+
 The page also sends `message`, `reply`, `unsay`, `resay`, `move`, `detach`, `reattach`, `react`, `free`, `type_time`, `fix_time` and `use_time`. `{"op": "react", "card": "30", "n": 2,
 "emoji": "👍"}` turns the writer's reaction on message 2 on, or off when it was on (`"reply_by"` and `"reply_ts"`, the `by` and `ts` of an
 answer, aim at that answer);
 the card's `messages` (and their `replies`) then list `reactions: [{emoji, by: [writers]}]`. A message or answer
 mentions someone with `@[label](user:<name>)`, `@[label](agent:<name>)` or `@[label](board:<id>)`; one an agent
 writes that mentions a person shows the person a desktop notice.
+
+A card that waits for a yes, or needs one to start, read by a person who manages the board, has `approval_request: {state: new|changed, covers:
+[{kind: text|items|link|ref|file, label, from?, to?}], by?, approved_at?, etag, n?}`: what the yes covers or, when `changed`,
+what changed since the last one and who changed it; `n` is the open message that tells them about an approval; an answer to it approves nothing. The page answers with
+`{"op": "approve", "card": "30", "yes": true, "etag": "...", "text"?}`, the `etag` being the one of the request: 409 with code
+`stale` when anything it names changed. `"yes": false` holds the card until a yes. The op is refused to agents, to who does not
+manage the board (code `admin`), in `devboard apply` and in MCP.
 
 A card one agent holds whole has it in `claimed_by` (`{agent, since, until, note, session?, host?}`). When several agents are
 on the card, or one holds a checklist item, the card also has `claims`: one entry per agent with the same fields plus `item`
@@ -252,10 +274,10 @@ card's title and column, the cards get the board's default text) or `full` (also
 built-in photo the page shows for it, which the template then keeps as the background. `POST /api/boards` with `{"id", "title", "template": "<template>"}` creates a
 board from it with those columns and one new card per template card (ids 1, 2…).
 
-`POST /api/boards/<board>/group` (same `X-Board: 1` header) with `{"group": "Clients"}` puts the board in that group on the home
+`POST /api/boards/<board>/group` (same headers) with `{"group": "Clients"}` puts the board in that group on the home
 page; `{"group": ""}` returns it to the automatic group (its repository folder).
 
-`POST /api/b/<board>/cards/<card>/agent` (same header, no body) opens a new terminal in the board's
+`POST /api/b/<board>/cards/<card>/agent` (same headers, no body) opens a new terminal in the board's
 repository folder running the agent (`DEVBOARD_AGENT_CMD`, default `claude`) with the card as its request.
 It answers 202 `{dir, prompt}`, 409 when the board has no repository folder on this machine and 404 for an
 unknown card.
@@ -272,6 +294,7 @@ stays out of the process list. Every request then needs these headers, set by th
 | `X-AnyBoard-User` | Who is acting; writes are signed with it (400 when missing) |
 | `X-AnyBoard-Role` | `viewer`, `commenter` or `editor` on the board of the request (400 otherwise) |
 | `X-AnyBoard-Boards` | Comma list of the boards this person may open |
+| `X-AnyBoard-Manages` | Comma list of the boards this person manages, where they may approve cards on the page; without it, none |
 
 A board outside the list answers 404, and `/api/boards`, `/api/today`, search and `/api/events` leave it out. For you (`user`) is
 open to every guest and built only from the boards of the list; a For you card of another board answers 404, and a
@@ -293,11 +316,8 @@ no link to a board the guest cannot open. In `related_cards`, a card of a board 
 machine and let the sync carry the result. The role decides the rest, checked on every step of `run`: a viewer only reads, a
 commenter also uses the steps `ask` and `reply`, an editor also uses `update`, `claim`,
 `release`, `finish`, `next` with `claim`, `column` and `advance`. A
-refused call is a tool result with `isError` set. On AnyBoard Cloud an agent reaches it with its key:
-
-```bash
-claude mcp add --transport http anyboard https://<cloud>/mcp --header "Authorization: Bearer ab_live_…"
-```
+refused call is a tool result with `isError` set. AnyBoard Cloud does not serve `/mcp`: agents use the boards of the
+computer, and the app syncs them.
 
 A board that shows cards of other boards (`devboard link-card`) shows a guest only the linked cards of the boards in
 `X-AnyBoard-Boards`, in the page and in `/mcp` alike: the others are left out of its cards, `links`, counts, history,
@@ -307,13 +327,16 @@ nothing written). Search, in `/api/search` and in the `search` tool, only looks 
 
 ## Sync with AnyBoard Cloud
 
-A board kept on this machine works offline and meets its copy on AnyBoard Cloud when the connection is back.
+A board kept on this machine works offline and meets its copy on AnyBoard Cloud when the connection is back. The person
+installs the app, connects it once (**Conectar à Nuvem**, or `devboard login`), and it syncs; agents only use the local
+board.
 
 ```bash
-export DEVBOARD_CLOUD_URL=https://<cloud> DEVBOARD_CLOUD_KEY=ab_live_…
+devboard login                        # opens the browser; --cloud https://<cloud> for another Cloud
+devboard login --status               # which Cloud, until when the access token is good, no network
+devboard logout                       # forgets the login on this machine
 devboard sync --board site            # once; offline it exits 1 and keeps the work for the next run
 devboard sync --board site --every 30 # keeps going, also through the time offline
-devboard sync --board site --cloud https://<cloud> --key ab_live_…  # flags instead of the environment
 devboard sync --board site --status   # events written here that have not gone out yet, no network
 devboard sync --board old --include-archived  # an archived board the Cloud does not have yet; skipped without the flag
 ```
@@ -326,27 +349,17 @@ that inspects TLS once its certificate is installed there; the Cloud's certifica
 `SSL_CERT_FILE` and `SSL_CERT_DIR` are honoured, and a machine without CA files uses the Mozilla list built into
 devboard.
 
-Instead of an agent key, the sync can sign as you, with your AnyBoard Cloud account:
-
-```bash
-devboard login                        # opens the browser; --cloud https://<cloud> for another Cloud
-devboard sync --board site            # no key needed: signs with the login
-devboard login --status               # which Cloud, until when the access token is good, no network
-devboard logout                       # forgets the login on this machine
-```
-
 `login` is OAuth 2.1 with a loopback redirect and PKCE (S256): it reads the Cloud's
 `/.well-known/oauth-authorization-server`, registers devboard as a public client whose redirect is
 `http://127.0.0.1:<free port>/callback`, opens the Cloud's consent page and trades the code for an access token
 (`ab_oat_…`, one hour) and a refresh token (`ab_ort_…`, 90 days, replaced on each use). Both stay in the data root, in
 `cloud.json`, readable only by you (mode 0600; on Windows only your user has access), never in a repository or in the
 backup. `sync`, `serve` and the app renew the access token on their own before it expires, and once more when the Cloud
-refuses it; a refused refresh token asks for `devboard login` again. A key from `--key` or `DEVBOARD_CLOUD_KEY` wins
-over the login, and the Cloud comes from `--cloud`, else `DEVBOARD_CLOUD_URL`, else the login. `logout` only forgets
-the login here: to end it on the Cloud as well, revoke devboard in Minha conta > Agentes conectados.
+refuses it; a refused refresh token asks for `devboard login` again. The Cloud comes from `--cloud`, else `DEVBOARD_CLOUD_URL`, else the login. `logout` only forgets
+the login here: to end it on the Cloud as well, revoke devboard in Minha conta > Computadores e plataformas.
 
 The page and the desktop app do the same without a terminal: the gear at the top right opens the Cloud settings, where
-**Conectar ao Cloud** runs this same sign-in (same data root, same `cloud.json`), each board can be switched into the
+**Conectar à Nuvem** runs this same sign-in (same data root, same `cloud.json`), each board can be switched into the
 automatic sync and **Desconectar** forgets the login. The indicator next to the search shows whether everything went out.
 They use these routes of the local server, which never answer behind a gateway and never carry a token:
 
@@ -358,7 +371,7 @@ They use these routes of the local server, which never answer behind a gateway a
 | `POST /api/cloud/sync` | Sends what waits and brings what changed, for every board in the automatic sync; the status |
 | `POST /api/cloud/boards/<board>` with `{"on": true}` or `{"on": false}` | Syncs the board now and keeps it syncing, or takes it out; the status |
 
-The POST routes need the `X-Board: 1` header, like every write.
+The POST routes need the headers of every write (see [Write](#write)).
 
 A board that has synced once keeps syncing on its own with that same address, signed in the same way (`DEVBOARD_CLOUD_BOARDS=site,app`
 names the boards instead):
@@ -374,16 +387,21 @@ the newer `updated` wins, with its text (a text or checklist only the other copy
 field both changed to different values keeps the newer one and leaves a `conflict` event by `sync` with
 `{"fields": {"<field>": {"kept": …, "lost": …}}}`, logged once by the side that merges first. The board's settings (columns, brief, tag colors, links, background) merge key by key in the same way:
 a key only one side changed stays, and one both sides changed keeps the newer value and leaves a `conflict` event on the board. The last synced event
-numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with a mark of the Cloud address and account they were kept with (`sync.<board>.with`), the time of the last sync (`sync.<board>.at`) and why the last one failed (`sync.<board>.error`, gone once it syncs), whom "sync everything" is on for (`sync.all_with`), and that of the last failed round (`sync.failed`). A key that may only read the board brings the changes back without sending any; what was written here stays pending (`sync.<board>.unsent`) and goes once the account may edit.
+numbers stay in the data root's `meta` table (`sync.<board>.local`, `sync.<board>.remote`), with a mark of the Cloud address and account they were kept with (`sync.<board>.with`), the time of the last sync (`sync.<board>.at`) and why the last one failed (`sync.<board>.error`, gone once it syncs), whom "sync everything" is on for (`sync.all_with`), and that of the last failed round (`sync.failed`). An account that may only read the board brings the changes back without sending any; what was written here stays pending (`sync.<board>.unsent`) and goes once the account may edit.
 When the Cloud answers with a `seq` before the one already received (it was restored from a backup), the whole history goes and comes again; what the other side already has is not repeated. A push with `again`: true says the sender does this, so a Cloud behind its `since` leaves that push out and merges the whole history that follows.
 A board last synced with another account or another Cloud neither goes nor comes on its own: it waits, with `held: true` in `GET /api/cloud`, until the person asks for it with
-`devboard sync --board <board>` or switches it on in the page, and then all of it goes. The account is the `space` and `account.id` of `GET /api/sync`, so a new sign-in to the same account goes on from where it was; with a Cloud that does not say them, a new sign-in or agent key counts as another account.
+`devboard sync --board <board>` or switches it on in the page, and then all of it goes. The account is the `space` and `account.id` of `GET /api/sync`, so a new sign-in to the same account goes on from where it was; with a Cloud that does not say them, a new sign-in counts as another account.
 A data folder last synced by a version that kept no such mark goes on: its boards, and "sync everything", take the account connected at the first sync, once, and go on from where they were.
 Turning "sync everything" on records the account with it, and fails with nothing changed when the Cloud cannot be asked who it is.
 An attachment that links a path (`attach --link`), or whose name is not a plain file name, stays on the machine that
 wrote it. The image of an uploaded background goes apart, once, after the board: `GET` and `POST /api/b/<board>/background`.
 
-The server side, which AnyBoard Cloud reaches through `serve --behind`, is:
+The app only syncs with AnyBoard Cloud or with the Cloud the person connected in its window (kept as `cloud.trusted` in `meta`); any other address,
+from `--cloud`, `DEVBOARD_CLOUD_URL` or a login, is refused before anything goes out. That sign-in also makes a key for the window (Windows only, in the Credential Manager):
+its public half goes to the consent page as `window_key`, and what the person does there that opens work, and every message, answer and note of theirs, carries `proof`, a signature of the event with its board and card. The Cloud keeps
+as `to_confirm` an approval that comes without a valid one, and keeps the approval columns and the cards that wait as they were. A message, an answer or a note that could pass for the person's and comes without one gets `unproven: true` (`unsworn: true` on a note whose `unproven` lists points), which the page shows beside its author.
+
+The server side, which AnyBoard Cloud reaches through `serve --behind`, is as follows. Without `--behind` both `POST` routes answer 403:
 
 | Request | Answer |
 |---|---|

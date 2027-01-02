@@ -35,7 +35,38 @@ fn ok(home: &Path, url: &str, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
-/// Starts `devboard serve --port 0` on data root `home` and returns it with its address.
+/// Returns the key the page server at `url` asks of its writes, as `GET /api/config` gives it.
+fn key_of(url: &str) -> String {
+    let text = ureq::get(format!("{url}/api/config")).call().unwrap().body_mut().read_to_string().unwrap();
+    serde_json::from_str::<serde_json::Value>(&text).unwrap()["key"].as_str().unwrap().to_string()
+}
+
+/// Stands for a Cloud in front of the page server at `real`: passes each request on with the key of that server, one per connection, and returns its address.
+fn keyed(real: String) -> String {
+    let key = key_of(&format!("http://{real}"));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let (mut conn, real, key) = (conn.unwrap(), real.clone(), key.clone());
+            std::thread::spawn(move || {
+                let mut from = BufReader::new(conn.try_clone().unwrap());
+                let mut head = String::new();
+                while from.read_line(&mut head).unwrap_or(0) > 2 {}
+                let kept: String = head.trim_end().split("\r\n").filter(|l| !["host:", "connection:"].iter().any(|k| l.to_lowercase().starts_with(k))).map(|l| format!("{l}\r\n")).collect();
+                let Ok(mut up) = std::net::TcpStream::connect(&real) else { return };
+                let _ = write!(up, "{kept}Host: {real}\r\nConnection: close\r\nX-Board-Key: {key}\r\n\r\n");
+                let mut to = up.try_clone().unwrap();
+                std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+                let _ = std::io::copy(&mut up, &mut conn);
+                let _ = conn.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    addr
+}
+
+/// Starts `devboard serve --port 0` on data root `home` to stand for the Cloud and returns it with the address that writes to it (see `keyed`).
 fn serve(home: &Path) -> (Srv, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_devboard"))
         .args(["serve", "--port", "0"])
@@ -49,7 +80,7 @@ fn serve(home: &Path) -> (Srv, String) {
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let port = line.split("127.0.0.1:").nth(1).unwrap().split('/').next().unwrap().to_string();
-    (Srv(child), format!("http://127.0.0.1:{port}"))
+    (Srv(child), keyed(format!("127.0.0.1:{port}")))
 }
 
 #[test]
@@ -67,7 +98,8 @@ fn two_machines_meet_through_the_cloud_and_offline_work_waits() {
     ok(&a, &url, &["add", "2", "--title", "Rodape", "--board", "s"]);
     let off = dev(&a, "http://127.0.0.1:9", &["sync", "--board", "s"]);
     assert!(!off.status.success());
-    assert!(String::from_utf8_lossy(&off.stdout).contains("offline"));
+    let told = format!("{}{}", String::from_utf8_lossy(&off.stdout), String::from_utf8_lossy(&off.stderr));
+    assert_eq!((off.status.code(), told.matches("no connection to the Cloud").count(), told.contains("s: error: ")), (Some(2), 1, true), "{told}");
 
     ok(&a, &url, &["sync", "--board", "s"]);
     ok(&b, &url, &["sync", "--board", "s"]);
@@ -331,7 +363,7 @@ fn post_ops(url: &str, board: &str, ops: serde_json::Value) -> String {
     let addr = url.trim_start_matches("http://");
     let body = serde_json::json!({"board": board, "ops": ops}).to_string();
     let mut c = std::net::TcpStream::connect(addr).unwrap();
-    write!(c, "POST /api/ops HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nX-Board: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    write!(c, "POST /api/ops HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nX-Board: 1\r\nX-Board-Key: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", key_of(url), body.len()).unwrap();
     let mut line = String::new();
     BufReader::new(c).read_line(&mut line).unwrap();
     line
@@ -562,7 +594,7 @@ fn fake(real: &str, old: Option<u16>, refuse: Option<&'static str>) -> (String, 
                 let code: u16 = status.split(' ').nth(1).unwrap().parse().unwrap();
                 if let (true, Some(b), 200) = (batch, refuse, code) {
                     let mut v: serde_json::Value = serde_json::from_slice(&back).unwrap();
-                    v["boards"][b] = serde_json::json!({"error": "your role cannot do this on this board", "status": 403});
+                    v["boards"][b] = serde_json::json!({"error": "your role cannot do this on this board", "status": 403, "off": b == "gone"});
                     back = v.to_string().into_bytes();
                 }
                 (code, back)
@@ -625,6 +657,28 @@ fn two_boards_go_in_one_request() {
     for b in ["s", "t"] {
         assert!(bare(&a, &["sync", "--board", b, "--status"]).contains(&format!("{b}: 0 events pending")));
     }
+}
+
+#[test]
+fn a_board_deleted_in_the_cloud_stays_here_and_is_not_sent_again() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let (url, seen) = fake(&real, None, Some("gone"));
+    two_boards(&a);
+    bare(&a, &["init", "gone", "--title", "Gone"]);
+    bare(&a, &["add", "1", "--title", "Kept", "--board", "gone"]);
+    round_on(&a, &url, "s,gone");
+    bare(&a, &["add", "2", "--title", "Later", "--board", "gone"]);
+    bare(&a, &["add", "9", "--title", "Later", "--board", "s"]);
+    round_on(&a, &url, "s,gone");
+    let sent = requests(&seen, "POST /api/sync");
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0]["boards"]["gone"].is_object() && sent[1]["boards"]["gone"].is_null(), "{sent:?}");
+    let sum = bare(&a, &["summary", "--all", "--board", "gone"]);
+    assert!(sum.contains("Kept") && sum.contains("Later"), "{sum}");
+    assert!(bare(&a, &["sync", "--board", "gone", "--status"]).contains("deleted in the Cloud"));
+    assert!(!bare(&cloud, &["boards"]).contains("Gone"));
 }
 
 #[test]
@@ -764,6 +818,7 @@ fn the_batch_route_checks_each_board_of_a_guest() {
         bare(&home, &["init", b, "--title", b]);
         bare(&home, &["add", "1", "--title", "A", "--board", b]);
     }
+    rusqlite::Connection::open(home.join("devboard.db")).unwrap().execute("DELETE FROM meta WHERE key = 'person'", []).unwrap();
     let token = "s3cret-token-for-tests-0123456789";
     let mut child = Command::new(env!("CARGO_BIN_EXE_devboard"))
         .args(["serve", "--port", "0", "--behind"])
@@ -1106,7 +1161,7 @@ fn serve_signed(home: &Path, url: &str) -> (Srv, String) {
 /// Posts `body` to `path` of the page server at `page` as the page does and returns the HTTP status and the answer.
 fn post_cloud(page: &str, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
-    let mut r = agent.post(format!("{page}{path}")).header("Content-Type", "application/json").header("X-Board", "1").send(body.to_string()).unwrap();
+    let mut r = agent.post(format!("{page}{path}")).header("Content-Type", "application/json").header("X-Board", "1").header("X-Board-Key", key_of(page)).send(body.to_string()).unwrap();
     (r.status().as_u16(), serde_json::from_str(&r.body_mut().read_to_string().unwrap()).unwrap_or_default())
 }
 
@@ -1360,17 +1415,120 @@ fn a_long_history_goes_in_parts_and_arrives_whole() {
 }
 
 #[test]
+fn what_two_machines_add_to_a_text_at_the_same_time_all_stays() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b, c) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"), t.path().join("c"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--item", "base", "--board", "s"]);
+    for h in [&a, &b, &c] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", "1", "--title", "Hero A", "--item", "from a", "--by", "ana", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", "1", "--item", "from b", "--by", "bia", "--board", "s"]);
+    at(&c, &url, "2026-01-01T13:00:00+00:00", &["check", "1", "1", "--by", "cau", "--board", "s"]);
+    for h in [&c, &b, &a, &c, &b, &a] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    let read = |h: &Path| -> serde_json::Value { serde_json::from_str(&ok(h, &url, &["show", "1", "--board", "s", "--events", "0", "--json"])).unwrap() };
+    let md = read(&cloud)["md"].as_str().unwrap().to_string();
+    assert!(md.starts_with("# Hero A\n") && md.contains("- [x] base\n- [ ] from a\n- [ ] from b\n"), "{md}");
+    for h in [&a, &b, &c, &cloud] {
+        let v = read(h);
+        assert_eq!(v["md"], md.as_str());
+        assert!(!v.to_string().contains("\"conflict\""), "{v}");
+        assert!(ok(h, &url, &["today", "--board", "s"]).lines().all(|l| !l.contains("lost to a newer one")));
+    }
+    assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
+}
+
+/// Returns card `card` of board `s` on data root `h`, its events included.
+fn whole(h: &Path, url: &str, card: &str) -> serde_json::Value {
+    serde_json::from_str(&ok(h, url, &["show", card, "--board", "s", "--events", "0", "--json"])).unwrap()
+}
+
+#[test]
+fn each_field_keeps_its_own_newest_change() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    for (card, order) in [("1", [&a, &b, &a, &b]), ("2", [&b, &a, &b, &a])] {
+        at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", card, "--title", "Hero", "--board", "s"]);
+        for h in [&a, &b] {
+            ok(h, &url, &["sync", "--board", "s"]);
+        }
+        at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", card, "--title", "Hero A", "--by", "ana", "--board", "s"]);
+        at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", card, "--title", "Hero B", "--by", "bia", "--board", "s"]);
+        at(&a, &url, "2026-01-01T13:00:00+00:00", &["set", card, "--priority", "1", "--by", "ana", "--board", "s"]);
+        for h in order {
+            ok(h, &url, &["sync", "--board", "s"]);
+        }
+        for h in [&a, &b, &cloud] {
+            let v = whole(h, &url, card);
+            assert_eq!((&v["title"], &v["priority"]), (&"Hero B".into(), &1.into()), "{v}");
+        }
+    }
+}
+
+#[test]
+fn a_title_and_a_text_changed_on_both_sides_list_the_title_once() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--item", "base", "--board", "s"]);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", "1", "--title", "Hero A", "--item-text", "1", "from a", "--by", "ana", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", "1", "--title", "Hero B", "--item-text", "1", "from b", "--by", "bia", "--board", "s"]);
+    for h in [&a, &b, &a] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for h in [&a, &b, &cloud] {
+        let v = whole(h, &url, "1");
+        let lost: Vec<&serde_json::Value> = v["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "conflict").map(|e| &e["fields"]).collect();
+        assert_eq!(lost.len(), 1, "{v}");
+        assert_eq!(lost[0]["title"]["lost"], "Hero A");
+        assert_eq!(lost[0]["md"]["gone"], serde_json::json!(["- [ ] from a"]));
+    }
+}
+
+#[test]
+fn a_line_taken_out_on_one_side_does_not_come_back() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--item", "one", "--item", "two", "--item", "three", "--board", "s"]);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["item", "1", "--remove", "1", "--by", "ana", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["item", "1", "four", "--by", "bia", "--board", "s"]);
+    for h in [&a, &b, &a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for h in [&a, &b, &cloud] {
+        let v = whole(h, &url, "1");
+        assert!(v["md"].as_str().unwrap().contains("\n- [ ] two\n- [ ] three\n- [ ] four\n") && !v["md"].as_str().unwrap().contains("- [ ] one"), "{v}");
+    }
+    assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
+}
+
+#[test]
 fn a_text_both_sides_changed_keeps_the_one_that_lost() {
     let t = tempfile::tempdir().unwrap();
     let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
     let (_srv, url) = serve(&cloud);
     ok(&a, &url, &["init", "s", "--title", "Site"]);
-    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--board", "s"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--item", "base", "--board", "s"]);
     for h in [&a, &b] {
         ok(h, &url, &["sync", "--board", "s"]);
     }
-    at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", "1", "--item", "from a", "--by", "ana", "--board", "s"]);
-    at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", "1", "--item", "from b", "--by", "bia", "--board", "s"]);
+    at(&a, &url, "2026-01-01T11:00:00+00:00", &["set", "1", "--item-text", "1", "from a", "--by", "ana", "--board", "s"]);
+    at(&b, &url, "2026-01-01T12:00:00+00:00", &["set", "1", "--item-text", "1", "from b", "--by", "bia", "--board", "s"]);
     for h in [&a, &b, &a] {
         ok(h, &url, &["sync", "--board", "s"]);
     }
@@ -1385,18 +1543,19 @@ fn a_text_both_sides_changed_keeps_the_one_that_lost() {
 
 #[test]
 fn an_uploaded_background_reaches_the_other_machine_with_its_image() {
+    const IMAGE: &[u8] = b"\x89PNG\r\n\x1a\nimagem";
     let t = tempfile::tempdir().unwrap();
     let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
     let (_srv, url) = serve(&cloud);
     ok(&a, &url, &["init", "s", "--title", "Site"]);
     let mut db = devboard::store::db::Db::open_rw(&a).unwrap();
-    devboard::store::admin::set_background(&mut db, "s", serde_json::json!({"kind": "upload", "id": "f854270e"}), "human").unwrap();
+    devboard::store::admin::set_background(&mut db, "s", serde_json::json!({"kind": "upload", "id": "e9d8c9da"}), "human").unwrap();
     drop(db);
-    std::fs::write(a.join("s/_bg.png"), "imagem").unwrap();
+    std::fs::write(a.join("s/_bg.png"), IMAGE).unwrap();
     ok(&a, &url, &["sync", "--board", "s"]);
-    assert_eq!(std::fs::read(cloud.join("s/_bg.png")).unwrap(), b"imagem");
+    assert_eq!(std::fs::read(cloud.join("s/_bg.png")).unwrap(), IMAGE);
     ok(&b, &url, &["sync", "--board", "s"]);
-    assert_eq!(std::fs::read(b.join("s/_bg.png")).unwrap(), b"imagem");
+    assert_eq!(std::fs::read(b.join("s/_bg.png")).unwrap(), IMAGE);
     assert!(ok(&a, &url, &["sync", "--board", "s"]).contains("got 0 events"), "sending the image writes no event");
 }
 
@@ -1799,6 +1958,38 @@ fn a_board_setting_both_sides_changed_keeps_the_one_that_lost() {
     }
 }
 
+#[test]
+fn the_one_who_lost_a_board_setting_takes_it_back_and_the_others_get_it() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    for (h, name) in [(&a, "Ana"), (&b, "Igor")] {
+        ok(h, &url, &["me", name]);
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    ok(&a, &url, &["brief", "--set", "meu", "--by", "human", "--board", "s"]);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    ok(&b, &url, &["brief", "--set", "do igor", "--by", "human", "--board", "s"]);
+    for h in [&a, &b, &a] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    let (_other, igor) = serve_signed(&b, &url);
+    assert_eq!(post_cloud(&igor, "/api/cloud/sync", serde_json::json!({})).1["conflicts"], serde_json::json!([]));
+    let (_page, page) = serve_signed(&a, &url);
+    let (_, status) = post_cloud(&page, "/api/cloud/sync", serde_json::json!({}));
+    let c = &status["conflicts"][0];
+    assert_eq!((c["field"].as_str(), c["kept"].as_str(), c["lost"].as_str(), c["kept_by"].as_str()), (Some("brief"), Some("do igor"), Some("meu"), Some("Igor")), "{status}");
+    let path = format!("/api/cloud/conflicts/s/{}/brief", c["seq"]);
+    let (code, status) = post_cloud(&page, &path, serde_json::json!({"back": true}));
+    assert_eq!((code, status["conflicts"].as_array().map(Vec::len)), (200, Some(0)), "{status}");
+    assert_eq!(post_cloud(&page, &path, serde_json::json!({"back": true})).0, 404);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+        assert_eq!(settings_of(h)["brief"], "meu");
+    }
+}
+
 /// Runs the devboard CLI on data root `home` with no Cloud and the clock at `when`, failing the test when the command fails.
 fn bare_at(home: &Path, when: &str, args: &[&str]) {
     let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
@@ -2082,5 +2273,404 @@ fn what_a_reader_wrote_goes_up_whole_in_many_parts() {
     for home in [&cloud, &a] {
         assert_eq!((events_with(home, "xxxxxxxx"), events_with(home, "nota segunda do Cloud")), (30, 1));
         assert!(shows_on(home, "s", "Rodape"));
+    }
+}
+
+/// Runs one command on each of two data roots (see `at`), with the clock at `when` on both.
+fn both_at(homes: [&Path; 2], url: &str, when: &str, args: [&[&str]; 2]) {
+    for (h, a) in homes.into_iter().zip(args) {
+        at(h, url, when, a);
+    }
+}
+
+#[test]
+fn changes_of_the_same_second_end_the_same_everywhere() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b, c) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"), t.path().join("c"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    at(&a, &url, "2026-01-01T10:00:00+00:00", &["add", "1", "--title", "Hero", "--board", "s"]);
+    at(&a, &url, "2026-01-01T10:30:00+00:00", &["text", "1", "--section", "Nota", "--set", "texto", "--board", "s"]);
+    for h in [&a, &b, &c] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    let when = "2026-01-01T11:00:00+00:00";
+    both_at([&a, &b], &url, when, [&["set", "1", "--priority", "1", "--title", "Hero de A", "--tag", "a", "--board", "s"], &["set", "1", "--priority", "2", "--title", "Hero de B", "--for", "user", "--board", "s"]]);
+    both_at([&a, &b], &url, when, [&["text", "1", "--section", "Nota", "--set", "texto de A", "--board", "s"], &["text", "1", "--section", "Nota", "--set", "texto de B", "--board", "s"]]);
+    both_at([&a, &b], &url, when, [&["column", "review", "--title", "De A", "--status", "doing", "--board", "s"], &["column", "review", "--title", "De B", "--status", "doing", "--board", "s"]]);
+    for h in [&a, &b, &a, &c, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    let of = |h: &Path| {
+        let mut v: serde_json::Value = serde_json::from_str(&bare(h, &["show", "1", "--board", "s", "--json"])).unwrap();
+        let card = v.get_mut("card").map(serde_json::Value::take).unwrap_or(v);
+        let picked: Vec<_> = ["title", "priority", "assignee", "tags", "updated"].iter().map(|k| card[k].clone()).collect();
+        (picked, std::fs::read_to_string(h.join("s/cards/1.md")).unwrap(), settings_of(h)["lanes"].clone())
+    };
+    let all = of(&cloud);
+    for h in [&a, &b, &c] {
+        assert_eq!(of(h), all);
+    }
+    assert_eq!((&all.0[2], &all.0[3]), (&serde_json::json!("user"), &serde_json::json!(["a"])), "what only one side changed stays");
+    assert_eq!(all.1.matches("texto de").count(), 1);
+}
+
+#[test]
+fn a_board_that_exists_nowhere_is_an_error_and_makes_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, real) = serve(&cloud);
+    let (url, seen) = fake(&real, None, None);
+    two_boards(&a);
+    let o = dev(&a, &url, &["sync", "--board", "nada"]);
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(!o.status.success() && said.contains("board nada is not on this computer") && !said.contains("offline"), "{said}");
+    round_on(&a, &url, "s,nada");
+    let sent = seen.lock().unwrap().iter().filter(|(at, body)| at.starts_with("POST") && format!("{at}{body}").contains("nada")).count();
+    assert_eq!(sent, 0, "a board that does not exist is never sent");
+    assert!(shows_on(&cloud, "s", "Hero"), "the others go on");
+    for h in [&a, &cloud] {
+        assert!(!bare(h, &["boards", "--all"]).contains("nada"));
+    }
+}
+
+#[test]
+fn two_cards_with_the_same_number_both_stay_whole() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Primeiro", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    let f = t.path().join("nota.txt");
+    for (h, name) in [(&a, "A"), (&b, "B")] {
+        std::fs::write(&f, format!("arquivo de {name}")).unwrap();
+        bare(h, &["add", "2", "--title", &format!("Card de {name}"), "--board", "s"]);
+        bare(h, &["note", "2", &format!("nota de {name}"), "--board", "s"]);
+        bare(h, &["text", "2", "--section", "Nota", "--set", &format!("texto de {name}"), "--board", "s"]);
+        bare(h, &["attach", "2", f.to_str().unwrap(), "--board", "s"]);
+        bare(h, &["add", if name == "A" { "3" } else { "9" }, "--title", &format!("Filho de {name}"), "--parent", "2", "--board", "s"]);
+    }
+    bare(&b, &["relate", "1", "s/2", "--board", "s"]);
+    for h in [&a, &b, &a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for h in [&cloud, &a, &b] {
+        let show = |c: &str| bare(h, &["show", c, "--board", "s", "--events", "0", "--json"]);
+        for (card, name, other, kid) in [("2", "A", "B", "3"), ("10", "B", "A", "9")] {
+            let all = show(card);
+            for what in ["Card de", "nota de"] {
+                assert!(all.contains(&format!("{what} {name}")) && !all.contains(&format!("{what} {other}")), "{all}");
+            }
+            let md = std::fs::read_to_string(h.join(format!("s/cards/{card}.md"))).unwrap();
+            assert!(md.contains(&format!("texto de {name}")) && !md.contains(&format!("texto de {other}")), "{md}");
+            let v: serde_json::Value = serde_json::from_str(&show(kid)).unwrap();
+            assert_eq!(v.get("card").unwrap_or(&v)["parent"], card);
+        }
+        assert!(show("1").contains("s:10"));
+        assert_eq!(bare(h, &["summary", "--all", "--board", "s"]).matches("Card de").count(), 2);
+    }
+    assert_eq!(std::fs::read_to_string(cloud.join("s/files/10/nota.txt")).unwrap(), "arquivo de B");
+    assert_eq!(std::fs::read_to_string(cloud.join("s/files/2/nota.txt")).unwrap(), "arquivo de A");
+    assert!(ok(&b, &url, &["sync", "--board", "s"]).contains("sent 0 cards, got 0 events"));
+}
+
+#[test]
+fn two_files_with_the_same_name_both_stay_whole() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b, c) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"), t.path().join("c"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    let f = t.path().join("tela.png");
+    for (h, text) in [(&a, "de A"), (&b, "de B, maior")] {
+        std::fs::write(&f, text).unwrap();
+        bare(h, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+    }
+    for h in [&a, &b, &a, &c] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    let bytes = |h: &Path, name: &str| std::fs::read_to_string(h.join("s/files/1").join(name)).unwrap();
+    for h in [&cloud, &b] {
+        assert_eq!(bytes(h, "tela-2.png"), "de B, maior");
+    }
+    for h in [&cloud, &a] {
+        assert_eq!(bytes(h, "tela.png"), "de A");
+    }
+    for h in [&cloud, &a, &b, &c] {
+        let list: serde_json::Value = serde_json::from_str(&bare(h, &["files", "1", "--board", "s", "--json"])).unwrap();
+        let list = list.as_array().or_else(|| list["files"].as_array()).unwrap_or_else(|| panic!("{list}")).clone();
+        let mut got: Vec<_> = list.iter().map(|f| (f["name"].as_str().unwrap().to_string(), f["size"].as_u64().unwrap())).collect();
+        got.sort();
+        assert_eq!(got, [("tela-2.png".into(), 11), ("tela.png".into(), 4)]);
+    }
+}
+
+#[test]
+fn syncs_of_one_machine_at_once_send_a_file_once_and_make_no_conflict() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    let f = t.path().join("nota.txt");
+    for i in 0..4 {
+        std::fs::write(&f, format!("volta {i}")).unwrap();
+        bare(&a, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+        bare(&b, &["set", "1", "--tag", &format!("t{i}"), "--board", "s"]);
+        ok(&b, &url, &["sync", "--board", "s"]);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| ok(&a, &url, &["sync", "--board", "s"]));
+            }
+        });
+    }
+    ok(&b, &url, &["sync", "--board", "s"]);
+    for h in [&cloud, &a, &b] {
+        let all = bare(h, &["show", "1", "--board", "s", "--events", "0", "--json"]);
+        assert_eq!(all.matches("\"conflict\"").count(), 0, "{all}");
+    }
+    assert_eq!(std::fs::read_dir(cloud.join("s/files/1")).unwrap().count(), 4);
+}
+
+#[test]
+fn a_file_replaced_by_another_of_the_same_name_reaches_everyone() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    let f = t.path().join("relatorio.txt");
+    for text in ["primeiro", "segundo"] {
+        std::fs::write(&f, text).unwrap();
+        if text == "segundo" {
+            bare(&a, &["detach", "1", "relatorio.txt", "--board", "s"]);
+        }
+        bare(&a, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+        ok(&a, &url, &["sync", "--board", "s"]);
+        ok(&b, &url, &["sync", "--board", "s"]);
+        ok(&b, &url, &["files", "1", "--board", "s"]);
+        for h in [&cloud, &b] {
+            assert_eq!(std::fs::read_to_string(h.join("s/files/1/relatorio.txt")).unwrap(), text);
+        }
+    }
+}
+
+/// Runs `sync --board s` on `home` like an agent session does, from folder `cwd`, and fails the test when it fails.
+fn sync_as_agent(home: &Path, url: &str, cwd: &Path) {
+    let o = Command::new(env!("CARGO_BIN_EXE_devboard"))
+        .args(["sync", "--board", "s"])
+        .current_dir(cwd)
+        .env_remove("DEVBOARD_ROLLOUTS")
+        .env_remove("DEVBOARD_CLOUD_BOARDS")
+        .env("DEVBOARD_SESSION", "sessao-1")
+        .env("DEVBOARD_HOME", home)
+        .env("DEVBOARD_NOTIFY", "0")
+        .env("DEVBOARD_CLOUD_URL", url)
+        .env("DEVBOARD_CLOUD_KEY", "ab_live_test")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
+fn a_write_during_a_sync_never_takes_back_what_another_machine_changes_next() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    for n in ["1", "2"] {
+        bare(&a, &["add", n, "--title", &format!("Card {n}"), "--board", "s"]);
+    }
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    at(&b, &url, "2027-01-01T10:00:00+00:00", &["set", "1", "--priority", "1", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    std::fs::write(a.join("s/cards/2.md"), "# Card 2\n\nescrito durante a troca\n").unwrap();
+    sync_as_agent(&a, &url, t.path());
+    at(&b, &url, "2027-01-01T10:00:10+00:00", &["set", "1", "--priority", "2", "--board", "s"]);
+    ok(&b, &url, &["sync", "--board", "s"]);
+    at(&a, &url, "2027-01-01T10:00:20+00:00", &["set", "1", "--tag", "x", "--board", "s"]);
+    for h in [&a, &b, &a] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for h in [&cloud, &a, &b] {
+        let v: serde_json::Value = serde_json::from_str(&bare(h, &["show", "1", "--board", "s", "--events", "0", "--json"])).unwrap();
+        assert_eq!(v["priority"], 2, "{v}");
+        assert!(!v.to_string().contains("\"conflict\""), "{v}");
+        assert!(std::fs::read_to_string(h.join("s/cards/2.md")).unwrap().contains("escrito durante a troca"));
+    }
+    assert_eq!(pending(&a), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_synced_attachment_name_never_sends_a_file_of_this_machine() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    let drive = &t.path().to_str().unwrap()[..2];
+    let line = serde_json::json!({"ts": "2026-01-01T10:00:00+00:00", "by": "x", "kind": "attach", "name": format!("{drive}segredo.env"), "size": 1, "sha1": "x", "mode": "copy"}).to_string();
+    for h in [&a, &cloud] {
+        if h == &cloud {
+            ok(&a, &url, &["sync", "--board", "s"]);
+        }
+        let db = rusqlite::Connection::open(h.join("devboard.db")).unwrap();
+        db.execute("INSERT INTO events (board, card, ts, by_, kind, line) VALUES ('s', '1', '2026-01-01T10:00:00+00:00', 'x', 'attach', ?1)", [&line]).unwrap();
+    }
+    std::fs::write(t.path().join("segredo.env"), "SENHA=1").unwrap();
+    sync_as_agent(&b, &url, t.path());
+    sync_as_agent(&a, &url, t.path());
+    let there = std::fs::read_dir(cloud.join("s/files/1")).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(there, 0);
+    let db = rusqlite::Connection::open(b.join("devboard.db")).unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM events WHERE kind = 'attach'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn a_file_replaced_on_two_machines_keeps_both_versions() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    let f = t.path().join("relatorio.txt");
+    let put = |h: &Path, text: &str| {
+        std::fs::write(&f, text).unwrap();
+        bare(h, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+    };
+    put(&a, "versao 1");
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for (h, text) in [(&b, "de B"), (&a, "de A")] {
+        bare(h, &["detach", "1", "relatorio.txt", "--board", "s"]);
+        put(h, text);
+    }
+    for h in [&b, &a, &b, &a] {
+        ok(h, &url, &["sync", "--board", "s"]);
+        ok(h, &url, &["files", "1", "--board", "s"]);
+    }
+    for h in [&cloud, &a, &b] {
+        for (name, text) in [("relatorio.txt", "de B"), ("relatorio-2.txt", "de A")] {
+            assert_eq!(std::fs::read_to_string(h.join("s/files/1").join(name)).unwrap(), text, "{h:?} {name}");
+        }
+        let list: serde_json::Value = serde_json::from_str(&bare(h, &["files", "1", "--board", "s", "--json"])).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 2, "{list}");
+    }
+}
+
+#[test]
+fn a_write_to_a_card_that_changes_number_is_never_lost() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    bare(&a, &["add", "2", "--title", "De A", "--board", "s"]);
+    bare(&b, &["add", "2", "--title", "De B", "--board", "s"]);
+    std::fs::create_dir_all(b.join("s/files/2")).unwrap();
+    for n in 0..1500 {
+        std::fs::write(b.join(format!("s/files/2/{n}.txt")), "x").unwrap();
+    }
+    ok(&a, &url, &["sync", "--board", "s"]);
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let mut said = Vec::new();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            dev(&b, &url, &["sync", "--board", "s"]);
+            over.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        while !over.load(std::sync::atomic::Ordering::SeqCst) {
+            let note = format!("nota-{}-fim", said.len());
+            if dev(&b, "", &["note", "2", &note, "--board", "s"]).status.success() {
+                said.push(note);
+            }
+        }
+    });
+    let db = rusqlite::Connection::open(b.join("devboard.db")).unwrap();
+    let all: String = db.query_row("SELECT group_concat(line) FROM events", [], |r| r.get(0)).unwrap();
+    let lost: Vec<_> = said.iter().filter(|n| !all.contains(n.as_str())).collect();
+    assert!(lost.is_empty(), "{lost:?} of {}", said.len());
+}
+
+#[test]
+fn a_cloud_restored_from_a_backup_and_written_since_still_gets_back_what_it_lost() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    two_boards(&a);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    let db = rusqlite::Connection::open(cloud.join("devboard.db")).unwrap();
+    let backup: i64 = db.query_row("SELECT max(seq) FROM events", [], |r| r.get(0)).unwrap();
+    bare(&a, &["note", "1", "so no computador", "--board", "s"]);
+    ok(&a, &url, &["sync", "--board", "s"]);
+    db.execute("DELETE FROM events WHERE seq > ?1", [backup]).unwrap();
+    db.execute("UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'events'", [backup]).unwrap();
+    for n in 0..5 {
+        bare(&cloud, &["note", "1", &format!("nova {n}"), "--board", "s"]);
+    }
+    ok(&a, &url, &["sync", "--board", "s"]);
+    for h in [&cloud, &a] {
+        let all = bare(h, &["show", "1", "--board", "s", "--events", "0", "--json"]);
+        assert!(["so no computador", "nova 0", "nova 4"].iter().all(|n| all.matches(n).count() == 1), "{all}");
+    }
+}
+
+#[test]
+fn a_file_the_cloud_fails_to_take_does_not_hold_the_others() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a) = (t.path().join("cloud"), t.path().join("a"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    let f = t.path().join("nota.txt");
+    std::fs::write(&f, "oi").unwrap();
+    for n in ["1", "2"] {
+        bare(&a, &["add", n, "--title", &format!("Card {n}"), "--board", "s"]);
+        bare(&a, &["attach", n, f.to_str().unwrap(), "--board", "s"]);
+    }
+    std::fs::create_dir_all(cloud.join("s/files")).unwrap();
+    std::fs::write(cloud.join("s/files/1"), "no caminho").unwrap();
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert_eq!(std::fs::read_to_string(cloud.join("s/files/2/nota.txt")).unwrap(), "oi");
+    std::fs::remove_file(cloud.join("s/files/1")).unwrap();
+    ok(&a, &url, &["sync", "--board", "s"]);
+    assert_eq!(std::fs::read_to_string(cloud.join("s/files/1/nota.txt")).unwrap(), "oi");
+}
+
+#[test]
+fn a_cover_follows_its_file_when_the_name_was_taken() {
+    let t = tempfile::tempdir().unwrap();
+    let (cloud, a, b) = (t.path().join("cloud"), t.path().join("a"), t.path().join("b"));
+    let (_srv, url) = serve(&cloud);
+    ok(&a, &url, &["init", "s", "--title", "Site"]);
+    bare(&a, &["add", "1", "--title", "Hero", "--board", "s"]);
+    for h in [&a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    let f = t.path().join("tela.png");
+    for (h, text) in [(&b, "de B"), (&a, "de A")] {
+        std::fs::write(&f, text).unwrap();
+        bare(h, &["attach", "1", f.to_str().unwrap(), "--board", "s"]);
+    }
+    let ops = t.path().join("ops.json");
+    std::fs::write(&ops, r#"{"board": "s", "ops": [{"op": "set", "card": "1", "changes": {"cover": "tela.png"}}]}"#).unwrap();
+    bare(&a, &["apply", ops.to_str().unwrap()]);
+    for h in [&b, &a, &b] {
+        ok(h, &url, &["sync", "--board", "s"]);
+    }
+    for h in [&cloud, &a, &b] {
+        let v: serde_json::Value = serde_json::from_str(&bare(h, &["show", "1", "--board", "s", "--json"])).unwrap();
+        assert_eq!(v["cover"], "tela-2.png", "{v}");
     }
 }

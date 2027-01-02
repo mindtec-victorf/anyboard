@@ -205,6 +205,28 @@ fn ready_leaves_out_what_an_agent_cannot_start() {
 }
 
 #[test]
+fn an_answered_card_is_for_any_agent_unless_it_was_for_one() {
+    let (_t, mut db, b) = root();
+    card(&mut db, &b, "open", json!({}), 1);
+    card(&mut db, &b, "named", json!({"assignee": "agent:a2"}), 1);
+    for id in ["open", "named"] {
+        b.claim(&mut db, id, "gone", "2h", None, None).unwrap();
+        for text in ["Which color?", "Which font?"] {
+            b.ask(&mut db, id, text, vec![], "gone", None).unwrap();
+        }
+        for n in [1, 2] {
+            b.reply(&mut db, id, n, "Blue", "human", None).unwrap();
+        }
+    }
+    assert!(ready(&db, &b).0.is_empty(), "who asked still holds them");
+    for id in ["open", "named"] {
+        b.finish(&mut db, id, "gone", &[], None, None, None).unwrap();
+    }
+    assert_eq!(ready(&db, &b).0, ["open"]);
+    assert_eq!(b.view(&db.conn, "named").unwrap()["assignee"], "agent:a2");
+}
+
+#[test]
 fn two_agents_never_take_the_same_card() {
     let (t, mut db, b) = root();
     for id in ["1", "2", "3"] {

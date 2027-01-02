@@ -74,7 +74,7 @@ pub fn check_seconds(v: Option<&Value>) -> Result<i64> {
     v.and_then(Value::as_i64).filter(|s| (0..=DAY).contains(s)).ok_or_else(|| BoardError::Usage("seconds must be an integer from 0 to 86400".into()))
 }
 
-/// Returns the periods agents spent on a card, replayed from its events up to `now`, in the order they ended: a claim opens a period of its agent, a renewal or any event by that agent moves its last activity, and the period ends when the claim does (see `claims::apply`) or, once the claim expires, at the agent's last activity; a claim still running counts up to `now`.
+/// Returns the periods agents spent on a card, replayed from its events up to `now`, in the order they ended: a claim opens a period of its agent, a renewal or any event by that agent moves its last activity, and the period ends at the agent's last activity, never after `now`: time with a claim open and nothing written after it is waiting, whether the claim still runs, expired or was ended by someone else (see `claims::apply`).
 pub fn periods(evs: &[Map<String, Value>], now: f64) -> Vec<Period> {
     struct Open {
         agent: String,
@@ -110,12 +110,12 @@ pub fn periods(evs: &[Map<String, Value>], now: f64) -> Vec<Period> {
         open.retain(|o| {
             let on = held.iter().any(|c| c.agent == o.agent);
             if !on {
-                out.push(Period { agent: o.agent.clone(), start: o.start, end: t });
+                out.push(Period { agent: o.agent.clone(), start: o.start, end: o.last });
             }
             on
         });
     }
-    out.extend(open.into_iter().map(|o| Period { end: if now < o.until { now } else { o.last }, agent: o.agent, start: o.start }));
+    out.extend(open.into_iter().map(|o| Period { end: o.last.min(now), agent: o.agent, start: o.start }));
     out.retain(|p| p.end > p.start);
     out
 }
@@ -456,8 +456,9 @@ mod tests {
             act("set", "user", 20.0 * H, 0.0),
             act("claim", "claude", 30.0 * H, 32.0 * H),
         ];
-        assert_eq!(worked_of(&evs, 30.5 * H), H + 0.25 * H + 0.5 * H);
-        assert_eq!(worked_of(&evs[..4], 10.0 * H + 60.0), H + 60.0);
+        assert_eq!(worked_of(&evs, 30.5 * H), H + 0.25 * H);
+        assert_eq!(worked_of(&evs[..5], 11.0 * H), H + 0.25 * H);
+        assert_eq!(worked_of(&evs[..4], 10.0 * H + 60.0), H);
     }
 
     #[test]

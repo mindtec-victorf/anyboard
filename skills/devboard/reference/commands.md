@@ -2,14 +2,15 @@
 
 To install: in Claude Code, `/plugin marketplace add mindtec-victorf/anyboard`, then `/plugin install devboard@devboard`;
 for Codex, Gemini, Cursor or Copilot,
-`curl -fsSL https://raw.githubusercontent.com/mindtec-victorf/anyboard/main/install.sh | sh`.
+`curl -fsSL https://raw.githubusercontent.com/mindtec-victorf/anyboard/main/install.sh | sh`
+(the newest published version; `DEVBOARD_VERSION=<x.y.z>` before `sh` picks one).
 
 ## How to run it
 
 - **Local boards are used through the command line, `devboard`.** They live on this computer (`~/.devboard`, never in a
   repo). The AnyBoard app (on Windows `%LOCALAPPDATA%\AnyBoard\devboard-app.exe`) and the page show the same boards.
-- **The AnyBoard Cloud connector does not see them.** Its MCP tools only reach boards kept on the Cloud. A board missing
-  there is not lost: run `devboard boards`.
+- **Agents never use AnyBoard Cloud directly.** The person connects the app once and it syncs (see [cloud.md](cloud.md)).
+  A board missing there is not lost: run `devboard boards`.
 - **How to run it.** `devboard <command>`. In Claude Code the plugin puts it on the PATH of Bash and PowerShell, and the
   first run downloads the binary. When it answers "command not found":
   `bash "${CLAUDE_PLUGIN_ROOT}/scripts/devboard" <command>`. Without bash:
@@ -33,8 +34,8 @@ for Codex, Gemini, Cursor or Copilot,
 | `move <card>... <column> [--rank N]` · `move --under <card> <column>` | pin the column of one or more cards (and the place of one) · of every subcard of a card, except the archived ones |
 | `move <card>... --to <board> [--dry-run]` | move cards to another board with their subcards, text, history and attachments; an id already used there changes · `--dry-run` only shows it · in `apply`: `{"op": "move_board", "card": "3", "to": "site"}` |
 | `me <name>` · `me` | whose computer this is; the first sync with the Cloud sets it to the account: on a shared board, others see `<name>'s agent`, and only the owner can open its chat |
-| `approve <card> --quote "<words>" --covers "..." [--not "..."]` · `approve <card> --quote "<words>" --withdraw` · `approvals [--open]` (`--open`: approved and not delivered yet) | record the person's yes · that they took it back · every yes of the board and whether it still holds |
-| `column <key> --approval` · `--no-approval` | the cards of the column are candidates: `next` offers one only after `approve` · not any more |
+| `approve <card> --quote "<words>" --covers "..." [--not "..."]` · `approve <card> --quote "<words>" --withdraw` · `approvals [--open]` (`--open`: approved and not delivered yet) | record the person's yes, word for word as they typed it (else it is to confirm and opens nothing); on a board with an approval column it tells them on the card, and only its Approve button gives the yes · that they took it back · every yes of the board and whether it still holds |
+| `column <key> --approval` · `--no-approval` | the cards of the column are candidates: an agent starts one only after who manages the board presses Approve on it; on a column of To do or Doing this holds for every card of the board · not any more |
 | `ask <card> "text" --to <agent>` | you stopped and need another agent: it is told, even off the card, and `today` shows the wait until someone answers |
 | `add`/`set <card> --parent <card>` · `--no-parent` · `search parent:<card>` | subtask (any depth): the parent shows its subtask tree and its progress is the mean of its checklist items and subtasks (a done subtask counts 100; a subtask's own progress climbs from its subtasks) |
 | `timeline` | cards with a due date as bars from when each started (or was created) to the due date; the page reads `GET /api/b/<board>/timeline` |
@@ -46,7 +47,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `tags` · `tag <tag> --color #RRGGBB` | the board's tags with their colors · set a tag's color (empty: the automatic one, from its name); give cards tags with `set --tag/--untag` |
 | `templates` · `template <name> [--from B --title T]` · `template <name> --save <column> [--content]` | the column templates of every board · add a column with its cards from one at the end of the board (existing cards stay put) · save a column as one (`--content`: with each card's text and attachments) |
 | `claim <card> [--item N --as NAME --ttl 2h --note T --sem-checklist WHY]` · `release <card> [--note T]` · `who` | says you are on it, beside whoever is there (refused on a card without checklist unless `--sem-checklist`) · leave it, under the name your session holds it with when you give none (exit 0 when you were not on it, the note is saved) |
-| `diverge <card> "<item>: <why>" [--item N]` | declare a gap with the brief; with `--item`, Final and Done accept item N open once the person answers |
+| `diverge <card> "<item>: <why>" [--item N]` | declare a gap with the brief; with `--item`, Final and Done accept item N open once the person says yes; a no holds the card until a yes to it or to a new `diverge` on the same item |
 | `time add <card> 1h30 [--day D --note T]` · `time import <file.jsonl>` | add typed time · import time other programs recorded, one `{board, card, day, seconds, how: measured\|typed, source, id, note?}` per line |
 | `inbox` · `reply <card> <n> "text" [--ask "question"]` | messages from people · answer and close one; `--ask` when your answer asks them something, so it waits for them |
 | `ask <card> "text" [--option T]... [--suggest N] [--meanwhile T] [--instead N]` · `requests [--all]` | ask the person (card becomes `--for user` until they answer; `--option` gives an answer to pick, `--suggest` the recommended one, `--meanwhile` what holds until then; `--instead` takes back your open question N) · what waits for them |
@@ -62,7 +63,7 @@ for Codex, Gemini, Cursor or Copilot,
 | `bookmarks` · `bookmarks --add <url> [--name T --icon drive/figma/globe/chat/doc/link --pin]` | the board's links (a folder, a design file, a chat group; favorites show on top of the board) · add one (http/https only) |
 | `archive` · `unarchive` · `link-rollout <STATUS.json>` | board housekeeping · rollout ledgers |
 | `serve [--port 8765]` · `hint` · `setup-agent <agent>` | the page · session-start line · instructions for other agents |
-| `sync [--cloud URL --key K] [--every N]` · `sync --status` | meet the board's copy on AnyBoard Cloud (offline work waits; the newer write wins a field both changed, logged as a `conflict` event) · events still waiting to go out; an archived board the Cloud does not have is skipped (`--include-archived` sends it) |
+| `sync [--cloud URL] [--every N]` · `sync --status` | meet the board's copy on AnyBoard Cloud (offline work waits; the newer write wins a field both changed, logged as a `conflict` event) · events still waiting to go out; an archived board the Cloud does not have is skipped (`--include-archived` sends it) |
 
 Exit codes: 0 ok · 1 findings (`validate`/`audit`) · 2 usage error · 3 conflict (stale write).
 

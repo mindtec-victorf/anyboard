@@ -28,7 +28,7 @@ fn dev(home: &Path, args: &[&str]) {
     assert!(st.success(), "{args:?}");
 }
 
-/// Starts `devboard serve --port 0 --behind` with `DEVBOARD_BEHIND_TOKEN` set to TOKEN on a fresh data root holding boards p and q, each with card 1; returns the server.
+/// Starts `devboard serve --port 0 --behind` with `DEVBOARD_BEHIND_TOKEN` set to TOKEN on a fresh data root holding boards p and q, each with card 1 and without the mark the terminal leaves (see `server::mark_used`); returns the server.
 fn start() -> Srv {
     let t = tempfile::tempdir().unwrap();
     let home = t.path().join("home");
@@ -36,6 +36,7 @@ fn start() -> Srv {
         dev(&home, &["init", b, "--title", &b.to_uppercase()]);
         dev(&home, &["add", "1", "--title", "A", "--board", b]);
     }
+    rusqlite::Connection::open(home.join("devboard.db")).unwrap().execute("DELETE FROM meta WHERE key = 'person'", []).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_devboard"))
         .args(["serve", "--port", "0", "--behind"])
         .env_remove("DEVBOARD_ROLLOUTS")
@@ -683,6 +684,16 @@ fn mcp_keeps_a_hidden_board_out_of_every_tool() {
 }
 
 #[test]
+fn will_not_serve_a_folder_used_in_the_terminal() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    dev(&home, &["init", "p", "--title", "P"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_devboard")).args(["serve", "--port", "0", "--behind"]).env("DEVBOARD_HOME", &home).env("DEVBOARD_BEHIND_TOKEN", TOKEN).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("DEVBOARD_HOME"), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
 fn will_not_start_without_a_token() {
     let t = tempfile::tempdir().unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_devboard"))
@@ -737,7 +748,7 @@ fn a_related_card_of_a_hidden_board_shows_nothing_of_it() {
 
     let (code, d) = call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None);
     assert_eq!(code, 200);
-    assert_eq!(d["related_cards"], json!([{"ref": "q:2", "dir": "out", "hidden": true}]));
+    assert_eq!(d["related_cards"], Value::Null);
     let e = d["etag"].as_str().unwrap().to_string();
     let mut seen = vec![d.to_string()];
     for path in ["/api/b/p", "/api/b/p/history?limit=0", "/api/b/p/timeline", "/api/b/p/pending", "/api/b/p/inbox", "/api/b/p/requests", "/api/b/p/claims", "/api/boards", "/api/sync/p?since=0", "/api/rev?board=p", "/api/search?q=Segredo", "/api/search?q=A", "/api/b/q/cards/2", "/api/b/user"] {
@@ -772,6 +783,10 @@ fn only_an_editor_adds_pins_or_removes_board_links() {
     }
     assert_eq!(op("editor", json!({"op": "bookmark", "url": "javascript:alert(1)"})), 400);
     assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(json!({"board": "q", "ops": [add]}))).0, 404);
+    assert_eq!(op("editor", json!({"op": "archive"})), 403);
+    assert_eq!(op("editor", json!({"op": "save_board_template", "name": "Base", "cards": "none", "background": false})), 200);
+    let other = json!({"board": "q", "ops": [{"op": "save_board_template", "name": "Base", "cards": "none", "background": false}]});
+    assert_eq!(call(&s, "POST", "/api/ops", "ana", "editor", "q", Some(other)).0, 400);
     assert!(write(&s, "ana.claude", "commenter", "p", "bookmarks", json!({"board": "p", "add": "https://figma.com/f"})).0);
     assert!(!tool(&s, "ana.claude", "commenter", "p", "bookmarks", json!({"board": "p"})).0);
     let (bad, out) = write(&s, "ana.claude", "editor", "p", "bookmarks", json!({"board": "p", "add": "https://figma.com/f", "pin": true}));
@@ -944,4 +959,47 @@ fn an_event_of_an_unknown_kind_is_kept_and_given_back_as_it_came() {
     let card = v["cards"].as_array().unwrap().iter().find(|c| c["id"] == "1").unwrap();
     assert!(card["events"].as_array().unwrap().contains(&json!(line)), "{card}");
     assert_eq!(call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None).0, 200);
+}
+
+#[test]
+fn only_who_manages_the_board_approves_on_the_page_and_never_an_agent() {
+    let s = start();
+    dev(&s._home, &["column", "todo", "--approval", "--board", "p"]);
+    let ask = |user: &str, manages: &str, agent: &str, method: &str, path: &str, body: Option<Value>| {
+        let mut h = who(user, "editor", "p,q");
+        h.extend([("X-AnyBoard-Manages", manages.to_string()), ("X-AnyBoard-Agent", agent.to_string())]);
+        raw(s.port, method, path, &h, &body.map(|b| b.to_string().into_bytes()).unwrap_or_default())
+    };
+    let seen = |user: &str, manages: &str, agent: &str| ask(user, manages, agent, "GET", "/api/b/p/cards/1", None).1["approval_request"].clone();
+    assert!(seen("bia", "", "0").is_null() && seen("bia", "q", "0").is_null() && seen("ana", "p", "1").is_null());
+    let etag = seen("ana", "p", "0")["etag"].clone();
+    let yes = |user: &str, manages: &str, agent: &str, etag: &Value| ask(user, manages, agent, "POST", "/api/ops", Some(json!({"board": "p", "ops": [{"op": "approve", "card": "1", "yes": true, "etag": etag}]})));
+    for (user, manages) in [("bia", ""), ("bia", "q")] {
+        assert_eq!(yes(user, manages, "0", &etag).1["code"], "admin");
+    }
+    assert_eq!(yes("ana", "p", "1", &etag).0, 400);
+    let (code, r) = yes("ana", "p", "0", &json!("old"));
+    assert_eq!((code, &r["code"]), (409, &json!("stale")));
+    assert_eq!(yes("ana", "p", "0", &etag).0, 200);
+    assert!(seen("ana", "p", "0").is_null());
+    assert!(ask("bia", "", "0", "GET", "/api/b/p/cards/1", None).1["candidate"].is_null());
+}
+
+#[test]
+fn a_busy_board_answers_503_and_keeps_nothing_of_the_write() {
+    let s = start();
+    let before = call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None).1;
+    let other = rusqlite::Connection::open(s._home.join("devboard.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let line = json!({"ts": "2026-01-01T00:00:01-03:00", "by": "human", "kind": "note", "note": "pushed"}).to_string();
+    let push = json!({"since": 0, "cards": [{"id": "1", "events": [line]}]});
+    let busy = |r: (u16, Value)| assert_eq!((r.0, r.1["code"].as_str()), (503, Some("busy")), "{}", r.1);
+    busy(call(&s, "POST", "/api/ops", "ana", "editor", "p", Some(json!({"board": "p", "ops": [{"op": "note", "card": "1", "text": "x"}]}))));
+    busy(call(&s, "POST", "/api/b/p/cards/1/message", "ana", "editor", "p", Some(json!({"text": "x"}))));
+    busy(call(&s, "POST", "/api/sync/p", "ana", "editor", "p", Some(push.clone())));
+    let (code, all) = call(&s, "POST", "/api/sync", "ana", "editor", "p", Some(json!({"boards": {"p": push.clone()}})));
+    assert_eq!((code, &all["boards"]["p"]["status"]), (200, &json!(503)), "{all}");
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(call(&s, "GET", "/api/b/p/cards/1", "ana", "editor", "p", None).1, before);
+    assert_eq!(call(&s, "POST", "/api/sync/p", "ana", "editor", "p", Some(push)).0, 200);
 }

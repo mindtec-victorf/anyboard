@@ -19,6 +19,7 @@ struct Fake {
     refreshes: u32,
     answer: &'static str,
     reject_access: bool,
+    drop_answer: bool,
     seen: Vec<String>,
 }
 
@@ -129,6 +130,10 @@ fn answer(f: &mut Fake, m: &str, t: &str, auth: &str, body: &str) -> (u16, Strin
                 _ => (400, String::new(), json!({"error": "invalid_grant"})),
             }
         }
+        ("POST", "/oauth/revoke") => {
+            f.seen.push(path.to_string());
+            (200, String::new(), json!({}))
+        }
         ("GET", "/api/me") => {
             if auth != format!("Bearer {}", f.access) {
                 return (401, String::new(), json!({"error": "invalid_token"}));
@@ -156,6 +161,9 @@ fn fake() -> Arc<Mutex<Fake>> {
             let mut s = s.unwrap();
             let (m, t, auth, body) = read_req(&mut s);
             let (code, location, v) = answer(&mut g.lock().unwrap(), &m, &t, &auth, &body);
+            if t == "/oauth/token" && std::mem::take(&mut g.lock().unwrap().drop_answer) {
+                continue;
+            }
             let b = v.to_string();
             let loc = if location.is_empty() { String::new() } else { format!("Location: {location}\r\n") };
             let _ = write!(s, "HTTP/1.1 {code} X\r\n{loc}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len());
@@ -251,6 +259,7 @@ fn login_trades_the_code_with_the_verifier_and_keeps_the_tokens_private() {
     assert!(status.contains(&format!("signed in to {url}")) && status.contains("valid until"), "{status}");
     assert!(text(&dev(t.path(), &url, &["logout"])).contains(&format!("signed out of {url}")));
     assert!(!t.path().join("cloud.json").exists());
+    assert!(f.lock().unwrap().seen.iter().any(|s| s == "/oauth/revoke"));
     assert!(text(&dev(t.path(), &url, &["login", "--status"])).contains("not signed in"));
 }
 
@@ -298,6 +307,39 @@ fn expired_access_is_renewed_once_and_the_rotated_refresh_is_kept() {
 }
 
 #[test]
+fn an_answer_lost_on_the_way_keeps_the_login_for_the_next_try() {
+    let t = tempfile::tempdir().unwrap();
+    let f = fake();
+    login(t.path(), &f).unwrap();
+    let url = f.lock().unwrap().base.clone();
+    expire(t.path());
+    f.lock().unwrap().drop_answer = true;
+    let e = devboard::login::access(t.path(), &url, false).unwrap_err().message();
+    assert!(e.starts_with("cloud: ") && !e.contains("devboard login"), "{e}");
+    assert_eq!(saved(t.path())["refresh_token"], "ab_ort_1");
+    f.lock().unwrap().refresh = "ab_ort_1".into();
+    assert_eq!(devboard::login::access(t.path(), &url, false).unwrap(), "ab_oat_3");
+}
+
+#[test]
+fn two_processes_renew_the_login_once() {
+    let t = tempfile::tempdir().unwrap();
+    let f = fake();
+    login(t.path(), &f).unwrap();
+    let url = f.lock().unwrap().base.clone();
+    assert!(dev(t.path(), &url, &["init", "s", "--title", "Site"]).status.success());
+    expire(t.path());
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..4).map(|_| s.spawn(|| dev(t.path(), &url, &["sync", "--board", "s"]))).collect();
+        for o in all {
+            let o = o.join().unwrap();
+            assert!(o.status.success(), "{}", text(&o));
+        }
+    });
+    assert_eq!(f.lock().unwrap().refreshes, 1);
+}
+
+#[test]
 fn a_refused_refresh_asks_to_sign_in_again_and_keeps_the_file() {
     let t = tempfile::tempdir().unwrap();
     let f = fake();
@@ -308,8 +350,10 @@ fn a_refused_refresh_asks_to_sign_in_again_and_keeps_the_file() {
     let e = devboard::login::access(t.path(), &url, false).unwrap_err().message();
     assert!(e.contains("expired or was revoked") && e.contains("devboard login"), "{e}");
     assert_eq!(saved(t.path())["refresh_token"], "ab_ort_1");
+    let e = devboard::login::access(t.path(), devboard::login::DEFAULT_CLOUD, false).unwrap_err().message();
+    assert!(e.contains(&format!("devboard login --cloud {}", devboard::login::DEFAULT_CLOUD)), "{e}");
     let e = devboard::login::access(t.path(), "https://other.example", false).unwrap_err().message();
-    assert!(e.contains("devboard login --cloud https://other.example"), "{e}");
+    assert!(e.starts_with("https://other.example") && !e.contains("--cloud"), "only the window of the app makes another Cloud trusted: {e}");
 }
 
 #[test]
@@ -400,7 +444,7 @@ fn page_with(home: &Path, url: &str, browser: &str, embedded: bool) -> Page {
     Page(child, port)
 }
 
-/// Sends a request to the page server (POST as the page does, with `X-Board: 1` when `board_header`) and returns (status, raw body).
+/// Sends a request to the page server (POST as the page does, with `X-Board: 1` and the key of the server when `board_header`) and returns (status, raw body).
 fn ask(p: &Page, method: &str, path: &str, body: Value, board_header: bool) -> (u16, String) {
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let url = format!("http://127.0.0.1:{}{path}", p.1);
@@ -409,7 +453,8 @@ fn ask(p: &Page, method: &str, path: &str, body: Value, board_header: bool) -> (
     } else {
         let mut req = agent.post(&url).header("Content-Type", "application/json");
         if board_header {
-            req = req.header("X-Board", "1");
+            let c: Value = serde_json::from_str(&ask(p, "GET", "/api/config", Value::Null, false).1).unwrap();
+            req = req.header("X-Board", "1").header("X-Board-Key", c["key"].as_str().unwrap());
         }
         req.send(body.to_string())
     }

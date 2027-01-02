@@ -121,11 +121,13 @@ pub fn import(db: &mut Db, b: &AnyBoard, doc: &Value, parent: Option<&str>, by: 
     let planned = apply::plan(db, b, &ops, OpSet::Apply07)?;
     let cards = ops.iter().filter(|o| o["op"] == "add").count();
     let notes = ops.len() - cards;
-    for (key, ch) in &cols {
-        tb.set_lane(db, key, ch.clone(), by)?;
-    }
-    let b = crate::store::home::open_any(db, &b.id())?;
-    apply::run(db, &b, planned, Some("import"), by)?;
+    db.batch(|db| {
+        for (key, ch) in &cols {
+            tb.set_lane(db, key, ch.clone(), by)?;
+        }
+        let b = crate::store::home::open_any(db, &b.id())?;
+        apply::run(db, &b, planned, Some("import"), by)
+    })?;
     Ok((cols.len(), cards, notes))
 }
 

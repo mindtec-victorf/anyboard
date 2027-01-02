@@ -64,7 +64,7 @@ test('home shows Today first, a group per repository folder, and the archived bo
   expect(groups.some((g) => g.endsWith('acme-checkout')) && groups.some((g) => g.endsWith('acme-docs'))).toBe(true);
   await page.click('.showarch');
   await page.waitForSelector('.tile[data-board="poc"]');
-  expect(await page.innerText('.tile[data-board="checkout"]')).toContain('agents working');
+  expect(await page.innerText('.tile[data-board="checkout"]')).toMatch(/\d+ agents? working/);
 });
 
 test('clicking a home tile opens that board', async ({ open, page }) => {

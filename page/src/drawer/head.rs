@@ -43,7 +43,7 @@ pub(super) fn chips() -> El {
     if !to.is_empty() && to != "user" && to != "agent" {
         choices.push((to.clone(), for_label(&to)));
     }
-    let you = to == "user" || to.starts_with("user:");
+    let you = to == "user";
     let who = crate::ui::dropdown(&t("f.for"), &to, choices, |v| save("assignee", if v.is_empty() { Value::Null } else { Value::String(v) })).cls("for").cls(if you { "you" } else { "" });
     let _ = who.0.prepend_with_node_1(&crate::dom::icon(crate::board::who_icon(&to)));
     out = out.c(who);
@@ -77,9 +77,9 @@ pub(super) fn chips() -> El {
         } else if has(&d, k) {
             let v = if k == "due" { s(&d, k).replacen('T', " ", 1) } else { s(&d, k) };
             let full = format!("{}: {v}", t(&format!("f.{k}")));
-            out = out.c(el("button.chip").flag("disabled", ro).a("title", &full).on("click", move |_| edit_field(k)).c(el("span.cv").c(full)));
+            out = out.c(el("button.chip").a("id", format!("chip-{k}")).flag("disabled", ro).a("title", &full).on("click", move |_| edit_field(k)).c(el("span.cv").c(full)));
         } else if !ro && k == "due" {
-            out = out.c(el("button.chip.ghost").on("click", move |_| edit_field(k)).c(format!("+ {}", t(&format!("f.{k}")))));
+            out = out.c(el("button.chip.ghost").a("id", format!("chip-{k}")).on("click", move |_| edit_field(k)).c(format!("+ {}", t(&format!("f.{k}")))));
         }
     }
     for tag in arr(&d, "tags").iter().map(text) {
@@ -113,16 +113,19 @@ pub(super) fn chips() -> El {
     out
 }
 
-/// Starts editing field `k` of the open card in the chip row and focuses its input.
-pub(super) fn edit_field(k: &'static str) {
-    upd(|s| s.edit = Some(k.into()));
+/// Starts editing field `k` of the open card in the chip row, remembering the value it has now, and focuses its input.
+pub(super) fn edit_field(k: &str) {
+    upd(|s| {
+        s.was = field(&s.d, k).clone();
+        s.edit = Some(k.into());
+    });
     render();
     if let Some(i) = crate::dom::qs(&format!("#drawer .chips [name=\"{k}\"]")) {
         focus(&i);
     }
 }
 
-/// Returns the input chip for field `k`: a date typed in the page language's order (see `datefield::date_field`) and an optional time for due (see `due_value`; a picked date saves with the time beside it, a picked time saves once there is a date), text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels.
+/// Returns the input chip for field `k`: a date typed in the page language's order (see `datefield::date_field`) and an optional time for due (see `due_value`; a picked date saves with the time beside it, a picked time saves once there is a date), text filled with the current value otherwise; Enter (or a picked date or priority) saves a changed value, Escape or leaving it cancels. When someone else changed the field after it was opened (see `edit_field`), the first Enter says so and keeps the editor, and the next one saves; a value the server refuses comes back in the editor.
 pub(super) fn editor(k: &str) -> El {
     let x = st();
     let cur = field(&x.d, k).clone();
@@ -130,17 +133,30 @@ pub(super) fn editor(k: &str) -> El {
     let done: Rc<dyn Fn(String)> = {
         let (cur, k) = (cur.clone(), key_s.clone());
         Rc::new(move |v: String| {
-            upd(|s| s.edit = None);
-            let val = if v.is_empty() {
-                Value::Null
-            } else {
-                Value::String(v)
-            };
+            let val = if v.is_empty() { Value::Null } else { Value::String(v) };
             let same = match (&cur, &val) {
                 (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
                 (a, b) => a == b,
             };
-            if same { render() } else { save(&k, val) }
+            if !same && st().was != cur {
+                upd(|s| s.was = cur.clone());
+                return toast(&tf("drawer.field_changed", &[("now", &text(&cur))]));
+            }
+            upd(|s| s.edit = None);
+            if same {
+                return render();
+            }
+            let (k, x) = (k.clone(), st());
+            spawn(async move {
+                let typed = text(&val);
+                if write(vec![change(&k, val)]).await || !STATE.with(|s| s.borrow().as_ref().is_some_and(|s| s.board == x.board && s.card == x.card && s.edit.is_none())) {
+                    return;
+                }
+                edit_field(&k);
+                if let Some(i) = crate::dom::qs(&format!("#drawer .chips [name=\"{k}\"]")).filter(|_| k != "due") {
+                    let _ = js_sys::Reflect::set(&i, &"value".into(), &typed.into());
+                }
+            });
         })
     };
     let due = k == "due";
@@ -244,11 +260,16 @@ pub(super) fn tags_editor(d: &Value) -> El {
     )
 }
 
-/// Writes field `k` of the open card with the card's etag.
-pub(super) fn save(k: &str, v: Value) {
+/// Returns the change of field `k` of the open card to `v`, with the card's etag.
+fn change(k: &str, v: Value) -> Value {
     let mut changes = Map::new();
     changes.insert(k.into(), v);
-    write_later(vec![json!({"op": "set", "changes": changes, "etag": s(&st().d, "etag")})]);
+    json!({"op": "set", "changes": changes, "etag": s(&st().d, "etag")})
+}
+
+/// Writes field `k` of the open card (see `change`).
+pub(super) fn save(k: &str, v: Value) {
+    write_later(vec![change(k, v)]);
 }
 
 /// Returns the open card's cover when it is still one of its attachments, else None.
@@ -264,8 +285,7 @@ pub(super) fn dress_bar(bar: El, board: &str, d: &Value) -> El {
         Some(name) => bar.cls("cov").style(format!("--cover:url(\"{}\")", crate::card::file_url(&b, &c, &name))),
         None => bar,
     };
-    let color = s(d, "color");
-    bar.c((!color.is_empty()).then(|| el("span.cbar").style(format!("background:{color}"))))
+    bar.c(hex(d, "color").map(|color| el("span.cbar").style(format!("background:{color}"))))
 }
 
 /// Returns the cover choices: one entry per image attached to the open card (a pick makes it the cover) and "Upload image…", which opens the file picker, attaches the picked image and makes it the cover.

@@ -203,3 +203,109 @@ fn show_cuts_a_long_event_to_one_line_and_says_how_to_read_it_whole() {
     let out = run(&["show", "1"]);
     assert!(out.contains("NOVA") && !out.contains("ANTIGA"), "{out}");
 }
+
+#[test]
+fn a_move_of_cards_of_two_boards_takes_each_on_its_own_board() {
+    let t = tempfile::tempdir().unwrap();
+    let (home, a, b) = (t.path().join("home"), t.path().join("a"), t.path().join("b"));
+    for (id, dir) in [("a", &a), ("b", &b)] {
+        std::fs::create_dir_all(dir).unwrap();
+        dev(&home, dir, &["init", id, "--title", id, "--repo", "."], &[]);
+        for card in ["1", "2"] {
+            dev(&home, dir, &["add", card, "--title", card], &[]);
+        }
+    }
+    let status = |id: &str, dir: &Path| dev(&home, dir, &["show", id, "--json"], &[]).0.contains("\"status\": \"doing\"");
+    let (out, err, code) = dev(&home, &a, &["move", "1", "b:2", "doing"], &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!([status("1", &a), status("2", &a), status("1", &b), status("2", &b)], [true, false, false, true], "{out}");
+    assert_ne!(dev(&home, &a, &["move", "2", "b:1", "--to", "b"], &[]).2, 0);
+}
+
+#[test]
+fn a_set_that_fails_keeps_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let (home, repo) = (t.path().join("home"), t.path().to_path_buf());
+    dev(&home, &repo, &["init", "p", "--title", "P", "--repo", "."], &[]);
+    dev(&home, &repo, &["add", "1", "--title", "A"], &[]);
+    let file = home.join("p/cards/1.md");
+    let before = std::fs::read(&file).unwrap();
+    assert_ne!(dev(&home, &repo, &["set", "1", "--item", "x", "--due", "31/12"], &[]).2, 0);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let (out, err, code) = dev(&home, &repo, &["set", "1", "--item", "x", "--due", "2026-12-31"], &[]);
+    assert!(code == 0 && out.contains("new item 1"), "{out}{err}");
+}
+
+#[test]
+fn a_divergence_and_a_missing_proof_hold_the_card_on_every_way_in() {
+    let t = tempfile::tempdir().unwrap();
+    let (home, repo) = (t.path().join("home"), t.path().to_path_buf());
+    let run = |args: &[&str]| dev(&home, &repo, args, &[("DEVBOARD_AGENT", "claude-t")]);
+    run(&["init", "p", "--title", "P", "--repo", "."]);
+    run(&["add", "1", "--title", "A"]);
+    run(&["set", "1", "--item", "a", "--item", "b"]);
+    assert_eq!(run(&["check", "1", "1"]).2, 0);
+    assert_eq!(run(&["diverge", "1", "b: outra", "--item", "2"]).2, 0);
+    assert_ne!(run(&["ask", "1", "outra pergunta", "--instead", "1"]).2, 0);
+    let column = || {
+        let (out, _, _) = run(&["show", "1", "--json"]);
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["column"].as_str().unwrap().to_string()
+    };
+    let (out, err, code) = run(&["text", "1", "--replace", "- [ ] b", "--with", "- [x] b"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(column(), "doing");
+    assert_eq!(run(&["column", "review", "--title", "Review", "--free"]).2, 0);
+    assert_eq!(run(&["move", "1", "review"]).2, 0);
+    assert_ne!(run(&["column", "review", "--status", "done"]).2, 0);
+    devboard::cli::heard::keep(&home, "s1", "aceito entregar sem isso").unwrap();
+    assert_eq!(run(&["reply", "1", "1", "aceito entregar sem isso"]).2, 0);
+    let (out, err, code) = run(&["column", "review", "--status", "done"]);
+    assert_eq!(code, 0, "{out}{err}");
+}
+
+#[test]
+fn the_command_line_answers_in_the_language_that_was_set() {
+    let t = tempfile::tempdir().unwrap();
+    let run = |lang: Option<&str>, args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+        c.args(args).current_dir(t.path()).env("DEVBOARD_HOME", t.path().join("home")).env("DEVBOARD_NOTIFY", "0").env("DEVBOARD_AGENT", "codex-1").env_remove("DEVBOARD_LANG").env_remove("DEVBOARD_SESSION").env_remove("DEVBOARD_TEMPLATE");
+        if let Some(l) = lang {
+            c.env("DEVBOARD_LANG", l);
+        }
+        let o = c.output().unwrap();
+        (o.status.code().unwrap(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+    };
+    assert_eq!(run(None, &["init", "p", "--title", "P", "--template", "stages"]).0, 0);
+    assert_eq!(run(Some("pt-BR"), &["add", "1", "--title", "A", "--item", "x", "--item", "y", "--board", "p"]).1, "card 1 criado em todo\n");
+    let pt = |args: &[&str]| run(Some("pt-BR"), args);
+    let missing = ["set", "9", "--next", "x", "--board", "p"];
+    assert_eq!(pt(&missing), (2, String::new(), "erro: o card \"9\" não existe no quadro \"p\"\n".into()));
+    assert_eq!(run(None, &missing), (2, String::new(), "error: card \"9\" not found in board \"p\"\n".into()));
+    assert!(pt(&[&missing[..], &["--json"]].concat()).2.starts_with("error: card \"9\" not found"));
+    assert_eq!(pt(&["note", "1", "feito", "--board", "p"]).1, "salvo · nota, 5 caracteres\n");
+    assert!(pt(&["check", "1", "1", "--board", "p"]).1.contains("marcado 1 de 2 · próximo item 2: y"));
+    assert!(pt(&["move", "1", "blocked", "--board", "p"]).1.starts_with("salvo · card 1 · coluna doing → blocked"));
+    assert_eq!(pt(&["add", "2", "--title", "B", "--board", "p"]).0, 0);
+    let (code, _, err) = pt(&["claim", "2", "--board", "p"]);
+    assert_eq!((code, err.lines().next().unwrap().starts_with("erro: o card 2 não tem checklist")), (2, true), "{err}");
+    let (code, _, err) = pt(&["set", "1", "--nada"]);
+    assert_eq!((code, err.starts_with("erro: ")), (2, true), "{err}");
+}
+
+#[test]
+fn what_programs_read_over_mcp_stays_in_english() {
+    use std::io::Write;
+    let t = tempfile::tempdir().unwrap();
+    let cmd = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_devboard"));
+        c.current_dir(t.path()).env("DEVBOARD_HOME", t.path().join("home")).env("DEVBOARD_NOTIFY", "0").env("DEVBOARD_LANG", "pt-BR").env_remove("DEVBOARD_SESSION");
+        c
+    };
+    assert!(cmd().args(["init", "p", "--title", "P"]).status().unwrap().success());
+    assert!(cmd().args(["add", "1", "--title", "A", "--item", "x", "--board", "p"]).status().unwrap().success());
+    let mut mcp = cmd().arg("mcp").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let call = |card: &str| serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "run", "arguments": {"steps": [{"tool": "release", "arguments": {"card": card, "board": "p"}}]}}});
+    write!(mcp.stdin.take().unwrap(), "{}\n{}\n", call("1"), call("9")).unwrap();
+    let out = String::from_utf8(mcp.wait_with_output().unwrap().stdout).unwrap();
+    assert!(out.contains("card 1 was already free") && out.contains("error: card") && !out.contains("livre") && !out.contains("erro:"), "{out}");
+}

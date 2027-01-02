@@ -93,7 +93,7 @@ pub fn marked(md: &str, view: &Map<String, Value>) -> String {
 /// Returns the line that confirms a claim on an item, `claimed item <n> for <agent> until <time>`; empty when `agent` holds no item.
 pub fn confirmed(view: &Map<String, Value>, agent: &str) -> String {
     let until = all(view).into_iter().find(|c| text(c, "agent") == agent).map(|c| short_time(text(c, "until"))).unwrap_or_default();
-    item_of(view, agent).map(|n| format!("claimed item {n} for {agent} until {until}\n")).unwrap_or_default()
+    item_of(view, agent).map(|n| crate::cli::fmt::either(format!("claimed item {n} for {agent} until {until}\n"), format!("item {n} é de {agent} até {until}\n"))).unwrap_or_default()
 }
 
 /// Returns how `who`, by the field `key` of the claims (`session` or `agent`), stands on a divided card: `your item: <n> <text>` when it holds one, then `others: ...` with the other agents on the card.

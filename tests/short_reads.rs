@@ -40,7 +40,7 @@ fn a_long_card_is_read_short_with_its_decisions_and_whole_when_asked() {
     ok(h, &["text", "1", "--section", "Decisions", "--set", &rules]);
     ok(h, &["text", "1", "--section", "Plan", "--set", &"step by step. ".repeat(400)]);
     let show = ok(h, &["show", "1"]);
-    assert!(show.contains("I want ONE screen.") && show.contains(rules.trim()) && show.contains("2. two") && show.contains("Plan (") && !show.contains("step by step"), "{show}");
+    assert!(show.contains("I want ONE screen.") && show.contains(rules.trim()) && show.contains("2. two") && show.contains("end of the last section written, Plan (") && show.matches("step by step").count() < 100, "{show}");
     let last = show.lines().last().unwrap();
     assert!(last.starts_with("left out: ") && last.contains("the whole card: show 1 --full --board p"), "{last}");
     assert!(ok(h, &["show", "1", "--full"]).contains("step by step") && ok(h, &["text", "1"]).contains("step by step"));
@@ -74,6 +74,7 @@ fn a_step_keeps_what_is_not_proven_until_a_proof_covers_it() {
     assert!(out.lines().count() == 1 && out.starts_with("saved · ") && out.contains("ticked 1 of 2") && !out.contains("cargo check") && out.contains("2 not proven yet") && out.contains("next: open it"), "{out}");
     let doubts = |out: &str| (out.contains("1. offline copy"), out.contains("2. Excel"), out.contains("1. Excel"));
     assert_eq!(doubts(&ok(h, &["show", "1"])), (true, true, false));
+    assert!(ok(h, &["show", "1"]).contains("1. offline copy (ana"), "who said it");
     assert_eq!(at(h, NOW, &["check", "1", "--proves", "1"]).2, 2, "a proof says what it is");
     assert_eq!(at(h, NOW, &["check", "1", "2", "--proof", "x", "--proves", "9"]).2, 2);
     assert!(!ok(h, &["show", "1", "--json"]).contains("[x] b"), "a wrong number writes nothing");

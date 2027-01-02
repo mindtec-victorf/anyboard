@@ -1,5 +1,130 @@
 # Changelog
 
+## Unreleased
+- **The local server answers only programs of the account that opened it,** on Windows and Linux: the page, the API and `/mcp` give 403 to another account of the same computer. Agents already set up go on without a change. See [Security](SECURITY.md) for its limits.
+- **Agents use only the boards of the computer.** AnyBoard Cloud no longer takes agent keys nor MCP: install the app, connect it once, and it syncs.
+- **A long card opens with the section written last,** whole or by its end, and the older ones by name. The decisions and limits kept in sections of their own still come whole; those written in the middle of another section are told by its name.
+- **Writing a whole text over a newer one is told.** When `text --set` takes out lines another agent, or another session of the same agent, wrote after you read the card, it says which ones and the command that brings each back, as it did for a saved file.
+- **A session opened before an update says so,** with the version it runs and the one installed.
+- **A card that got too large suggests a subcard for each front,** with the command that creates it, besides taking the old sections out.
+- **A change that lost in a sync is warned about once** in the terminal; `today` and the page go on listing it.
+- **`show` says who left each point not proven.** Exporting back to 0.7 files no longer loses a write made at the same moment, and a second conflicting 0.x file keeps the first.
+- **A card that could not be read says so** and offers to try again. On a phone the card holds the keyboard focus, and more of its controls are 44 px on any touch screen.
+- **On a phone, the top bar fits.** From 320 px the board's name, Today and your profile stay in sight; Share is an icon, and what does not fit is under "···". Buttons and menus are 44 px to the touch.
+- **Text is easier to read** over background photos and in the dark theme: titles, avatars, the column tags of the table and the state of the sync.
+- **Enter right after Tab opens the card that has the focus,** and Enter on a link follows the link.
+- **Errors of the server show in the page's language,** with what to do next.
+- **Archiving a card, a column or a board offers Undo** for ten seconds. New board and Archive board show only to who may use them.
+- **Edit what you wrote in a card,** also in an answer. "edited" shows what it said before.
+- **Only you give the yes a card waits for.** On a board with an approval column, a yes, the answer to an agent's question that only you settle, starting a waiting card and turning the approval off count only from the window of the app or the page of AnyBoard Cloud. A program of the computer, the page open in a browser, the terminal and words quoted from the chat ask you instead. The column menu has **Wait for my yes**. A card that waits keeps waiting in whatever column an agent puts it. Without the app (Mac and Linux today) you approve in AnyBoard Cloud. It guides agents and programs that use devboard; it does not stop a program that writes straight to the database file. Boards without an approval column work as before, and what you approved stays approved.
+- **A yes given in the window of the app counts in the Cloud at once** on Windows, once the computer is connected from that window. A yes the Cloud cannot tell came from it waits there for your confirmation, and on Mac and Linux that is always so. Computers connected before this version connect once more from the window.
+- **The app syncs only with AnyBoard Cloud or the one you connected from its window.** To use another, set `DEVBOARD_CLOUD_URL` and connect from the window.
+- **A comment, an answer or a note that did not come from the window of the app says so** beside its author, in small text, when AnyBoard Cloud could not tell who typed it, and so does a text corrected that way. It changes nothing else.
+- **On a phone with a short screen, a card opens on its content:** the fields and the message box stay closed until you tap them, and what you opened stays open.
+- **A comment written without a connection waits on the card,** marked, and goes out by itself once, in order, when the connection is back. "Do not send" gives the text back. An answer to a question of an agent does not wait: it returns to its box.
+- **Sync errors say what happened in plain words** on the command line, once, with the name of the board.
+- **Syncing a large board with an approval column is faster.**
+- **Syncing the same change again adds nothing:** no extra blank line between two sections, and no second entry of the same loss in Changes to check.
+- **A yes also covers what nobody signed on the card** when it was given, so it opens the card for the whole team.
+- **On Windows, a new card's text uses the same line endings** as on Mac and Linux.
+- **Only the Approve button approves a card** on a board with an approval column. What an agent records with `approve` tells you on the card, and an answer written there is conversation. That message is not edited: the agent asks again. What you approved with the button stays approved; a yes typed in the chat before the board had an approval column counts only for a card that had started, and not for the cards under it.
+- **The box with Approve also shows on a card that needs your yes to start,** before it gets to the column that asks for it, and on a done card an agent asks to open again.
+- **A column of started work may ask for approval too.** When a column of To do or Doing asks for it, an agent starts no card without your yes: not in another column, nor on another board, nor by ticking an item. It still takes notes, plans and parks the card. Work that was going on when you turned the approval on, or that you started yourself, goes on, also after it waits or is blocked, until you say no; so does a card in Doing for the subcards that had started, on the computers that had the board by then. A decision or a next step an agent writes before it starts a card keeps your yes. A card that comes from another board without your yes waits for it. To open a done card again, or to put started work under a card without your yes, an agent needs it. `next` and `claim` say when a card still needs your yes.
+- **A card that arrives started or done without the yes it needed waits for it,** in any column.
+- **A busy board says so and asks to try again** (503, code `busy`) instead of an internal error, with nothing written.
+- **After a conflict, the title that stayed shows who wrote it,** also when the sync of another person settled it.
+- **Approve a card on the card itself.** The box says what your yes covers, or what changed since the last one, and a card that changes while you decide is not approved.
+- **An agent cannot open a waiting card by changing the columns** of a board with an approval column, nor by turning a divider into a card. Other changes to columns work as before.
+- **What you type survives a reload:** new cards, answers, comments and descriptions, until the tab closes.
+- **The page's server asks a key of every write over HTTP,** new at each start, given to its own page. A program that posts to `/api/` reads it from `GET /api/config` first (see `docs/api.md`).
+- **With `DEVBOARD_LANG` set to `pt`, the command line answers in Portuguese:** errors, with the error on the first line, and the answers of the most used commands. An agent reads it too when the variable is set for it. Without the variable, with `--json` and over MCP nothing changes.
+- **The desktop app tells of a new version** in the menu of its tray icon (`DEVBOARD_NO_UPDATE=1` turns it off), and the files of a release carry a signed record of their build.
+- **The installers bring the newest published version,** not the code of `main`, and check it against the `SHA256SUMS` of the release. `DEVBOARD_VERSION` picks one; a Mac binary is used when the release has it.
+- **A sync that reached a limit of the Cloud says so,** in the terminal and on the page. It keeps your changes and goes on by itself.
+- **Two people can edit the text of a card at the same time.** Lines, items, ticks and sections that do not overlap all stay; only the lines both rewrote keep the newest and list the other under Changes to check.
+- **Each field of a card keeps its own newest change.** An older title no longer wins because the same card changed later in another field.
+- **The terminal says when a sync left out a change of yours:** `sync` counts them, `today` lists them, and `history` shows what went.
+- **A guest never sees the name of a board they cannot open** in related cards, links, history, search, sync or MCP, and what they save keeps the links they cannot see.
+- **A board deleted in the Cloud stays whole on this computer.** Its sync stops, one notice says so, and it is never created there again. A space in the trash of the Cloud syncs again on its own once restored.
+- **`devboard reword <card> <n> "<text>"` corrects a comment you wrote,** or an answer to it with `--answer`. The history keeps the old text. Every computer ends with the same one, and a correction never gives nor renews an approval.
+- **A sync answers which corrections of comments it did not apply, and why,** in `refused`, and takes the rest. A comment that came from a platform is corrected only through that same platform.
+- **A new title and a new text on both sides** no longer list the title twice under Changes to check.
+- **Your approval covers what you saw.** When another person changes a card after your yes, or puts a card under one you approved, it waits for you again, and `next`, `show` and `approvals` say why. What you and your agents write does not ask for a new yes. Only you turn an approval column off. A board with no approval column works as before.
+- **A yes also ends when the link, the references, an attachment or an approved line of the text changes.** New lines, new attachments, ticks and the summary do not end it.
+- **`approve` checks the quote,** on a board without an approval column. It must be what the person typed to an agent on this computer after being asked; only salted marks of the words stay, here, for 24 hours. Any other quote is to confirm: it opens nothing, and the card asks the person.
+- **In an approval column only the yes of who manages the board counts,** on every computer and in the Cloud. The yes of an editor shows with their name.
+- **A card that waits for your yes asks for it on the page,** with what the yes covers or what changed since the last one. Approve or Do not approve counts only for what you saw: when the card changed meanwhile, nothing is recorded. Only a person who manages the board answers, and a no holds the card until a yes.
+- **An agent cannot start a card that waits for a yes** with `claim`, `set --start`, `move`, `finish`, `apply` or MCP; the message says how to ask. A person still can, on the page.
+- **A no to a divergence holds the card** until the person says yes to it or to a new one on the same item, and an agent no longer answers its own divergence.
+- **What you read says who wrote it, right beside it.** In `next`, `claim`, `show`, `brief`, lists and the start of a session, what another person wrote comes after `written by <name>`. Your own text looks the same as before.
+- **A setting listed as replaced by someone else** is yours only when the history on this computer has it.
+- **Every installer is in `SHA256SUMS`.** Without a checksum for your system, the launcher downloads nothing and says so.
+- **Installing:** on Windows without Git the installer finds the downloaded folder, and it replaces a program that is still
+  running instead of failing. On a Mac it stops at the start and says how to build. `DEVBOARD_INSTALL_DIR` sets where the
+  installer puts the files; `DEVBOARD_APP` only names the desktop app now.
+- **Other agents** (Codex, Gemini, Cursor, Copilot) get the same card guide as Claude Code. Run `devboard setup-agent <agent>`
+  again to update it.
+- **`audit` no longer says a card was edited outside devboard** when an older change made on another computer arrives later and loses.
+- **`devboard backup` keeps the newest card texts and files.** It only updated a card's text the first time; now every backup
+  brings what changed, also what you edited straight in the file. In a folder inside another git repository it commits the
+  boards and nothing else. Run it once after updating.
+- **A checklist item, a bookmark or a text edited straight in the file that lost to another computer** also appears under
+  Changes to check, a second loss of the same value too, and a background comes back with its image. A text written again
+  since is not replaced whole: the page says so.
+- **Moving a card takes the attachments this computer had not downloaded yet.** When one cannot come, also with the
+  board disconnected from the Cloud, nothing moves.
+- **A damaged `devboard.db`** is left as it is, and the message says what to do.
+- **`devboard backup` also keeps the background and the removed attachments,** and sends the commit an earlier push left behind.
+- **`setup-agent` keeps your instructions file whatever encoding it has.** One saved as UTF-16 or Windows-1252 was replaced
+  by the AnyBoard block alone; the installer runs it for Codex and Gemini.
+- **`logout` wins over a renewal in course,** which could sign the computer in again.
+- **More places say who wrote it:** the start of a session, the answers of `finish` and `release`, and a section moved to another card.
+  A text that arrives without following from yours appears under Changes to check.
+- **`move` with cards of several boards moves each on its own board.** One card named `<board>:<card>` sent the others to that board too.
+- **`set` saves everything or nothing.** With a wrong value it answered with an error and kept the new items, twice when run again.
+- **A card, a subcard or a field the server refused comes back as you typed it,** and a field someone changed while you typed says so first.
+- **`import` of a `.md` file keeps its accents** in any encoding, and `files` brings the attachments of a linked card.
+- **A divergence stays until the person answers it.** `ask --instead` and a deleted message no longer take it away, also after
+  two computers gave its message the same number.
+- **Ticks written in the text and a column that changes status follow the same checks as a move.** The text is always saved; the
+  card stays open while a divergence or a proof is missing.
+- **The condition of a column says who wrote it** when it came from another person.
+- **A board with a lot of text syncs in parts.** Changing many long cards at once made a request the Cloud refused each time,
+  so nothing else from that board went out.
+- **Closing the program in the middle of a sync no longer brings an older card text back.** The texts not yet saved with the
+  history return to what they were on the next write.
+- **`move --to` goes on where it stopped.** Cut in the middle, it no longer leaves a second copy of a card when you run it again.
+- **A card file saved in another encoding keeps its accents** (Windows-1252, Latin-1, or UTF-16 as Windows PowerShell writes).
+- The README says how to update, and `SECURITY.md` where to report a security problem.
+- **What another person wrote never counts as yours.** What comes from another account shows the name of who sent it, with any other name it was signed with marked `unverified`. Approvals, answers, decisions, `next` and the start of a session follow the same rule. What you approved before stays approved.
+- **Agents connected over MCP follow the same access rules as everyone,** on every tool.
+- **`verify`, and a proof that is a file, read files only on this computer's own connection** (the plugin or the terminal). Through the HTTP address of the local server the answer says what to do instead.
+- **What arrives by sync is checked like what you type.** A color, link, date, column, tag or background that is not valid is left out, and the rest of the card comes in. The page also checks colors and links by itself.
+- **The page asks the browser for more protection:** only its own scripts run and no other site can put it in a frame. A background must be an image by its content, not only by its name.
+- **A file at an address AnyBoard does not know shows the address first.** It opens by itself only on a platform connected to your account.
+- **Behind AnyBoard Cloud, only admins archive a board,** and a board template saved from a board you cannot open is not replaced.
+- **`devboard logout` also ends the connection at the Cloud,** when the Cloud supports it.
+- **If you run your own AnyBoard Cloud, update it to this version first:** it is the Cloud that says who sent each change.
+- **What is signed as the person on the command line says so.** It arrives with "from the command line" and is told to agents as not confirmed; only what is written on the page counts as the person's own word. `approve --quote` works as before.
+- **Finishing a card names the cards that waited for it,** on any board, with the command that releases each one. `next` lists those still marked as waiting for finished cards. Nothing is released by itself.
+- **`search is:blocked` finds everything that is stopped:** blocked, waiting or in a blocked column. `is:waiting` is still only what waits.
+- **`finish` says only what is missing.** With a proof on the card it no longer asks for another, nor for an approval nobody required.
+- **A message to one agent says whom it is for** in `inbox` and at the start of a session.
+- **Messages of the command line are in English** unless `DEVBOARD_LANG` starts with `pt`: the question to repeat in the chat, the message of `finish --test` and the warnings on WSL. `--no-checklist` is the same as `--sem-checklist`.
+- **Measured time stops at the agent's last activity.** A claim left open no longer counts the wait after it.
+- **`search` is faster on large data:** it reads each card once, not up to three times.
+- **The list of MCP tools is much shorter.** `run` names each step with its arguments, the guide (`anyboard://guide`) has the details, and a step with a wrong argument answers with its shape. Calls written before keep working.
+- **Data written by a newer version is not changed by an older one.** The older program still reads it and asks to be updated before it writes.
+- **What two computers changed on the same card is shown.** The title, a field or the text that left appears in Settings, under Changes to check, with what stayed, and can come back with one click. The history of the card says it too.
+- **What you were writing is not lost.** A message or a description stays in its card when you close it, until you send, save or cancel.
+- **Everything works from the keyboard.** A card or a dialog takes the focus when it opens, keeps Tab inside and gives the focus back when it closes.
+- **The checklist has "+ Add item".** No need to edit the text.
+- **The question an agent asks you is on top of its card,** and Today has the same answer buttons as For you.
+- **A card nobody has says "No owner"** instead of "With you".
+- **A switch of the Cloud moves at the click,** and goes back with a notice when it fails. "Sync everything?" comes with the safe choice marked.
+- **An error says what happened and what to do,** in your language. A full space in the Cloud has its own message.
+- **On a phone, links, archived, background and views are in "···",** and at 200% zoom the message box no longer covers the card.
+
 ## 1.22.1
 - **Board settings changed on two machines all stay.** Columns, brief, tag colors, links and background now merge one by one, instead of one side replacing the other. When both sides change the same setting, the newer one stays and the other is kept in a `conflict` event of the board.
 - **Another account or another Cloud gets a board only when you ask for it.** A board last synced with another account waits, shown as pending with the reason, until `devboard sync --board <board>` or its switch in the page; then all of it goes. Signing in again to the same account goes on from where it was. A data folder from an earlier version takes the account connected at its first sync.

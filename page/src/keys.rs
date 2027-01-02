@@ -31,7 +31,7 @@ fn typing(e: &Event) -> bool {
     t.is_content_editable() || ["INPUT", "TEXTAREA", "SELECT"].contains(&t.tag_name().as_str())
 }
 
-/// Installs the keyboard map. Ctrl K / ⌘K always opens the palette and Esc always closes; the other keys work only outside text fields and dialogs: `/` filter, j/k/↑/↓ cards, h/l/←/→ columns, Enter open (not on a button other than a card), 1–9 move to the board's first nine columns, a assign, m message, g h home, g u For you, ? help.
+/// Installs the keyboard map. Ctrl K / ⌘K always opens the palette and Esc always closes; the other keys work only outside text fields and dialogs: `/` filter, j/k/↑/↓ cards, h/l/←/→ columns, Enter open (not on a link or a button other than a card), 1–9 move to the board's first nine columns, a assign, m message, g h home, g u For you, ? help.
 pub fn install_keys(on: Keys) {
     let g = Rc::new(Cell::new(0.0));
     listen(&window(), "keydown", false, move |e| {
@@ -78,8 +78,8 @@ pub fn install_keys(on: Keys) {
         };
         let Some(act) = act else { return };
         if k == "Enter" {
-            let button = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlButtonElement>().ok());
-            if button.is_some_and(|b| !b.class_list().contains("c")) {
+            let on = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).and_then(|t| t.closest("a[href],button,summary,[role=button]").ok().flatten());
+            if on.is_some_and(|b| !b.class_list().contains("c")) {
                 return;
             }
         }

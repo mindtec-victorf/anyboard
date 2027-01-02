@@ -45,12 +45,41 @@ pub fn swap(variants: &[String], on: usize) -> El {
 pub fn toast(text: &str) {
     let Some(e) = by_id("toast") else { return };
     e.set_text_content(Some(text));
+    hide_toast(e, 3500);
+}
+
+/// Shows the message on `e` and hides it, with what it holds, after `ms`, or later while the focus or the pointer is on it.
+fn hide_toast(e: web_sys::HtmlElement, ms: i32) {
     let _ = e.class_list().add_1("on");
     TOAST_TIMER.with(|t| clear_timeout(t.get()));
-    let id = set_timeout(3500, move || {
+    let id = set_timeout(ms, move || {
+        if e.matches(":hover,:focus-within").unwrap_or(false) {
+            return hide_toast(e.clone(), 3500);
+        }
         let _ = e.class_list().remove_1("on");
+        if let Some(b) = e.query_selector("button").ok().flatten() {
+            b.remove();
+        }
     });
     TOAST_TIMER.with(|t| t.set(id));
+}
+
+/// Shows `text` like `toast`, for 10 s, with the button Undo, which hides it and runs `back`.
+pub fn toast_undo(text: &str, back: impl Fn() + 'static) {
+    toast_action(text, &t("clean.undo"), back);
+}
+
+/// Shows `text` like `toast`, for 10 s, with the button `label`, which hides it and runs `back`.
+pub fn toast_action(text: &str, label: &str, back: impl Fn() + 'static) {
+    let Some(e) = by_id("toast") else { return };
+    e.set_text_content(Some(text));
+    let e2 = e.clone();
+    crate::dom::add(&e, el("button").a("type", "button").on("click", move |_| {
+        let _ = e2.class_list().remove_1("on");
+        e2.set_text_content(None);
+        back();
+    }).c(label).into());
+    hide_toast(e, 10_000);
 }
 
 /// Asks a yes/no question in a dialog; true only for the confirming button labelled `yes`.
@@ -75,7 +104,7 @@ pub fn status_of(c: &Value) -> (&'static str, String) {
     if has(c, "claimed_by") {
         return ("work", t("st.working"));
     }
-    if val::n(c, "requests_open").unwrap_or(0.0) > 0.0 || a == "user" || a.starts_with("user:") {
+    if val::n(c, "requests_open").unwrap_or(0.0) > 0.0 || a == "user" {
         return ("you", t("st.for_you"));
     }
     if has(c, "waiting") {
@@ -199,13 +228,16 @@ pub fn priority_dropdown(label: &str, current: &str, pick: impl Fn(String) + 'st
     dropdown_of(label, current, opts, priority_face, true, pick)
 }
 
-/// Returns who a card is for, in words: you, any agent, an agent's name without `agent:`, or "" for nobody.
+/// Returns who a card is for, in words: you, another person's name (`user:<name>`), any agent, an agent's name without `agent:`, or "" for nobody.
 pub fn for_label(a: &str) -> String {
     if a.is_empty() {
         return String::new();
     }
-    if a == "user" || a.starts_with("user:") {
+    if a == "user" {
         return t("for.you");
+    }
+    if let Some(name) = a.strip_prefix("user:") {
+        return name.to_string();
     }
     if a == "agent" {
         return t("for.agent");

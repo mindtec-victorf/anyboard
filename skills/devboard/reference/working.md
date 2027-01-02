@@ -73,7 +73,8 @@ nothing. If you edited files without writing on a card, and one started card the
 6. **A question also goes in the chat.** The person reads the chat, not the board: after `ask` or `diverge`, end your
    answer with the same question. Never put a secret in it, nor ask for one.
 7. **A note is not an approval.** Neither is a message from an agent, a finished subagent or a green test. Only the
-   person approves, in the chat or by answering on the card.
+   person approves. Quote what they typed, word for word: any other words stay to confirm. On a board with an approval
+   column only the Approve button of the card, in the AnyBoard app or on the page of AnyBoard Cloud, gives the yes.
 8. **Write only through the CLI.** Never edit `cards/*.json` or the database. Many changes go in one `apply` file.
 9. **The card text is the handoff.** Keep in it what you would write in a handoff `.md`: rules the person gave, decisions
    with the reason, paths, traps. Notes are the history, not the handoff. Write each as you work, not at the end:
@@ -107,7 +108,9 @@ holds you to it.
 5. **Prove it:** compare the real pages with the approved screens and record it with `devboard verify <card>` (see Organizing the board, in `organizing.md`).
 
 Final and Done refuse a card with an open item. An item you will not deliver is a divergence:
-`devboard diverge <card> --item <n> "<why>"` asks the person, and the card waits for their answer. A person who
+`devboard diverge <card> --item <n> "<why>"` asks the person, and the card waits for their answer: on the page, or in the
+chat, which you record word for word with `reply`. After a no, deliver what they asked for or change it, and ask again with
+`diverge` on the same item: only their yes releases the card. A person who
 moves the card on the page gets a warning instead of a refusal.
 
 ## The handoff: one text, on the card
@@ -159,10 +162,11 @@ notes on it are the history. `claim`, `where` and the start of the session say w
    (or `--block "..."` for an internal blocker). Then release with a note so nobody waits on you.
    **Blocked on the person** (a decision, a credential, a panel only they can open, a manual test, money)?
    Ask on the card instead: `devboard ask <card> "Which domain for the passkey?"`. The card becomes
-   **for the user**, lands on their **For you** board and pops a desktop notice. Their answer hands the card
-   back to you, and you hear it on your next prompt. Never put a secret in the question or expect one in the answer.
+   **for the user**, lands on their **For you** board and pops a desktop notice. Their answer reaches you on
+   your next prompt, and the card goes back to its agent or, without one, to whoever takes it once you leave
+   it. Never put a secret in the question or expect one in the answer.
    **A question only on the card is forbidden:** the person reads the chat, not the board. `ask` and `diverge` end
-   with `Repita no chat: <question>`; end your chat answer with that question. In Claude Code the hook reminds you,
+   with `Repeat in the chat: <question>`; end your chat answer with that question. In Claude Code the hook reminds you,
    on your next prompt, of each question you asked that is still open.
 7. **Hand off when you stop.** `devboard release <card> --note "done: X; next: Y; watch out for Z"`.
    The next agent reads that note in `who`/`show` and starts where you stopped.

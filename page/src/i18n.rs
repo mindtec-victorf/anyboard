@@ -20,6 +20,11 @@ pub async fn load(lang: &str) {
     }
 }
 
+/// Returns whether the page has a text for `key`, in its language or in English.
+pub fn known(key: &str) -> bool {
+    CUR.with(|c| c.borrow().contains_key(key)) || EN.with(|e| e.borrow().contains_key(key))
+}
+
 /// Returns the text of `key` in the page language, else English, else the key itself.
 pub fn t(key: &str) -> String {
     tf(key, &[])
@@ -32,6 +37,11 @@ pub fn tf(key: &str, vars: &[(&str, &dyn Display)]) -> String {
         .or_else(|| EN.with(|e| e.borrow().get(key).and_then(Value::as_str).map(String::from)))
         .unwrap_or_else(|| key.to_string());
     fill(&raw, vars)
+}
+
+/// Returns the text of `key` for `count` things: `<key>_one` for exactly one, else `key` with its `{n}`.
+pub fn counted(key: &str, count: usize) -> String {
+    if count == 1 { t(&format!("{key}_one")) } else { tf(key, &[("n", &count)]) }
 }
 
 /// Replaces each `{word}` in `s` whose word is a key of `vars` with its value.

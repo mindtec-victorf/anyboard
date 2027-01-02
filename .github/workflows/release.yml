@@ -26,7 +26,7 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.cross }}" = "true" ]; then
-            cargo install cross --locked
+            cargo install cross --version "=0.2.5" --locked
             cross build --release --target ${{ matrix.target }}
           else
             cargo build --release --target ${{ matrix.target }}
@@ -57,7 +57,7 @@ jobs:
       - name: Build the installers
         shell: bash
         run: |
-          cargo install tauri-cli --version "^2" --locked
+          cargo install tauri-cli --version "=2.13.1" --locked
           cd app && cargo tauri build
           mkdir -p ../dist
           find target/release/bundle -type f \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) ! -name 'linuxdeploy*' -exec cp {} ../dist/ \;
@@ -72,6 +72,8 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -80,9 +82,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        with:
+          subject-path: dist/*
       - name: Release with checksums
         run: |
-          cd dist && sha256sum devboard-* > SHA256SUMS && cd ..
+          cd dist && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS" && mv "$RUNNER_TEMP/SHA256SUMS" . && cd ..
           case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; *) pre= ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* --title "devboard $GITHUB_REF_NAME" --notes-file CHANGELOG.md $pre
       - name: Pin the checksums in the launcher
@@ -91,6 +96,7 @@ jobs:
           v="${GITHUB_REF_NAME#v}"
           sed -i "s/^VERSION=.*/VERSION=$v/" scripts/devboard
           while read -r sum file; do
+            case "$file" in "devboard-$v-"*) ;; *) continue ;; esac
             t="${file#devboard-$v-}"; t="${t%.exe}"; var="SHA256_$(echo "$t" | tr '-' '_')"
             sed -i "s/^$var=.*/$var=$sum/" scripts/devboard
           done < dist/SHA256SUMS

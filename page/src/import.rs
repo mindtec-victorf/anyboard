@@ -272,7 +272,7 @@ fn ghost(dest: &str, n: usize) {
 /// Adds copies of `cards` of board `from_id` to column `dest` of board `to` in one batch, reading each card's text first: title, text, due date, tags, color, kind and address, the person as assignee for a regular card, and the next free ids in order. With `subs`, each card's subcards in `all` come right after it, at any depth, as subcards of its copy. The source board stays as it was. It says how many came in, or why nothing did, and returns whether they came in.
 async fn bring(to: String, from_id: String, dest: String, cards: Vec<Value>, all: Vec<Value>, subs: bool) -> bool {
     let Some(d) = crate::data() else { return false };
-    let mut next = arr(&d, "cards").iter().filter_map(|c| s(c, "id").parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1;
+    let mut next = crate::next_id(&d);
     let order: Vec<Value> = cards.iter().flat_map(|c| std::iter::once(c.clone()).chain(if subs { under(&all, &s(c, "id")).into_iter().cloned().collect() } else { vec![] })).collect();
     let mut ids: HashMap<String, String> = HashMap::new();
     let mut list = Vec::new();

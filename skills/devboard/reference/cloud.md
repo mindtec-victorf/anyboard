@@ -2,20 +2,19 @@
 
 ## AnyBoard Cloud: the person's account
 
-When the person wants their boards with a team, on the web (`https://anyboard.ocerne.org/user/boards`) or on
-another machine, connect this agent to their account:
+You never talk to the Cloud: you use the boards of this computer, and the app syncs them. The Cloud refuses agents, with a
+key or over MCP. When the person wants their boards with a team, on the web (`https://anyboard.ocerne.org/user/boards`)
+or on another machine, pass them these steps:
 
-```bash
-claude mcp add --transport http anyboard https://anyboard.ocerne.org/mcp
-```
+1. **Install the app.** Windows: the `-setup.exe` of https://github.com/mindtec-victorf/anyboard/releases/latest. It is
+   not signed yet, so Windows asks to confirm (*More info → Run anyway*). Linux: the `.AppImage` or `.deb` of the same
+   page. There is no Mac installer.
+2. **Connect it once.** In the app, **Conectar** (*Connect*), then **Permitir** in the browser.
+   Without the app, `devboard login` does the same. They sign up at `https://anyboard.ocerne.org/cloud/`.
+3. **Ask in the chat.** You go on with the local board, and it syncs on its own.
 
-Their browser opens; they sign in with the code sent to their e-mail and authorize. No key. The `anyboard` MCP tools
-then read and write the boards of their space as them (see Over MCP, below). They sign up at `https://anyboard.ocerne.org/cloud/`.
-
-To send a local board there, the person signs in once with `devboard login` (or **Conectar ao Cloud** under the gear
-of the page), then `devboard sync --board <id>` sends it; from then on it syncs on its own. An agent key they create
-under Minha conta › Criar chave, set by them in `DEVBOARD_CLOUD_KEY`, works in place of the login. Never ask for the
-e-mail code, a token or a key in the chat.
+`devboard sync --board <id>` sends a board for the first time; from then on it goes by itself. Never ask for the e-mail
+code, a token or a key in the chat.
 
 ## Over MCP
 

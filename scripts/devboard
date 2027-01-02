@@ -77,14 +77,20 @@ if [ "${DEVBOARD_WSL:-}" != native ] && [ "$(uname -s)" = Linux ] && { [ -n "${W
     fi
   fi
   if [ -z "$winhome" ]; then
-    echo "devboard: WSL sem interop; usando os dados do Linux" >&2
+    case "${DEVBOARD_LANG:-}" in
+      [pP][tT]*) echo "devboard: WSL sem interop; usando os dados do Linux" >&2 ;;
+      *) echo "devboard: WSL without interop; using the data of Linux" >&2 ;;
+    esac
   else
     case "${DEVBOARD_HOME:-}" in
       ''|/mnt/[a-zA-Z]|/mnt/[a-zA-Z]/*) ;;
       *)
         warned="${XDG_CACHE_HOME:-$HOME/.cache}/devboard/home-warned"
         if [ ! -e "$warned" ]; then
-          echo "devboard: os dados do WSL ($DEVBOARD_HOME) ainda não migraram para o Windows; usando o devboard do Linux. Para migrar, com o serve e o app parados: cp -r \"$DEVBOARD_HOME/.\" \"$winhome/.devboard/\" e tire o DEVBOARD_HOME" >&2
+          case "${DEVBOARD_LANG:-}" in
+            [pP][tT]*) echo "devboard: os dados do WSL ($DEVBOARD_HOME) ainda não migraram para o Windows; usando o devboard do Linux. Para migrar, com o serve e o app parados: cp -r \"$DEVBOARD_HOME/.\" \"$winhome/.devboard/\" e tire o DEVBOARD_HOME" >&2 ;;
+            *) echo "devboard: the data of WSL ($DEVBOARD_HOME) has not moved to Windows yet; using the Linux devboard. To move it, with serve and the app stopped: cp -r \"$DEVBOARD_HOME/.\" \"$winhome/.devboard/\" and unset DEVBOARD_HOME" >&2 ;;
+          esac
           mkdir -p "$(dirname "$warned")"; : > "$warned"
         fi
         winhome= ;;
@@ -122,15 +128,15 @@ target="$arch-$os"
 bin="$cache/devboard-$VERSION$ext"
 
 sha_of() {
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
-  else shasum -a 256 "$1" | cut -d' ' -f1; fi
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1" | cut -d' ' -f1
+  else shasum -a 256 < "$1" | cut -d' ' -f1; fi
 }
 
 fetch() {
   var="SHA256_$(echo "$target" | tr '-' '_')"
   want=$(eval "echo \${$var:-}")
   if [ -z "$want" ]; then
-    echo "devboard: this launcher has no checksum for $target; set DEVBOARD_BINARY to a devboard binary" >&2
+    echo "devboard: version $VERSION has no checksum for $target, so nothing was downloaded; set DEVBOARD_BINARY to a devboard binary" >&2
     return 2
   fi
   mkdir -p "$cache"

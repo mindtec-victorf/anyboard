@@ -6,14 +6,14 @@ reads and writes the same cards with two requests. How often is up to you: four 
 | | On this computer | Over AnyBoard Cloud |
 |---|---|---|
 | Address | `http://127.0.0.1:8765` | `https://anyboard.ocerne.org` |
-| Sign-in | none | OAuth, below |
+| Sign-in | none; a `POST` also sends `X-Board-Key`, the `key` of `GET /api/config`, read again after a 403 ([api.md](api.md#write)) | OAuth, below |
 
 ## 1. Connect the account (Cloud)
 
 The person clicks "Connect AnyBoard" on your platform, AnyBoard opens, they sign in and authorize. It is OAuth 2.1 with
 PKCE and no client secret, so any OAuth library does it from the address `/.well-known/oauth-authorization-server`:
 
-1. Once, register your platform: `POST /oauth/register` with `{"client_name": "My Kanban", "redirect_uris": ["https://my.app/anyboard"], "sync_uri": "https://my.app/sync-now"}`; keep the `client_id`. With `sync_uri`, the page of yours that syncs at once, the person chooses which boards you receive and finds you in their AnyBoard settings; the Cloud says which accounts may connect one.
+1. Once, register your platform: `POST /oauth/register` with `{"client_name": "My Kanban", "redirect_uris": ["https://my.app/anyboard"], "sync_uri": "https://my.app/sync-now"}`; keep the `client_id`: one that nobody connects within seven days is removed, so register when the person is about to connect. With `sync_uri`, the page of yours that syncs at once, the person chooses which boards you receive and finds you in their AnyBoard settings; the Cloud says which accounts may connect one.
 2. Send the person to `/oauth/authorize` with `response_type=code`, `client_id`, `redirect_uri`, `state`, `code_challenge` and `code_challenge_method=S256`.
 3. Trade the `code` at `POST /oauth/token`. The access token lasts an hour; the refresh token, 90 days, and each use gives a new one.
 

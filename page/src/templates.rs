@@ -72,7 +72,7 @@ fn list_view(panel: &Element, board: &str, list: &[Value], close: &Rc<dyn Fn()>)
     for tp in list {
         let name = s(tp, "name");
         let opt = |k: &str| Some(s(tp, k)).filter(|x| !x.is_empty());
-        let color = lane_color(&Lane { key: String::new(), status: opt("status"), title: None, color: opt("color"), later: false });
+        let color = lane_color(&Lane { key: String::new(), status: opt("status"), title: None, color: crate::val::hex(tp, "color"), later: false });
         let cards = arr(tp, "cards");
         let chips: Vec<El> = cards.iter().map(|c| el("span").c(s(c, "title"))).collect();
         let op = json!({"op": "new_column", "from": {"board": s(tp, "board"), "template": name}});
@@ -224,35 +224,48 @@ fn switcher(board: &str) -> El {
     el("div.bsw").c(input).c(list)
 }
 
-/// Returns the items of the menu under the name of board `board` (titled `title`): the board search with the recent boards (see `switcher`), Switch board (the home, what a click on the name did before), New board (the home with the new board panel open, see `new_board`), then, when `writable`, Save board as template (see `save_panel`; left out unless `templatable`, which a guest of AnyBoard Cloud is not) and Archive board (archives it and goes home).
+/// Returns the items of the menu under the name of board `board` (titled `title`): the board search with the recent boards (see `switcher`), Switch board (the home), New board (the home with the new board panel open, see `new_board`; left out for who cannot create one, see `share::creates`), then, when `writable`, Save board as template (see `save_panel`) and, for who may, Archive board (see `share::admin` and `archive`).
 pub fn name_menu(board: String, title: String, writable: bool) -> Vec<Item> {
     let mut items = vec![
         Item::Raw(switcher(&board)),
         Item::Sep,
         crate::menu::kbd_act("board", t("top.switch"), t("top.home"), || go("#/")),
-        crate::menu::icon_act("plus", t("btpl.new_board"), || {
+    ];
+    if crate::share::creates() {
+        items.push(crate::menu::icon_act("plus", t("btpl.new_board"), || {
             go("#/");
             new_board(None);
-        }),
-    ];
+        }));
+    }
     if writable {
         let (b, tt) = (board.clone(), title.clone());
         items.push(Item::Sep);
         items.push(crate::menu::hint_act("tpl", t("btpl.save"), t("btpl.save_hint"), move || save_panel(b.clone(), tt.clone())));
-        items.push(crate::menu::icon_act("archive", t("btpl.archive"), move || {
-            let (b, tt) = (board.clone(), title.clone());
-            spawn(async move {
-                match archive_board(&b, true).await {
-                    Ok(_) => {
-                        toast(&tf("btpl.archived", &[("board", &tt)]));
-                        go("#/");
-                    }
-                    Err(e) => toast(&tf("toast.fail", &[("err", &e.msg())])),
-                }
-            });
-        }));
+        if crate::share::admin(&board) {
+            items.push(crate::menu::icon_act("archive", t("btpl.archive"), move || archive(board.clone(), title.clone())));
+        }
     }
     items
+}
+
+/// Archives board `board` (titled `title`), goes home and says so with Undo, which brings it back; a refused write says why and stays on the board.
+pub fn archive(board: String, title: String) {
+    spawn(async move {
+        if let Err(e) = archive_board(&board, true).await {
+            return toast(&tf("toast.fail", &[("err", &e.msg())]));
+        }
+        go("#/");
+        crate::ui::toast_undo(&tf("btpl.archived", &[("board", &title)]), move || {
+            let (b, tt) = (board.clone(), title.clone());
+            spawn(async move {
+                toast(&match archive_board(&b, false).await {
+                    Ok(_) => tf("btpl.back", &[("board", &tt)]),
+                    Err(e) => tf("toast.fail", &[("err", &e.msg())]),
+                });
+                crate::refresh();
+            });
+        });
+    });
 }
 
 /// Returns a section head of a side panel: glyph `ic` in a white `.sec-i` box of color `bg`, then `label`.
@@ -374,7 +387,7 @@ fn draw_new(p: &Element, list: &[Value], cloud: &Value, folder: Option<(String, 
         let count = if s(tp, "keep") == "none" { tf("btpl.n_cols", &[("n", &cols.len())]) } else { format!("{} · {}", tf("btpl.n_cols", &[("n", &cols.len())]), cards_n(n)) };
         let chips: Vec<El> = cols.iter().map(|c| {
             let opt = |k: &str| Some(s(c, k)).filter(|x| !x.is_empty());
-            chip(s(c, "title"), lane_color(&Lane { key: s(c, "key"), status: opt("status"), title: None, color: opt("color"), later: false }))
+            chip(s(c, "title"), lane_color(&Lane { key: s(c, "key"), status: opt("status"), title: None, color: crate::val::hex(c, "color"), later: false }))
         }).collect();
         let (glyph, what) = match s(tp, "keep").as_str() {
             "full" => ("clip", t("btpl.kp_full")),

@@ -18,7 +18,7 @@ fn file(home: &Path) -> PathBuf {
 }
 
 /// Returns `bytes` as base64url without padding.
-fn b64(bytes: &[u8]) -> String {
+pub(crate) fn b64(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -30,7 +30,7 @@ pub fn tls() {
 
 /// Returns `n` bytes from the operating system's secure random source as base64url. Fails when that source cannot be read.
 #[allow(deprecated)]
-fn random(n: usize) -> Result<String> {
+pub(crate) fn random(n: usize) -> Result<String> {
     let mut b = vec![0u8; n];
     rustls::crypto::ring::default_provider().secure_random.fill(&mut b).map_err(|_| BoardError::Io("no secure random source".into()))?;
     Ok(b64(&b))
@@ -138,7 +138,7 @@ fn now() -> i64 {
 
 /// Writes login `v` to `<home>/cloud.json` through a temporary file that is made private (mode 0600 on Unix; on Windows inheritance is removed and only this user gets access) before the tokens go into it, then renamed over the old file. Fails when the file cannot be written or made private.
 fn save(home: &Path, v: &Value) -> Result<()> {
-    std::fs::create_dir_all(home)?;
+    crate::store::db::make_home(home)?;
     let tmp = home.join("cloud.json.tmp");
     let _ = std::fs::remove_file(&tmp);
     let mut o = std::fs::OpenOptions::new();
@@ -189,12 +189,24 @@ pub fn saved(home: &Path) -> Result<Option<Value>> {
     }
 }
 
-/// Removes the saved login, after its account is marked on the boards it synced (see `sync::adopt`), and returns the Cloud it was for, None when there was none. The Cloud still honours the refresh token until it expires or is revoked in the account page.
-pub fn logout(home: &Path) -> Result<Option<String>> {
-    let Some(v) = saved(home)? else { return Ok(None) };
+/// Removes the saved login, after its account is marked on the boards it synced (see `sync::adopt`), under the data root's lock, so that a renewal in course (see `access`) ends first and does not write the login back, and returns the Cloud it was for and whether that Cloud ended the access, None when there was none. The refresh token is then revoked at the Cloud (`POST <url>/oauth/revoke`, RFC 7009), waiting at most 5 s; a Cloud that has no such route, refuses or cannot be reached changes nothing here, and honours the token until it expires or is revoked in the account page.
+pub fn logout(home: &Path) -> Result<Option<(String, bool)>> {
+    if saved(home)?.is_none() {
+        return Ok(None);
+    }
     crate::sync::adopt(home);
+    let lock = HomeLock::acquire(home)?;
+    let Some(v) = saved(home)? else { return Ok(None) };
     std::fs::remove_file(file(home))?;
-    Ok(Some(v["url"].as_str().unwrap_or_default().to_string()))
+    drop(lock);
+    let mut ended = false;
+    if let (Some(url), Some(token), Some(id)) = (v["url"].as_str().filter(|u| check_url(u).is_ok()), v["refresh_token"].as_str(), v["client_id"].as_str()) {
+        tls();
+        let http: ureq::Agent = client().timeout_global(Some(Duration::from_secs(5))).build().into();
+        let form = format!("token={}&token_type_hint=refresh_token&client_id={}", enc(token), enc(id));
+        ended = http.post(&format!("{}/oauth/revoke", base(url))).header("Content-Type", "application/x-www-form-urlencoded").send(form).is_ok();
+    }
+    Ok(Some((v["url"].as_str().unwrap_or_default().to_string(), ended)))
 }
 
 /// Returns `url` without trailing slashes.
@@ -213,16 +225,32 @@ fn keep(home: &Path, url: &str, client_id: &str, token_endpoint: &str, t: &Value
     Ok(v)
 }
 
-/// Signs in to the Cloud at `url`: reads its OAuth metadata (`/.well-known/oauth-authorization-server`), registers devboard as a public client whose redirect is `http://127.0.0.1:<free port>/callback`, and calls `open` with `http://127.0.0.1:<port>/`, which sends the browser on to the Cloud's consent page with a PKCE S256 challenge and a random state. Waits up to five minutes for the redirect back, trades its code (with the verifier and the same redirect) for the tokens and saves them in `<home>/cloud.json`, readable only by this user. Fails with a usage error when `url` or an endpoint is not https (http only to a loopback host), when the redirect carries another state, an `error` or no code, or when nobody answers in time; with `cloud: …` when the Cloud cannot be reached or refuses. A failed login keeps the login saved before it.
-pub fn login(home: &Path, url: &str, open: &dyn Fn(&str)) -> Result<()> {
-    login_until(home, url, open, &|| false)
+/// Fails with a usage error unless data root `home` may talk to the Cloud at `url`: the one of AnyBoard (`DEFAULT_CLOUD`), or the one the person connected in the window of the app (see `login_until`), kept as `cloud.trusted` in table `meta`. A debug build also takes this computer itself.
+pub(crate) fn trust(home: &Path, url: &str) -> Result<()> {
+    let kept = || crate::store::db::Db::open_ro(home).ok().flatten().is_some_and(|db| db.conn.query_row("SELECT 1 FROM meta WHERE key = 'cloud.trusted' AND value = ?1", [base(url)], |_| Ok(())).is_ok());
+    if base(url) == DEFAULT_CLOUD || (cfg!(debug_assertions) && url.starts_with("http://") && check_url(url).is_ok()) || kept() {
+        return Ok(());
+    }
+    Err(BoardError::Usage(if crate::cli::fmt::portuguese() {
+        format!("{} não é uma Nuvem conectada pela janela do AnyBoard, e nada foi enviado. Abra o aplicativo e conecte por lá; o devboard login do terminal não basta", base(url))
+    } else {
+        format!("{} is not a Cloud connected in the window of AnyBoard, and nothing was sent. Open the app and connect there; devboard login in the terminal is not enough", base(url))
+    }))
 }
 
-/// Does what `login` does, and also gives up quietly while waiting for the browser as soon as `stop` returns true: it then fails with a usage error saying the sign-in was canceled, and nothing is saved.
-pub fn login_until(home: &Path, url: &str, open: &dyn Fn(&str), stop: &dyn Fn() -> bool) -> Result<()> {
+/// Signs in to the Cloud at `url`: reads its OAuth metadata (`/.well-known/oauth-authorization-server`), registers devboard as a public client whose redirect is `http://127.0.0.1:<free port>/callback`, and calls `open` with `http://127.0.0.1:<port>/`, which sends the browser on to the Cloud's consent page with a PKCE S256 challenge and a random state. Waits up to five minutes for the redirect back, trades its code (with the verifier and the same redirect) for the tokens and saves them in `<home>/cloud.json`, readable only by this user. Fails with a usage error when `url` or an endpoint is not https (http only to a loopback host), when the redirect carries another state, an `error` or no code, or when nobody answers in time; with `cloud: …` when the Cloud cannot be reached or refuses. A failed login keeps the login saved before it.
+pub fn login(home: &Path, url: &str, open: &dyn Fn(&str)) -> Result<()> {
+    login_until(home, url, open, &|| false, false)
+}
+
+/// Does what `login` does, and also gives up quietly while waiting for the browser as soon as `stop` returns true: it then fails with a usage error saying the sign-in was canceled, and nothing is saved. With `window`, asked for in the window of the app, any Cloud will do, which `trust` then takes, and the request carries the public key of that window (see `window::public`), when there is one, as `window_key`; without it, only a Cloud `trust` takes already.
+pub fn login_until(home: &Path, url: &str, open: &dyn Fn(&str), stop: &dyn Fn() -> bool, window: bool) -> Result<()> {
     tls();
     let url = base(url);
     check_url(url)?;
+    if !window {
+        trust(home, url)?;
+    }
     let meta = http().get(&format!("{url}/.well-known/oauth-authorization-server")).call().map_err(fail).and_then(body)?;
     let end = |k: &str| -> Result<String> {
         let e = meta[k].as_str().ok_or_else(|| fail(format!("the OAuth metadata has no {k}")))?;
@@ -238,8 +266,9 @@ pub fn login_until(home: &Path, url: &str, open: &dyn Fn(&str), stop: &dyn Fn() 
     let client_id = reg["client_id"].as_str().ok_or_else(|| fail("the registration answer has no client_id"))?.to_string();
     let (verifier, state) = (verifier()?, random(16)?);
     let sep = if authorize.contains('?') { '&' } else { '?' };
+    let key = if window { crate::window::public(home) } else { None }.map(|k| format!("&window_key={k}")).unwrap_or_default();
     let auth = format!(
-        "{authorize}{sep}response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state={}",
+        "{authorize}{sep}response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state={}{key}",
         enc(&client_id),
         enc(&redirect),
         challenge(&verifier),
@@ -268,6 +297,9 @@ pub fn login_until(home: &Path, url: &str, open: &dyn Fn(&str), stop: &dyn Fn() 
         }
     };
     let t = token_call(&token, &[("grant_type", "authorization_code"), ("code", &code), ("client_id", &client_id), ("redirect_uri", &redirect), ("code_verifier", &verifier)]).map_err(|(_, m)| fail(m))?;
+    if window {
+        crate::store::db::Db::open_rw(home)?.write(|ctx| ctx.tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('cloud.trusted', ?1)", [url]).map(|_| ()).map_err(crate::store::db::sql_err))?;
+    }
     let _lock = HomeLock::acquire(home)?;
     keep(home, url, &client_id, &token, &t).map(|_| ())
 }
@@ -281,13 +313,13 @@ enum Outcome {
 }
 
 /// Returns whether the final page speaks Portuguese: `DEVBOARD_LANG` when it is set and not empty (it starts with `pt`, any case), else the first language of the browser's `Accept-Language` header `accept`.
-fn portuguese(accept: &str) -> bool {
+pub(crate) fn portuguese(accept: &str) -> bool {
     let want = std::env::var("DEVBOARD_LANG").ok().filter(|l| !l.trim().is_empty()).unwrap_or_else(|| accept.split([',', ';']).next().unwrap_or("").to_string());
     want.trim().to_lowercase().starts_with("pt")
 }
 
 /// Returns `s` safe to put inside HTML text: `&`, `<`, `>` and `"` become entities.
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
@@ -390,8 +422,9 @@ fn fresh(v: &Value) -> bool {
     v["expires_at"].as_i64().unwrap_or(0) > now() + 60
 }
 
-/// Returns the access token of the saved login for the Cloud at `url`. When it expires within a minute, or `renew` is set, renews it with the refresh token (which the Cloud replaces on each use, so the new pair is saved): under the data root's lock and after reading the file again, so a renewal another process made meanwhile is used instead of spending the refresh token twice. Fails with a usage error when not signed in to that Cloud or when the Cloud refuses the refresh token (expired or revoked), and with `cloud: …` when it cannot be reached; both keep the saved login.
+/// Returns the access token of the saved login for the Cloud at `url`. When it expires within a minute, or `renew` is set, renews it with the refresh token (which the Cloud replaces on each use, so the new pair is saved): under the data root's lock and after reading the file again, so a renewal another process made meanwhile is used instead of spending the refresh token twice. Fails with a usage error when not signed in to that Cloud or when the Cloud refuses the refresh token (expired or revoked), and with `cloud: …` when it cannot be reached; both keep the saved login. Fails like `trust` for a Cloud it does not take.
 pub fn access(home: &Path, url: &str, renew: bool) -> Result<String> {
+    trust(home, url)?;
     let first = signed_in(home, url)?;
     let tok = |v: &Value| v["access_token"].as_str().unwrap_or_default().to_string();
     if !renew && fresh(&first) {

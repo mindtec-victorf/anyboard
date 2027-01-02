@@ -173,7 +173,7 @@ pub enum Cmd {
         #[arg(long, required_unless_present = "said")] title: Option<String>,
         #[arg(long, help = "initial .md (default: the board's card template)")] md_file: Option<String>,
         #[arg(long = "item", value_name = "TEXT", help = "a checklist item: what delivery means and how to check it (repeatable)")] items: Vec<String>,
-        #[arg(long = "sem-checklist", value_name = "REASON", help = "create a started card with no checklist, logging why it needs none")] no_checklist: Option<String>,
+        #[arg(long = "sem-checklist", visible_alias = "no-checklist", value_name = "REASON", help = "create a started card with no checklist, logging why it needs none")] no_checklist: Option<String>,
         #[command(flatten)] f: Fields,
     },
     #[command(about = "change card fields", visible_aliases = ["update", "edit"])]
@@ -184,7 +184,8 @@ pub enum Cmd {
         #[arg(long)] note: Option<String>,
         #[arg(long = "item", value_name = "TEXT", help = "add a checklist item: what delivery means and how to check it (repeatable)")] items: Vec<String>,
         #[arg(long = "item-text", num_args = 2, value_names = ["N", "TEXT"], allow_hyphen_values = true, help = "correct the text of checklist item N (1-based); its tick stays and the history keeps both texts (repeatable)")] item_text: Vec<String>,
-        #[arg(long = "sem-checklist", value_name = "REASON", help = "start a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
+        #[arg(long = "sem-checklist", visible_alias = "no-checklist", value_name = "REASON", help = "start a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
+        #[arg(long, help = "the summary of its text, up to 600 characters, like text --summary")] summary: Option<String>,
         #[command(flatten)] f: Fields,
     },
     #[command(about = "add checklist items to a card, like set --item, or take some out with --remove; the history keeps their text", visible_alias = "add-item", alias = "items")]
@@ -284,7 +285,7 @@ pub enum Cmd {
         #[arg(long, help = "what you are doing, for the others")] note: Option<String>,
         #[arg(long, hide = true, help = "accepted and without effect: a claim never needs it")] force: bool,
         #[arg(long, value_name = "N", help = "take only checklist item N (1-based), so other agents can take the rest of the card")] item: Option<i64>,
-        #[arg(long = "sem-checklist", value_name = "REASON", help = "claim a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
+        #[arg(long = "sem-checklist", visible_alias = "no-checklist", value_name = "REASON", help = "claim a card that has no checklist, logging why it needs none")] no_checklist: Option<String>,
     },
     #[command(about = "time spent on a card besides what claims measure: add what you typed, or import what other programs recorded")]
     Time { #[command(subcommand)] what: TimeCmd },
@@ -308,6 +309,7 @@ pub enum Cmd {
         #[arg(long, help = "handoff note for whoever picks it up")] note: Option<String>,
         #[arg(long, value_name = "CARD", help = "then take CARD of the same board: claim it, start it and show its checklist; when it cannot be taken, nothing changes")] then: Option<String>,
         #[arg(long = "as", help = "your agent name (default: $DEVBOARD_AGENT)")] as_: Option<String>,
+        #[arg(long, hide = true, help = "take every --proof as text, reading no file")] as_text: bool,
     },
     #[command(about = "the next card ready to start: in to do with a checklist, free, not blocked, not for the person and not an idea for later")]
     Next {
@@ -362,7 +364,7 @@ pub enum Cmd {
         #[arg(long, value_name = "#RRGGBB", help = "color line on top of the column (empty = the color of its status)")] color: Option<String>,
         #[arg(long, conflicts_with_all = ["no_later", "remove"], help = "ideas and future: the cards of the column stay out of today")] later: bool,
         #[arg(long, conflicts_with = "remove", help = "the cards of the column show in today again")] no_later: bool,
-        #[arg(long, conflicts_with_all = ["no_approval", "remove"], help = "the cards of the column are candidates: next offers one only after the person approves it (devboard approve)")] approval: bool,
+        #[arg(long, conflicts_with_all = ["no_approval", "remove"], help = "the cards of the column are candidates: next offers one only after the person presses Approve on it, and on a column for todo or doing agents start no card of the board without that")] approval: bool,
         #[arg(long, conflicts_with = "remove", help = "the cards of the column need no approval again")] no_approval: bool,
         #[arg(long, help = "remove the column (it must be empty; a base column only when another column is default for its status)")] remove: bool,
     },
@@ -408,8 +410,8 @@ pub enum Cmd {
         #[arg(long, help = "the name is a card (when a column has it too)")] card: bool,
         #[arg(long, default_value_t = 1, help = "page of the list (--json has every card)")] page: usize,
     },
-    #[command(about = "record that the person approved a card, in their words; a later change of its title, brief or checklist items ends the approval, and the yes to a card covers its subcards; it answers no open question, and lists those with the command that records each answer")]
-    Approve { #[command(flatten)] c: Common, card: String, #[arg(long, value_name = "WORDS", allow_hyphen_values = true, help = "what the person said, word for word")] quote: String, #[arg(long, value_name = "TEXT", required_unless_present = "withdraw", allow_hyphen_values = true, help = "what the yes covers")] covers: Option<String>, #[arg(long = "not", value_name = "TEXT", allow_hyphen_values = true, help = "what it does not cover")] not: Option<String>, #[arg(long, conflicts_with_all = ["covers", "not"], help = "the person took the approval back")] withdraw: bool },
+    #[command(about = "record that the person approved a card, in their words; a later change of its title, brief, link, references, checklist items, attachments or approved text ends the approval, and the yes to a card covers its subcards; the quote is checked against what the person typed on this computer, and one not found there is to confirm and opens nothing; on a board with an approval column only the Approve button of the card gives the yes, and this tells them there; it answers no open question, and lists those with the command that records each answer")]
+    Approve { #[command(flatten)] c: Common, card: String, #[arg(long, value_name = "WORDS", allow_hyphen_values = true, help = "what the person typed, word for word; under 4 words, their whole last message, for one card")] quote: String, #[arg(long, value_name = "TEXT", required_unless_present = "withdraw", allow_hyphen_values = true, help = "what the yes covers")] covers: Option<String>, #[arg(long = "not", value_name = "TEXT", allow_hyphen_values = true, help = "what it does not cover")] not: Option<String>, #[arg(long, conflicts_with_all = ["covers", "not"], help = "the person took the approval back")] withdraw: bool },
     #[command(about = "whose computer this is: every record made here carries the name, so other people see <name>'s agent; without a name, prints it")]
     Me { #[command(flatten)] c: Common, name: Option<String> },
     #[command(about = "what the person approved: each card with their words, what the yes covers and whether it still holds")]
@@ -434,6 +436,8 @@ pub enum Cmd {
     },
     #[command(about = "answer message N of a card (the first answer closes it; later ones continue its thread)")]
     Reply { #[command(flatten)] c: Common, card: String, #[arg(allow_negative_numbers = true)] n: i64, #[arg(required_unless_present = "ask")] text: Option<String>, #[arg(long, value_name = "QUESTION", num_args = 0..=1, default_missing_value = "", allow_hyphen_values = true, help = "your answer asks the person something: the card waits for them (alone, the answer is the question)")] ask: Option<String> },
+    #[command(about = "correct the text of a comment you wrote; the history keeps the old one")]
+    Reword { #[command(flatten)] c: Common, card: String, n: i64, text: String, #[arg(long, value_name = "K", help = "the K-th answer to message N (1 = the first), instead of the message itself")] answer: Option<usize> },
     #[command(about = "attach files to a card, all of them or none (copied; --link keeps them in place)")]
     Attach {
         #[command(flatten)] c: Common,
@@ -487,7 +491,7 @@ pub enum Cmd {
         #[arg(long, help = "serve only an AnyBoard Cloud in front: every request needs Authorization: Bearer $DEVBOARD_BEHIND_TOKEN and the X-AnyBoard-User, -Role and -Boards headers")]
         behind: bool,
     },
-    #[command(about = "sign in to AnyBoard Cloud in the browser (OAuth with PKCE); sync then signs with this login when no agent key is given")]
+    #[command(about = "sign in to AnyBoard Cloud in the browser (OAuth with PKCE); the app and sync then use this login")]
     Login {
         #[command(flatten)]
         c: Common,
@@ -498,13 +502,13 @@ pub enum Cmd {
     },
     #[command(about = "forget the AnyBoard Cloud login of this machine")]
     Logout { #[command(flatten)] c: Common },
-    #[command(about = "sync boards with AnyBoard Cloud: --cloud (else $DEVBOARD_CLOUD_URL, else the devboard login) with the agent key of --key (else $DEVBOARD_CLOUD_KEY, else the devboard login), the board of --board or the folder, else every board of $DEVBOARD_CLOUD_BOARDS")]
+    #[command(about = "sync boards with AnyBoard Cloud: --cloud (else $DEVBOARD_CLOUD_URL, else the devboard login), signed with the devboard login, the board of --board or the folder, else every board of $DEVBOARD_CLOUD_BOARDS")]
     Sync {
         #[command(flatten)]
         c: Common,
         #[arg(long, help = "AnyBoard Cloud address (default: $DEVBOARD_CLOUD_URL, else the devboard login)")]
         cloud: Option<String>,
-        #[arg(long, help = "agent key (default: $DEVBOARD_CLOUD_KEY, else the devboard login)")]
+        #[arg(long, hide = true)]
         key: Option<String>,
         #[arg(long, help = "show how many local events wait to go out, without reaching the Cloud")]
         status: bool,
@@ -625,7 +629,7 @@ pub fn parse() -> Cli {
     use clap::{CommandFactory, FromArgMatches};
     let cmd = Cli::command().infer_long_args(true).mut_subcommands(|s| s.infer_long_args(true));
     let args = one_board(dashed(std::env::args_os().map(|a| a.to_string_lossy().into_owned()))).unwrap_or_else(|e| {
-        eprintln!("{}", e.render());
+        eprintln!("{}", crate::cli::fmt::error_text(&e));
         std::process::exit(e.exit_code())
     });
     let args = usual(args, &cmd);
@@ -634,7 +638,8 @@ pub fn parse() -> Cli {
         if !e.use_stderr() {
             e.exit()
         }
-        eprintln!("{}", crate::error::headline_last(&e.to_string()));
+        let text = e.to_string();
+        eprintln!("{}", crate::cli::fmt::either(crate::error::headline_last(&text), text.trim_end().replacen("error: ", "erro: ", 1)));
         std::process::exit(e.exit_code())
     })
 }

@@ -87,3 +87,30 @@ fn shared_mode_is_sticky() {
     let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
     assert_eq!(mode, "delete");
 }
+
+#[test]
+fn settings_two_programs_change_at_once_all_stay() {
+    use devboard::store::{admin, board::Board, bookmarks, db::Db, tags};
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().to_path_buf();
+    let mut db = Db::open_rw(&home).unwrap();
+    let b = Board::init(&mut db, "p", "P", &[], None, &home).unwrap();
+    b.add(&mut db, "1", "Um", Default::default(), None, "x", None).unwrap();
+    let run = |f: &(dyn Fn(&mut Db, usize) + Sync)| {
+        let mut db = Db::open_rw(&home).unwrap();
+        (0..60).for_each(|i| f(&mut db, i));
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| run(&|db, i| { tags::set_color(db, "p", &format!("t{i}"), Some("#112233"), "x").unwrap(); }));
+        s.spawn(|| run(&|db, i| { bookmarks::put(db, "p", &format!("https://x.test/{i}"), None, None, None, "x").unwrap(); }));
+        s.spawn(|| run(&|db, i| { admin::set_board_brief(db, "p", &format!("texto {i}"), "x").unwrap(); }));
+        for side in ["a", "b"] {
+            let b = b.clone();
+            s.spawn(move || run(&|db, i| { b.relate(db, "1", &format!("q:{side}{i}"), true, "x", None).unwrap(); }));
+        }
+    });
+    let meta = Board::open(&db.conn, &home, "p").unwrap().meta;
+    let sizes = (meta["tag_colors"].as_object().unwrap().len(), meta["bookmarks"].as_array().unwrap().len(), meta["brief"].as_str().unwrap().to_string());
+    assert_eq!(sizes, (60, 60, "texto 59".to_string()));
+    assert_eq!(b.read_card(&db.conn, "1").unwrap().0["related"].as_array().unwrap().len(), 120);
+}

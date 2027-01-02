@@ -31,7 +31,7 @@ fn query_terms() {
         ("for:user", &["1", "4"]),
         ("for:agent", &["2"]),
         ("for:agent:codex-tests", &["2"]),
-        ("is:blocked", &["1"]),
+        ("is:blocked", &["1", "2"]),
         ("is:waiting", &["2"]),
         ("is:open", &["1", "2", "4"]),
         ("is:claimed", &["2"]),
@@ -395,4 +395,43 @@ fn deep_search_looks_in_messages_events_and_files_and_says_where() {
     let (out, _, _) = dev(&home, &["search", "panet", "--deep"]);
     assert!(out.contains("    in file: referencias-panetone.pdf\n"), "{out}");
     assert_eq!(dev(&home, &["search", "panet trufado", "--deep"]).0.matches("    p · ").count(), 1);
+}
+
+/// Checks that finishing a card tells who waited for it, by id or `<board>:<card>`, with the command that releases them, that nothing is released on its own, and that `next` repeats what is left.
+#[test]
+fn finishing_a_card_names_the_cards_that_waited_for_it() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    for b in ["p", "q"] {
+        dev(&home, &["init", b, "--title", b]);
+    }
+    for (b, id, wait) in [("p", "pay", ""), ("p", "tax", ""), ("p", "launch", "pay"), ("p", "docs", "tax, #pay"), ("p", "legal", "the pay team"), ("q", "site", "the end of p:pay")] {
+        assert_eq!(dev(&home, &["add", id, "--title", id, "--board", b]).2, 0);
+        if !wait.is_empty() {
+            assert_eq!(dev(&home, &["set", id, "--wait", wait, "--board", b]).2, 0);
+        }
+    }
+    let (out, err, code) = dev(&home, &["move", "pay", "done", "--board", "p"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("cards that waited for p:pay, which is done:") && out.contains("p:launch · launch (waiting: pay); release it: ") && out.contains("set launch --unwait --board p"), "{out}");
+    assert!(out.contains("p:docs · docs (waiting: tax, #pay); it still waits for p:tax") && out.contains("set site --unwait --board q") && !out.contains("legal"), "{out}");
+    let next = || dev(&home, &["next", "--board", "p"]).0;
+    assert!(next().contains("still marked as waiting for cards that are done:\n  p:launch") && !next().contains("p:docs"), "{}", next());
+    assert_eq!(dev(&home, &["set", "launch", "--unwait", "--board", "p"]).2, 0);
+    assert!(!next().contains("still marked"), "{}", next());
+}
+
+/// Checks that a message to one agent says whom it is for in the inbox, and that a claim with no note shows none.
+#[test]
+fn a_call_to_one_agent_says_whom_it_is_for() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    dev(&home, &["init", "p", "--title", "P"]);
+    dev(&home, &["add", "1", "--title", "Mail", "--board", "p"]);
+    dev(&home, &["claim", "1", "--as", "gemini-c", "--no-checklist", "test", "--board", "p"]);
+    assert_eq!(dev(&home, &["ask", "1", "Which port?", "--to", "codex-b", "--by", "gemini-c", "--board", "p"]).2, 0);
+    let inbox = dev(&home, &["inbox", "--board", "p"]).0;
+    assert!(inbox.contains("gemini-c to codex-b: Which port?"), "{inbox}");
+    let warned = dev(&home, &["note", "1", "x", "--by", "codex-b", "--board", "p"]).1 + &dev(&home, &["set", "1", "--next", "y", "--by", "codex-b", "--board", "p"]).1 + &dev(&home, &["who", "--board", "p"]).0;
+    assert!(warned.contains("also on card 1: gemini-c") && !warned.contains("null"), "{warned}");
 }

@@ -2,7 +2,7 @@ use super::card::{canonical, validate_changes};
 use super::derive::{checklist, column, progress, progress_source, round_half_even, toggle};
 use super::ids::{assignee_for, check_agent, check_by, check_id, normalize_assignee, parse_ttl};
 use super::names::safe_name;
-use super::text::{io_text, json_text, mentions, plain, quoted};
+use super::text::{decode, io_text, json_text, mentions, plain, quoted};
 use super::time::{iso, parse_ts, short_time};
 use serde_json::{json, Map, Value};
 
@@ -237,4 +237,15 @@ fn a_reference_has_a_kind_a_screen_and_a_page() {
     for r in ["check:exit 0", "check:mail ana@x.test", "figma:file/frame", "figma:@https://app.test", "figma:file@ ", "file/frame@https:", "Figma:file@https://app.test", ""] {
         assert!(!is_ref(r), "{r}");
     }
+}
+
+#[test]
+fn a_text_keeps_its_accents_whatever_program_saved_it() {
+    assert_eq!(decode("ação €\n".as_bytes()), "ação €\n");
+    assert_eq!(decode(b"a\xe7\xe3o \x80 \x93x\x94\n"), "ação € “x”\n");
+    let wide: Vec<u8> = "\u{feff}ação\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert_eq!(decode(&wide), "ação\r\n");
+    let big: Vec<u8> = "\u{feff}ação".encode_utf16().flat_map(u16::to_be_bytes).collect();
+    assert_eq!(decode(&big), "ação");
+    assert_eq!(decode(b"\xff\xfe"), "");
 }

@@ -47,7 +47,7 @@ fn plain(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// Opens a terminal window running the agent (`agent_cmd`) on card `card` of regular board `board`, in the board's first repository folder that exists. Returns (202, {dir, prompt}) when a terminal started; (400, {error}) for ids outside letters, digits, `-`, `_` and `.`; (409, {error}) when the board has no existing repository folder; (500, {error}) when no terminal program could start; `NotFound` for an unknown board or card.
+/// Opens a terminal window running the agent (`agent_cmd`) on card `card` of regular board `board`, in the board's first repository folder that exists; a `DEVBOARD_LANG` the app took from the system (`DEVBOARD_LANG_GUESSED`) does not reach it, so the agent reads English unless the person set the variable. Returns (202, {dir, prompt}) when a terminal started; (400, {error}) for ids outside letters, digits, `-`, `_` and `.`; (409, {error}) when the board has no existing repository folder; (500, {error}) when no terminal program could start; `NotFound` for an unknown board or card.
 pub fn launch(home: &Path, board: &str, card: &str) -> Result<(u16, Value)> {
     if !plain(board) || !plain(card) {
         return Ok((400, json!({"error": "board and card ids must be letters, digits, -, _ or ."})));
@@ -61,7 +61,11 @@ pub fn launch(home: &Path, board: &str, card: &str) -> Result<(u16, Value)> {
     };
     let text = prompt(board, card);
     for line in terminals(&dir, &agent_cmd(), &text) {
-        if Command::new(&line[0]).args(&line[1..]).current_dir(&dir).spawn().is_ok() {
+        let mut c = Command::new(&line[0]);
+        if std::env::var_os("DEVBOARD_LANG_GUESSED").is_some() {
+            c.env_remove("DEVBOARD_LANG").env_remove("DEVBOARD_LANG_GUESSED");
+        }
+        if c.args(&line[1..]).current_dir(&dir).spawn().is_ok() {
             return Ok((202, json!({"dir": dir.to_string_lossy(), "prompt": text})));
         }
     }

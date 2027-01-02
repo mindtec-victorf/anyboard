@@ -7,6 +7,7 @@ use crate::model::text::json_text;
 use crate::special::AnyBoard;
 use crate::store::board::Board;
 use crate::store::db::Db;
+use crate::store::talk::Once;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
@@ -27,14 +28,15 @@ pub enum Op {
     Append { card: String, section: Option<String>, text: String, near: Option<(bool, String)> },
     Move { card: String, status: String, rank: Option<Value>, force: bool },
     MoveBoard { card: String, to: String },
-    Message { card: String, text: String },
-    Reply { card: String, n: i64, text: String },
+    Message { card: String, text: String, once: Option<Once> },
+    Reply { card: String, n: i64, text: String, once: Option<Once> },
     TypeTime { card: String, id: Option<String>, day: String, seconds: i64, note: Option<String> },
     FixTime { card: String, source: String, id: String, seconds: Option<i64>, note: Option<String> },
     UseTime { card: String, day: String, source: String },
     Free { card: String, agent: String },
     Unsay { card: String, n: i64 },
     Resay { card: String, n: i64 },
+    Reword { card: String, n: i64, reply: Option<(String, String)>, text: String },
     React { card: String, n: i64, reply: Option<(String, String)>, emoji: String },
     Detach { card: String, name: String },
     Reattach { card: String, name: String },
@@ -48,6 +50,7 @@ pub enum Op {
     NewColumn { title: Option<String>, from: Option<(String, String)> },
     SaveTemplate { key: String, name: String, content: bool },
     SaveBoardTemplate { name: String, keep: String, background: bool, auto: Option<String> },
+    Approve { card: String, yes: bool, text: String, etag: String },
 }
 
 impl Op {
@@ -55,10 +58,11 @@ impl Op {
     pub fn card(&self) -> Option<&str> {
         match self {
             Op::Append { card, .. } | Op::Add { card, .. } | Op::Set { card, .. } | Op::Note { card, .. } | Op::Ask { card, .. } | Op::Check { card, .. } | Op::Relate { card, .. } | Op::Text { card, .. } => Some(card),
-            Op::Move { card, .. } | Op::MoveBoard { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Resay { card, .. } | Op::React { card, .. } | Op::Detach { card, .. } | Op::Reattach { card, .. } => Some(card),
+            Op::Move { card, .. } | Op::MoveBoard { card, .. } | Op::Message { card, .. } | Op::Reply { card, .. } | Op::Unsay { card, .. } | Op::Resay { card, .. } | Op::Reword { card, .. } | Op::React { card, .. } | Op::Detach { card, .. } | Op::Reattach { card, .. } => Some(card),
             Op::TypeTime { card, .. } | Op::FixTime { card, .. } | Op::UseTime { card, .. } | Op::Free { card, .. } => Some(card),
             Op::Archive { .. } | Op::Background { .. } | Op::Column { .. } | Op::TagColor { .. } | Op::UserOrder { .. } | Op::Bookmark { .. } | Op::Unbookmark { .. } => None,
             Op::NewColumn { .. } | Op::SaveTemplate { .. } | Op::SaveBoardTemplate { .. } => None,
+            Op::Approve { card, .. } => Some(card),
         }
     }
 }
@@ -74,7 +78,7 @@ fn need_text(o: &Map<String, Value>, kind: &str, key: &str) -> Result<String> {
 }
 
 /// Returns the source board and card id a page op writes on: `<board>:<card>` on the `user` board, a linked id on a regular board, else the board's own card; fails with `card <repr> not found` for an unknown card.
-fn locate(db: &Db, board: &AnyBoard, cid: &str) -> Result<(Board, String)> {
+pub(crate) fn locate(db: &Db, board: &AnyBoard, cid: &str) -> Result<(Board, String)> {
     let (tb, tc) = match board {
         AnyBoard::User => crate::special::userboard::split(db, cid)?,
         _ => {
@@ -86,9 +90,9 @@ fn locate(db: &Db, board: &AnyBoard, cid: &str) -> Result<(Board, String)> {
     Ok((tb, tc))
 }
 
-/// Checks the rules of an op on an existing card that need the stored card: a given `etag` must equal the card's current etag, and, on the page (`page`), a `move` to done of a card an agent holds needs `force`, which the page sends once the person confirms; both fail with a conflict carrying the card view.
+/// Checks the rules of an op on an existing card that need the stored card: a given `etag` must equal the card's current etag, but for `approve`, whose etag is of its request and is checked as it runs (see `Board::decide`), and, on the page (`page`), a `move` to done of a card an agent holds needs `force`, which the page sends once the person confirms; both fail with a conflict carrying the card view.
 fn guard_page(db: &Db, tb: &Board, tc: &str, o: &Map<String, Value>, page: bool) -> Result<()> {
-    if let Some(e) = o.get("etag").and_then(Value::as_str) {
+    if let Some(e) = o.get("etag").and_then(Value::as_str).filter(|_| o.get("op") != Some(&json!("approve"))) {
         let (_, _, current) = tb.read_card(&db.conn, tc)?;
         if e != current {
             return Err(BoardError::Conflict("card changed since you read it; reload and retry".into(), Value::Object(tb.view(&db.conn, tc)?)));
@@ -128,7 +132,15 @@ fn plan_time(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op> {
     })
 }
 
-/// Validates one page-only op on an existing card: move (status a base status or a column id, which the board checks; optional numeric rank, optional force), message (text), reply (integer n, text), unsay (integer n), resay (integer n), react (integer n, emoji, and reply_by with reply_ts to aim at an answer), detach (name) or reattach (name).
+/// Returns what makes the comment of op `o` go out once (see `Once`): its `eid`, `page-` and up to 59 letters, digits or hyphens, and its `person`; None without an `eid`, and `eid must be ...` for any other value.
+fn once_of(o: &Map<String, Value>) -> Result<Option<Once>> {
+    let Some(v) = o.get("eid").filter(|v| !v.is_null()) else { return Ok(None) };
+    let eid = v.as_str().filter(|e| e.len() > 5 && e.len() <= 64 && e.starts_with("page-") && e.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    let Some(eid) = eid else { return Err(BoardError::Usage("eid must be page- and letters, digits or hyphens".into())) };
+    Ok(Some(Once { eid: eid.into(), person: o.get("person").and_then(Value::as_str).unwrap_or_default().into() }))
+}
+
+/// Validates one page-only op on an existing card: move (status a base status or a column id, which the board checks; optional numeric rank, optional force), message (text), reply (integer n, text), unsay (integer n), resay (integer n), reword (integer n, text, and reply_by with reply_ts to aim at an answer), react (integer n, emoji, and reply_by with reply_ts to aim at an answer), detach (name) or reattach (name).
 fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op> {
     Ok(match kind {
         "move" => {
@@ -142,12 +154,12 @@ fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op>
             }
             Op::Move { card: cid, status, rank, force: o.get("force").and_then(Value::as_bool).unwrap_or(false) }
         }
-        "message" => Op::Message { card: cid, text: need_text(o, kind, "text")? },
+        "message" => Op::Message { card: cid, text: need_text(o, kind, "text")?, once: once_of(o)? },
         "reply" => {
             let Some(n) = o.get("n").filter(|v| v.is_i64() || v.is_u64()).and_then(Value::as_i64) else {
                 return Err(BoardError::Usage("n must be the message number".into()));
             };
-            Op::Reply { card: cid, n, text: need_text(o, kind, "text")? }
+            Op::Reply { card: cid, n, text: need_text(o, kind, "text")?, once: once_of(o)? }
         }
         "unsay" => {
             let Some(n) = o.get("n").filter(|v| v.is_i64() || v.is_u64()).and_then(Value::as_i64) else {
@@ -162,7 +174,7 @@ fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op>
             Op::Resay { card: cid, n }
         }
         "reattach" => Op::Reattach { card: cid, name: need_text(o, kind, "name")? },
-        "react" => {
+        "react" | "reword" => {
             let Some(n) = o.get("n").filter(|v| v.is_i64() || v.is_u64()).and_then(Value::as_i64) else {
                 return Err(BoardError::Usage("n must be the message number".into()));
             };
@@ -172,6 +184,9 @@ fn plan_page_card(kind: &str, cid: String, o: &Map<String, Value>) -> Result<Op>
                 (Some(Value::String(b)), Some(Value::String(t))) => Some((b.clone(), t.clone())),
                 _ => return Err(BoardError::Usage("reply_by and reply_ts name the answer together".into())),
             };
+            if kind == "reword" {
+                return Ok(Op::Reword { card: cid, n, reply, text: o.get("text").and_then(Value::as_str).unwrap_or_default().to_string() });
+            }
             Op::React { card: cid, n, reply, emoji: need_text(o, kind, "emoji")? }
         }
         _ => Op::Detach { card: cid, name: need_text(o, kind, "name")? },
@@ -343,6 +358,10 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
     if set != OpSet::Page && o.contains_key("etag") && board.read_card(&db.conn, &cid).is_ok() {
         guard_page(db, board, &cid, o, false)?;
     }
+    if kind.as_str() == Some("approve") && set == OpSet::Page {
+        let Some(yes) = o.get("yes").and_then(Value::as_bool) else { return Err(BoardError::Usage("yes must be true/false".into())) };
+        return Ok(Op::Approve { card: cid, yes, text: o.get("text").and_then(Value::as_str).unwrap_or_default().to_string(), etag: need_text(o, "approve", "etag")? });
+    }
     if kind.as_str() == Some("move_board") && (set == OpSet::Page || db.only.is_none()) {
         if !known.contains_key(&cid) {
             return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
@@ -361,7 +380,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
         }
         return plan_time(k, cid, o);
     }
-    if let Some(k @ ("move" | "message" | "reply" | "unsay" | "resay" | "react" | "detach" | "reattach")) = kind.as_str().filter(|_| set == OpSet::Page) {
+    if let Some(k @ ("move" | "message" | "reply" | "unsay" | "resay" | "reword" | "react" | "detach" | "reattach")) = kind.as_str().filter(|_| set == OpSet::Page) {
         if !known.contains_key(&cid) {
             return Err(BoardError::Usage(format!("card {} not found", crate::model::text::quoted(&cid))));
         }
@@ -478,7 +497,7 @@ fn plan_one(db: &Db, any: &AnyBoard, board: &Board, op: &Value, known: &mut Hash
             }
         }
         _ if set == OpSet::Page => Err(BoardError::Usage(format!(
-            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, move_board, message, reply, unsay, resay, react, detach, reattach, type_time, fix_time, use_time, free, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template, save_board_template)",
+            "unknown op {} (add, set, note, check, ask, relate, unrelate, text, move, move_board, message, reply, unsay, resay, reword, react, detach, reattach, type_time, fix_time, use_time, free, archive, unarchive, background, column, bookmark, unbookmark, tag_color, new_column, save_template, save_board_template)",
             json_text(&kind)
         ))),
         _ => Err(BoardError::Usage(format!("unknown op {} (add, set, move, note, check, ask, relate, unrelate, text)", json_text(&kind)))),
@@ -532,133 +551,146 @@ pub fn plan(db: &Db, board: &AnyBoard, ops: &[Value], set: OpSet) -> Result<Vec<
     Ok(out)
 }
 
-/// Runs validated ops in order through the normal writes (notices, unpinning and hand-back included), every card event carrying `src` when given. Ops on linked ids and on `<board>:<card>` ids of the `user` board write on the source card and drop `rank`; a forced `move` first releases every agent's claim with `forced_from`. Returns how many ran.
+/// Runs validated ops in order through the normal writes (notices, unpinning and hand-back included), every card event carrying `src` when given. Ops on linked ids and on `<board>:<card>` ids of the `user` board write on the source card and drop `rank`; a forced `move` first releases every agent's claim with `forced_from`. All of them go in one transaction: when one is refused, none stays. Returns how many ran.
 pub fn run(db: &mut Db, board: &AnyBoard, ops: Vec<Op>, src: Option<&str>, by: &str) -> Result<usize> {
     let n = ops.len();
-    for op in ops {
-        let target = match &op {
-            Op::Add { .. } => None,
-            o => o.card().map(|c| locate(db, board, c)).transpose()?,
-        };
-        let own = matches!((board, &target), (AnyBoard::Board(b), Some((tb, _))) if b.id == tb.id);
-        match (op, target) {
-            (Op::Add { card, title, fields, md, no_checklist }, _) => {
-                let started = fields.get("started") == Some(&json!(true));
-                let tb = board.writable()?;
-                tb.add(db, &card, &title, fields, md, by, src)?;
-                if let Some(r) = no_checklist.filter(|_| started) {
-                    tb.log(db, &card, "no_checklist", by, vec![("note", json!(r))])?;
-                }
-            }
-            (Op::Set { changes, note, items, texts, no_checklist, .. }, Some((tb, tc))) => {
-                if !texts.is_empty() {
-                    tb.set_items(db, &tc, &texts, by, src)?;
-                }
-                if let Some(r) = no_checklist.filter(|_| changes.get("started") == Some(&json!(true))) {
-                    tb.log(db, &tc, "no_checklist", by, vec![("note", json!(r))])?;
-                }
-                if !items.is_empty() {
-                    tb.add_items(db, &tc, &items, by, src)?;
-                }
-                if !changes.is_empty() || note.is_some() {
-                    tb.set(db, &tc, changes, note.as_deref(), by, None, src)?;
-                }
-            }
-            (Op::Note { text, .. }, Some((tb, tc))) => {
-                tb.note(db, &tc, &text, by, src)?;
-            }
-            (Op::Ask { text, .. }, Some((tb, tc))) => {
-                tb.ask(db, &tc, &text, vec![], by, src)?;
-            }
-            (Op::Check { item, done, .. }, Some((tb, tc))) => {
-                tb.check(db, &tc, item, done, by, None, src)?;
-            }
-            (Op::Relate { to, on, .. }, Some((tb, tc))) => {
-                tb.relate(db, &tc, &to, on, by, src)?;
-            }
-            (Op::Append { section, text, near, .. }, Some((tb, tc))) => {
-                tb.rewrite_with(db, &tc, by, src, |md| crate::cli::handoff::put(md, section.as_deref(), &text, near.as_ref().map(|n| (n.0, n.1.as_str()))))?;
-            }
-            (Op::Text { md, .. }, Some((tb, tc))) => {
-                tb.rewrite(db, &tc, &md, by, src)?;
-            }
-            (Op::Move { status, rank, force, .. }, Some((tb, tc))) => {
-                if force {
-                    tb.force_release(db, &tc, None, by, src)?;
-                }
-                tb.move_(db, &tc, &status, by, None, src, if own { rank } else { None })?;
-            }
-            (Op::MoveBoard { to, .. }, Some((tb, tc))) => {
-                crate::cli::move_card::move_cards(db, &tb, &[tc], &to, by)?;
-            }
-            (Op::Message { text, .. }, Some((tb, tc))) => {
-                tb.message(db, &tc, &text, by, src)?;
-            }
-            (Op::Reply { n, text, .. }, Some((tb, tc))) => {
-                tb.reply(db, &tc, n, &text, by, src)?;
-            }
-            (Op::TypeTime { id, day, seconds, note, .. }, Some((tb, tc))) => {
-                tb.type_time(db, &tc, id.as_deref(), &day, seconds, note.as_deref(), by, src)?;
-            }
-            (Op::FixTime { source, id, seconds, note, .. }, Some((tb, tc))) => {
-                tb.fix_time(db, &tc, &source, &id, seconds, note.as_deref(), by, src)?;
-            }
-            (Op::UseTime { day, source, .. }, Some((tb, tc))) => {
-                tb.use_time(db, &tc, &day, &source, by, src)?;
-            }
-            (Op::Free { agent, .. }, Some((tb, tc))) => {
-                tb.force_release(db, &tc, Some(&agent), by, src)?;
-            }
-            (Op::Unsay { n, .. }, Some((tb, tc))) => {
-                tb.unsay(db, &tc, n, by, src)?;
-            }
-            (Op::Resay { n, .. }, Some((tb, tc))) => {
-                tb.resay(db, &tc, n, by, src)?;
-            }
-            (Op::React { n, reply, emoji, .. }, Some((tb, tc))) => {
-                tb.react(db, &tc, n, reply.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), &emoji, by, src)?;
-            }
-            (Op::Detach { name, .. }, Some((tb, tc))) => {
-                tb.detach(db, &tc, &name, by, src)?;
-            }
-            (Op::Reattach { name, .. }, Some((tb, tc))) => {
-                tb.reattach(db, &tc, &name, by, src)?;
-            }
-            (Op::Archive { on }, _) => {
-                crate::store::admin::set_archived(db, &board.id(), on, by)?;
-            }
-            (Op::Background { value }, _) => {
-                crate::store::admin::set_background(db, &board.id(), value, by)?;
-            }
-            (Op::Column { key, title, color, archived }, _) => {
-                let mut tb = board.writable()?.clone();
-                crate::model::lanes::find(&tb.lanes(), &key)?;
-                let change = crate::model::lanes::Change { title, status: None, default: None, next: None, when: None, after: None, color, archived, remove: false };
-                tb.set_lane(db, &key, change, by)?;
-            }
-            (Op::TagColor { tag, color }, _) => {
-                crate::store::tags::set_color(db, &board.writable()?.id, &tag, color.as_deref(), by)?;
-            }
-            (Op::UserOrder { cards }, _) => {
-                crate::special::userboard::set_order(db, &cards, by)?;
-            }
-            (Op::Bookmark { url, name, icon, pinned }, _) => {
-                crate::store::bookmarks::put(db, &board.writable()?.id, &url, name.as_deref(), icon.as_deref(), pinned, by)?;
-            }
-            (Op::Unbookmark { url }, _) => {
-                crate::store::bookmarks::remove(db, &board.writable()?.id, &url, by)?;
-            }
-            (Op::NewColumn { title, from }, _) => {
-                crate::cli::column_templates::add_column(db, board, title.as_deref(), from.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), by)?;
-            }
-            (Op::SaveTemplate { key, name, content }, _) => {
-                crate::cli::column_templates::save(db, board, &key, &name, content, by)?;
-            }
-            (Op::SaveBoardTemplate { name, keep, background, auto }, _) => {
-                crate::cli::board_templates::save(db, board, &name, &keep, background, auto.as_deref())?;
-            }
-            _ => return Err(BoardError::Usage("op has no card".into())),
-        }
-    }
+    db.batch(|db| ops.into_iter().try_for_each(|op| step(db, board, op, src, by)))?;
     Ok(n)
+}
+
+/// Runs one validated op of `run`.
+fn step(db: &mut Db, board: &AnyBoard, op: Op, src: Option<&str>, by: &str) -> Result<()> {
+    let target = match &op {
+        Op::Add { .. } => None,
+        o => o.card().map(|c| locate(db, board, c)).transpose()?,
+    };
+    let own = matches!((board, &target), (AnyBoard::Board(b), Some((tb, _))) if b.id == tb.id);
+    match (op, target) {
+        (Op::Add { card, title, fields, md, no_checklist }, _) => {
+            let started = fields.get("started") == Some(&json!(true));
+            let tb = board.writable()?;
+            tb.add(db, &card, &title, fields, md, by, src)?;
+            if let Some(r) = no_checklist.filter(|_| started) {
+                tb.log(db, &card, "no_checklist", by, vec![("note", json!(r))])?;
+            }
+        }
+        (Op::Set { changes, note, items, texts, no_checklist, .. }, Some((tb, tc))) => {
+            if !texts.is_empty() {
+                tb.set_items(db, &tc, &texts, by, src)?;
+            }
+            if let Some(r) = no_checklist.filter(|_| changes.get("started") == Some(&json!(true))) {
+                tb.log(db, &tc, "no_checklist", by, vec![("note", json!(r))])?;
+            }
+            if !items.is_empty() {
+                tb.add_items(db, &tc, &items, by, src)?;
+            }
+            if !changes.is_empty() || note.is_some() {
+                tb.set(db, &tc, changes, note.as_deref(), by, None, src)?;
+            }
+        }
+        (Op::Note { text, .. }, Some((tb, tc))) => {
+            tb.note(db, &tc, &text, by, src)?;
+        }
+        (Op::Ask { text, .. }, Some((tb, tc))) => {
+            tb.ask(db, &tc, &text, vec![], by, src)?;
+        }
+        (Op::Check { item, done, .. }, Some((tb, tc))) => {
+            tb.check(db, &tc, item, done, by, None, src)?;
+        }
+        (Op::Relate { to, on, .. }, Some((tb, tc))) => {
+            tb.relate(db, &tc, &to, on, by, src)?;
+        }
+        (Op::Append { section, text, near, .. }, Some((tb, tc))) => {
+            tb.rewrite_with(db, &tc, by, src, None, |md| crate::cli::handoff::put(md, section.as_deref(), &text, near.as_ref().map(|n| (n.0, n.1.as_str()))))?;
+        }
+        (Op::Text { md, .. }, Some((tb, tc))) => {
+            tb.rewrite(db, &tc, &md, by, src)?;
+        }
+        (Op::Move { status, rank, force, .. }, Some((tb, tc))) => {
+            if force {
+                tb.force_release(db, &tc, None, by, src)?;
+            }
+            tb.move_(db, &tc, &status, by, None, src, if own { rank } else { None })?;
+        }
+        (Op::MoveBoard { to, .. }, Some((tb, tc))) => {
+            crate::cli::move_card::move_cards(db, &tb, &[tc], &to, by)?;
+        }
+        (Op::Approve { yes, text, etag, .. }, Some((tb, tc))) => {
+            tb.decide(db, &tc, yes, &text, &etag, by)?;
+        }
+        (Op::Message { text, once, .. }, Some((tb, tc))) => {
+            tb.message_once(db, &tc, &text, by, once.as_ref(), src)?;
+        }
+        (Op::Reply { n, text, once: Some(once), .. }, Some((tb, tc))) => {
+            tb.reply_once(db, &tc, n, &text, by, &once, src)?;
+        }
+        (Op::Reply { n, text, .. }, Some((tb, tc))) => {
+            tb.reply(db, &tc, n, &text, by, src)?;
+        }
+        (Op::TypeTime { id, day, seconds, note, .. }, Some((tb, tc))) => {
+            tb.type_time(db, &tc, id.as_deref(), &day, seconds, note.as_deref(), by, src)?;
+        }
+        (Op::FixTime { source, id, seconds, note, .. }, Some((tb, tc))) => {
+            tb.fix_time(db, &tc, &source, &id, seconds, note.as_deref(), by, src)?;
+        }
+        (Op::UseTime { day, source, .. }, Some((tb, tc))) => {
+            tb.use_time(db, &tc, &day, &source, by, src)?;
+        }
+        (Op::Free { agent, .. }, Some((tb, tc))) => {
+            tb.force_release(db, &tc, Some(&agent), by, src)?;
+        }
+        (Op::Unsay { n, .. }, Some((tb, tc))) => {
+            tb.unsay(db, &tc, n, by, src)?;
+        }
+        (Op::Resay { n, .. }, Some((tb, tc))) => {
+            tb.resay(db, &tc, n, by, src)?;
+        }
+        (Op::Reword { n, reply, text, .. }, Some((tb, tc))) => {
+            tb.reword(db, &tc, n, reply.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), &text, by, src)?;
+        }
+        (Op::React { n, reply, emoji, .. }, Some((tb, tc))) => {
+            tb.react(db, &tc, n, reply.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), &emoji, by, src)?;
+        }
+        (Op::Detach { name, .. }, Some((tb, tc))) => {
+            tb.detach(db, &tc, &name, by, src)?;
+        }
+        (Op::Reattach { name, .. }, Some((tb, tc))) => {
+            tb.reattach(db, &tc, &name, by, src)?;
+        }
+        (Op::Archive { on }, _) => {
+            crate::store::admin::set_archived(db, &board.id(), on, by)?;
+        }
+        (Op::Background { value }, _) => {
+            crate::store::admin::set_background(db, &board.id(), value, by)?;
+        }
+        (Op::Column { key, title, color, archived }, _) => {
+            let mut tb = board.writable()?.clone();
+            crate::model::lanes::find(&tb.lanes(), &key)?;
+            let change = crate::model::lanes::Change { title, status: None, default: None, next: None, when: None, after: None, color, archived, remove: false };
+            tb.set_lane(db, &key, change, by)?;
+        }
+        (Op::TagColor { tag, color }, _) => {
+            crate::store::tags::set_color(db, &board.writable()?.id, &tag, color.as_deref(), by)?;
+        }
+        (Op::UserOrder { cards }, _) => {
+            crate::special::userboard::set_order(db, &cards, by)?;
+        }
+        (Op::Bookmark { url, name, icon, pinned }, _) => {
+            crate::store::bookmarks::put(db, &board.writable()?.id, &url, name.as_deref(), icon.as_deref(), pinned, by)?;
+        }
+        (Op::Unbookmark { url }, _) => {
+            crate::store::bookmarks::remove(db, &board.writable()?.id, &url, by)?;
+        }
+        (Op::NewColumn { title, from }, _) => {
+            crate::cli::column_templates::add_column(db, board, title.as_deref(), from.as_ref().map(|(b, t)| (b.as_str(), t.as_str())), by)?;
+        }
+        (Op::SaveTemplate { key, name, content }, _) => {
+            crate::cli::column_templates::save(db, board, &key, &name, content, by)?;
+        }
+        (Op::SaveBoardTemplate { name, keep, background, auto }, _) => {
+            crate::cli::board_templates::save(db, board, &name, &keep, background, auto.as_deref())?;
+        }
+        _ => return Err(BoardError::Usage("op has no card".into())),
+    }
+    Ok(())
 }

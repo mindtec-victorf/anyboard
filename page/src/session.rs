@@ -51,10 +51,11 @@ pub enum Go {
     Copy(String),
 }
 
-/// Returns where the agent session of a claim runs and the ways back to it, in menu order, each (label key, icon, Go): `Go::Open` is a link to open, `Go::Copy` a command to copy. A `host` of `local_…` is a session of the Claude desktop app: "back.open_app" with `claude://code/continue?session=<host>`. A `host` of `session_…` or `cse_…` is a claude.ai/code session: "back.open_app" with `claude://code/<host>` and "back.open_web" with `https://claude.ai/code/<host>`. Any other claim with a `session` ran in a terminal: "back.copy" with `codex resume <session>` when the agent's name starts with `codex`, else `claude --resume <session>`. The place is "back.app", "back.web" or "back.terminal"; a claim without a session gives None.
+/// Returns where the agent session of a claim runs and the ways back to it, in menu order, each (label key, icon, Go): `Go::Open` is a link to open, `Go::Copy` a command to copy. A `host` of `local_…` is a session of the Claude desktop app: "back.open_app" with `claude://code/continue?session=<host>`. A `host` of `session_…` or `cse_…` is a claude.ai/code session: "back.open_app" with `claude://code/<host>` and "back.open_web" with `https://claude.ai/code/<host>`. Any other claim with a `session` ran in a terminal: "back.copy" with `codex resume <session>` when the agent's name starts with `codex`, else `claude --resume <session>`. The place is "back.app", "back.web" or "back.terminal"; a claim without a session gives None. A `session` or `host` with anything but ASCII letters, digits, `_` and `-` counts as none, since it goes into a command and a link.
 pub fn ways(claim: &Value) -> Option<(&'static str, Vec<(&'static str, &'static str, Go)>)> {
-    let host = s(claim, "host");
-    let session = s(claim, "session");
+    let id = |v: &String| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let host = Some(s(claim, "host")).filter(id).unwrap_or_default();
+    let session = Some(s(claim, "session")).filter(id).unwrap_or_default();
     if host.starts_with("local_") {
         return Some(("back.app", vec![("back.open_app", "monitor", Go::Open(format!("claude://code/continue?session={host}")))]));
     }
@@ -114,6 +115,15 @@ pub fn open_menu(anchor: &Element, claim: &Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_session_id_that_could_run_a_command_gives_no_way_back() {
+        for bad in ["s1; calc", "s1 && calc", "s1\ncalc", "$(calc)"] {
+            assert_eq!(ways(&json!({"agent": "claude", "session": bad})), None);
+            assert_eq!(ways(&json!({"agent": "claude", "session": bad, "host": format!("local_{bad}")})), None);
+        }
+        assert!(ways(&json!({"agent": "claude", "session": "0a1b-2c_3"})).is_some());
+    }
 
     #[test]
     fn recents_keep_the_last_five_without_repeats() {

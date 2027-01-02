@@ -177,7 +177,8 @@ fn stray_legacy_files_are_imported() {
     assert!(dev(&home, &dir, &["boards"]).0.contains("late  board  0 cards"));
     assert!(!home.join("p/cards/1.jsonl").exists() && !home.join("late/board.json").exists());
     let (out2, err2, _) = dev(&home, &dir, &["show", "1", "--board", "p", "--events", "0"]);
-    assert_eq!(out, out2);
+    let read = |s: &str| s.split("\nwrite decisions").next().unwrap().trim_end().to_string();
+    assert_eq!(read(&out), read(&out2));
     assert!(!err2.contains("imported"));
 }
 
@@ -194,6 +195,11 @@ fn stray_conflict_goes_to_conflicts() {
     let (out, _, code) = dev(&home, &dir, &["validate", "--board", "p"]);
     assert_eq!(code, 1);
     assert!(out.contains("_legacy-0.x/conflicts/p/cards/2.jsonl: history differs from the database; not imported"), "{out}");
+    let first = std::fs::read(home.join("_legacy-0.x/conflicts/p/cards/2.jsonl")).unwrap();
+    std::fs::write(home.join("p/cards/2.jsonl"), "{\"ts\": \"2026-12-02T10:00:00-03:00\", \"by\": \"y\", \"kind\": \"note\", \"note\": \"another past\"}\n").unwrap();
+    assert_eq!(dev(&home, &dir, &["summary", "--all", "--board", "p"]).2, 0);
+    assert_eq!(std::fs::read(home.join("_legacy-0.x/conflicts/p/cards/2.jsonl")).unwrap(), first);
+    assert!(home.join("_legacy-0.x/conflicts/p/cards/2.jsonl.2").is_file());
 }
 
 #[test]
@@ -304,4 +310,18 @@ fn failed_legacy_move_does_not_block_commands() {
     assert_eq!(out.matches("agent note from source").count(), 1, "{out}");
     assert!(!cards.join("a1.json").exists());
     assert!(!err.contains("conflict"), "{err}");
+}
+
+#[test]
+fn a_dry_run_leaves_an_unreadable_board_file_where_it_is() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    std::fs::create_dir_all(home.join("p/cards")).unwrap();
+    std::fs::write(home.join("p/board.json"), "{\"id\": \"p").unwrap();
+    let before = data_files(&home);
+    let (_, _, code) = dev(&home, t.path(), &["migrate", "--dry-run"]);
+    assert_eq!(code, 0);
+    assert_eq!(data_files(&home), before);
+    dev(&home, t.path(), &["migrate"]);
+    assert!(!home.join("p/board.json").exists() && home.join("_legacy-0.x/conflicts/p/board.json").exists());
 }

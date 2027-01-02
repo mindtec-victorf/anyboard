@@ -3,16 +3,16 @@ use crate::api::{get, ops, send_to_agent, upload, ApiErr};
 use crate::board::{col_name, current_lanes};
 use crate::card::avatar;
 use crate::guess;
-use crate::dom::{by_id, el, enc, focus, key, listen, next_frame, parse_date, prop, q, session_get, session_set, set_timeout, spawn, target_value, El, Kid};
+use crate::dom::{by_id, el, enc, focus, focus_lost, focus_still, key, listen, next_frame, parse_date, prop, q, session_get, session_set, set_timeout, spawn, target_value, El, Kid, Spot};
 use crate::i18n::{t, tf};
 use crate::md::{checklist, render_md};
 use crate::ui::{ago, confirm_dialog, for_label, toast};
-use crate::val::{arr, get as field, has, n, num_text, s, text};
+use crate::val::{arr, get as field, has, hex, n, num_text, s, text};
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Blob, DragEvent, Element, File, HtmlInputElement, HtmlTextAreaElement};
 
 const SHOWN: usize = 40;
@@ -48,15 +48,23 @@ struct St {
     all: bool,
     full: bool,
     edit: Option<String>,
+    was: Value,
     quote: Option<(String, String)>,
     threads: HashSet<String>,
     replying: Option<String>,
+    rewording: Option<String>,
+    before: HashSet<String>,
     seen: Option<usize>,
     adding: bool,
+    listing: bool,
     writing: bool,
+    warned: bool,
     linking: bool,
     pop: Option<&'static str>,
     form: Option<Form>,
+    low: bool,
+    fields: bool,
+    talk: bool,
 }
 
 type Wanted = (String, Rc<dyn Fn()>);
@@ -64,6 +72,7 @@ type Wanted = (String, Rc<dyn Fn()>);
 thread_local! {
     static STATE: RefCell<Option<St>> = const { RefCell::new(None) };
     static WANTED: RefCell<Option<Wanted>> = const { RefCell::new(None) };
+    static OPENER: RefCell<Option<Spot>> = const { RefCell::new(None) };
 }
 
 /// Returns a copy of the open card's drawer state; panics when no card is open.
@@ -85,7 +94,18 @@ fn target(board: &str, d: &Value) -> (String, String) {
     if has(d, "source_board") { (s(d, "source_board"), s(d, "source_id")) } else { (board.to_string(), s(d, "id")) }
 }
 
-/// Opens (or refreshes) the drawer for a card of a board (`user` for For you); it slides in at once with gray blocks while the card loads (or the card shown before, dimmed), and the answer is dropped when another card was asked for or the drawer was closed meanwhile, closing any open side panel (see `panel::close_all`), on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the description editor, the card search of Links, the quote, the open threads, the reply box, the open agents or time panel with what was typed in it and the count of items already seen.
+/// Returns the key of the draft (see `mine::draft`) of `what`, `msg` for the message box or `text` for the description, of card `d` shown on `board`.
+fn draft_key(board: &str, d: &Value, what: &str) -> String {
+    let (b, c) = target(board, d);
+    format!("{b}:{c}/{what}")
+}
+
+/// Returns whether the drawer shows the card whose draft of `what` has the key `slot` (see `draft_key`).
+fn shows(slot: &str, what: &str) -> bool {
+    STATE.with(|s| s.borrow().as_ref().is_some_and(|x| draft_key(&x.board, &x.d, what) == slot))
+}
+
+/// Opens (or refreshes) the drawer for a card of a board (`user` for For you); it slides in at once with gray blocks while the card loads (or the card shown before, dimmed), and the answer is dropped when another card was asked for or the drawer was closed meanwhile, closing any open side panel (see `panel::close_all`), on tab `o.tab` (`conversation`, the default, or `files`); refreshing the same card keeps the tab, the scroll position, the field being edited, the open subcard box, the description editor, the card search of Links, the quote, the open threads, the reply box, the open agents or time panel with what was typed in it and the count of items already seen. A card with an unsaved description opens in the editor with it. Opening another card gives the panel the focus (the message box with `o.compose`), which `close_drawer` gives back.
 pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), ApiErr> {
     let prev = STATE.with(|s| s.borrow().clone()).filter(|p| p.board == board && p.card == card);
     let want = format!("{board}/{card}");
@@ -95,6 +115,10 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
             drawer.replace_children_with_node_1(&el("div.skel.dw").a("role", "status").a("aria-label", t("load.wait")).c((0..5).map(|_| el("i")).collect::<Vec<_>>()).e());
         }
         let _ = drawer.class_list().add_2("on", "wait");
+        if !inside(&drawer) {
+            OPENER.with(|o| *o.borrow_mut() = Spot::now());
+        }
+        focus_still(&drawer);
     }
     let mark = guess::mark();
     let got = get(&format!("/api/b/{}/cards/{}?events=0", enc(board), enc(card))).await;
@@ -114,6 +138,9 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
     }
     let d = got?;
     let compose = o.compose;
+    let drafted = !o.readonly && crate::mine::draft(&draft_key(board, &d, "text")).is_some();
+    let low = prev.as_ref().map_or_else(short_phone, |p| p.low);
+    let written = prev.is_none() && crate::mine::draft(&draft_key(board, &d, "msg")).is_some();
     let tab = o.tab.clone().or_else(|| prev.as_ref().map(|p| p.tab.clone())).unwrap_or_else(|| "conversation".into());
     let next = St {
         board: board.into(),
@@ -124,15 +151,23 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
         all: prev.as_ref().is_some_and(|p| p.all),
         full: prev.as_ref().is_some_and(|p| p.full),
         edit: prev.as_ref().and_then(|p| p.edit.clone()),
+        was: prev.as_ref().map(|p| p.was.clone()).unwrap_or_default(),
         quote: prev.as_ref().and_then(|p| p.quote.clone()),
         threads: prev.as_ref().map(|p| p.threads.clone()).unwrap_or_default(),
         replying: prev.as_ref().and_then(|p| p.replying.clone()),
+        rewording: prev.as_ref().and_then(|p| p.rewording.clone()),
+        before: prev.as_ref().map(|p| p.before.clone()).unwrap_or_default(),
         seen: prev.as_ref().and_then(|p| p.seen),
         adding: prev.as_ref().is_some_and(|p| p.adding),
-        writing: prev.as_ref().is_some_and(|p| p.writing),
+        listing: prev.as_ref().is_some_and(|p| p.listing),
+        writing: prev.as_ref().map_or(drafted, |p| p.writing),
+        warned: prev.as_ref().is_some_and(|p| p.warned),
         linking: prev.as_ref().is_some_and(|p| p.linking),
         pop: prev.as_ref().and_then(|p| p.pop),
         form: prev.as_ref().and_then(|p| p.form.clone()),
+        low,
+        fields: prev.as_ref().map_or(!low, |p| p.fields),
+        talk: compose || written || prev.as_ref().map_or(!low, |p| p.talk),
     };
     STATE.with(|s| *s.borrow_mut() = Some(next));
     crate::panel::close_all();
@@ -151,12 +186,56 @@ pub async fn open_drawer(board: &str, card: &str, o: DrawerOpts) -> Result<(), A
     Ok(())
 }
 
-/// Closes the drawer without changing the route, when it shows a card or waits for one; the answer of a card still loading is dropped.
+/// Returns whether the drawer covers the page, as on a phone; wider, it sits beside the board.
+fn covers() -> bool {
+    crate::dom::window().match_media("(max-width:600px)").ok().flatten().is_some_and(|m| m.matches())
+}
+
+/// Returns whether the page is on a phone with a short screen, up to 700 px. It asks for the height of the screen and not of the page, which the keyboard of some phones shrinks.
+fn short_phone() -> bool {
+    covers() && prop(&prop(&crate::dom::window(), "screen"), "height").as_f64().is_some_and(|h| h <= 700.0)
+}
+
+/// Returns the button `id` that opens and closes the part `part` of the card on a short phone (see `short_phone`), named `label` and with `open` as its state for screen readers.
+fn fold(id: &str, part: &'static str, label: String, open: bool, flip: fn(&mut St)) -> El {
+    el("button.lowf").a("type", "button").a("id", id).a("aria-expanded", if open { "true" } else { "false" }).a("aria-controls", part).on("click", move |_| {
+        upd(flip);
+        render();
+    }).c(label).c(crate::dom::icon("chev"))
+}
+
+/// Keeps Tab inside the drawer while it covers the page (see `dom::trap`), unless a field of it already took the key.
+pub fn install_trap() {
+    let Some(drawer) = by_id("drawer") else { return };
+    let root = drawer.clone();
+    listen(&drawer, "keydown", false, move |e| {
+        if key(&e) == "Tab" && !e.default_prevented() && covers() {
+            crate::dom::trap(&root, &e);
+        }
+    });
+}
+
+/// Returns whether the drawer or something in it has the focus.
+fn inside(drawer: &Element) -> bool {
+    crate::dom::doc().active_element().is_some_and(|a| drawer.contains(Some(&a)))
+}
+
+/// Closes the drawer without changing the route, when it shows a card or waits for one; the answer of a card still loading is dropped. A focus that was in it goes to the card in the view, else to what had it when the drawer opened.
 pub fn close_drawer() {
+    let card = WANTED.with(|w| w.borrow_mut().take()).and_then(|(asked, _)| asked.split_once('/').map(|x| x.1.to_string()));
     STATE.with(|s| *s.borrow_mut() = None);
-    WANTED.with(|w| *w.borrow_mut() = None);
-    if let Some(d) = by_id("drawer") {
-        let _ = d.class_list().remove_3("on", "wide", "wait");
+    let Some(d) = by_id("drawer") else { return };
+    let held = inside(&d);
+    let _ = d.class_list().remove_3("on", "wide", "wait");
+    let opener = OPENER.with(|o| o.borrow_mut().take());
+    if held {
+        let shown = card.and_then(|c| crate::dom::qs(&format!("#view .c[data-id=\"{0}\"],#view .r[data-id=\"{0}\"]", crate::dom::css_escape(&c))));
+        match shown {
+            Some(e) => focus_still(&e),
+            None => {
+                opener.map(|o| o.back());
+            }
+        }
     }
 }
 
@@ -165,6 +244,52 @@ pub fn leave() {
     let Some((_, on_close)) = WANTED.with(|w| w.borrow().clone()) else { return };
     close_drawer();
     on_close();
+}
+
+/// Returns whether the drawer shows the card comment `x` is for (see `outbox::of`).
+fn holds(x: &Value) -> bool {
+    STATE.with(|st| st.borrow().as_ref().is_some_and(|o| target(&o.board, &o.d) == (s(x, "board"), s(x, "card"))))
+}
+
+/// Draws the open card again after the comments that wait changed (see `outbox`).
+pub fn comments_changed() {
+    if drawer_open() {
+        show(st().d);
+    }
+}
+
+/// Shows comment `x`, which the server has just taken (see `outbox::of`), as a comment of its card, until the card is read again.
+pub fn went_out(x: &Value) {
+    if !holds(x) {
+        return;
+    }
+    if talk::written(&st().d, &s(x, "eid")) { comments_changed() } else { foresee(&[field(x, "op").clone()]) }
+}
+
+/// Puts the text of comment `x` (see `outbox::of`), which did not go out, back in the box it came from, before what was typed there since, with its quote when its card is open.
+pub fn give_back(x: &Value) {
+    let (op, slot, open) = (field(x, "op"), s(x, "slot"), holds(x));
+    let txt = if open { s(x, "text") } else { s(op, "text") };
+    let back = crate::mine::draft(&slot).map_or(txt.clone(), |now| format!("{txt}\n\n{now}"));
+    crate::mine::keep_draft(&slot, Some(back.clone()));
+    if !open {
+        return;
+    }
+    let reply = s(op, "op") == "reply";
+    upd(|st| {
+        if reply {
+            st.replying = Some(s(op, "n"));
+            return;
+        }
+        st.talk = true;
+        if let [by, qt] = arr(x, "quote") {
+            st.quote = Some((text(by), text(qt)));
+        }
+    });
+    comments_changed();
+    if let Some(a) = by_id(if reply { "reply-box" } else { "compose" }).and_then(|a| a.dyn_into::<HtmlTextAreaElement>().ok()) {
+        a.set_value(&back);
+    }
 }
 
 /// Returns whether the drawer shows a loaded card; false while the first one loads.
@@ -208,6 +333,7 @@ async fn write(list: Vec<Value>) -> bool {
     });
     let list: Vec<Value> = list.collect();
     foresee(&list);
+    let stale = if list.iter().any(|op| s(op, "op") == "approve") { "ap.stale" } else { "drawer.stale" };
     let mut list = list;
     if let Some(op) = list.iter_mut().rfind(|op| s(op, "op").ends_with("_time")) {
         op["shows"] = field(&st().d, "time").clone();
@@ -217,9 +343,9 @@ async fn write(list: Vec<Value>) -> bool {
             (x.o.on_changed)();
             true
         }
-        Err(e) if e.status == 409 => {
+        Err(e) if e.status == 409 || s(&e.body, "code") == "stale" => {
             take_back(&x);
-            toast(&t("drawer.stale"));
+            toast(&t(stale));
             (x.o.on_changed)();
             false
         }
@@ -271,11 +397,45 @@ async fn to_agent() {
     }
 }
 
-/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent (not drawn behind AnyBoard Cloud: it opens a terminal on the person's own machine, which the server does not have), full width, cover and ··· (see `bar_actions`), close), over the card's cover when it has one (see `dress_bar`), the field chips, the next step, the Conversation and Files tabs (no counts), and the open tab, keeping what was being written in the message box of the same card.
+struct Typed {
+    at: String,
+    value: String,
+    focus: Option<(JsValue, JsValue)>,
+}
+
+/// Returns the fields of the drawer, outside its floating panels, that hold something other than what they were drawn with or have the focus.
+fn typed(drawer: &Element) -> Vec<Typed> {
+    let focused = crate::dom::doc().active_element();
+    let fields = crate::dom::qsa(drawer, "textarea, input:not([type=file])");
+    fields.into_iter().filter(|e| e.closest(".pop").ok().flatten().is_none()).filter_map(|e| {
+        let at = e.get_attribute("name").map(|n| format!("[name=\"{n}\"]")).or_else(|| (!e.id().is_empty()).then(|| format!("#{}", e.id())))?;
+        let value = prop(&e, "value").as_string()?;
+        let focus = (focused.as_ref() == Some(&e)).then(|| (prop(&e, "selectionStart"), prop(&e, "selectionEnd")));
+        (focus.is_some() || prop(&e, "defaultValue").as_string().as_deref() != Some(value.as_str())).then_some(Typed { at, value, focus })
+    }).collect()
+}
+
+/// Puts what `typed` found back in the same field of the drawer, when it is still there; the description editor keeps its own text (see `text_box`).
+fn put_back(drawer: &Element, f: Typed) {
+    let Some(e) = q(drawer, &f.at) else { return };
+    let set = |k: &str, v: &JsValue| js_sys::Reflect::set(&e, &k.into(), v);
+    if f.at != "#text-box" {
+        let _ = set("value", &f.value.as_str().into());
+    }
+    if let Some((from, to)) = f.focus {
+        focus(&e);
+        let _ = set("selectionStart", &from);
+        let _ = set("selectionEnd", &to);
+    }
+}
+
+/// Renders the drawer for the current state: a one-line bar (title cut with an ellipsis, its full text on hover; send to an agent (not drawn behind AnyBoard Cloud: it opens a terminal on the person's own machine, which the server does not have), full width, cover and ··· (see `bar_actions`), close), over the card's cover when it has one (see `dress_bar`), the field chips (on a short phone, closed under a button until the person opens them, see `fold`), the next step, the Conversation and Files tabs (no counts), and the open tab, keeping, for the same card, what was being typed in any field of it, with the focus and the selection, and the answer to a question with its files. A control that had the focus gives it to the one drawn in its place (see `dom::Spot`), a closed editor to its button, and anything else that is gone to the drawer itself.
 fn render() {
     let x = st();
     let d = x.d.clone();
     let Some(drawer) = by_id("drawer") else { return };
+    let _ = if covers() { drawer.set_attribute("aria-modal", "true") } else { drawer.remove_attribute("aria-modal") };
+    let _ = drawer.set_attribute("aria-label", &s(&d, "title"));
     let bar = crate::panel::bar(crate::panel::Head {
         icon: None,
         title: s(&d, "title"),
@@ -295,20 +455,48 @@ fn render() {
         upd(|s| s.tab = k.into());
         render();
     }));
-    let head = el("div.dh").c(bar).c(chips()).c(next).c(tab_row);
+    let col = tf("drawer.fields", &[("col", &col_name(&s(&d, "column")))]);
+    let fields = x.low.then(|| fold("fold-fields", "card-fields", col, x.fields, |s| s.fields = !s.fields));
+    let head = el("div.dh").c(bar).c(fields).c(chips().a("id", "card-fields").flag("hidden", !x.fields)).c(next).c(tab_row);
     let body: Kid = match x.tab.as_str() {
         "files" => el("div.db").a("role", "tabpanel").c(files()).into(),
         _ => conversation().into(),
     };
     let here = format!("{}/{}", x.board, x.card);
     let held = pop::held_focus();
-    let draft = by_id("compose").filter(|c| c.get_attribute("data-card").as_deref() == Some(here.as_str())).map(|c| c.unchecked_into::<HtmlTextAreaElement>().value());
+    let spot = Spot::now().filter(|p| p.inside(&drawer));
+    let same = drawer.get_attribute("data-card").as_deref() == Some(here.as_str());
+    let typed = if same { typed(&drawer) } else { Vec::new() };
+    let answer = q(&drawer, ".qa[data-n]").filter(|_| same);
+    let home = if q(&drawer, "#text-box").is_some() && !x.writing {
+        Some("edit-text".to_string())
+    } else {
+        spot.as_ref().and_then(|_| crate::dom::doc().active_element()).and_then(|e| e.get_attribute("name")).map(|n| match n.as_str() {
+            "tags" => "add-tag".into(),
+            "due_time" => "chip-due".into(),
+            "subcard" => "add-sub".into(),
+            "item" => "add-item".into(),
+            n => format!("chip-{n}"),
+        })
+    };
     drawer.replace_children_with_node_0();
     crate::dom::add(&drawer, Kid::List(vec![head.into(), body]));
-    if let (Some(d), Some(c)) = (draft, by_id("compose")) {
-        c.unchecked_into::<HtmlTextAreaElement>().set_value(&d);
+    let _ = drawer.set_attribute("data-card", &here);
+    let _ = drawer.set_attribute("aria-label", &s(&d, "title"));
+    if let (Some(old), Some(new)) = (answer, q(&drawer, ".qa[data-n]")) {
+        if old.get_attribute("data-n") == new.get_attribute("data-n") {
+            let _ = new.replace_with_with_node_1(&old);
+        }
+    }
+    for f in typed {
+        put_back(&drawer, f);
     }
     pop::settle(held);
+    if let Some(p) = spot.filter(|_| focus_lost()) {
+        if !p.back() {
+            focus_still(&home.and_then(|h| by_id(&h)).map(Element::from).unwrap_or_else(|| drawer.clone().into()));
+        }
+    }
 }
 
 #[cfg(test)]

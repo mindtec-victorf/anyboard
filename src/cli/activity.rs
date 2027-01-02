@@ -31,7 +31,7 @@ fn start(since: &str) -> Result<f64> {
 /// Returns what was done after `since` (see `start`) on board `only`, or on every board the connection may open (see `Db::only`), For you left out, as {since, people, unsigned}. `people`, by name, has {person, changes, boards: [{board, title, changes, cards: [{card, title, changes, at, by, last}]}]}: `by` lists the person and the agents of theirs that wrote, `last` is the newest event in one line, and the newest card comes first; a change of the board itself has `card` empty. `who` keeps the person with that name, letter case aside. `unsigned` counts the changes that do not say whose they are. Records of the sync itself are left out. Fails with `not found` when `only` is not a board the connection may open.
 pub fn gather(db: &Db, only: Option<&str>, who: Option<&str>, since: &str) -> Result<Value> {
     let from = start(since)?;
-    let me = owner::me(&db.conn);
+    let (me, veil) = (owner::me(&db.conn), crate::store::veil::Veil::read(&db.conn));
     let may = |b: &str| b != USER_BOARD && db.only.as_ref().is_none_or(|o| o.iter().any(|x| x == b));
     let mut ids: Vec<String> = home::list_boards(Some(db))?.into_iter().filter(|(b, k)| k == "board" && may(b)).map(|(b, _)| b).collect();
     if let Some(b) = only {
@@ -42,14 +42,17 @@ pub fn gather(db: &Db, only: Option<&str>, who: Option<&str>, since: &str) -> Re
     }
     let mut people: BTreeMap<String, (String, i64, Vec<Value>)> = BTreeMap::new();
     let mut unsigned = 0;
-    let mut st = db.conn.prepare("SELECT card, line, ts FROM events WHERE board = ?1 AND by_ IS NOT 'sync' ORDER BY seq DESC").map_err(sql_err)?;
+    let mut st = db.conn.prepare("SELECT card, line, ts, actor FROM events WHERE board = ?1 ORDER BY seq DESC").map_err(sql_err)?;
     for bid in ids {
         let board = Board::open(&db.conn, &db.home, &bid)?;
         let mut here: BTreeMap<String, (String, Vec<Value>)> = BTreeMap::new();
-        let rows = st.query_map(params![bid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))).map_err(sql_err)?;
-        for (card, line, ts) in rows.flatten() {
+        let rows = st.query_map(params![bid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?))).map_err(sql_err)?;
+        for (card, line, ts, actor) in rows.flatten() {
             let Some(at) = ts.as_deref().and_then(parse_ts).filter(|t| *t >= from) else { continue };
-            let Ok(ev) = serde_json::from_str::<Map<String, Value>>(&line) else { continue };
+            let Ok(ev) = serde_json::from_str(&line).map(|e| owner::vouched(e, actor.as_deref(), me.as_deref())) else { continue };
+            if ev.get("by").is_some_and(|b| b == "sync") {
+                continue;
+            }
             let Some(name) = person(&ev).map(str::to_string) else {
                 unsigned += 1;
                 continue;
@@ -57,7 +60,8 @@ pub fn gather(db: &Db, only: Option<&str>, who: Option<&str>, since: &str) -> Re
             if who.is_some_and(|w| w.trim().to_lowercase() != name.to_lowercase()) {
                 continue;
             }
-            let ev = owner::seen(ev, me.as_deref());
+            let mut ev = owner::seen(ev, me.as_deref());
+            veil.event(&mut ev);
             let by = signed_name(&ev, &name);
             let (_, cards) = here.entry(name.to_lowercase()).or_insert_with(|| (name, Vec::new()));
             match cards.iter_mut().find(|c| c["card"] == card.as_str()) {

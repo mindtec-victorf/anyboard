@@ -57,7 +57,7 @@ def main() -> int:
     bash = usable_bash()
     if bash:
         return subprocess.call([bash, str(launcher), *sys.argv[1:]])
-    print("devboard 1.x is a binary now: install it with  irm https://raw.githubusercontent.com/mindtec-victorf/devboard/main/install.ps1 | iex", file=sys.stderr)
+    print("devboard 1.x is a binary now: install it with  irm https://raw.githubusercontent.com/mindtec-victorf/anyboard/main/install.ps1 | iex", file=sys.stderr)
     return 2
 
 

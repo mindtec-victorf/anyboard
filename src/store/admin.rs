@@ -4,7 +4,7 @@ use crate::model::derive::round_half_even;
 use crate::model::ids::{check_by, is_id};
 use crate::model::paths::home_dir;
 use crate::model::text::quoted;
-use crate::model::text::{json_text, pretty};
+use crate::model::text::json_text;
 use crate::model::time::parse_ts;
 use crate::special::AnyBoard;
 use crate::store::board::{same_value, Board};
@@ -44,40 +44,34 @@ pub fn set_archived(db: &mut Db, bid: &str, on: bool, by: &str) -> Result<Map<St
 /// Sets a board's background (`value` = {kind, id}) in its metadata and logs a `background` board event with the value, in one transaction; fails with `NotFound` for an unknown board and with the `by` rule for a blank writer. Returns the new metadata.
 pub fn set_background(db: &mut Db, bid: &str, value: Value, by: &str) -> Result<Map<String, Value>> {
     let by = check_by(by)?;
-    let b = crate::store::board::Board::open(&db.conn, &db.home, bid)?;
-    let mut meta = b.meta.clone();
-    meta.insert("background".into(), value.clone());
-    let text = pretty(&Value::Object(meta.clone())) + "\n";
     db.write(|ctx| {
-        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", rusqlite::params![text, bid]).map_err(sql_err)?;
+        let (meta, ()) = crate::store::board::edit_meta(ctx, bid, |m| {
+            m.insert("background".into(), value.clone());
+            Ok(())
+        })?;
         let mut payload = Map::new();
         payload.insert("background".into(), value);
         crate::store::board::append_board_event(ctx, bid, "background", payload, &by)?;
-        Ok(())
-    })?;
-    Ok(meta)
+        Ok(meta)
+    })
 }
 
 /// Puts a board in the home-screen group `group` (trimmed; empty or None goes back to the automatic group, its first repository folder) by setting or removing `home_group` in its metadata, and logs a `home_group` board event with the value, in one transaction; fails with `NotFound` for an unknown board and with the `by` rule for a blank writer. Returns the new metadata.
 pub fn set_home_group(db: &mut Db, bid: &str, group: Option<&str>, by: &str) -> Result<Map<String, Value>> {
     let by = check_by(by)?;
-    let b = crate::store::board::Board::open(&db.conn, &db.home, bid)?;
-    let mut meta = b.meta.clone();
     let group = group.map(str::trim).filter(|g| !g.is_empty());
-    match group {
-        Some(g) => meta.insert("home_group".into(), json!(g)),
-        None => meta.remove("home_group"),
-    };
-    let text = pretty(&Value::Object(meta.clone())) + "
-";
     db.write(|ctx| {
-        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", rusqlite::params![text, bid]).map_err(sql_err)?;
+        let (meta, _) = crate::store::board::edit_meta(ctx, bid, |m| {
+            Ok(match group {
+                Some(g) => m.insert("home_group".into(), json!(g)),
+                None => m.remove("home_group"),
+            })
+        })?;
         let mut payload = Map::new();
         payload.insert("home_group".into(), group.map(|g| json!(g)).unwrap_or(Value::Null));
         crate::store::board::append_board_event(ctx, bid, "home_group", payload, &by)?;
-        Ok(())
-    })?;
-    Ok(meta)
+        Ok(meta)
+    })
 }
 
 /// Returns the home-screen rows of every board (divider and link cards counted nowhere): id, kind, archived, title, cards, done (cards in the last column), group (first repo), group_name, group_label (first repo with `~`; all three are the board's `home_group` when one is set), counts per column, avg progress (rounded half to even), messages_open, requests_open and updated (newest card update, else the board's creation time); a board that fails to load becomes an error row without group_label and requests_open.
@@ -99,10 +93,11 @@ fn load_boards(d: &Db, ids: &[String]) -> Vec<Loaded> {
         let jobs: Vec<_> = ids
             .chunks(share)
             .map(|part| {
-                let (home, only) = (d.home.clone(), d.only.clone());
+                let (home, only, veil) = (d.home.clone(), d.only.clone(), crate::store::veil::Veil::read(&d.conn));
                 let job = s.spawn(move || -> Result<Vec<Loaded>> {
                     let mut db = Db::open_ro(&home)?.map_or_else(|| Db::empty(&home), Ok)?;
                     db.only = only;
+                    veil.lay(&db.conn)?;
                     Ok(part.iter().map(|id| crate::store::home::open_any(&db, id).and_then(|b| b.cards(&db).map(|cs| (b, cs)))).collect())
                 });
                 (part.len(), job)
@@ -265,14 +260,18 @@ impl Board {
         Ok(probs)
     }
 
-    /// Replays every card's `create` and `set` events and compares the result with the stored fields (id and updated excluded, null and empty lists ignored); returns {card: [fields that differ]} for cards changed outside devboard.
+    /// Replays every card's `create` and `set` events and compares the result with the stored fields (id and updated excluded, null and empty lists ignored); a field with the value a `conflict` event of the sync kept, over the one the replay ends in, matches. Returns {card: [fields that differ]} for cards changed outside devboard.
     pub fn audit(&self, conn: &rusqlite::Connection) -> Result<BTreeMap<String, Vec<String>>> {
         let mut drift = BTreeMap::new();
         for cid in self.card_ids(conn)? {
             let (card, _, _) = self.read_card(conn, &cid)?;
             let mut state: Map<String, Value> = Map::new();
             let mut opaque: Vec<String> = Vec::new();
-            for ev in self.events(conn, &cid)? {
+            let mut settled: Vec<Value> = Vec::new();
+            for mut ev in self.events(conn, &cid)? {
+                if ev.get("kind").is_some_and(|k| k == "conflict") {
+                    settled.extend(ev.remove("fields"));
+                }
                 if !matches!(ev.get("kind").and_then(Value::as_str), Some("create") | Some("set")) {
                     continue;
                 }
@@ -294,10 +293,11 @@ impl Board {
             let empty = |v: &Value| v.is_null() || v.as_array().is_some_and(|a| a.is_empty());
             let stored: Map<String, Value> = card.into_iter().filter(|(k, _)| k != "id" && k != "updated").collect();
             let replay: Map<String, Value> = state.into_iter().filter(|(k, v)| !empty(v) || opaque.contains(k)).collect();
+            let stood = |k: &String, now: Option<&Value>, last: Option<&Value>| settled.iter().filter_map(|f| f.get(k)).any(|x| same_value(x.get("kept"), now) && same_value(x.get("lost"), last));
             let mut keys: Vec<String> = stored.keys().chain(replay.keys()).cloned().collect();
             keys.sort();
             keys.dedup();
-            let bad: Vec<String> = keys.into_iter().filter(|k| opaque.contains(k) || !same_value(stored.get(k), replay.get(k))).collect();
+            let bad: Vec<String> = keys.into_iter().filter(|k| opaque.contains(k) || (!same_value(stored.get(k), replay.get(k)) && !stood(k, stored.get(k), replay.get(k)))).collect();
             if !bad.is_empty() {
                 drift.insert(cid, bad);
             }
@@ -309,21 +309,12 @@ impl Board {
 /// Sets (or, for blank text, removes) a board's brief, the text agents read with every card of the board, in its metadata and logs a `brief` board event with it, in one transaction; fails with `NotFound` for an unknown board and with the `by` rule for a blank writer. Returns the new metadata.
 pub fn set_board_brief(db: &mut Db, bid: &str, brief: &str, by: &str) -> Result<Map<String, Value>> {
     let by = check_by(by)?;
-    let b = crate::store::board::Board::open(&db.conn, &db.home, bid)?;
-    let mut meta = b.meta.clone();
     let brief = brief.trim();
-    if brief.is_empty() {
-        meta.remove("brief");
-    } else {
-        meta.insert("brief".into(), json!(brief));
-    }
-    let text = pretty(&Value::Object(meta.clone())) + "\n";
     db.write(|ctx| {
-        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", rusqlite::params![text, bid]).map_err(sql_err)?;
+        let (meta, _) = crate::store::board::edit_meta(ctx, bid, |m| Ok(if brief.is_empty() { m.remove("brief") } else { m.insert("brief".into(), json!(brief)) }))?;
         let mut payload = Map::new();
         payload.insert("brief".into(), if brief.is_empty() { Value::Null } else { json!(brief) });
         crate::store::board::append_board_event(ctx, bid, "brief", payload, &by)?;
-        Ok(())
-    })?;
-    Ok(meta)
+        Ok(meta)
+    })
 }

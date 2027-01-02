@@ -2,7 +2,7 @@ use crate::error::Result;
 use crate::store::db::{sql_err, Db};
 use std::path::Path;
 
-/// Writes the database as devboard 0.7 files under `to`: `<board>/board.json`, `<board>/cards/<card>.json` and `<card>.jsonl` (the history lines byte for byte), and `_archive.jsonl`; with `copy_text` the card texts, `card.md.tmpl`, attachment copies and `_rollouts.json` are copied from the data root too. Returns the number of boards written.
+/// Writes the database as devboard 0.7 files under `to`: `<board>/board.json`, `<board>/cards/<card>.json` and `<card>.jsonl` (the history lines byte for byte), and `_archive.jsonl`; with `copy_text` the card texts, `card.md.tmpl`, attachment copies and `_rollouts.json` are copied from the data root too, over the ones an earlier export left there. Returns the number of boards written.
 pub fn export_files(db: &Db, to: &Path, copy_text: bool) -> Result<usize> {
     let home = db.home.clone();
     let mut st = db.conn.prepare("SELECT id, meta_json FROM boards ORDER BY id").map_err(sql_err)?;
@@ -46,7 +46,7 @@ pub fn export_files(db: &Db, to: &Path, copy_text: bool) -> Result<usize> {
     Ok(boards.len())
 }
 
-/// Copies the card texts (`cards/*.md`), `card.md.tmpl` and the `files/` folder of one board from the data root into an export folder, leaving files that already exist there alone.
+/// Copies the card texts (`cards/*.md`), `card.md.tmpl`, the `files/` and `archived-files/` folders and the background image of one board from the data root into an export folder, leaving alone the files that already are there with the same size and time. A copy gets the time of its original only once it is whole, so one cut short is made again.
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     let mut stack = vec![from.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -59,11 +59,18 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
                 stack.push(p);
                 continue;
             }
-            let wanted = name == "card.md.tmpl" || (name.starts_with("cards/") && name.ends_with(".md")) || name.starts_with("files/");
+            let wanted = name == "card.md.tmpl" || (name.starts_with("cards/") && name.ends_with(".md")) || ["files/", "archived-files/", "_bg."].iter().any(|p| name.starts_with(p));
             let dest = to.join(&rel);
-            if wanted && !dest.exists() {
+            let when = |p: &Path| std::fs::metadata(p).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+            let now = when(&p);
+            if wanted && when(&dest).is_none_or(|d| Some(d) != now) {
                 std::fs::create_dir_all(dest.parent().unwrap_or(to))?;
-                std::fs::copy(&p, &dest)?;
+                let part = dest.with_file_name(format!("{}.part", dest.file_name().unwrap_or_default().to_string_lossy()));
+                std::fs::copy(&p, &part)?;
+                if let (Some((_, at)), Ok(f)) = (now, std::fs::OpenOptions::new().write(true).open(&part)) {
+                    f.set_modified(at)?;
+                }
+                std::fs::rename(&part, &dest)?;
             }
         }
     }

@@ -1,7 +1,7 @@
 use crate::card::{render_card, CardOpts};
 use crate::dom::{css_escape, el, enc, focus, icon, key, listen, prop, q, qsa, set_timeout, window, El};
 use crate::i18n::{t, tf};
-use crate::val::{arr, get, has, n, s};
+use crate::val::{arr, get, has, hex, n, s};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -68,7 +68,7 @@ pub fn lanes_of(data: &Value) -> Vec<Lane> {
             .map(|l| {
                 let k = s(l, "key");
                 let status = if COLUMNS.contains(&k.as_str()) { Some(k.clone()) } else { Some(s(l, "status")).filter(|x| !x.is_empty()) };
-                Lane { key: k, status, title: Some(s(l, "title")).filter(|x| !x.is_empty()), color: Some(s(l, "color")).filter(|x| !x.is_empty()), later: has(l, "later") }
+                Lane { key: k, status, title: Some(s(l, "title")).filter(|x| !x.is_empty()), color: hex(l, "color"), later: has(l, "later") }
             })
             .collect(),
         None => base(),
@@ -113,7 +113,7 @@ pub struct BoardAct {
     pub open: Rc<dyn Fn(String)>,
     pub move_to: Rc<dyn Fn(String, String, Option<f64>)>,
     pub order: Rc<dyn Fn(Vec<String>)>,
-    pub add: Rc<dyn Fn(String, String, Value)>,
+    pub add: Rc<dyn Fn(String, String, Value, Rc<dyn Fn()>)>,
     pub move_all: Rc<dyn Fn(String, String)>,
     pub color: Rc<dyn Fn(String, String)>,
     pub fold: Rc<dyn Fn(String)>,
@@ -121,6 +121,7 @@ pub struct BoardAct {
     pub archive: Rc<dyn Fn(String)>,
     pub rename: Rc<dyn Fn(String, String)>,
     pub later: Rc<dyn Fn(String, bool)>,
+    pub gate: Rc<dyn Fn(String, bool)>,
 }
 
 pub struct BoardOpts {
@@ -194,10 +195,8 @@ pub fn render_board(data: Rc<Value>, o: BoardOpts) -> Element {
                     crate::session::open_menu(back.as_ref().unwrap(), &claim);
                 }
                 None => match &url {
-                    Some(u) if u.starts_with('#') => crate::router::go(u),
-                    Some(u) => {
-                        let _ = window().open_with_url_and_target_and_features(u, "_blank", "noopener");
-                    }
+                    Some(u) if u.starts_with("#/") => crate::router::go(u),
+                    Some(u) => crate::links::open_web(u),
                     None => (act.open)(id.clone()),
                 },
             }
@@ -317,7 +316,7 @@ fn copy_card_link(board: &str, id: &str) {
     crate::ui::toast(&t("card.link_copied"));
 }
 
-/// Opens the column menu under its ··· button (see `menu::open_under_end`): "Collapse column" with "only for you" under it (private to the person), "Rename column" (see `rename`), "Ideas and future" (its cards stay out of Today; a check when it is on, and a click turns it on or off) and, when `archive` holds the column's card count, "Archive column" with a line saying it leaves the board with its cards; then the section "Column color" with the six swatches (the current one marked; a click sets it); then the section "Move all to…" with one entry per other column, led by its color.
+/// Opens the column menu under its ··· button (see `menu::open_under_end`): "Collapse column" with "only for you" under it (private to the person), "Rename column" (see `rename`), "Ideas and future" (its cards stay out of Today; a check when it is on, and a click turns it on or off), "Wait for my yes" (agents start its cards only after an approval; it works the same way) and, when `archive` holds the column's card count, "Archive column" with a line saying it leaves the board with its cards; then the section "Column color" with the six swatches (the current one marked; a click sets it); then the section "Move all to…" with one entry per other column, led by its color.
 fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>, archive: Option<usize>) {
     use crate::menu::{dot_act, hint_act, icon_act, swatches, Item};
     e.stop_propagation();
@@ -338,6 +337,16 @@ fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>, archive: Option<usize
         hint: Some(t("col.later_hint")),
         run: Rc::new(move || (a3.later)(k3.clone(), !is_later)),
     });
+    let gated = crate::data().is_some_and(|d| arr(get(&d, "board"), "approval_columns").iter().any(|k| k == key));
+    let (a4, k4) = (act.clone(), key.to_string());
+    items.push(Item::Act {
+        icon: Some("check"),
+        tint: None,
+        label: t("col.gate"),
+        kbd: gated.then(|| "✓".to_string()),
+        hint: Some(t("col.gate_hint")),
+        run: Rc::new(move || (a4.gate)(k4.clone(), !gated)),
+    });
     if let Some(n) = archive {
         items.push(hint_act("archive", t("col.archive"), tf("col.archive_hint", &[("n", &n)]), on(act.archive.clone())));
     }
@@ -354,7 +363,7 @@ fn menu(e: &web_sys::Event, key: &str, act: &Rc<BoardAct>, archive: Option<usize
     }
 }
 
-/// Turns the name in the head of column `key` into a field holding it: Enter or leaving the field saves a changed, non-empty name through `act.rename` (shown at once), Esc puts the name back unchanged.
+/// Turns the name in the head of column `key` into a field holding it: Enter or leaving the field saves a changed, non-empty name through `act.rename` (shown at once), Esc puts the name back unchanged; both keys give the focus to the column's menu button.
 fn rename(key: &str, act: &Rc<BoardAct>) {
     let Some(name) = crate::dom::doc().query_selector(&format!(".col[data-col=\"{key}\"] .ch .cn")).ok().flatten() else { return };
     let old = name.text_content().unwrap_or_default();
@@ -376,13 +385,19 @@ fn rename(key: &str, act: &Rc<BoardAct>) {
         })
     };
     let f1 = finish.clone();
-    listen(&input, "keydown", false, move |e| match key_of(&e).as_str() {
-        "Enter" => f1(true),
-        "Escape" => {
-            e.stop_propagation();
-            f1(false);
+    let dots = format!(".col[data-col=\"{key}\"] .ch .dots");
+    listen(&input, "keydown", false, move |e| {
+        let k = key_of(&e);
+        if k != "Enter" && k != "Escape" {
+            return;
         }
-        _ => {}
+        if k == "Escape" {
+            e.stop_propagation();
+        }
+        f1(k == "Enter");
+        if let Some(b) = crate::dom::qs(&dots) {
+            focus(&b);
+        }
     });
     listen(&input, "blur", false, move |_| finish(true));
     let _ = name.replace_with_with_node_1(&input);
@@ -421,7 +436,28 @@ fn add_menu(btn: &Element, col: &str, act: &Rc<BoardAct>) {
     }
 }
 
-/// Replaces the add row `row` of column `col` with the card form: title, description, who the card is for (a dropdown, see `ui::dropdown`: you by default; the glyph turns into the robot for an agent), a due date (see `datefield::date_field`) with an optional time and a priority (see `ui::priority_dropdown`; none by default); a date typed but not complete or not real keeps the form open on it. Enter in any field (Shift+Enter breaks a line in the description) or the Create button adds the card through `act.add` with the description as its text, when the title is not empty, and brings the row back, as Esc does, or leaving the form with title and description empty.
+/// Returns what brings form `form` of column `col`, with what was typed in it, back in place of the add row the column shows now, for a card the server refused; nothing when the column has another form open or is gone.
+fn reopen(form: &Element, col: &str) -> Rc<dyn Fn()> {
+    let (form, at) = (form.clone(), format!(".col[data-col=\"{}\"] .addr", css_escape(col)));
+    Rc::new(move || {
+        let Some(row) = crate::dom::qs(&at) else { return };
+        let _ = row.replace_with_with_node_1(&form);
+        if let Some(i) = q(&form, "input") {
+            focus(&i);
+        }
+    })
+}
+
+/// Puts the add row `row` back in place of its open form `form`; a focus that was in the form goes to its button.
+fn close_form(form: &Element, row: &Element) {
+    let held = crate::dom::doc().active_element().is_some_and(|a| form.contains(Some(&a)));
+    let _ = form.replace_with_with_node_1(row);
+    if let Some(b) = q(row, "button").filter(|_| held) {
+        focus(&b);
+    }
+}
+
+/// Replaces the add row `row` of column `col` with the card form: title, description, who the card is for (a dropdown, see `ui::dropdown`: you by default; the glyph turns into the robot for an agent), a due date (see `datefield::date_field`) with an optional time and a priority (see `ui::priority_dropdown`; none by default); a date typed but not complete or not real keeps the form open on it. Enter in any field (Shift+Enter breaks a line in the description) or the Create button adds the card through `act.add` with the description as its text, when the title is not empty, and brings the row back, until the server refuses the card (see `reopen`), as Esc does, or leaving the form with title and description empty. The title and the description typed are kept as a draft (see `mine::keep_draft`), so the form opens with them after a reload, until the card is created or Esc.
 fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
     let who_icon_el = icon(who_icon("user"));
     let who = {
@@ -449,10 +485,26 @@ fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
         let f = form.clone();
         Rc::new(move |c| f.query_selector(c).ok().flatten().and_then(|e| prop(e.as_ref(), "value").as_string()).unwrap_or_default().trim().to_string())
     };
+    let slot = format!("{}/add/{col}", crate::board());
+    if let Some([title, text]) = crate::mine::draft(&slot).and_then(|j| serde_json::from_str::<[String; 2]>(&j).ok()) {
+        for (c, v) in [(".at", title), (".ad", text)] {
+            if let Some(i) = q(&form, c) {
+                let _ = js_sys::Reflect::set(&i, &"value".into(), &v.into());
+            }
+        }
+    }
+    {
+        let (get, slot) = (get.clone(), slot.clone());
+        listen(&form, "input", false, move |_| {
+            let v = [get(".at"), get(".ad")];
+            crate::mine::keep_draft(&slot, v.iter().any(|x| !x.is_empty()).then(|| json!(v).to_string()));
+        });
+    }
     let back: Rc<dyn Fn()> = {
         let (form, row) = (form.clone(), row.clone());
         Rc::new(move || {
-            let _ = form.replace_with_with_node_1(&row);
+            crate::mine::keep_draft(&slot, None);
+            close_form(&form, &row);
         })
     };
     let submit: Rc<dyn Fn()> = {
@@ -482,7 +534,7 @@ fn card_form(row: &Element, col: &str, act: &Rc<BoardAct>) {
                 fields["priority"] = json!(p);
             }
             back();
-            (act.add)(k.clone(), title, fields);
+            (act.add)(k.clone(), title, fields, reopen(&f, &k));
         })
     };
     let (b1, s1) = (back.clone(), submit.clone());
@@ -528,11 +580,11 @@ fn add_form(btn: &Element, col: &str, act: &Rc<BoardAct>, kind: &'static str) {
     let back: Rc<dyn Fn()> = {
         let (form, btn) = (form.clone(), btn.clone());
         Rc::new(move || {
-            let _ = form.replace_with_with_node_1(&btn);
+            close_form(&form, &btn);
         })
     };
     for input in &inputs {
-        let (b1, all, act, k) = (back.clone(), inputs.clone(), act.clone(), col.to_string());
+        let (b1, all, act, k, f) = (back.clone(), inputs.clone(), act.clone(), col.to_string(), form.clone());
         listen(input, "keydown", false, move |e| {
             let kk = key(&e);
             if kk == "Escape" {
@@ -552,7 +604,7 @@ fn add_form(btn: &Element, col: &str, act: &Rc<BoardAct>, kind: &'static str) {
                 _ => (v[0].clone(), json!({})),
             };
             b1();
-            (act.add)(k.clone(), title, fields);
+            (act.add)(k.clone(), title, fields, reopen(&f, &k));
         });
         let (b2, all, form) = (back.clone(), inputs.clone(), form.clone());
         listen(input, "blur", false, move |_| {

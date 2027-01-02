@@ -30,7 +30,7 @@ pub struct Ready {
     pub cards: Vec<Map<String, Value>>,
     pub items: Vec<(Map<String, Value>, i64, String)>,
     pub unplanned: usize,
-    pub candidates: usize,
+    pub candidates: Vec<Map<String, Value>>,
 }
 
 impl Ready {
@@ -74,10 +74,10 @@ impl Board {
     }
 
     /// Returns whether something on card `cid` proves its work: an attachment, a comparison that passed (a `verified` event with `ok`) or a proof written with a step (see `log_step`).
-    fn proven(&self, conn: &Connection, cid: &str) -> Result<bool> {
+    pub fn proven(&self, conn: &Connection, cid: &str) -> Result<bool> {
         let evs = self.events(conn, cid)?;
         let kind = |e: &Map<String, Value>, k: &str| e.get("kind").and_then(Value::as_str) == Some(k);
-        Ok(evs.iter().any(|e| (kind(e, "note") && truthy(e.get("proof"))) || (kind(e, "verified") && e.get("ok") == Some(&json!(true)))) || !files_of(&evs).is_empty())
+        Ok(evs.iter().any(|e| (kind(e, "note") && e.get("proof").is_some_and(Value::is_array)) || (kind(e, "verified") && e.get("ok") == Some(&json!(true)))) || !files_of(&evs).is_empty())
     }
 
     /// Logs `step` on card `cid`, signed `by`, as one `note` event (see `step_note`); an empty step writes nothing.
@@ -107,6 +107,7 @@ impl Board {
             let (mut card, md, _) = self.read_card(&ctx.tx, cid)?;
             let last = !claims_of(&self.events(&ctx.tx, cid)?).iter().any(|c| c.agent != agent && c.item.is_some());
             let before = self.state(&ctx.tx, cid)?;
+            let wait = self.before_yes(ctx, cid)?;
             if test && before.as_deref() == Some("done") {
                 return Err(BoardError::Usage(format!("card {cid} is done: there is nothing left to test")));
             }
@@ -119,10 +120,11 @@ impl Board {
             }
             let (mut pin, mut held) = (None, None);
             if test {
+                self.require_start(&ctx.tx, cid, &wait)?;
                 self.store_test(ctx, cid, before.as_deref(), had_open, ticks, next.clone(), &agent, src)?;
                 self.write_step(ctx, cid, &agent, step, src)?;
                 self.append_event(ctx, cid, &agent, "release", None, note, vec![("agent", json!(agent))], src)?;
-                return Ok(());
+                return self.require_yes(ctx, cid, wait, &agent);
             }
             let full = !did.is_empty() && self.complete(&ctx.tx, cid)?;
             if full && before.as_deref() != Some("done") && step.proof.is_empty() && !self.proven(&ctx.tx, cid)? {
@@ -159,7 +161,7 @@ impl Board {
             }
             self.write_step(ctx, cid, &agent, step, src)?;
             self.append_event(ctx, cid, &agent, "release", None, handoff.as_deref(), vec![("agent", json!(agent))], src)?;
-            Ok(())
+            self.require_yes(ctx, cid, wait, &agent)
         })?;
         self.view(&db.conn, cid)
     }
@@ -192,7 +194,7 @@ impl Board {
         Ok(())
     }
 
-    /// Returns the cards of the board that `agent`, working in `cwd`, can start: in a column that stands for todo and is not `later`, not archived, no divider or link, with no subtasks (the subtasks are the work), not blocked or waiting, with no open request to the person, held by nobody, and assigned to nobody or to this agent (see `assignee_for`). A card with neither a checklist nor a logged reason to have none only counts in `unplanned`, since a claim on it is refused; one that waits for the person's approval (see `Board::mark_candidates`) only counts in `candidates`. `items` lists apart, as (card, item number, item text), the first free item of each card other agents divided among themselves (see `open_place`), in a column that stands for todo or doing. Order: priority (1 first, none last), place in the column, then display order.
+    /// Returns the cards of the board that `agent`, working in `cwd`, can start: in a column that stands for todo and is not `later`, not archived, no divider or link, with no subtasks (the subtasks are the work), not blocked or waiting, with no open request to the person, held by nobody, and assigned to nobody or to this agent (see `assignee_for`). A card with neither a checklist nor a logged reason to have none only counts in `unplanned`, since a claim on it is refused; one that waits for the person's approval (see `Board::mark_candidates`) only goes in `candidates`. `items` lists apart, as (card, item number, item text), the first free item of each card other agents divided among themselves (see `open_place`), in a column that stands for todo or doing. Order: priority (1 first, none last), place in the column, then display order.
     pub fn ready(&self, conn: &Connection, agent: Option<&str>, cwd: &Path) -> Result<Ready> {
         self.ready_among(conn, self.cards_with(conn, false)?, agent, cwd)
     }
@@ -201,11 +203,12 @@ impl Board {
     pub fn ready_among(&self, conn: &Connection, cards: Vec<Map<String, Value>>, agent: Option<&str>, cwd: &Path) -> Result<Ready> {
         let later: Vec<String> = self.lanes().into_iter().filter(|l| l.later).map(|l| l.key).collect();
         let get = |c: &Map<String, Value>, k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        let mut out = Ready { cards: Vec::new(), items: Vec::new(), unplanned: 0, candidates: 0 };
+        let mut out = Ready { cards: Vec::new(), items: Vec::new(), unplanned: 0, candidates: Vec::new() };
         for c in cards {
             let taken = ["kind", "children", "blocked", "waiting", "requests_open"].iter().any(|k| truthy(c.get(*k)));
             let assignee = get(&c, "assignee");
-            if !taken && truthy(c.get("claims")) && matches!(state_of(&c), Some("todo" | "doing")) && (assignee.is_empty() || assignee_for(Some(assignee.as_str()), cwd, agent)) {
+            let waits = truthy(c.get("candidate"));
+            if !waits && !taken && truthy(c.get("claims")) && matches!(state_of(&c), Some("todo" | "doing")) && (assignee.is_empty() || assignee_for(Some(assignee.as_str()), cwd, agent)) {
                 if let Some((n, text)) = self.open_place(conn, &get(&c, "id"), agent)? {
                     out.items.push((c, n, text));
                 }
@@ -214,8 +217,8 @@ impl Board {
             if taken || truthy(c.get("claimed_by")) || state_of(&c) != Some("todo") || later.contains(&get(&c, "column")) || !(assignee.is_empty() || assignee_for(Some(assignee.as_str()), cwd, agent)) {
                 continue;
             }
-            if truthy(c.get("candidate")) {
-                out.candidates += 1;
+            if waits {
+                out.candidates.push(c);
                 continue;
             }
             let planned = truthy(c.get("checklist")) || self.events(conn, &get(&c, "id"))?.iter().any(|e| get(e, "kind") == "no_checklist");

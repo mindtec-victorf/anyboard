@@ -5,7 +5,6 @@ pub mod userboard;
 use crate::error::{BoardError, Result};
 use crate::model::ids::check_id;
 use crate::model::text::quoted;
-use crate::model::text::pretty;
 use crate::store::board::{Board, ROLLOUT_PREFIX, USER_BOARD};
 use crate::store::db::{sql_err, Db};
 use crate::store::read::head_of;
@@ -109,24 +108,16 @@ fn live(db: &Db, r: &str) -> bool {
 /// Rewrites a board's links with `f` (the key is removed when the list ends empty) and, when they changed, logs a `links` board event by `by`, in one transaction; the event names no card, as the linked board may be hidden from who reads this one.
 fn edit_links(db: &mut Db, bid: &str, by: &str, f: impl FnOnce(Vec<String>) -> Result<Vec<String>>) -> Result<usize> {
     let by = crate::model::ids::check_by(by)?;
-    let b = Board::open(&db.conn, &db.home, bid)?;
-    let old = links(&b);
-    let new = f(old.clone())?;
-    let mut meta = b.meta.clone();
-    if new.is_empty() {
-        meta.remove("links");
-    } else {
-        meta.insert("links".into(), json!(new));
-    }
-    let text = pretty(&Value::Object(meta)) + "\n";
+    let home = db.home.clone();
     db.write(|ctx| {
-        ctx.tx.execute("UPDATE boards SET meta_json = ?1 WHERE id = ?2", rusqlite::params![text, bid]).map_err(sql_err)?;
+        let old = links(&Board::open(ctx.tx, &home, bid)?);
+        let new = f(old.clone())?;
         if new != old {
+            crate::store::board::edit_meta(ctx, bid, |m| Ok(if new.is_empty() { m.remove("links") } else { m.insert("links".into(), json!(new)) }))?;
             crate::store::board::append_board_event(ctx, bid, "links", Map::new(), &by)?;
         }
-        Ok(())
-    })?;
-    Ok(new.len())
+        Ok(new.len())
+    })
 }
 
 /// Returns a link ref in its stored form `<board>:<card>` from `board/card` or `board:card`, both parts checked; fails with `link <repr> must look like <board>/<card>`.
@@ -182,7 +173,7 @@ pub fn relink(db: &mut Db, old: &str, new: &str, by: &str) -> Result<()> {
     Ok(())
 }
 
-/// Returns the cards related to card `cid` of board `b`: first the ones its `related` list names (`dir` out), then the cards whose list names it (`dir` in), each as {ref, dir, board, board_title, id, title, column}. With `db.only` (a guest of AnyBoard Cloud) a card of a board outside it is only {ref, dir: out, hidden: true} and one that names this card is left out; a named card that is gone is {ref, dir: out, missing: true}.
+/// Returns the cards related to card `cid` of board `b`: first the ones its `related` list names (`dir` out), then the cards whose list names it (`dir` in), each as {ref, dir, board, board_title, id, title, column}. With `db.only` (a guest of AnyBoard Cloud) a card of a board outside it is left out; a named card that is gone is {ref, dir: out, missing: true}.
 fn related_cards(db: &Db, b: &Board, cid: &str, refs: Option<&Value>) -> Result<Vec<Value>> {
     let sees = |bid: &str| db.only.as_ref().is_none_or(|o| o.iter().any(|x| x == bid));
     let card = |bid: &str, id: &str| -> Result<Map<String, Value>> {
@@ -191,9 +182,8 @@ fn related_cards(db: &Db, b: &Board, cid: &str, refs: Option<&Value>) -> Result<
         Ok(json!({"board": bid, "board_title": ob.meta.get("title").cloned().unwrap_or(json!(bid)), "id": id, "title": v.get("title"), "column": v.get("column")}).as_object().cloned().unwrap_or_default())
     };
     let mut out = Vec::new();
-    for r in refs.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-        let (bid, id) = r.split_once(':').unwrap_or((r, ""));
-        let mut v = if sees(bid) { card(bid, id).unwrap_or_else(|_| json!({"missing": true}).as_object().cloned().unwrap_or_default()) } else { json!({"hidden": true}).as_object().cloned().unwrap_or_default() };
+    for (r, (bid, id)) in refs.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(|r| (r, r.split_once(':').unwrap_or((r, "")))).filter(|(_, (bid, _))| sees(bid)) {
+        let mut v = card(bid, id).unwrap_or_else(|_| json!({"missing": true}).as_object().cloned().unwrap_or_default());
         v.insert("ref".into(), json!(r));
         v.insert("dir".into(), json!("out"));
         out.push(Value::Object(v));
@@ -287,12 +277,18 @@ impl AnyBoard {
         Ok(json!({"columns": cols, "cards": cards}))
     }
 
+    /// Returns the next free number for a card of a regular board, archived cards counted; None for the others.
+    pub fn next_id(&self, db: &Db) -> Result<Option<i64>> {
+        let AnyBoard::Board(b) = self else { return Ok(None) };
+        Ok(Some(b.card_ids(&db.conn)?.iter().filter_map(|i| i.parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1))
+    }
+
     /// Returns every card view: own cards then linked cards (a gone source shows as a blocked placeholder) for a regular board; the person's cards for `user`; the units for a rollout.
     pub fn cards(&self, db: &Db) -> Result<Vec<Map<String, Value>>> {
         match self {
             AnyBoard::Board(b) => {
                 let mut out = b.cards(&db.conn)?;
-                let gates = crate::store::approvals::gates(&b.meta);
+                let gates = crate::store::approvals::gates(&db.conn, b)?;
                 for r in visible(db, b) {
                     match route(db, b, &r)? {
                         Some((src, card)) if live(db, &r) => {

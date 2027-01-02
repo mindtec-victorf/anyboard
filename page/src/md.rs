@@ -243,7 +243,7 @@ fn table_at(lines: &[&str], i: usize) -> Option<(Vec<Vec<String>>, usize)> {
     Some((std::iter::once(head).chain(body).collect(), took))
 }
 
-/// Renders markdown as plain elements: headings (as `h3`), bullet and numbered lists, `>` quotes, fenced code, tables (scrolling sideways when wider than the text), paragraphs and the inline marks of `inline`; with `card` it leaves out the title line, the checklist (shown on its own) and headings with nothing under them. Nothing is read as HTML.
+/// Renders markdown as plain elements: headings (as `h3`), bullet and numbered lists, `>` quotes, fenced code, tables (scrolling sideways when wider than the text), paragraphs and the inline marks of `inline`; with `card` it leaves out the title line, the checklist (shown on its own), the line of the Checklist section that says how to add items and headings with nothing under them. Nothing is read as HTML.
 pub fn render_md(md: &str, card: bool) -> Element {
     let out = el("div.md").e();
     let mut para: Vec<String> = Vec::new();
@@ -281,6 +281,9 @@ pub fn render_md(md: &str, card: bool) -> Element {
         }
         if card && (check_item(l).is_some() || (i == 0 && l.starts_with("# "))) {
             flush(&mut para, &mut list, &mut quote_el);
+            continue;
+        }
+        if card && l.contains("`- [ ]`") && lines[..i].iter().rev().find_map(|p| heading(p)).is_some_and(|h| h.trim() == "Checklist") {
             continue;
         }
         if let Some((rows, took)) = table_at(&lines, i) {

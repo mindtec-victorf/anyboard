@@ -67,10 +67,10 @@ pub async fn turn() -> Turn {
     Turn(())
 }
 
-/// Drops the etag of the ops on cards this page wrote and has not read again, whose etag on screen is the one from before that write; an op that replaces the whole text keeps it.
+/// Drops the etag of the ops on cards this page wrote and has not read again, whose etag on screen is the one from before that write; an op that replaces the whole text keeps it, and so does an approval, which counts only for what the person saw.
 pub fn loosen(board: &str, ops: &mut [Value]) {
     TOUCHED.with(|t| {
-        for op in ops.iter_mut().filter(|op| s(op, "op") != "text") {
+        for op in ops.iter_mut().filter(|op| !["text", "approve"].contains(&s(op, "op").as_str())) {
             if t.borrow().contains(&format!("{board}:{}", s(op, "card"))) {
                 if let Some(o) = op.as_object_mut() {
                     o.remove("etag");
@@ -106,6 +106,17 @@ fn tick(md: &str, i: usize, done: bool) -> String {
         .join("\n")
 }
 
+/// Returns card text `md` with an open item per text of `items` after its last checklist item, or in a Checklist section at the end when it has none.
+fn append(md: &str, items: &[Value]) -> String {
+    let mut lines: Vec<String> = md.split('\n').map(String::from).collect();
+    let at = lines.iter().rposition(|l| crate::md::check_item(l).is_some()).map(|i| i + 1).unwrap_or_else(|| {
+        lines.extend(["".into(), "## Checklist".into(), "".into()]);
+        lines.len()
+    });
+    lines.splice(at..at, items.iter().map(|i| format!("- [ ] {}", crate::val::text(i))));
+    lines.join("\n")
+}
+
 /// Applies to card view `c` what op `op` changes on any view of a card: its fields, its column and place, its checklist count, its agents, its time (the totals in the op's `shows`) and its open messages.
 fn card_op(c: &mut Map<String, Value>, op: &Value) {
     match s(op, "op").as_str() {
@@ -120,6 +131,11 @@ fn card_op(c: &mut Map<String, Value>, op: &Value) {
         "set" => {
             for (k, v) in get(op, "changes").as_object().into_iter().flatten() {
                 c.insert(if k == "status" { "column".into() } else { k.clone() }, v.clone());
+            }
+            if has(op, "items") {
+                let count = |i: usize| arr(&Value::Object(c.clone()), "checklist").get(i).and_then(Value::as_i64).unwrap_or(0);
+                let now = json!([count(0) + arr(op, "items").len() as i64, count(1)]);
+                c.insert("checklist".into(), now);
             }
         }
         "check" => {
@@ -163,6 +179,13 @@ fn board_op(meta: &mut Map<String, Value>, op: &Value) {
     match s(op, "op").as_str() {
         "column" => {
             let key = s(op, "key");
+            if let Some(on) = op.get("approval") {
+                let gates = meta.entry("approval_columns").or_insert_with(|| json!([]));
+                if let Some(l) = gates.as_array_mut() {
+                    l.retain(|k| k != &json!(key));
+                    l.extend((on == &json!(true)).then(|| json!(key)));
+                }
+            }
             if let Some(lanes) = meta.get_mut("lanes").and_then(Value::as_array_mut) {
                 lanes.retain(|l| s(l, "key") != key || get(op, "archived") != &json!(true));
                 for l in lanes.iter_mut().filter(|l| s(l, "key") == key) {
@@ -247,6 +270,10 @@ pub fn card(d: &Value, ops: &[Value], now: &str) -> Value {
             "text" => {
                 c.insert("md".into(), get(op, "md").clone());
             }
+            "set" if has(op, "items") => {
+                let md = append(c.get("md").and_then(Value::as_str).unwrap_or_default(), arr(op, "items"));
+                c.insert("md".into(), json!(md));
+            }
             "message" => {
                 let next = arr(d, "messages").iter().filter_map(|m| n(m, "n")).fold(0.0, f64::max) as i64 + 1;
                 push(c, "messages", json!({"n": next, "ts": now, "by": "human", "text": s(op, "text"), "to": "agent", "open": true, "reply": null, "replies": []}));
@@ -261,17 +288,26 @@ pub fn card(d: &Value, ops: &[Value], now: &str) -> Value {
                     }
                 }
             }
+            "reword" => {
+                for o in named(c, op) {
+                    let was = o.insert("text".into(), get(op, "text").clone());
+                    o.insert("edited".into(), json!({"ts": now, "by": "human", "was": was}));
+                }
+            }
+            "approve" => {
+                c.remove("approval_request");
+                for m in list(c, "messages").iter_mut().filter(|m| has(op, "shows") && get(m, "n") == get(op, "shows")) {
+                    m["open"] = json!(false);
+                    if let Some(o) = m.as_object_mut() {
+                        let said = [s(op, "text"), crate::i18n::t(if get(op, "yes") == &json!(true) { "ap.done_yes" } else { "ap.done_no" })];
+                        push(o, "replies", json!({"by": "human", "ts": now, "text": said.iter().find(|x| !x.is_empty())}));
+                    }
+                }
+            }
             "unsay" => list(c, "messages").retain(|m| !same(m)),
             "react" => {
-                for m in list(c, "messages").iter_mut().filter(|m| same(m)) {
-                    let to = if has(op, "reply_ts") {
-                        m.get_mut("replies").and_then(Value::as_array_mut).and_then(|l| l.iter_mut().find(|r| s(r, "ts") == s(op, "reply_ts") && s(r, "by") == s(op, "reply_by")))
-                    } else {
-                        Some(m)
-                    };
-                    if let Some(o) = to.and_then(Value::as_object_mut) {
-                        react(o, &s(op, "emoji"));
-                    }
+                for o in named(c, op) {
+                    react(o, &s(op, "emoji"));
                 }
             }
             "relate" => {
@@ -285,6 +321,17 @@ pub fn card(d: &Value, ops: &[Value], now: &str) -> Value {
         }
     }
     out
+}
+
+/// Returns the message op `op` names by `n`, or its answer named by `reply_ts` and `reply_by`; empty when the card has none.
+fn named<'a>(c: &'a mut Map<String, Value>, op: &Value) -> Vec<&'a mut Map<String, Value>> {
+    let m = list(c, "messages").iter_mut().filter(|m| get(m, "n") == get(op, "n"));
+    if !has(op, "reply_ts") {
+        return m.filter_map(Value::as_object_mut).collect();
+    }
+    m.filter_map(|m| m.get_mut("replies").and_then(Value::as_array_mut).and_then(|l| l.iter_mut().find(|r| s(r, "ts") == s(op, "reply_ts") && s(r, "by") == s(op, "reply_by"))))
+        .filter_map(Value::as_object_mut)
+        .collect()
 }
 
 /// Returns the list under `k` of `o`, created empty when it is missing or is not a list.
@@ -338,10 +385,23 @@ mod tests {
         let d = json!({"id": "1", "md": "a\n- [ ] x\n- [ ] y", "checklist": [2, 0], "progress": 0, "progress_source": "checklist", "messages": [{"n": 1, "to": "agent", "replies": []}]});
         let c = card(&d, &[json!({"op": "check", "item": 2, "done": true})], "now");
         assert_eq!((&c["md"], &c["checklist"], &c["progress"]), (&json!("a\n- [ ] x\n- [x] y"), &json!([2, 1]), &json!(50)));
+        let c = card(&d, &[json!({"op": "set", "items": ["z"]})], "now");
+        assert_eq!((&c["md"], &c["checklist"]), (&json!("a\n- [ ] x\n- [ ] y\n- [ ] z"), &json!([3, 0])));
+        let c = card(&json!({"id": "1", "md": "a"}), &[json!({"op": "set", "items": ["z"]})], "now");
+        assert_eq!((&c["md"], &c["checklist"]), (&json!("a\n\n## Checklist\n\n- [ ] z"), &json!([1, 0])));
         let c = card(&d, &[json!({"op": "react", "n": 1, "emoji": "+"}), json!({"op": "reply", "n": 1, "text": "oi"})], "now");
         assert_eq!((&c["messages"][0]["reactions"][0]["by"][0], &c["messages"][0]["replies"][0]["text"]), (&json!("human"), &json!("oi")));
         let twice = card(&c, &[json!({"op": "react", "n": 1, "emoji": "+"})], "now");
         assert_eq!(twice["messages"][0]["reactions"], json!([]));
+    }
+
+    #[test]
+    fn an_edit_and_a_yes_show_before_the_server_answers() {
+        let d = json!({"id": "1", "approval_request": {"state": "new"}, "messages": [{"n": 1, "text": "a", "replies": [{"ts": "t", "by": "human", "text": "b"}]}]});
+        let out = card(&d, &[json!({"op": "reword", "card": "1", "n": 1, "text": "c"}), json!({"op": "reword", "card": "1", "n": 1, "reply_ts": "t", "reply_by": "human", "text": "e"})], "now");
+        let m = &out["messages"][0];
+        assert_eq!((&m["text"], &m["edited"]["was"], &m["replies"][0]["text"], &m["replies"][0]["edited"]["was"]), (&json!("c"), &json!("a"), &json!("e"), &json!("b")));
+        assert!(card(&d, &[json!({"op": "approve", "card": "1", "yes": true, "etag": "x"})], "now").get("approval_request").is_none());
     }
 
     #[test]

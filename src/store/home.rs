@@ -133,7 +133,7 @@ pub fn session_mark(session: &str) -> String {
     format!("\"session\":{}", crate::model::text::json_text(&Value::String(session.to_string())))
 }
 
-/// Returns the (board, card) pairs agent session `session` holds with an active claim, on any board, the most recently written first: each card counts from the session's last event on it other than a claim, or from when the claim began when that is later, so renewing a claim does not move a card up. Only the events of the held cards are read.
+/// Returns the (board, card) pairs agent session `session` holds with an active claim, on any board, the most recently written first: each card counts from the session's last event on it other than a claim, or from when the claim began when that is later, so renewing a claim does not move a card up. A claim that only came in through someone else is not of the session. Only the events of the held cards are read.
 pub fn held_by(db: &Db, session: &str) -> Result<Vec<(String, String)>> {
     let mut st = db
         .conn
@@ -141,7 +141,8 @@ pub fn held_by(db: &Db, session: &str) -> Result<Vec<(String, String)>> {
             "SELECT c.board, c.card, \
              max(COALESCE(julianday(c.since), 0), COALESCE((SELECT julianday(e.ts) FROM events e WHERE e.board = c.board AND e.card = c.card AND e.kind <> 'claim' AND instr(e.line, ?2) > 0 ORDER BY e.seq DESC LIMIT 1), 0)) AS written, \
              (SELECT max(e.seq) FROM events e WHERE e.board = c.board AND e.card = c.card AND instr(e.line, ?2) > 0) AS newest \
-             FROM holds c WHERE c.session = ?1 AND c.until_ts > ?3 ORDER BY written DESC, newest DESC",
+             FROM holds c WHERE c.session = ?1 AND c.until_ts > ?3 \
+             AND EXISTS (SELECT 1 FROM events e WHERE e.board = c.board AND e.card = c.card AND e.kind = 'claim' AND e.actor IS NULL AND instr(e.line, ?2) > 0) ORDER BY written DESC, newest DESC",
         )
         .map_err(sql_err)?;
     let rows: Vec<(String, String)> =
@@ -165,22 +166,22 @@ pub fn idle(db: &Db, board: &str, cid: &str, session: &str, seconds: f64) -> Res
     Ok(last.as_deref().and_then(parse_ts).is_none_or(|t| now_ts() - t > seconds))
 }
 
-/// Returns the (board, card, claimed) triples agent session `session` wrote to among the newest `SESSION_WINDOW` events of all boards, each card once, the latest written first: `claimed` says whether the session claimed the card in that window, and the card is empty for an event of the board itself. A session whose events are all older counts as one that never wrote.
-pub fn touched_by(db: &Db, session: &str) -> Result<Vec<(String, String, bool)>> {
+/// Returns the (board, card, claimed, worked) tuples agent session `session` wrote to among the newest `SESSION_WINDOW` events of all boards, each card once, the latest written first: `claimed` says whether the session claimed the card in that window, `worked` whether it wrote its text, ticked an item or proved the work there, and the card is empty for an event of the board itself; an event that came in through someone else does not count. A session whose events are all older counts as one that never wrote.
+pub fn touched_by(db: &Db, session: &str) -> Result<Vec<(String, String, bool, bool)>> {
     let mut st = db
         .conn
         .prepare_cached(
-            "SELECT board, card, COALESCE(kind, '') = 'claim' FROM events \
-             WHERE seq > (SELECT COALESCE(max(seq), 0) FROM events) - ?1 AND instr(line, ?2) > 0 ORDER BY seq DESC",
+            "SELECT board, card, COALESCE(kind, '') = 'claim', COALESCE(kind, '') IN ('text', 'check', 'verified') FROM events \
+             WHERE seq > (SELECT COALESCE(max(seq), 0) FROM events) - ?1 AND actor IS NULL AND instr(line, ?2) > 0 ORDER BY seq DESC",
         )
         .map_err(sql_err)?;
-    let rows: Vec<(String, String, bool)> =
-        st.query_map(params![SESSION_WINDOW, session_mark(session)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql_err)?.flatten().collect();
-    let mut out: Vec<(String, String, bool)> = Vec::new();
-    for (bid, cid, claimed) in rows {
+    let rows: Vec<(String, String, bool, bool)> =
+        st.query_map(params![SESSION_WINDOW, session_mark(session)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(sql_err)?.flatten().collect();
+    let mut out: Vec<(String, String, bool, bool)> = Vec::new();
+    for (bid, cid, claimed, worked) in rows {
         match out.iter_mut().find(|t| t.0 == bid && t.1 == cid) {
-            Some(t) => t.2 |= claimed,
-            None => out.push((bid, cid, claimed)),
+            Some(t) => (t.2, t.3) = (t.2 | claimed, t.3 | worked),
+            None => out.push((bid, cid, claimed, worked)),
         }
     }
     Ok(out)

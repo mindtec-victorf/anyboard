@@ -4,7 +4,7 @@ use devboard::cli::open::{asked, hash_of};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::image::Image;
 use tauri::webview::NewWindowResponse;
@@ -17,6 +17,8 @@ static WAITING: AtomicUsize = AtomicUsize::new(0);
 static PORT: AtomicU16 = AtomicU16::new(0);
 
 static TURN: AtomicU64 = AtomicU64::new(0);
+
+static KEY: OnceLock<String> = OnceLock::new();
 
 const LINGER: Duration = Duration::from_secs(30);
 
@@ -34,11 +36,15 @@ fn main() {
     if std::env::var("DEVBOARD_LANG").map_or(true, |l| l.trim().is_empty()) {
         if let Some(l) = system_lang() {
             std::env::set_var("DEVBOARD_LANG", l);
+            std::env::set_var("DEVBOARD_LANG_GUESSED", "1");
         }
     }
     std::env::set_var("DEVBOARD_EMBEDDED", "1");
+    for k in ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_USER_DATA_FOLDER"] {
+        std::env::remove_var(k);
+    }
     let home = devboard::store::db::home();
-    let port = match devboard::server::spawn(home.clone()) {
+    let (port, key) = match devboard::server::spawn(home.clone()) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("devboard: the board server did not start: {}", e.message());
@@ -56,6 +62,7 @@ fn main() {
             let args: Vec<String> = std::env::args().collect();
             let place = asked(&args);
             PORT.store(port, Ordering::Relaxed);
+            let _ = KEY.set(key);
             if place.is_some() || !args.iter().any(|a| a == "--hidden") {
                 build(app.handle(), place.and_then(hash_of))?;
             }
@@ -91,7 +98,12 @@ fn main() {
         });
 }
 
-/// Creates the board window on `hash` (a `#/…` address), else where the last window let go was, with that window's size and position when that place is still on a screen, else on the start page at the default size. The page handles drag and drop itself; links to other sites and new windows open in the default browser, and new windows for the `claude://` link of an agent session in the Claude desktop app (see `main`).
+/// Returns the script that hands `key`, what makes a yes given in this window count (see `devboard::server::spawn`), to the page of the board on `port` before its own code runs, and to no other page nor frame. The page takes it once (see `api::take_window` of the page).
+fn handed(port: u16, key: &str) -> String {
+    format!("if (window.top === window && location.origin === 'http://127.0.0.1:{port}' && location.pathname === '/') Object.defineProperty(window, '__anyboard', {{ value: '{key}', configurable: true }});")
+}
+
+/// Creates the board window on `hash` (a `#/…` address), else where the last window let go was, with that window's size and position when that place is still on a screen, else on the start page at the default size. The page handles drag and drop itself; links to other sites and new windows open in the default browser, and the `claude://` link of an agent session in the Claude desktop app; any other kind of address opens nothing (see `may_open`) (see `main`).
 fn build(app: &AppHandle, hash: Option<String>) -> tauri::Result<WebviewWindow> {
     let port = PORT.load(Ordering::Relaxed);
     let last = PLACE.lock().ok().and_then(|mut p| p.take());
@@ -102,10 +114,11 @@ fn build(app: &AppHandle, hash: Option<String>) -> tauri::Result<WebviewWindow> 
         .inner_size(1440.0, 900.0)
         .min_inner_size(800.0, 560.0)
         .disable_drag_drop_handler()
+        .initialization_script(handed(port, KEY.get().map_or("", String::as_str)))
         .visible(last.is_none())
         .on_navigation(move |u| {
             let local = u.host_str() == Some("127.0.0.1") && u.port() == Some(port);
-            if !local {
+            if !local && devboard::server::may_open(u.as_str()) {
                 devboard::server::open_browser(u.as_str());
             }
             local
@@ -212,7 +225,7 @@ fn open(app: &AppHandle, route: &str) {
 fn toast(app: &AppHandle, route: String, title: String, body: String) {
     #[cfg(windows)]
     {
-        use std::sync::{mpsc, Mutex, OnceLock};
+        use std::sync::mpsc;
         static QUEUE: OnceLock<Mutex<mpsc::Sender<(String, String, String)>>> = OnceLock::new();
         let queue = QUEUE.get_or_init(|| {
             let (tx, rx) = mpsc::channel::<(String, String, String)>();
@@ -389,6 +402,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
             let _ = if on { l.disable() } else { l.enable() };
             let _ = auto.set_checked(l.is_enabled().unwrap_or(!on));
         }
+        "update" => devboard::server::open_browser(devboard::release::PAGE),
         "quit" => app.exit(0),
         _ => {}
     })
@@ -398,5 +412,22 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
         }
     })
     .build(app)?;
+    let app = app.clone();
+    std::thread::spawn(move || announce(&app, &menu));
     Ok(())
+}
+
+/// Puts "Get version …" under the first line of the tray menu, which opens the page of the release, once a version newer than this one is published (see `devboard::release::newer`): it looks a minute after the start and then once a day, until it finds one.
+fn announce(app: &AppHandle, menu: &Menu<tauri::Wry>) {
+    std::thread::sleep(Duration::from_secs(60));
+    let version = loop {
+        if let Some(v) = devboard::release::newer() {
+            break v;
+        }
+        std::thread::sleep(Duration::from_secs(24 * 60 * 60));
+    };
+    let label = if labels()[0].starts_with("Abrir") { format!("Baixar a versão {version}") } else { format!("Get version {version}") };
+    if let Ok(item) = MenuItem::with_id(app, "update", label, true, None::<&str>) {
+        let _ = menu.insert(&item, 1);
+    }
 }

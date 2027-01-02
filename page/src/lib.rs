@@ -22,6 +22,7 @@ mod live;
 mod md;
 mod menu;
 mod mine;
+mod outbox;
 mod palette;
 mod panel;
 mod picker;
@@ -39,7 +40,7 @@ mod ui;
 mod val;
 
 use board::{col_name, column_cards, current_lanes, render_board, BoardAct, BoardOpts};
-use dom::{by_id, clear_timeout, css_escape, doc, el, focus, icon, listen, local_get, local_set, modal, qs, qsa, scroll_near, set_timeout, spawn, window};
+use dom::{by_id, clear_timeout, css_escape, doc, el, focus, icon, key, listen, local_get, local_set, modal, qs, qsa, scroll_near, set_timeout, spawn, window};
 use drawer::{close_drawer, drawer_open, open_drawer, DrawerOpts};
 use home::{load_home, render_home, HomeData, HomeOpts};
 use i18n::{t, tf};
@@ -52,7 +53,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use table::{render_table, TableOpts};
 use timeline::{render_timeline, TimelineOpts};
-use ui::toast;
+use ui::{toast, toast_action};
 use val::{arr, get, has, s};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -126,6 +127,13 @@ pub(crate) fn behind() -> bool {
     with(|s| s.behind)
 }
 
+/// Draws the home again, when it is the view shown.
+pub(crate) fn home_again() {
+    if with(|s| s.route.name == "home" && s.home.is_some()) {
+        draw(false);
+    }
+}
+
 /// Returns whether the current board takes no writes (a read-only board other than For you).
 fn readonly() -> bool {
     data().is_some_and(|d| has(&d, "readonly") && s(&d, "kind") != "user")
@@ -150,7 +158,7 @@ fn without_card() -> Route {
     with(|s| Route { card: None, ..s.route.clone() })
 }
 
-/// Renders the top bar. On the left, what changes what is on screen: home button (the white squares of the logo), the board name, whose menu switches board, starts a new one, saves the board as a template (also behind AnyBoard Cloud, for who can edit it) or archives it (see `templates::name_menu`), the board/table/timeline toggle and the filters (see `filter_bar`; not on For you's list). In the middle, the search, which opens the palette. On the right, information and settings: the sync indicator (when a board syncs with the Cloud), links with their favorites, Archived and background (on a regular board; the home has only the background), sharing (behind AnyBoard Cloud), Today with how many cards wait for the person and the profile menu. Narrow windows show the settings as icons, named by their tooltip. A redraw keeps the focused control of the bar with its caret and the scroll of the filter panel.
+/// Renders the top bar. On the left, what changes what is on screen: home button (the white squares of the logo), the board name, whose menu switches board, starts a new one, saves the board as a template (also behind AnyBoard Cloud, for who can edit it) or archives it (see `templates::name_menu`), the board/table/timeline toggle and the filters (see `filter_bar`; not on For you's list). In the middle, the search, which opens the palette. On the right, information and settings: the sync indicator (when a board syncs with the Cloud), links with their favorites, Archived and background (on a regular board; the home has only the background), sharing (behind AnyBoard Cloud), Today with how many cards wait for the person and the profile menu. Narrow windows show the settings as icons, named by their tooltip, and a phone keeps them and the views in a menu (see `more`). A redraw keeps the focused control of the bar with its caret and the scroll of the filter panel.
 fn render_top() {
     let (route, d, view) = with(|s| (s.route.clone(), s.data.clone(), cur_view(s)));
     let day = in_today(&route.name);
@@ -228,6 +236,9 @@ fn render_top() {
     if d.as_ref().is_some_and(|d| on_board && s(d, "kind") == "board") {
         parts.extend(share::top(&board()));
     }
+    if on_board || dl || route.name == "home" {
+        parts.push(more());
+    }
     parts.push(el("button.pill.foryou-pill").on("click", |_| go("#/hoje")).c(icon("inbox")).c(t("today.title")).c(el("b#tb-waiting").c(today::badge())));
     parts.push(el("button.me#profile").a("aria-label", t("top.profile")).a("aria-haspopup", "menu").on("click", |e| {
         if let Some(b) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
@@ -239,19 +250,52 @@ fn render_top() {
         }
     }).c(cloud::avatar()));
     let Some(top) = by_id("top") else { return };
-    let held = doc().active_element().filter(|e| !e.id().is_empty() && top.contains(Some(e))).map(|e| (e.id(), selection(&e)));
+    let held = doc().active_element().filter(|e| top.contains(Some(e))).map(|e| (selection(&e), dom::Spot::of(e)));
     let scrolled = by_id("fpanel").map_or(0, |p| p.scroll_top());
     top.replace_children_with_node_0();
     dom::add(&top, parts.into());
     if let Some(p) = by_id("fpanel") {
         p.set_scroll_top(scrolled);
     }
-    if let Some((e, range)) = held.and_then(|(id, range)| Some((by_id(&id)?, range))) {
-        focus(&e);
-        if let Some((from, to)) = range {
+    if let Some((range, _)) = held.filter(|(_, spot)| spot.back()) {
+        if let (Some((from, to)), Some(e)) = (range, doc().active_element()) {
             select_text(&e, from, to);
         }
     }
+}
+
+/// Returns the "···" button a phone shows in place of the views, the filters, the search, the links, Archived and the background (see `render_top`), which do not fit its bar: a menu with one entry per hidden button, which presses it. The search and the filters are listed only while the bar hides them, and the button carries a dot, and says so, while a filter is on.
+fn more() -> dom::El {
+    let filtered = with(|s| !s.filter.trim().is_empty()) && data().is_some();
+    let label = if filtered { format!("{} · {}", t("capa.more"), t("filter.on")) } else { t("capa.more") };
+    el("button.pill#tb-more").cls(if filtered { "dot" } else { "" }).a("aria-haspopup", "menu").a("aria-label", &label).a("title", &label).on("click", |e| {
+        e.stop_propagation();
+        let (Some(b), Some(top)) = (e.current_target().and_then(|x| x.dyn_into::<Element>().ok()), by_id("top")) else { return };
+        let shown = |x: &Element| x.matches(".search,#fbtn").unwrap_or(false) && x.get_bounding_client_rect().width() > 0.0;
+        let items = dom::qsa(&top, ".search, .icons button, #fbtn, .cfg:not(.sy)").into_iter().filter(|x| !shown(x)).map(|x| {
+            let ic = match x.id().as_str() {
+                "tb-list" => "list",
+                "tb-board" => "board",
+                "tb-table" => "table",
+                "tb-timeline" => "timeline",
+                "links-btn" => "link",
+                "tb-arch" => "archive",
+                "fbtn" => "filter",
+                _ if x.class_list().contains("search") => "search",
+                _ => "img",
+            };
+            let label = x.get_attribute("title").or_else(|| x.get_attribute("aria-label")).unwrap_or_default();
+            menu::icon_act(ic, label, move || {
+                let x = x.clone();
+                set_timeout(0, move || {
+                    if let Some(x) = x.dyn_ref::<web_sys::HtmlElement>() {
+                        x.click();
+                    }
+                });
+            })
+        }).collect();
+        menu::open_under_end(&b, items);
+    }).c("···")
 }
 
 const BOARD_VIEW: &str = "devboard.view";
@@ -428,7 +472,15 @@ fn select_text(e: &Element, from: u32, to: u32) {
     }
 }
 
-/// Renders the current view into `#view` at once, leaving an open menu as it is, keeping the focused field and its caret and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still). While the data of the current route has not arrived (the route changed during a load), it draws nothing: the load of that route draws it.
+/// Names what the page shows, `title`, in the browser tab and in the heading that only a screen reader finds.
+fn name_page(title: &str) {
+    doc().set_title(&format!("{title} · devboard"));
+    if let Some(h) = dom::by_id("title") {
+        h.set_text_content(Some(title));
+    }
+}
+
+/// Renders the current view into `#view` at once, leaving an open menu as it is, keeping the focus where it was (see `dom::Spot`), with the caret of a field, and, when redrawing the same view, the scroll of the board, its columns, the table and the home; `enter` makes the columns, rows or tiles rise in one after another (the top bar and the background stay still). While the data of the current route has not arrived (the route changed during a load), it draws nothing: the load of that route draws it.
 fn paint(enter: bool) {
     render_top();
     let active = doc().active_element();
@@ -437,7 +489,7 @@ fn paint(enter: bool) {
     let (route, view) = with(|s| (s.route.clone(), cur_view(s)));
     let node = if route.name == "home" {
         let Some(h) = with(|s| s.home.clone()) else { return };
-        doc().set_title(&format!("{} · devboard", t("home.title")));
+        name_page(&t("home.title"));
         spawn(async { apply_background(&picker::home_background(), "home").await });
         render_home(&h, HomeOpts {
             show_archived: with(|s| s.show_archived),
@@ -449,11 +501,11 @@ fn paint(enter: bool) {
             changed: Rc::new(refresh),
         })
     } else if route.name == "today" {
-        doc().set_title(&format!("{} · devboard", t("today.title")));
+        name_page(&t("today.title"));
         spawn(async { apply_background(&picker::home_background(), "home").await });
         today::render()
     } else if route.name == "deadlines" {
-        doc().set_title(&format!("{} · devboard", t("today.title")));
+        name_page(&t("today.title"));
         spawn(async { apply_background(&picker::home_background(), "home").await });
         let table = (view_of(PRAZOS_VIEW) == "table").then(|| {
             render_table(&deadlines::payload(), TableOpts {
@@ -470,13 +522,13 @@ fn paint(enter: bool) {
         deadlines::render(table)
     } else if route.name == "cleanup" || route.name == "decision" {
         let clean = route.name == "cleanup";
-        doc().set_title(&format!("{} · devboard", t(if clean { "clean.title" } else { "dec.title" })));
+        name_page(&t(if clean { "clean.title" } else { "dec.title" }));
         spawn(async { apply_background(&picker::home_background(), "home").await });
         if clean { mine::cleanup() } else { mine::decision() }
     } else {
         let Some(d) = data() else { return };
         let title = if route.name == "foryou" { t("today.title") } else { Some(s(get(&d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board) };
-        doc().set_title(&format!("{title} · devboard"));
+        name_page(&title);
         if s(&d, "kind") == "board" {
             session::remember(&board());
         }
@@ -506,6 +558,7 @@ fn paint(enter: bool) {
         if route.name == "foryou" && view != "list" { today::over(shown) } else { shown }
     };
     let Some(view_el) = by_id("view") else { return };
+    let spot = dom::Spot::now().filter(|p| p.inside(&view_el));
     let mut scrolls: Vec<(String, Option<String>, i32, i32)> = Vec::new();
     if !enter {
         for e in qsa(&view_el, "#board, #table, #timeline, .home, .col[data-col] .cards") {
@@ -539,6 +592,7 @@ fn paint(enter: bool) {
             upd(|s| s.entering = dom::now() + ENTRANCE);
         }
     }
+    let _ = view_el.set_attribute("aria-label", &doc().title());
     let draws = view_el.get_attribute("data-draws").and_then(|d| d.parse::<u64>().ok()).unwrap_or(0) + 1;
     let _ = view_el.set_attribute("data-ready", "1");
     let _ = view_el.set_attribute("data-route", &hash_or_root());
@@ -558,6 +612,9 @@ fn paint(enter: bool) {
                 }
             }
         }
+    }
+    if let Some(p) = spot.filter(|_| dom::focus_lost()) {
+        p.back();
     }
 }
 
@@ -586,7 +643,7 @@ fn on_filter(txt: String) {
     upd(|s| s.filter_timer = id);
 }
 
-/// Asks the server which cards of the current board match the filter (the query language, restricted to this board; on For you, to the person's cards, as `board:card`) and keeps their ids; an invalid query keeps the last result and shows the error.
+/// Asks the server which cards of the current board match the filter (the query language, restricted to this board; on For you, to the person's cards, as `board:card`) and keeps their ids; an invalid query keeps the last result and shows the error. An answer that comes after the person went to another board or typed something else is left out.
 async fn run_filter() {
     let q = with(|s| s.filter.trim().to_string());
     if q.is_empty() {
@@ -597,8 +654,14 @@ async fn run_filter() {
         return;
     }
     let user = data().is_some_and(|d| s(&d, "kind") == "user");
+    let asked = q.clone();
     let query = if user { q } else { format!("{q} board:{}", board()) };
-    match api::search(&query).await {
+    let at = board();
+    let found = api::search(&query).await;
+    if board() != at || with(|s| s.filter.trim() != asked) {
+        return;
+    }
+    match found {
         Ok(found) => {
             let only: HashSet<String> = found.iter().map(|r| if user { format!("{}:{}", s(r, "board"), s(get(r, "card"), "id")) } else { s(get(r, "card"), "id") }).collect();
             upd(|s| {
@@ -610,8 +673,11 @@ async fn run_filter() {
     }
 }
 
-/// Moves a card of the current board to a column (and rank), says where it went or why it could not, and refreshes; a For you card is moved on its own board (see `source`).
+/// Moves a card of the current board to a column (and rank), says where it went or why it could not, and refreshes; a For you card is moved on its own board (see `source`), and nothing happens on a read-only board.
 fn move_card(id: String, col: String, rank: Option<f64>) {
+    if readonly() {
+        return;
+    }
     spawn(async move {
         let (b, id) = source(&id);
         match actions::move_card(&b, &id, &col, rank).await {
@@ -649,15 +715,21 @@ fn toggle_fold(key: &str) {
     draw(false);
 }
 
+/// Returns the next free number for a card of board `d`: the one the server says, which counts the archived cards the page does not show, or the one after the highest card shown when that is more.
+pub(crate) fn next_id(d: &Value) -> i64 {
+    let shown = arr(d, "cards").iter().filter_map(|c| s(c, "id").parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1;
+    shown.max(d["next_id"].as_i64().unwrap_or(0))
+}
+
 fn board_actions() -> Rc<BoardAct> {
     Rc::new(BoardAct {
         open: Rc::new(open_card),
         fold: Rc::new(|key| toggle_fold(&key)),
         move_to: Rc::new(move_card),
         order: Rc::new(|ids| write("user".into(), vec![json!({"op": "user_order", "cards": ids})], t("toast.reordered"))),
-        add: Rc::new(|col, title, mut fields| {
+        add: Rc::new(|col, title, mut fields, refused| {
             let d = data().expect("board data");
-            let n = arr(&d, "cards").iter().filter_map(|c| s(c, "id").parse::<i64>().ok()).max().unwrap_or(0).max(0) + 1;
+            let n = next_id(&d);
             if col != "todo" {
                 fields["status"] = json!(col);
             }
@@ -668,7 +740,9 @@ fn board_actions() -> Rc<BoardAct> {
             let md = fields.as_object_mut().and_then(|o| o.remove("md")).unwrap_or(Value::Null);
             let msg = tf("toast.added", &[("id", &n)]);
             spawn(async move {
-                if write_now(board(), vec![json!({"op": "add", "card": n.to_string(), "title": title, "fields": fields, "md": md})], msg).await && regular {
+                if !write_now(board(), vec![json!({"op": "add", "card": n.to_string(), "title": title, "fields": fields, "md": md})], msg).await {
+                    refused();
+                } else if regular {
                     open_card(n.to_string());
                 }
             });
@@ -679,14 +753,23 @@ fn board_actions() -> Rc<BoardAct> {
             let msg = tf(if on { "toast.column_later" } else { "toast.column_not_later" }, &[("col", &col_name(&key))]);
             write(board(), vec![json!({"op": "column", "key": key, "later": on})], msg);
         }),
+        gate: Rc::new(|key, on| {
+            let msg = tf(if on { "toast.column_gate" } else { "toast.column_no_gate" }, &[("col", &col_name(&key))]);
+            write(board(), vec![json!({"op": "column", "key": key, "approval": on})], msg);
+        }),
         archive: Rc::new(|key| {
             let msg = tf("toast.column_archived", &[("col", &col_name(&key))]);
-            write(board(), vec![json!({"op": "column", "key": key, "archived": true})], msg);
+            write_undo(vec![json!({"op": "column", "key": key, "archived": true})], msg, vec![json!({"op": "column", "key": key, "archived": false})], col_name(&key));
         }),
         set: Rc::new(|id, changes| {
             let d = data().expect("board data");
             let etag = arr(&d, "cards").iter().find(|c| s(c, "id") == id).map(|c| s(c, "etag")).unwrap_or_default();
-            write(board(), vec![json!({"op": "set", "card": id, "changes": changes, "etag": etag})], t("toast.saved"));
+            let archives = changes["archived"] == json!(true);
+            let op = vec![json!({"op": "set", "card": id, "changes": changes, "etag": etag})];
+            if !archives {
+                return write(board(), op, t("toast.saved"));
+            }
+            write_undo(op, tf("toast.card_archived", &[("id", &id)]), vec![json!({"op": "set", "card": id, "changes": {"archived": false}})], format!("#{id}"));
         }),
         move_all: Rc::new(|from, to| {
             let d = data().expect("board data");
@@ -782,6 +865,16 @@ pub(crate) fn write(b: String, list: Vec<Value>, ok: String) {
     });
 }
 
+/// Runs `write_now` with `list` on the current board in the background and, once written, says `ok` with Undo (see `ui::toast_undo`), which writes `back` and says that `what` is on the board again.
+fn write_undo(list: Vec<Value>, ok: String, back: Vec<Value>, what: String) {
+    let b = board();
+    spawn(async move {
+        if write_now(b.clone(), list, ok.clone()).await {
+            ui::toast_undo(&ok, move || write(b.clone(), back.clone(), tf("arch.restored", &[("what", &what)])));
+        }
+    });
+}
+
 /// Opens a card of the current board in the drawer by changing the route.
 fn open_card(id: String) {
     upd(|s| s.sel = Some(id.clone()));
@@ -830,11 +923,10 @@ fn waiting(r: &Route) {
     let _ = v.remove_attribute("data-ready");
 }
 
-/// Shows in place of the view that it could not be loaded, with the server's message.
+/// Shows in place of the view that it could not be loaded, and why (see `ApiErr::msg`).
 fn failed(e: &api::ApiErr) {
     let Some(v) = by_id("view") else { return };
-    let msg = if s(&e.body, "error").is_empty() { e.status.to_string() } else { s(&e.body, "error") };
-    v.replace_children_with_node_1(&el("div.home").c(el("div.hero").c(el("h2").c(t("load.fail"))).c(el("p").c(msg))).e());
+    v.replace_children_with_node_1(&el("div.home").c(el("div.hero").c(el("h2").c(t("load.fail"))).c(el("p").c(e.msg()))).e());
     let _ = v.set_attribute("data-ready", "1");
     let _ = v.set_attribute("data-route", &hash_or_root());
 }
@@ -886,12 +978,17 @@ async fn show(r: Route) {
     open_route_card(r.card).await;
 }
 
-/// Opens `card` of the current board in the drawer and makes it the selection, or closes the drawer when `card` is None; a card that cannot be opened goes back to its board with a notice.
+/// Opens `card` of the current board in the drawer and makes it the selection, or closes the drawer when `card` is None; a card that cannot be opened goes back to its board with a notice: that it is not there when the server says so, else that it could not be read, with a button that tries again.
 async fn open_route_card(card: Option<String>) {
     if let Some(card) = card {
         upd(|s| s.sel = Some(card.clone()));
-        if open_drawer(&board(), &card, drawer_opts(None, false)).await.is_err() {
-            toast(&tf("drawer.missing", &[("id", &card)]));
+        if let Err(e) = open_drawer(&board(), &card, drawer_opts(None, false)).await {
+            if e.status == 404 {
+                toast(&tf("drawer.missing", &[("id", &card)]));
+            } else {
+                let again = card.clone();
+                toast_action(&format!("{}: {}", t("load.fail"), e.msg()), &t("cloud.retry"), move || open_card(again.clone()));
+            }
             go_to(&without_card());
         }
     } else {
@@ -1042,7 +1139,7 @@ fn palette() {
     let c = d.as_ref().and_then(|d| arr(d, "cards").iter().find(|x| Some(s(x, "id")) == sel).cloned());
     let writable = !d.as_ref().is_some_and(|d| has(d, "readonly"));
     let mut actions: Vec<PalAction> = Vec::new();
-    let act = |icon: &'static str, color: String, label: String, hint: &str, run: Rc<dyn Fn()>| PalAction { icon, color, label, sub: String::new(), dot: String::new(), hint: hint.into(), run };
+    let act = |icon: &'static str, color: String, label: String, hint: &str, run: Rc<dyn Fn()>| PalAction { key: label.clone(), icon, color, label, sub: String::new(), dot: String::new(), hint: hint.into(), writes: false, run };
     if let Some(c) = c.filter(|_| writable) {
         let shown = if has(&c, "source_id") { s(&c, "source_id") } else { s(&c, "id") };
         for (i, lane) in current_lanes().into_iter().enumerate() {
@@ -1051,9 +1148,9 @@ fn palette() {
             }
             let (id, key) = (s(&c, "id"), lane.key.clone());
             let hint = if i < 9 { (i + 1).to_string() } else { String::new() };
-            actions.push(act("card", board::lane_color(&lane), tf("pal.move_to", &[("id", &shown), ("col", &col_name(&lane.key))]), &hint, Rc::new(move || move_card(id.clone(), key.clone(), None))));
+            actions.push(PalAction { writes: true, ..act("card", board::lane_color(&lane), tf("pal.move_to", &[("id", &shown), ("col", &col_name(&lane.key))]), &hint, Rc::new(move || move_card(id.clone(), key.clone(), None))) });
         }
-        actions.push(act("user", "#2563eb".into(), tf("pal.assign_me", &[("id", &shown)]), "A", Rc::new(|| assign_to(Some("user")))));
+        actions.push(PalAction { writes: true, ..act("user", "#2563eb".into(), tf("pal.assign_me", &[("id", &shown)]), "A", Rc::new(|| assign_to(Some("user")))) });
         actions.push(act("bot", "#c8612b".into(), tf("pal.message", &[("id", &shown)]), "M", Rc::new(message)));
     }
     let on_board = d.is_some() && with(|s| s.route.name != "home");
@@ -1064,26 +1161,20 @@ fn palette() {
         }
     }
     let regular = d.as_ref().is_some_and(|d| s(d, "kind") == "board");
-    if let Some(d) = d.as_ref().filter(|_| regular) {
+    if let Some(d) = d.as_ref().filter(|_| regular && writable && share::admin(&board())) {
         let title = Some(s(get(d, "board"), "title")).filter(|x| !x.is_empty()).unwrap_or_else(board);
-        actions.push(act("inbox", "#8a8f98".into(), tf("pal.archive", &[("title", &title)]), "", Rc::new(|| {
-            spawn(async {
-                let b = board();
-                go("#/");
-                write_now(b, vec![json!({"op": "archive"})], t("toast.archived")).await;
-            })
-        })));
+        actions.push(PalAction { writes: true, ..act("inbox", "#8a8f98".into(), tf("pal.archive", &[("title", &title)]), "", Rc::new(move || templates::archive(board(), title.clone()))) });
     }
     let can_add = on_board && regular && writable;
     let typed: Rc<dyn Fn(&str) -> Vec<PalAction>> = Rc::new(move |q: &str| {
         let mut out = Vec::new();
         if can_add {
             let q = q.to_string();
-            out.push(PalAction { sub: tf("pal.in_col", &[("col", &col_name("todo"))]), ..act("plus", "#2563eb".into(), tf("pal.new_card", &[("q", &q)]), "Alt N", Rc::new(move || (board_actions().add)("todo".into(), q.clone(), json!({})))) });
+            out.push(PalAction { key: "new".into(), writes: true, sub: tf("pal.in_col", &[("col", &col_name("todo"))]), ..act("plus", "#2563eb".into(), tf("pal.new_card", &[("q", &q)]), "Alt N", Rc::new(move || (board_actions().add)("todo".into(), q.clone(), json!({}), Rc::new(|| {})))) });
         }
         if on_board {
             let q = q.to_string();
-            out.push(act("filter", "#0891b2".into(), tf("pal.filter", &[("q", &q)]), "", Rc::new(move || on_filter(q.clone()))));
+            out.push(PalAction { key: "filter".into(), ..act("filter", "#0891b2".into(), tf("pal.filter", &[("q", &q)]), "", Rc::new(move || on_filter(q.clone()))) });
         }
         out
     });
@@ -1155,9 +1246,9 @@ async fn assign() {
     }
 }
 
-/// Opens the selected card on its Conversation tab with the writing box focused.
+/// Opens the selected card on its Conversation tab with the writing box focused; nothing on a read-only board, which has no such box.
 fn message() {
-    let Some(sel) = with(|s| s.sel.clone()) else { return };
+    let Some(sel) = with(|s| s.sel.clone()).filter(|_| !readonly()) else { return };
     go_to(&with(|s| Route { card: Some(sel.clone()), ..s.route.clone() }));
     set_timeout(0, move || {
         spawn(async move {
@@ -1175,6 +1266,7 @@ pub fn start() {
         listen(&m, "change", false, |_| apply_theme());
     }
     track_holding();
+    api::take_window();
     spawn(async {
         let cfg = api::get("/api/config").await.unwrap_or_default();
         upd(|s| {
@@ -1183,6 +1275,18 @@ pub fn start() {
         });
         i18n::load(&s(&cfg, "lang")).await;
         load_builtins().await;
+        listen(&window(), "keydown", true, |e| {
+            let field = e.target().and_then(|x| x.dyn_into::<Element>().ok()).filter(|x| x.matches("input:not([type=checkbox],[type=radio],[type=file])").unwrap_or(false));
+            if key(&e) == "Enter" && field.is_some_and(|x| x.closest("form").ok().flatten().is_none()) {
+                e.prevent_default();
+            }
+        });
+        listen(&doc(), "focusin", false, |e| {
+            let card = e.target().and_then(|x| x.dyn_into::<Element>().ok()).filter(|x| x.matches("#view .c[data-id],#view tr.r[data-id]").unwrap_or(false));
+            if let Some(id) = card.and_then(|x| x.get_attribute("data-id")) {
+                mark(&id);
+            }
+        });
         keys::install_keys(keys::Keys {
             palette: Rc::new(palette),
             close: Rc::new(|| {
@@ -1215,6 +1319,8 @@ pub fn start() {
         card::install_tips();
         fly::install();
         drawer::install_pop();
+        drawer::install_trap();
+        outbox::install();
         live::subscribe(Rc::new(refresh), Rc::new(|| with(|s| s.route.board.clone().filter(|_| s.route.name != "decision"))));
         on_route(|r| spawn(show(r)));
     });
